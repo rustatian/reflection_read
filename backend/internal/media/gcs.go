@@ -55,11 +55,11 @@ func NewGCSStore(ctx context.Context, cfg *GCSStoreConfig) (*GCSStore, error) {
 
 	email := strings.TrimSpace(cfg.ServiceAccountEmail)
 	if cfg.SignBytes == nil && email == "" {
-		detected, err := metadata.EmailWithContext(ctx, "default")
+		var err error
+		email, err = metadata.EmailWithContext(ctx, "default")
 		if err != nil {
 			return nil, fmt.Errorf("detect gcs signing service account: %w", err)
 		}
-		email = strings.TrimSpace(detected)
 	}
 	if email == "" {
 		return nil, errors.New("gcs signing service account email is required")
