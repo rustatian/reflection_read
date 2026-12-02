@@ -55,9 +55,9 @@ func TestPostgresIntegration(t *testing.T) {
 			},
 		},
 		{
-			name: "readyz returns 200 against live database",
+			name: "ready returns 200 against live database",
 			run: func(t *testing.T) {
-				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil)
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/ready", nil)
 				rec := httptest.NewRecorder()
 
 				server.NewHandler(pool.Ping).ServeHTTP(rec, req)
@@ -68,12 +68,12 @@ func TestPostgresIntegration(t *testing.T) {
 			},
 		},
 		{
-			name: "readyz returns 503 when request context is canceled",
+			name: "ready returns 503 when request context is canceled",
 			run: func(t *testing.T) {
 				canceledCtx, cancel := context.WithCancel(t.Context())
 				cancel()
 
-				req := httptest.NewRequestWithContext(canceledCtx, http.MethodGet, "/readyz", nil)
+				req := httptest.NewRequestWithContext(canceledCtx, http.MethodGet, "/ready", nil)
 				rec := httptest.NewRecorder()
 
 				server.NewHandler(pool.Ping).ServeHTTP(rec, req)

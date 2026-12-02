@@ -16,14 +16,16 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   description                        = "OIDC provider restricted to the Reflection Read GitHub repository."
 
   attribute_mapping = {
-    "google.subject"             = "assertion.sub"
-    "attribute.actor"            = "assertion.actor"
-    "attribute.ref"              = "assertion.ref"
-    "attribute.repository"       = "assertion.repository"
-    "attribute.repository_owner" = "assertion.repository_owner"
+    "google.subject"                = "assertion.sub"
+    "attribute.actor"               = "assertion.actor"
+    "attribute.ref"                 = "assertion.ref"
+    "attribute.repository"          = "assertion.repository"
+    "attribute.repository_id"       = "assertion.repository_id"
+    "attribute.repository_owner"    = "assertion.repository_owner"
+    "attribute.repository_owner_id" = "assertion.repository_owner_id"
   }
 
-  attribute_condition = "assertion.repository == '${var.github_repository}'"
+  attribute_condition = "assertion.repository == '${var.github_repository}' && assertion.repository_id == '${var.github_repository_id}'"
 
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"
@@ -37,11 +39,11 @@ resource "google_service_account" "github_deployer" {
   depends_on = [google_project_service.apis["iam.googleapis.com"]]
 }
 
-# Restrict deployer impersonation to pushes on the configured deployment branch only.
+# Restrict deployer impersonation via attribute.ref because GitHub enables use_immutable_subject on sub.
 resource "google_service_account_iam_member" "github_deployer_wif" {
   service_account_id = google_service_account.github_deployer.name
   role               = "roles/iam.workloadIdentityUser"
-  member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/subject/repo:${var.github_repository}:ref:refs/heads/${var.github_deploy_branch}"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.ref/refs/heads/${var.github_deploy_branch}"
 }
 
 resource "google_artifact_registry_repository_iam_member" "github_deployer_ar_writer" {
