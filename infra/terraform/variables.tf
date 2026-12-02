@@ -183,6 +183,17 @@ variable "github_repository" {
   }
 }
 
+variable "github_repository_id" {
+  description = "Immutable numeric GitHub repository ID authorized for Workload Identity Federation."
+  type        = string
+  default     = "1479852127"
+
+  validation {
+    condition     = can(regex("^[0-9]+$", var.github_repository_id))
+    error_message = "GitHub repository ID must contain digits only."
+  }
+}
+
 variable "private_service_cidr" {
   description = "Internal CIDR block allocated for Cloud SQL Private Services Access peering."
   type        = string

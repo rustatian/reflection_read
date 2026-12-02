@@ -157,6 +157,18 @@ run "rejects_invalid_github_repository" {
   ]
 }
 
+run "rejects_invalid_github_repository_id" {
+  command = plan
+
+  variables {
+    github_repository_id = "abc"
+  }
+
+  expect_failures = [
+    var.github_repository_id,
+  ]
+}
+
 run "provisions_private_cloud_sql_and_direct_vpc_egress" {
   command = apply
 
@@ -386,13 +398,13 @@ run "configures_github_wif_for_master_deploy_only" {
   }
 
   assert {
-    condition     = google_iam_workload_identity_pool_provider.github.attribute_condition == "assertion.repository == 'rustatian/reflection_read'"
-    error_message = "GitHub WIF provider must restrict authentication to rustatian/reflection_read."
+    condition     = google_iam_workload_identity_pool_provider.github.attribute_condition == "assertion.repository == 'rustatian/reflection_read' && assertion.repository_id == '1479852127'"
+    error_message = "GitHub WIF provider must restrict authentication to rustatian/reflection_read by name and immutable repository ID."
   }
 
   assert {
-    condition     = google_service_account_iam_member.github_deployer_wif.role == "roles/iam.workloadIdentityUser" && google_service_account_iam_member.github_deployer_wif.member == "principal://iam.googleapis.com/projects/475346654586/locations/global/workloadIdentityPools/github-actions/subject/repo:rustatian/reflection_read:ref:refs/heads/master"
-    error_message = "Deployer impersonation must be restricted to refs/heads/master on rustatian/reflection_read."
+    condition     = google_service_account_iam_member.github_deployer_wif.role == "roles/iam.workloadIdentityUser" && google_service_account_iam_member.github_deployer_wif.member == "principalSet://iam.googleapis.com/projects/475346654586/locations/global/workloadIdentityPools/github-actions/attribute.ref/refs/heads/master"
+    error_message = "Deployer impersonation must be restricted via attribute.ref to refs/heads/master."
   }
 
   assert {
