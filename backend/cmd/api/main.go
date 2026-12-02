@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rustatian/reflection_read/backend/internal/auth"
+	"github.com/rustatian/reflection_read/backend/internal/books"
 	"github.com/rustatian/reflection_read/backend/internal/db"
 	"github.com/rustatian/reflection_read/backend/internal/me"
 	"github.com/rustatian/reflection_read/backend/internal/media"
@@ -105,10 +106,15 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 	googleClientID := strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID"))
 	userMediaBucket := strings.TrimSpace(os.Getenv("USER_MEDIA_BUCKET"))
 	signingSA := strings.TrimSpace(os.Getenv("GCS_SIGNING_SERVICE_ACCOUNT"))
+	catalogCoversBucket := strings.TrimSpace(os.Getenv("CATALOG_COVERS_BUCKET"))
+	isbndbAPIKey := strings.TrimSpace(os.Getenv("ISBNDB_API_KEY"))
+	gcpProject := strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT"))
+	gcpLocation := strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_LOCATION"))
+	geminiSkillModel := strings.TrimSpace(os.Getenv("GEMINI_SKILL_MODEL"))
 
 	if jwtKeyPEM == "" {
-		if rawEncKey != "" || appleClientID != "" || googleClientID != "" || userMediaBucket != "" {
-			return nil, nil, errors.New("JWT_SIGNING_KEY_PEM is required when auth or media settings are configured")
+		if rawEncKey != "" || appleClientID != "" || googleClientID != "" || userMediaBucket != "" || catalogCoversBucket != "" || isbndbAPIKey != "" {
+			return nil, nil, errors.New("JWT_SIGNING_KEY_PEM is required when auth, media, or catalog settings are configured")
 		}
 		return nil, nil, nil
 	}
@@ -175,7 +181,13 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 		authCfg.GoogleVerifier = auth.NewRemoteOIDCVerifier(context.Background(), auth.DefaultGoogleIssuer, auth.DefaultGoogleJWKSURL, googleClientID, nil)
 	}
 
-	var cleanup func()
+	var cleanups []func()
+	closeAll := func() {
+		for _, fn := range cleanups {
+			fn()
+		}
+	}
+
 	if userMediaBucket != "" {
 		openCtx, cancel := context.WithTimeout(ctx, startupTimeout)
 		mediaStore, err := media.NewGCSStore(openCtx, &media.GCSStoreConfig{
@@ -184,25 +196,72 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 		})
 		cancel()
 		if err != nil {
+			closeAll()
 			return nil, nil, fmt.Errorf("configure user media store: %w", err)
 		}
 		meCfg.Media = mediaStore
 		authCfg.SignAvatarURL = func(signCtx context.Context, objectKey string) (string, error) {
 			return mediaStore.SignGetURL(signCtx, objectKey, time.Now().UTC().Add(me.DefaultAvatarDownloadTTL))
 		}
-		cleanup = func() {
+		cleanups = append(cleanups, func() {
 			if closeErr := mediaStore.Close(); closeErr != nil {
 				logger.Warn("failed to close user media store", slog.Any("error", closeErr))
 			}
+		})
+	}
+
+	bookCfg := books.ServiceConfig{
+		Pool:   pool,
+		Logger: logger,
+	}
+	if isbndbAPIKey != "" {
+		provider, err := books.NewISBNdbProvider(&books.ISBNdbConfig{APIKey: isbndbAPIKey})
+		if err != nil {
+			closeAll()
+			return nil, nil, fmt.Errorf("configure isbndb provider: %w", err)
 		}
+		bookCfg.Provider = provider
+	}
+	if catalogCoversBucket != "" {
+		openCtx, cancel := context.WithTimeout(ctx, startupTimeout)
+		catalogStore, err := media.NewCatalogStore(openCtx, &media.CatalogStoreConfig{
+			Bucket: catalogCoversBucket,
+		})
+		cancel()
+		if err != nil {
+			closeAll()
+			return nil, nil, fmt.Errorf("configure catalog cover store: %w", err)
+		}
+		bookCfg.Covers = catalogStore
+		cleanups = append(cleanups, func() {
+			if closeErr := catalogStore.Close(); closeErr != nil {
+				logger.Warn("failed to close catalog cover store", slog.Any("error", closeErr))
+			}
+		})
+	}
+	if gcpProject != "" {
+		openCtx, cancel := context.WithTimeout(ctx, startupTimeout)
+		suggester, err := books.NewGeminiSkillSuggester(openCtx, &books.GeminiSkillConfig{
+			Project:  gcpProject,
+			Location: gcpLocation,
+			Model:    geminiSkillModel,
+		})
+		cancel()
+		if err != nil {
+			closeAll()
+			return nil, nil, fmt.Errorf("configure gemini skill suggester: %w", err)
+		}
+		bookCfg.Suggester = suggester
 	}
 
 	authSvc := auth.NewService(authCfg)
 	meSvc := me.NewService(&meCfg)
+	bookSvc := books.NewService(&bookCfg)
 	return func(mux *http.ServeMux) {
 		auth.RegisterConnectRoutes(mux, authSvc, signer)
 		me.RegisterConnectRoutes(mux, meSvc, signer)
-	}, cleanup, nil
+		books.RegisterConnectRoutes(mux, bookSvc, signer, meSvc, logger)
+	}, closeAll, nil
 }
 
 func envPEM(key string) string {
