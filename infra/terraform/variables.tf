@@ -53,7 +53,7 @@ variable "cloud_run_subnet_cidr" {
   default     = "10.10.0.0/24"
 
   validation {
-    condition     = can(cidrhost(var.cloud_run_subnet_cidr, 0)) && tonumber(split("/", var.cloud_run_subnet_cidr)[1]) <= 26
+    condition     = try(can(cidrhost(var.cloud_run_subnet_cidr, 0)) && tonumber(split("/", var.cloud_run_subnet_cidr)[1]) <= 26, false)
     error_message = "Cloud Run Direct VPC Egress subnet must be a valid CIDR with prefix length /26 or larger."
   }
 }
@@ -200,7 +200,7 @@ variable "private_service_cidr" {
   default     = "10.20.0.0/20"
 
   validation {
-    condition     = can(cidrhost(var.private_service_cidr, 0)) && tonumber(split("/", var.private_service_cidr)[1]) <= 24
+    condition     = try(can(cidrhost(var.private_service_cidr, 0)) && tonumber(split("/", var.private_service_cidr)[1]) <= 24, false)
     error_message = "Private Services Access CIDR must be valid with prefix length /24 or larger."
   }
 }

@@ -54,11 +54,11 @@ func TestHealthAndReadinessEndpoints(t *testing.T) {
 			wantBodyStatus: "unavailable",
 		},
 		{
-			name:           "ready returns ok when no pinger is configured",
+			name:           "ready returns 503 when no pinger is configured",
 			method:         http.MethodGet,
 			target:         "/ready",
-			wantStatus:     http.StatusOK,
-			wantBodyStatus: "ok",
+			wantStatus:     http.StatusServiceUnavailable,
+			wantBodyStatus: "unavailable",
 		},
 		{
 			name:       "unknown route returns 404",

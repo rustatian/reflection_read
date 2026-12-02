@@ -109,6 +109,30 @@ run "rejects_subnet_smaller_than_slash_26" {
   ]
 }
 
+run "rejects_slashless_cloud_run_subnet_cidr" {
+  command = plan
+
+  variables {
+    cloud_run_subnet_cidr = "not-a-cidr"
+  }
+
+  expect_failures = [
+    var.cloud_run_subnet_cidr,
+  ]
+}
+
+run "rejects_slashless_private_service_cidr" {
+  command = plan
+
+  variables {
+    private_service_cidr = "not-a-cidr"
+  }
+
+  expect_failures = [
+    var.private_service_cidr,
+  ]
+}
+
 run "rejects_non_positive_budget_amount" {
   command = plan
 
@@ -330,6 +354,14 @@ run "configures_tasks_artifact_registry_and_billing_budget" {
   assert {
     condition     = google_artifact_registry_repository.backend.format == "DOCKER" && google_artifact_registry_repository.backend.location == "europe-west4"
     error_message = "Artifact Registry must be a DOCKER repository in europe-west4."
+  }
+
+  assert {
+    condition = anytrue([
+      for p in google_artifact_registry_repository.backend.cleanup_policies :
+      p.action == "DELETE" && p.condition[0].tag_state == "ANY"
+    ])
+    error_message = "Artifact Registry must include a DELETE cleanup policy matching ANY images so KEEP prunes old SHA tags."
   }
 
   assert {

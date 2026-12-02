@@ -48,8 +48,8 @@ const endpointCases = [
   { name: "refresh session", method: "post", path: "/v1/auth/refresh", auth: "none", statuses: ["200", "401"] },
   { name: "logout session", method: "post", path: "/v1/auth/logout", auth: "bearer", statuses: ["204", "401"] },
   { name: "get me", method: "get", path: "/v1/me", auth: "bearer", statuses: ["200", "401"] },
-  { name: "patch me", method: "patch", path: "/v1/me", auth: "bearer", statuses: ["200", "400", "401"] },
-  { name: "init avatar upload", method: "post", path: "/v1/me/avatar-init", auth: "bearer", idempotency: true, statuses: ["200", "400", "401"] },
+  { name: "patch me", method: "patch", path: "/v1/me", auth: "bearer", idempotency: true, statuses: ["200", "400", "401", "409"] },
+  { name: "init avatar upload", method: "post", path: "/v1/me/avatar-init", auth: "bearer", idempotency: true, statuses: ["200", "400", "401", "409"] },
   { name: "record ai consent", method: "post", path: "/v1/me/consent", auth: "bearer", statuses: ["200", "400", "401"] },
   { name: "delete account", method: "delete", path: "/v1/me", auth: "bearer", statuses: ["204", "401"] },
   { name: "search catalog books", method: "get", path: "/v1/books/search", auth: "bearer", statuses: ["200", "400", "401", "429"] },
@@ -102,6 +102,10 @@ for (const tc of endpointCases) {
     if (tc.idempotency) {
       const idem = params.find((p) => p.in === "header" && p.name === "Idempotency-Key");
       assert.ok(idem, `Missing Idempotency-Key header on ${tc.method.toUpperCase()} ${tc.path}`);
+      assert.ok(
+        op.responses?.["409"],
+        `Missing 409 Conflict response on idempotent ${tc.method.toUpperCase()} ${tc.path}`,
+      );
     }
 
     for (const status of tc.statuses) {

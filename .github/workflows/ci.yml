@@ -37,15 +37,18 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgres://reflection_read:reflection_read@postgres:5432/reflection_read?sslmode=disable
+      MIGRATOR_DATABASE_URL: postgres://migrator:migrator_dev@postgres:5432/reflection_read?sslmode=disable
+      APP_DATABASE_URL: postgres://app_user:app_dev@postgres:5432/reflection_read?sslmode=disable
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Initialize PostgreSQL extensions
+      - name: Initialize PostgreSQL extensions and roles
         run: |
           apt-get update
           apt-get install -y --no-install-recommends postgresql-client
           psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 -f infra/postgres/init/01-extensions.sql
+          psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 -f infra/postgres/init/02-roles.sql
 
       - name: Run go vet
         working-directory: backend

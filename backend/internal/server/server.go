@@ -22,14 +22,17 @@ func NewHandler(ping func(context.Context) error) http.Handler {
 		writeStatus(w, http.StatusOK, "ok")
 	})
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
-		if ping != nil {
-			ctx, cancel := context.WithTimeout(r.Context(), readyCheckTimeout)
-			defer cancel()
+		if ping == nil {
+			writeStatus(w, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
 
-			if err := ping(ctx); err != nil {
-				writeStatus(w, http.StatusServiceUnavailable, "unavailable")
-				return
-			}
+		ctx, cancel := context.WithTimeout(r.Context(), readyCheckTimeout)
+		defer cancel()
+
+		if err := ping(ctx); err != nil {
+			writeStatus(w, http.StatusServiceUnavailable, "unavailable")
+			return
 		}
 		writeStatus(w, http.StatusOK, "ok")
 	})
