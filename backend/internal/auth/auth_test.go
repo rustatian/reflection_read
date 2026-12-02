@@ -641,6 +641,122 @@ func TestAppleClientExchange(t *testing.T) {
 	}
 }
 
+func TestAppleClientRevoke(t *testing.T) {
+	t.Parallel()
+
+	p8Key, p8PEM := generateECDSAP256PEM(t)
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+
+	var called int
+	appleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called++
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		if r.FormValue("client_id") != "com.rustatian.reflectionread" || r.FormValue("token_type_hint") != "refresh_token" {
+			http.Error(w, `{"error":"invalid_request"}`, http.StatusBadRequest)
+			return
+		}
+
+		clientSecret := r.FormValue("client_secret")
+		parts := strings.Split(clientSecret, ".")
+		if len(parts) != 3 {
+			http.Error(w, `{"error":"invalid_client"}`, http.StatusBadRequest)
+			return
+		}
+		rawPayload, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err != nil {
+			http.Error(w, `{"error":"invalid_client"}`, http.StatusBadRequest)
+			return
+		}
+		var rawClaims map[string]any
+		if err := json.Unmarshal(rawPayload, &rawClaims); err != nil {
+			http.Error(w, `{"error":"invalid_client"}`, http.StatusBadRequest)
+			return
+		}
+		if audStr, ok := rawClaims["aud"].(string); !ok || audStr != auth.DefaultAppleIssuer {
+			http.Error(w, `{"error":"invalid_client"}`, http.StatusBadRequest)
+			return
+		}
+
+		parsed, err := jwt.Parse(clientSecret, func(tok *jwt.Token) (any, error) {
+			if tok.Method != jwt.SigningMethodES256 {
+				return nil, errors.New("unexpected alg")
+			}
+			if tok.Header["kid"] != "KEYID12345" {
+				return nil, errors.New("unexpected kid")
+			}
+			return &p8Key.PublicKey, nil
+		}, jwt.WithIssuer("TEAMID1234"), jwt.WithSubject("com.rustatian.reflectionread"), jwt.WithAudience(auth.DefaultAppleIssuer), jwt.WithTimeFunc(func() time.Time { return now }))
+		if err != nil || !parsed.Valid {
+			http.Error(w, `{"error":"invalid_client"}`, http.StatusBadRequest)
+			return
+		}
+
+		switch r.FormValue("token") {
+		case "valid-refresh-token":
+			w.WriteHeader(http.StatusOK)
+		case "invalid-client-token":
+			http.Error(w, `{"error":"invalid_client"}`, http.StatusBadRequest)
+		default:
+			http.Error(w, `{"error":"server_error"}`, http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(appleSrv.Close)
+
+	client, err := auth.NewAppleClient(auth.AppleClientConfig{
+		ClientID:       "com.rustatian.reflectionread",
+		TeamID:         "TEAMID1234",
+		KeyID:          "KEYID12345",
+		PrivateKeyPEM:  p8PEM,
+		RevokeEndpoint: appleSrv.URL,
+		HTTPClient:     appleSrv.Client(),
+		Now:            func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewAppleClient: %v", err)
+	}
+
+	cases := []struct {
+		name           string
+		token          string
+		wantErr        bool
+		wantInvalidTok bool
+	}{
+		{name: "revokes valid refresh token", token: "valid-refresh-token"},
+		{name: "rejects empty token without calling Apple", token: "", wantErr: true, wantInvalidTok: true},
+		{name: "returns error on Apple 400", token: "invalid-client-token", wantErr: true},
+		{name: "returns error on Apple 500", token: "server-error-token", wantErr: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := called
+			err := client.RevokeRefreshToken(t.Context(), tc.token)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %q, got nil", tc.token)
+				}
+				if gotInvalid := errors.Is(err, auth.ErrInvalidToken); gotInvalid != tc.wantInvalidTok {
+					t.Fatalf("errors.Is(err, ErrInvalidToken) = %v, want %v (err=%v)", gotInvalid, tc.wantInvalidTok, err)
+				}
+				if tc.token == "" && called != before {
+					t.Fatalf("empty token triggered HTTP call to Apple")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("RevokeRefreshToken(%q): %v", tc.token, err)
+			}
+		})
+	}
+}
+
 func newAuthH2CClient() *http.Client {
 	protocols := new(http.Protocols)
 	protocols.SetUnencryptedHTTP2(true)
@@ -1077,6 +1193,67 @@ func TestAuthGRPCAndConnectFlows(t *testing.T) {
 		current = current.Add(25 * time.Hour)
 		if _, err := clockSvc.Refresh(t.Context(), resp.RefreshToken); !errors.Is(err, auth.ErrInvalidToken) {
 			t.Fatalf("expired Refresh err = %v, want %v", err, auth.ErrInvalidToken)
+		}
+	})
+
+	t.Run("signs avatar_url when avatar_gcs_key is set and degrades gracefully on signing failure", func(t *testing.T) {
+		var failSign bool
+		avatarSvc := auth.NewService(auth.ServiceConfig{
+			Pool:           appPool,
+			GoogleVerifier: auth.NewRemoteOIDCVerifier(t.Context(), "https://accounts.google.com", googleJWKS.URL, "google-ios-client-id", googleJWKS.Client()),
+			TokenSigner:    signer,
+			SignAvatarURL: func(_ context.Context, objectKey string) (string, error) {
+				if failSign {
+					return "", errors.New("iam signBlob unavailable")
+				}
+				return "https://storage.googleapis.com/reflection-read-user-media/" + objectKey + "?signed=1", nil
+			},
+		})
+
+		rawNonce := "google-avatar-nonce-123"
+		idToken := signRSAIDToken(t, googleRSA, "google-1", jwt.MapClaims{
+			"iss":   "https://accounts.google.com",
+			"aud":   "google-ios-client-id",
+			"sub":   "google-avatar-" + uuid.NewV7().String(),
+			"nonce": sha256Hex(rawNonce),
+			"iat":   time.Now().Unix(),
+			"exp":   time.Now().Add(10 * time.Minute).Unix(),
+		})
+
+		signedIn, err := avatarSvc.SignInWithGoogle(t.Context(), idToken, rawNonce)
+		if err != nil {
+			t.Fatalf("SignInWithGoogle: %v", err)
+		}
+		cleanupUser(signedIn.User.ID)
+
+		uid, err := uuid.Parse(signedIn.User.ID)
+		if err != nil {
+			t.Fatalf("parse user id: %v", err)
+		}
+		avatarKey := "users/" + uid.String() + "/avatars/pic.webp"
+		if err := db.WithTenantTx(t.Context(), appPool, uid, func(tx pgx.Tx) error {
+			_, execErr := tx.Exec(t.Context(), "UPDATE users SET avatar_gcs_key = $2 WHERE id = $1", uid.String(), avatarKey)
+			return execErr
+		}); err != nil {
+			t.Fatalf("set avatar_gcs_key: %v", err)
+		}
+
+		refreshed, err := avatarSvc.Refresh(t.Context(), signedIn.RefreshToken)
+		if err != nil {
+			t.Fatalf("Refresh with avatar: %v", err)
+		}
+		wantURL := "https://storage.googleapis.com/reflection-read-user-media/" + avatarKey + "?signed=1"
+		if refreshed.User.AvatarURL == nil || *refreshed.User.AvatarURL != wantURL {
+			t.Fatalf("AvatarURL = %v, want %q", refreshed.User.AvatarURL, wantURL)
+		}
+
+		failSign = true
+		degraded, err := avatarSvc.Refresh(t.Context(), refreshed.RefreshToken)
+		if err != nil {
+			t.Fatalf("Refresh should succeed when avatar signing fails: %v", err)
+		}
+		if degraded.User.AvatarURL != nil {
+			t.Fatalf("AvatarURL = %v, want nil on signing failure", degraded.User.AvatarURL)
 		}
 	})
 }

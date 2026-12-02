@@ -19,6 +19,8 @@ import (
 
 	"github.com/rustatian/reflection_read/backend/internal/auth"
 	"github.com/rustatian/reflection_read/backend/internal/db"
+	"github.com/rustatian/reflection_read/backend/internal/me"
+	"github.com/rustatian/reflection_read/backend/internal/media"
 	"github.com/rustatian/reflection_read/backend/internal/server"
 )
 
@@ -59,15 +61,18 @@ func run(logger *slog.Logger) error {
 		pinger = pool.Ping
 	}
 
-	authRoutes, err := buildAuthRoutes(pool, logger)
+	apiRoutes, cleanup, err := buildAPIRoutes(ctx, pool, logger)
 	if err != nil {
 		return err
+	}
+	if cleanup != nil {
+		defer cleanup()
 	}
 
 	port := cmp.Or(strings.TrimSpace(os.Getenv("PORT")), "8080")
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           server.NewHandler(pinger, authRoutes),
+		Handler:           server.NewHandler(pinger, apiRoutes),
 		Protocols:         server.NewProtocols(),
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
@@ -93,20 +98,22 @@ func run(logger *slog.Logger) error {
 	}
 }
 
-func buildAuthRoutes(pool *pgxpool.Pool, logger *slog.Logger) (func(*http.ServeMux), error) {
+func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger) (func(*http.ServeMux), func(), error) {
 	jwtKeyPEM := envPEM("JWT_SIGNING_KEY_PEM")
 	rawEncKey := strings.TrimSpace(os.Getenv("TOKEN_ENCRYPTION_KEY_BASE64"))
 	appleClientID := strings.TrimSpace(os.Getenv("APPLE_CLIENT_ID"))
 	googleClientID := strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID"))
+	userMediaBucket := strings.TrimSpace(os.Getenv("USER_MEDIA_BUCKET"))
+	signingSA := strings.TrimSpace(os.Getenv("GCS_SIGNING_SERVICE_ACCOUNT"))
 
 	if jwtKeyPEM == "" {
-		if rawEncKey != "" || appleClientID != "" || googleClientID != "" {
-			return nil, errors.New("JWT_SIGNING_KEY_PEM is required when auth provider settings are configured")
+		if rawEncKey != "" || appleClientID != "" || googleClientID != "" || userMediaBucket != "" {
+			return nil, nil, errors.New("JWT_SIGNING_KEY_PEM is required when auth or media settings are configured")
 		}
-		return nil, nil
+		return nil, nil, nil
 	}
 	if pool == nil {
-		return nil, errors.New("DATABASE_URL is required when JWT_SIGNING_KEY_PEM is configured")
+		return nil, nil, errors.New("DATABASE_URL is required when JWT_SIGNING_KEY_PEM is configured")
 	}
 
 	signer, err := auth.NewTokenSigner(
@@ -117,31 +124,36 @@ func buildAuthRoutes(pool *pgxpool.Pool, logger *slog.Logger) (func(*http.ServeM
 		time.Now,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("configure jwt signer: %w", err)
+		return nil, nil, fmt.Errorf("configure jwt signer: %w", err)
 	}
 
-	cfg := auth.ServiceConfig{
+	authCfg := auth.ServiceConfig{
 		Pool:        pool,
 		TokenSigner: signer,
 		RefreshTTL:  auth.DefaultRefreshTTL,
 		Logger:      logger,
 	}
+	meCfg := me.ServiceConfig{
+		Pool:   pool,
+		Logger: logger,
+	}
 
 	if rawEncKey != "" {
 		encKey, err := base64.StdEncoding.DecodeString(rawEncKey)
 		if err != nil {
-			return nil, fmt.Errorf("decode TOKEN_ENCRYPTION_KEY_BASE64: %w", err)
+			return nil, nil, fmt.Errorf("decode TOKEN_ENCRYPTION_KEY_BASE64: %w", err)
 		}
 		cipher, err := auth.NewTokenCipher(encKey)
 		if err != nil {
-			return nil, fmt.Errorf("configure token cipher: %w", err)
+			return nil, nil, fmt.Errorf("configure token cipher: %w", err)
 		}
-		cfg.TokenCipher = cipher
+		authCfg.TokenCipher = cipher
+		meCfg.TokenCipher = cipher
 	}
 
 	// Use context.Background so SIGTERM does not cancel in-flight JWKS refreshes during srv.Shutdown drain.
 	if appleClientID != "" {
-		cfg.AppleVerifier = auth.NewRemoteOIDCVerifier(context.Background(), auth.DefaultAppleIssuer, auth.DefaultAppleJWKSURL, appleClientID, nil)
+		authCfg.AppleVerifier = auth.NewRemoteOIDCVerifier(context.Background(), auth.DefaultAppleIssuer, auth.DefaultAppleJWKSURL, appleClientID, nil)
 
 		appleClient, err := auth.NewAppleClient(auth.AppleClientConfig{
 			ClientID:      appleClientID,
@@ -150,22 +162,47 @@ func buildAuthRoutes(pool *pgxpool.Pool, logger *slog.Logger) (func(*http.ServeM
 			PrivateKeyPEM: []byte(envPEM("APPLE_PRIVATE_KEY_PEM")),
 		})
 		if err != nil {
-			return nil, fmt.Errorf("configure apple client: %w", err)
+			return nil, nil, fmt.Errorf("configure apple client: %w", err)
 		}
-		if cfg.TokenCipher == nil {
-			return nil, errors.New("TOKEN_ENCRYPTION_KEY_BASE64 is required when APPLE_CLIENT_ID is configured")
+		if authCfg.TokenCipher == nil {
+			return nil, nil, errors.New("TOKEN_ENCRYPTION_KEY_BASE64 is required when APPLE_CLIENT_ID is configured")
 		}
-		cfg.AppleClient = appleClient
+		authCfg.AppleClient = appleClient
+		meCfg.AppleRevoker = appleClient
 	}
 
 	if googleClientID != "" {
-		cfg.GoogleVerifier = auth.NewRemoteOIDCVerifier(context.Background(), auth.DefaultGoogleIssuer, auth.DefaultGoogleJWKSURL, googleClientID, nil)
+		authCfg.GoogleVerifier = auth.NewRemoteOIDCVerifier(context.Background(), auth.DefaultGoogleIssuer, auth.DefaultGoogleJWKSURL, googleClientID, nil)
 	}
 
-	svc := auth.NewService(cfg)
+	var cleanup func()
+	if userMediaBucket != "" {
+		openCtx, cancel := context.WithTimeout(ctx, startupTimeout)
+		mediaStore, err := media.NewGCSStore(openCtx, &media.GCSStoreConfig{
+			Bucket:              userMediaBucket,
+			ServiceAccountEmail: signingSA,
+		})
+		cancel()
+		if err != nil {
+			return nil, nil, fmt.Errorf("configure user media store: %w", err)
+		}
+		meCfg.Media = mediaStore
+		authCfg.SignAvatarURL = func(signCtx context.Context, objectKey string) (string, error) {
+			return mediaStore.SignGetURL(signCtx, objectKey, time.Now().UTC().Add(me.DefaultAvatarDownloadTTL))
+		}
+		cleanup = func() {
+			if closeErr := mediaStore.Close(); closeErr != nil {
+				logger.Warn("failed to close user media store", slog.Any("error", closeErr))
+			}
+		}
+	}
+
+	authSvc := auth.NewService(authCfg)
+	meSvc := me.NewService(&meCfg)
 	return func(mux *http.ServeMux) {
-		auth.RegisterConnectRoutes(mux, svc, signer)
-	}, nil
+		auth.RegisterConnectRoutes(mux, authSvc, signer)
+		me.RegisterConnectRoutes(mux, meSvc, signer)
+	}, cleanup, nil
 }
 
 func envPEM(key string) string {
