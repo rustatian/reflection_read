@@ -161,6 +161,28 @@ variable "environment" {
   }
 }
 
+variable "github_deploy_branch" {
+  description = "Git branch allowed to impersonate the GitHub Actions deployment service account."
+  type        = string
+  default     = "master"
+
+  validation {
+    condition     = length(trimspace(var.github_deploy_branch)) > 0
+    error_message = "GitHub deploy branch must not be empty."
+  }
+}
+
+variable "github_repository" {
+  description = "GitHub repository in owner/repo format authorized for Workload Identity Federation."
+  type        = string
+  default     = "rustatian/reflection_read"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.github_repository))
+    error_message = "GitHub repository must be in owner/repo format."
+  }
+}
+
 variable "private_service_cidr" {
   description = "Internal CIDR block allocated for Cloud SQL Private Services Access peering."
   type        = string

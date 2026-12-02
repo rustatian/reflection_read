@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  pull_request:
+    branches: ["master"]
+  push:
+    branches: ["master"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go checks
+    runs-on: ubuntu-latest
+    container:
+      image: golang:1.27-trixie
+      options: --init
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: reflection_read
+          POSTGRES_PASSWORD: reflection_read
+          POSTGRES_DB: reflection_read
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U reflection_read -d reflection_read"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://reflection_read:reflection_read@postgres:5432/reflection_read?sslmode=disable
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Initialize PostgreSQL extensions
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends postgresql-client
+          psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 -f infra/postgres/init/01-extensions.sql
+
+      - name: Run go vet
+        working-directory: backend
+        run: go vet ./...
+
+      - name: Run go test
+        working-directory: backend
+        run: go test -race -count=1 ./...
+
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15
+          working-directory: backend
