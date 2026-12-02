@@ -12,7 +12,7 @@ import (
 	"github.com/rustatian/reflection_read/backend/internal/db"
 )
 
-const connectTimeout = 15 * time.Second
+const migrationTimeout = 2 * time.Minute
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -32,15 +32,13 @@ func run(logger *slog.Logger) error {
 		return nil
 	}
 
-	openCtx, cancel := context.WithTimeout(ctx, connectTimeout)
+	runCtx, cancel := context.WithTimeout(ctx, migrationTimeout)
 	defer cancel()
 
-	pool, err := db.Open(openCtx, databaseURL)
-	if err != nil {
+	if err := db.Migrate(runCtx, databaseURL); err != nil {
 		return err
 	}
-	defer pool.Close()
 
-	logger.Info("database connectivity verified; no pending migrations")
+	logger.Info("database migrations applied")
 	return nil
 }
