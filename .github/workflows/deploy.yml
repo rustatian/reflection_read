@@ -77,6 +77,7 @@ jobs:
             --region="${REGION}" \
             --image="${IMAGE}" \
             --port=8080 \
+            --use-http2 \
             --service-account="${API_SERVICE_ACCOUNT}" \
             --network="${VPC_NETWORK}" \
             --subnet="${VPC_SUBNET}" \

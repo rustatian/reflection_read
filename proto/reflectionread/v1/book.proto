@@ -1,0 +1,44 @@
+syntax = "proto3";
+
+package reflectionread.v1;
+
+// BookService searches the book catalog and returns cached skill suggestions.
+service BookService {
+  rpc SearchBooks(SearchBooksRequest) returns (SearchBooksResponse);
+  rpc SuggestSkills(SuggestSkillsRequest) returns (SuggestSkillsResponse);
+}
+
+message BookSearchItem {
+  string catalog_book_id = 1;
+  optional string isbn13 = 2;
+  optional string isbn10 = 3;
+  string title = 4;
+  string author = 5;
+  optional int32 published_year = 6;
+  optional int32 page_count = 7;
+  optional string cover_url = 8;
+  repeated string suggested_skills = 9;
+}
+
+message SearchBooksRequest {
+  // At least one of query or isbn must be provided.
+  string query = 1;
+  int32 limit = 2;
+  optional string isbn = 3;
+}
+
+message SearchBooksResponse {
+  repeated BookSearchItem items = 1;
+}
+
+message SuggestSkillsRequest {
+  optional string catalog_book_id = 1;
+  string title = 2;
+  string author = 3;
+  repeated string subjects = 4;
+}
+
+message SuggestSkillsResponse {
+  repeated string skills = 1;
+  bool cached = 2;
+}

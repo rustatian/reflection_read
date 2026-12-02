@@ -27,12 +27,16 @@ import (
 	"time"
 	"uuid"
 
+	"connectrpc.com/connect"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	reflectionreadv1 "github.com/rustatian/reflection_read/backend/gen/reflectionread/v1"
+	"github.com/rustatian/reflection_read/backend/gen/reflectionread/v1/reflectionreadv1connect"
 	"github.com/rustatian/reflection_read/backend/internal/auth"
 	"github.com/rustatian/reflection_read/backend/internal/db"
+	"github.com/rustatian/reflection_read/backend/internal/server"
 )
 
 const (
@@ -637,7 +641,17 @@ func TestAppleClientExchange(t *testing.T) {
 	}
 }
 
-func TestAuthHTTPFlows(t *testing.T) {
+func newAuthH2CClient() *http.Client {
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	return &http.Client{
+		Transport: &http.Transport{
+			Protocols: protocols,
+		},
+	}
+}
+
+func TestAuthGRPCAndConnectFlows(t *testing.T) {
 	appPool := openAuthAppPool(t)
 
 	appleRSA, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -695,8 +709,15 @@ func TestAuthHTTPFlows(t *testing.T) {
 		RefreshTTL:     60 * 24 * time.Hour,
 	})
 
-	mux := http.NewServeMux()
-	auth.RegisterRoutes(mux, svc, signer)
+	apiSrv := httptest.NewUnstartedServer(server.NewHandler(appPool.Ping, func(mux *http.ServeMux) {
+		auth.RegisterConnectRoutes(mux, svc, signer)
+	}))
+	apiSrv.Config.Protocols = server.NewProtocols()
+	apiSrv.Start()
+	t.Cleanup(apiSrv.Close)
+
+	grpcClient := reflectionreadv1connect.NewAuthServiceClient(newAuthH2CClient(), apiSrv.URL, connect.WithGRPC())
+	connectClient := reflectionreadv1connect.NewAuthServiceClient(apiSrv.Client(), apiSrv.URL)
 
 	cleanupUser := func(userID string) {
 		t.Cleanup(func() {
@@ -713,41 +734,7 @@ func TestAuthHTTPFlows(t *testing.T) {
 		})
 	}
 
-	postJSON := func(target string, bearer string, body any) *httptest.ResponseRecorder {
-		raw, err := json.Marshal(body)
-		if err != nil {
-			t.Fatalf("marshal body: %v", err)
-		}
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, target, bytes.NewReader(raw))
-		req.Header.Set("Content-Type", "application/json")
-		if bearer != "" {
-			req.Header.Set("Authorization", "Bearer "+bearer)
-		}
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
-		return rec
-	}
-
-	type authResp struct {
-		AccessToken  string `json:"access_token"`
-		TokenType    string `json:"token_type"`
-		ExpiresIn    int    `json:"expires_in"`
-		RefreshToken string `json:"refresh_token"`
-		User         struct {
-			ID          string `json:"id"`
-			DisplayName string `json:"display_name"`
-			Entitlement struct {
-				Tier   string `json:"tier"`
-				Status string `json:"status"`
-			} `json:"entitlement"`
-			Quota struct {
-				VoiceMinutesLimit int `json:"voice_minutes_limit"`
-				ReflectionsLimit  int `json:"reflections_limit"`
-			} `json:"quota"`
-		} `json:"user"`
-	}
-
-	t.Run("apple sign-in stores encrypted refresh token and reuses user on returning login", func(t *testing.T) {
+	t.Run("apple sign-in over gRPC stores encrypted refresh token and reuses user on returning login", func(t *testing.T) {
 		rawNonce := "apple-nonce-123456"
 		sub := "apple-sub-" + uuid.NewV7().String()
 		idToken := signRSAIDToken(t, appleRSA, "apple-1", jwt.MapClaims{
@@ -760,38 +747,37 @@ func TestAuthHTTPFlows(t *testing.T) {
 			"exp":   time.Now().Add(10 * time.Minute).Unix(),
 		})
 
-		rec := postJSON("/v1/auth/apple", "", map[string]any{
-			"id_token":           idToken,
-			"authorization_code": "code-1",
-			"nonce":              rawNonce,
-			"display_name":       "Olga",
-		})
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+		firstRes, err := grpcClient.SignInWithApple(t.Context(), connect.NewRequest(&reflectionreadv1.SignInWithAppleRequest{
+			IdToken:           idToken,
+			AuthorizationCode: "code-1",
+			Nonce:             rawNonce,
+			DisplayName:       new("Olga"),
+		}))
+		if err != nil {
+			t.Fatalf("SignInWithApple failed: %v", err)
 		}
+		first := firstRes.Msg.GetSession()
+		cleanupUser(first.GetUser().GetId())
 
-		var first authResp
-		if err := json.Unmarshal(rec.Body.Bytes(), &first); err != nil {
-			t.Fatalf("unmarshal response: %v", err)
-		}
-		cleanupUser(first.User.ID)
-
-		if first.TokenType != "Bearer" || first.ExpiresIn != 900 || first.RefreshToken == "" {
+		if first.GetTokenType() != "Bearer" || first.GetExpiresIn() != 900 || first.GetRefreshToken() == "" {
 			t.Fatalf("unexpected token fields: %+v", first)
 		}
-		if first.User.DisplayName != "Olga" || first.User.Entitlement.Tier != "free" || first.User.Quota.VoiceMinutesLimit != 10 {
-			t.Fatalf("unexpected user fields: %+v", first.User)
+		if first.GetUser().GetDisplayName() != "Olga" ||
+			first.GetUser().GetEntitlement().GetTier() != reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_FREE ||
+			first.GetUser().GetEntitlement().GetStatus() != reflectionreadv1.EntitlementStatus_ENTITLEMENT_STATUS_ACTIVE ||
+			first.GetUser().GetQuota().GetVoiceMinutesLimit() != 10 ||
+			first.GetUser().GetQuota().GetReflectionsLimit() != 2 {
+			t.Fatalf("unexpected user profile: %+v", first.GetUser())
 		}
-		if !bytes.Contains(rec.Body.Bytes(), []byte(`"focus_skills":[]`)) {
-			t.Fatalf("expected focus_skills to marshal as empty array [], body: %s", rec.Body.String())
+		if cc := firstRes.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("Cache-Control = %q, want %q", cc, "no-store")
 		}
 
-		uid, err := signer.Verify(first.AccessToken)
-		if err != nil || uid.String() != first.User.ID {
-			t.Fatalf("access token verify: uid=%s err=%v want=%s", uid, err, first.User.ID)
+		uid, err := signer.Verify(first.GetAccessToken())
+		if err != nil || uid.String() != first.GetUser().GetId() {
+			t.Fatalf("access token verify: uid=%s err=%v want=%s", uid, err, first.GetUser().GetId())
 		}
 
-		// Verify Apple refresh token is stored encrypted and decrypts cleanly.
 		var encrypted []byte
 		err = db.WithTenantTx(t.Context(), appPool, uid, func(tx pgx.Tx) error {
 			return tx.QueryRow(t.Context(), "SELECT encrypted_apple_refresh_token FROM user_identities WHERE provider = 'apple'").Scan(&encrypted)
@@ -804,24 +790,17 @@ func TestAuthHTTPFlows(t *testing.T) {
 			t.Fatalf("decrypted apple refresh token = %q (err=%v), want %q", decrypted, err, "apple-rt-live-code-1")
 		}
 
-		// Returning sign-in reuses the same user ID and updates the encrypted Apple refresh token.
-		rec2 := postJSON("/v1/auth/apple", "", map[string]any{
-			"id_token":           idToken,
-			"authorization_code": "code-2",
-			"nonce":              rawNonce,
-		})
-		if rec2.Code != http.StatusOK {
-			t.Fatalf("second apple login status = %d, want 200 (body: %s)", rec2.Code, rec2.Body.String())
+		// Returning sign-in over Connect protocol reuses the same user ID and updates the encrypted token.
+		secondRes, err := connectClient.SignInWithApple(t.Context(), connect.NewRequest(&reflectionreadv1.SignInWithAppleRequest{
+			IdToken:           idToken,
+			AuthorizationCode: "code-2",
+			Nonce:             rawNonce,
+		}))
+		if err != nil {
+			t.Fatalf("second SignInWithApple failed: %v", err)
 		}
-		var second authResp
-		if err := json.Unmarshal(rec2.Body.Bytes(), &second); err != nil {
-			t.Fatalf("unmarshal second response: %v", err)
-		}
-		if second.User.ID != first.User.ID {
-			t.Fatalf("returning login user ID = %s, want %s", second.User.ID, first.User.ID)
-		}
-		if cc := rec2.Header().Get("Cache-Control"); cc != "no-store" {
-			t.Fatalf("Cache-Control = %q, want %q", cc, "no-store")
+		if secondRes.Msg.GetSession().GetUser().GetId() != first.GetUser().GetId() {
+			t.Fatalf("returning login user ID = %s, want %s", secondRes.Msg.GetSession().GetUser().GetId(), first.GetUser().GetId())
 		}
 
 		var updatedEncrypted []byte
@@ -837,7 +816,7 @@ func TestAuthHTTPFlows(t *testing.T) {
 		}
 	})
 
-	t.Run("google sign-in, token rotation, reuse family revocation, and logout", func(t *testing.T) {
+	t.Run("google sign-in over gRPC, token rotation, reuse family revocation, and logout", func(t *testing.T) {
 		rawNonce := "google-nonce-987654"
 		sub := "google-sub-" + uuid.NewV7().String()
 		idToken := signRSAIDToken(t, googleRSA, "google-1", jwt.MapClaims{
@@ -851,155 +830,219 @@ func TestAuthHTTPFlows(t *testing.T) {
 			"exp":   time.Now().Add(10 * time.Minute).Unix(),
 		})
 
-		rec := postJSON("/v1/auth/google", "", map[string]any{
-			"id_token": idToken,
-			"nonce":    rawNonce,
-		})
-		if rec.Code != http.StatusOK {
-			t.Fatalf("google login status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+		loginRes, err := grpcClient.SignInWithGoogle(t.Context(), connect.NewRequest(&reflectionreadv1.SignInWithGoogleRequest{
+			IdToken: idToken,
+			Nonce:   rawNonce,
+		}))
+		if err != nil {
+			t.Fatalf("SignInWithGoogle failed: %v", err)
 		}
-		var login authResp
-		if err := json.Unmarshal(rec.Body.Bytes(), &login); err != nil {
-			t.Fatalf("unmarshal google login: %v", err)
-		}
-		cleanupUser(login.User.ID)
+		login := loginRes.Msg.GetSession()
+		cleanupUser(login.GetUser().GetId())
 
 		// Rotate refresh token 1 -> refresh token 2.
-		rotRec := postJSON("/v1/auth/refresh", "", map[string]any{
-			"refresh_token": login.RefreshToken,
-		})
-		if rotRec.Code != http.StatusOK {
-			t.Fatalf("refresh status = %d, want 200 (body: %s)", rotRec.Code, rotRec.Body.String())
+		rotRes, err := grpcClient.RefreshSession(t.Context(), connect.NewRequest(&reflectionreadv1.RefreshSessionRequest{
+			RefreshToken: login.GetRefreshToken(),
+		}))
+		if err != nil {
+			t.Fatalf("RefreshSession failed: %v", err)
 		}
-		var rotated authResp
-		if err := json.Unmarshal(rotRec.Body.Bytes(), &rotated); err != nil {
-			t.Fatalf("unmarshal rotated: %v", err)
-		}
-		if rotated.RefreshToken == login.RefreshToken {
+		rotated := rotRes.Msg.GetSession()
+		if rotated.GetRefreshToken() == login.GetRefreshToken() {
 			t.Fatal("refresh token must rotate on every refresh")
 		}
 
-		// Replaying already-rotated refresh token 1 must fail with 401 AND revoke the whole family.
-		reuseRec := postJSON("/v1/auth/refresh", "", map[string]any{
-			"refresh_token": login.RefreshToken,
-		})
-		if reuseRec.Code != http.StatusUnauthorized {
-			t.Fatalf("reuse status = %d, want 401", reuseRec.Code)
+		// Replaying already-rotated refresh token 1 must fail with Unauthenticated AND revoke the family.
+		if _, err := grpcClient.RefreshSession(t.Context(), connect.NewRequest(&reflectionreadv1.RefreshSessionRequest{
+			RefreshToken: login.GetRefreshToken(),
+		})); connect.CodeOf(err) != connect.CodeUnauthenticated {
+			t.Fatalf("reuse code = %v (err=%v), want %v", connect.CodeOf(err), err, connect.CodeUnauthenticated)
 		}
 
-		// Now refresh token 2 (same family) must ALSO fail with 401.
-		revokedRec := postJSON("/v1/auth/refresh", "", map[string]any{
-			"refresh_token": rotated.RefreshToken,
-		})
-		if revokedRec.Code != http.StatusUnauthorized {
-			t.Fatalf("family-revoked token status = %d, want 401", revokedRec.Code)
+		// Refresh token 2 in the same family must also fail with Unauthenticated.
+		if _, err := grpcClient.RefreshSession(t.Context(), connect.NewRequest(&reflectionreadv1.RefreshSessionRequest{
+			RefreshToken: rotated.GetRefreshToken(),
+		})); connect.CodeOf(err) != connect.CodeUnauthenticated {
+			t.Fatalf("family-revoked code = %v (err=%v), want %v", connect.CodeOf(err), err, connect.CodeUnauthenticated)
 		}
 
 		// Sign in again to test authenticated logout.
-		rec2 := postJSON("/v1/auth/google", "", map[string]any{
-			"id_token": idToken,
-			"nonce":    rawNonce,
-		})
-		if rec2.Code != http.StatusOK {
-			t.Fatalf("second google login status = %d, want 200", rec2.Code)
+		login2Res, err := grpcClient.SignInWithGoogle(t.Context(), connect.NewRequest(&reflectionreadv1.SignInWithGoogleRequest{
+			IdToken: idToken,
+			Nonce:   rawNonce,
+		}))
+		if err != nil {
+			t.Fatalf("second SignInWithGoogle failed: %v", err)
 		}
-		var login2 authResp
-		if err := json.Unmarshal(rec2.Body.Bytes(), &login2); err != nil {
-			t.Fatalf("unmarshal login2: %v", err)
+		login2 := login2Res.Msg.GetSession()
+
+		// Unauthenticated logout must fail with Unauthenticated.
+		if _, err := grpcClient.Logout(t.Context(), connect.NewRequest(&reflectionreadv1.LogoutRequest{
+			RefreshToken: login2.GetRefreshToken(),
+		})); connect.CodeOf(err) != connect.CodeUnauthenticated {
+			t.Fatalf("unauthenticated logout code = %v (err=%v), want %v", connect.CodeOf(err), err, connect.CodeUnauthenticated)
 		}
 
-		// Unauthenticated logout must fail with 401.
-		noAuthLogout := postJSON("/v1/auth/logout", "", map[string]any{
-			"refresh_token": login2.RefreshToken,
+		// Authenticated logout revokes the refresh token family.
+		logoutReq := connect.NewRequest(&reflectionreadv1.LogoutRequest{
+			RefreshToken: login2.GetRefreshToken(),
 		})
-		if noAuthLogout.Code != http.StatusUnauthorized {
-			t.Fatalf("unauthenticated logout status = %d, want 401", noAuthLogout.Code)
+		logoutReq.Header().Set("Authorization", "Bearer "+login2.GetAccessToken())
+		if _, err := grpcClient.Logout(t.Context(), logoutReq); err != nil {
+			t.Fatalf("authenticated Logout failed: %v", err)
 		}
 
-		// Authenticated logout returns 204 and revokes refresh token.
-		logoutRec := postJSON("/v1/auth/logout", login2.AccessToken, map[string]any{
-			"refresh_token": login2.RefreshToken,
-		})
-		if logoutRec.Code != http.StatusNoContent {
-			t.Fatalf("logout status = %d, want 204 (body: %s)", logoutRec.Code, logoutRec.Body.String())
-		}
-
-		afterLogout := postJSON("/v1/auth/refresh", "", map[string]any{
-			"refresh_token": login2.RefreshToken,
-		})
-		if afterLogout.Code != http.StatusUnauthorized {
-			t.Fatalf("refresh after logout status = %d, want 401", afterLogout.Code)
+		if _, err := grpcClient.RefreshSession(t.Context(), connect.NewRequest(&reflectionreadv1.RefreshSessionRequest{
+			RefreshToken: login2.GetRefreshToken(),
+		})); connect.CodeOf(err) != connect.CodeUnauthenticated {
+			t.Fatalf("refresh after logout code = %v (err=%v), want %v", connect.CodeOf(err), err, connect.CodeUnauthenticated)
 		}
 	})
 
-	t.Run("validation and error cases", func(t *testing.T) {
+	t.Run("validation and error codes over gRPC", func(t *testing.T) {
+		badCodeToken := signRSAIDToken(t, appleRSA, "apple-1", jwt.MapClaims{
+			"iss":   "https://appleid.apple.com",
+			"aud":   "com.rustatian.reflectionread",
+			"sub":   "apple-bad-code-" + uuid.NewV7().String(),
+			"nonce": sha256Hex("nonce-bad-code-123"),
+			"iat":   time.Now().Unix(),
+			"exp":   time.Now().Add(10 * time.Minute).Unix(),
+		})
+
 		badCases := []struct {
-			name       string
-			path       string
-			bearer     string
-			body       any
-			wantStatus int
+			name     string
+			call     func(context.Context) error
+			wantCode connect.Code
 		}{
 			{
-				name:       "apple rejects missing fields",
-				path:       "/v1/auth/apple",
-				body:       map[string]any{"id_token": ""},
-				wantStatus: http.StatusBadRequest,
+				name: "apple rejects missing fields",
+				call: func(ctx context.Context) error {
+					_, err := grpcClient.SignInWithApple(ctx, connect.NewRequest(&reflectionreadv1.SignInWithAppleRequest{}))
+					return err
+				},
+				wantCode: connect.CodeInvalidArgument,
 			},
 			{
-				name:       "google rejects missing nonce",
-				path:       "/v1/auth/google",
-				body:       map[string]any{"id_token": "abc"},
-				wantStatus: http.StatusBadRequest,
+				name: "apple rejects display name over 120 runes",
+				call: func(ctx context.Context) error {
+					_, err := grpcClient.SignInWithApple(ctx, connect.NewRequest(&reflectionreadv1.SignInWithAppleRequest{
+						IdToken:           "abc",
+						AuthorizationCode: "code-1",
+						Nonce:             "nonce-12345678",
+						DisplayName:       new(strings.Repeat("a", 121)),
+					}))
+					return err
+				},
+				wantCode: connect.CodeInvalidArgument,
 			},
 			{
-				name:       "refresh rejects unknown token",
-				path:       "/v1/auth/refresh",
-				body:       map[string]any{"refresh_token": "unknown-refresh-token-1234567890"},
-				wantStatus: http.StatusUnauthorized,
+				name: "google rejects empty id token",
+				call: func(ctx context.Context) error {
+					_, err := grpcClient.SignInWithGoogle(ctx, connect.NewRequest(&reflectionreadv1.SignInWithGoogleRequest{
+						Nonce: "nonce-12345678",
+					}))
+					return err
+				},
+				wantCode: connect.CodeInvalidArgument,
 			},
 			{
-				name:       "refresh rejects short token",
-				path:       "/v1/auth/refresh",
-				body:       map[string]any{"refresh_token": "short"},
-				wantStatus: http.StatusBadRequest,
+				name: "google rejects missing nonce",
+				call: func(ctx context.Context) error {
+					_, err := grpcClient.SignInWithGoogle(ctx, connect.NewRequest(&reflectionreadv1.SignInWithGoogleRequest{
+						IdToken: "abc",
+					}))
+					return err
+				},
+				wantCode: connect.CodeInvalidArgument,
 			},
 			{
-				name:       "apple rejects forged id token",
-				path:       "/v1/auth/apple",
-				body:       map[string]any{"id_token": "forged.jwt.token", "authorization_code": "code-1", "nonce": "nonce-12345678"},
-				wantStatus: http.StatusUnauthorized,
+				name: "apple rejects oversized payload",
+				call: func(ctx context.Context) error {
+					_, err := grpcClient.SignInWithApple(ctx, connect.NewRequest(&reflectionreadv1.SignInWithAppleRequest{
+						IdToken:           strings.Repeat("x", 70*1024),
+						AuthorizationCode: "code-1",
+						Nonce:             "nonce-12345678",
+					}))
+					return err
+				},
+				wantCode: connect.CodeResourceExhausted,
+			},
+			{
+				name: "authenticated logout rejects short refresh token",
+				call: func(ctx context.Context) error {
+					tok, err := signer.Issue(uuid.NewV7())
+					if err != nil {
+						return err
+					}
+					req := connect.NewRequest(&reflectionreadv1.LogoutRequest{RefreshToken: "short"})
+					req.Header().Set("Authorization", "Bearer "+tok)
+					_, err = grpcClient.Logout(ctx, req)
+					return err
+				},
+				wantCode: connect.CodeInvalidArgument,
+			},
+			{
+				name: "google rejects whitespace-only nonce",
+				call: func(ctx context.Context) error {
+					_, err := grpcClient.SignInWithGoogle(ctx, connect.NewRequest(&reflectionreadv1.SignInWithGoogleRequest{
+						IdToken: "abc",
+						Nonce:   "        ",
+					}))
+					return err
+				},
+				wantCode: connect.CodeInvalidArgument,
+			},
+			{
+				name: "refresh rejects unknown token",
+				call: func(ctx context.Context) error {
+					_, err := grpcClient.RefreshSession(ctx, connect.NewRequest(&reflectionreadv1.RefreshSessionRequest{
+						RefreshToken: "unknown-refresh-token-1234567890",
+					}))
+					return err
+				},
+				wantCode: connect.CodeUnauthenticated,
+			},
+			{
+				name: "refresh rejects short token",
+				call: func(ctx context.Context) error {
+					_, err := grpcClient.RefreshSession(ctx, connect.NewRequest(&reflectionreadv1.RefreshSessionRequest{
+						RefreshToken: "short",
+					}))
+					return err
+				},
+				wantCode: connect.CodeInvalidArgument,
+			},
+			{
+				name: "apple rejects forged id token",
+				call: func(ctx context.Context) error {
+					_, err := grpcClient.SignInWithApple(ctx, connect.NewRequest(&reflectionreadv1.SignInWithAppleRequest{
+						IdToken:           "forged.jwt.token",
+						AuthorizationCode: "code-1",
+						Nonce:             "nonce-12345678",
+					}))
+					return err
+				},
+				wantCode: connect.CodeUnauthenticated,
 			},
 			{
 				name: "apple rejects invalid authorization code",
-				path: "/v1/auth/apple",
-				body: map[string]any{
-					"id_token": signRSAIDToken(t, appleRSA, "apple-1", jwt.MapClaims{
-						"iss":   "https://appleid.apple.com",
-						"aud":   "com.rustatian.reflectionread",
-						"sub":   "apple-bad-code-" + uuid.NewV7().String(),
-						"nonce": sha256Hex("nonce-bad-code-123"),
-						"iat":   time.Now().Unix(),
-						"exp":   time.Now().Add(10 * time.Minute).Unix(),
-					}),
-					"authorization_code": "bad-code",
-					"nonce":              "nonce-bad-code-123",
+				call: func(ctx context.Context) error {
+					_, err := grpcClient.SignInWithApple(ctx, connect.NewRequest(&reflectionreadv1.SignInWithAppleRequest{
+						IdToken:           badCodeToken,
+						AuthorizationCode: "bad-code",
+						Nonce:             "nonce-bad-code-123",
+					}))
+					return err
 				},
-				wantStatus: http.StatusUnauthorized,
-			},
-			{
-				name:       "google rejects unknown json field",
-				path:       "/v1/auth/google",
-				body:       map[string]any{"id_token": "abc", "nonce": "nonce-12345678", "extra": true},
-				wantStatus: http.StatusBadRequest,
+				wantCode: connect.CodeUnauthenticated,
 			},
 		}
 
 		for _, tc := range badCases {
 			t.Run(tc.name, func(t *testing.T) {
-				rec := postJSON(tc.path, tc.bearer, tc.body)
-				if rec.Code != tc.wantStatus {
-					t.Fatalf("status = %d, want %d (body: %s)", rec.Code, tc.wantStatus, rec.Body.String())
+				err := tc.call(t.Context())
+				if got := connect.CodeOf(err); got != tc.wantCode {
+					t.Fatalf("code = %v (err=%v), want %v", got, err, tc.wantCode)
 				}
 			})
 		}
@@ -1038,7 +1081,19 @@ func TestAuthHTTPFlows(t *testing.T) {
 	})
 }
 
-func TestRequireAuth(t *testing.T) {
+type stubMeHandler struct {
+	reflectionreadv1connect.UnimplementedMeServiceHandler
+	onGetMe func(context.Context)
+}
+
+func (s *stubMeHandler) GetMe(ctx context.Context, _ *connect.Request[reflectionreadv1.GetMeRequest]) (*connect.Response[reflectionreadv1.GetMeResponse], error) {
+	if s.onGetMe != nil {
+		s.onGetMe(ctx)
+	}
+	return connect.NewResponse(&reflectionreadv1.GetMeResponse{}), nil
+}
+
+func TestAuthInterceptor(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
@@ -1063,19 +1118,21 @@ func TestRequireAuth(t *testing.T) {
 	}
 
 	cases := []struct {
-		name       string
-		authHeader string
-		wantStatus int
-		wantUserID uuid.UUID
+		name             string
+		authHeader       string
+		publicProcedures []string
+		wantCode         connect.Code
+		wantUserID       uuid.UUID
 	}{
-		{name: "missing header", authHeader: "", wantStatus: http.StatusUnauthorized},
-		{name: "non-bearer scheme", authHeader: "Basic dXNlcjpwYXNz", wantStatus: http.StatusUnauthorized},
-		{name: "empty bearer token", authHeader: "Bearer ", wantStatus: http.StatusUnauthorized},
-		{name: "token with extra whitespace", authHeader: "Bearer " + validToken + " extra", wantStatus: http.StatusUnauthorized},
-		{name: "invalid jwt", authHeader: "Bearer forged.jwt.token", wantStatus: http.StatusUnauthorized},
-		{name: "expired jwt", authHeader: "Bearer " + expiredToken, wantStatus: http.StatusUnauthorized},
-		{name: "valid bearer token", authHeader: "Bearer " + validToken, wantStatus: http.StatusOK, wantUserID: userID},
-		{name: "case-insensitive bearer scheme", authHeader: "bearer " + validToken, wantStatus: http.StatusOK, wantUserID: userID},
+		{name: "missing header", authHeader: "", wantCode: connect.CodeUnauthenticated},
+		{name: "non-bearer scheme", authHeader: "Basic dXNlcjpwYXNz", wantCode: connect.CodeUnauthenticated},
+		{name: "empty bearer token", authHeader: "Bearer ", wantCode: connect.CodeUnauthenticated},
+		{name: "token with extra whitespace", authHeader: "Bearer " + validToken + " extra", wantCode: connect.CodeUnauthenticated},
+		{name: "invalid jwt", authHeader: "Bearer forged.jwt.token", wantCode: connect.CodeUnauthenticated},
+		{name: "expired jwt", authHeader: "Bearer " + expiredToken, wantCode: connect.CodeUnauthenticated},
+		{name: "valid bearer token", authHeader: "Bearer " + validToken, wantUserID: userID},
+		{name: "case-insensitive bearer scheme", authHeader: "bearer " + validToken, wantUserID: userID},
+		{name: "public procedure bypasses auth", publicProcedures: []string{reflectionreadv1connect.MeServiceGetMeProcedure}},
 	}
 
 	for _, tc := range cases {
@@ -1083,27 +1140,41 @@ func TestRequireAuth(t *testing.T) {
 			t.Parallel()
 
 			var gotUserID uuid.UUID
-			protected := auth.RequireAuth(signer)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				uid, ok := auth.UserIDFromContext(r.Context())
-				if !ok {
-					http.Error(w, "missing user id", http.StatusInternalServerError)
-					return
-				}
-				gotUserID = uid
-				w.WriteHeader(http.StatusOK)
-			}))
+			mux := http.NewServeMux()
+			path, handler := reflectionreadv1connect.NewMeServiceHandler(
+				&stubMeHandler{
+					onGetMe: func(ctx context.Context) {
+						if uid, ok := auth.UserIDFromContext(ctx); ok {
+							gotUserID = uid
+						}
+					},
+				},
+				connect.WithInterceptors(auth.NewAuthInterceptor(signer, tc.publicProcedures...)),
+			)
+			mux.Handle(path, handler)
 
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/me", nil)
+			srv := httptest.NewUnstartedServer(mux)
+			srv.Config.Protocols = server.NewProtocols()
+			srv.Start()
+			t.Cleanup(srv.Close)
+
+			client := reflectionreadv1connect.NewMeServiceClient(newAuthH2CClient(), srv.URL, connect.WithGRPC())
+			req := connect.NewRequest(&reflectionreadv1.GetMeRequest{})
 			if tc.authHeader != "" {
-				req.Header.Set("Authorization", tc.authHeader)
+				req.Header().Set("Authorization", tc.authHeader)
 			}
-			rec := httptest.NewRecorder()
-			protected.ServeHTTP(rec, req)
 
-			if rec.Code != tc.wantStatus {
-				t.Fatalf("status = %d, want %d (body: %s)", rec.Code, tc.wantStatus, rec.Body.String())
+			_, err := client.GetMe(t.Context(), req)
+			if tc.wantCode != 0 {
+				if got := connect.CodeOf(err); got != tc.wantCode {
+					t.Fatalf("code = %v (err=%v), want %v", got, err, tc.wantCode)
+				}
+				return
 			}
-			if tc.wantStatus == http.StatusOK && gotUserID != tc.wantUserID {
+			if err != nil {
+				t.Fatalf("GetMe failed: %v", err)
+			}
+			if gotUserID != tc.wantUserID {
 				t.Fatalf("context userID = %s, want %s", gotUserID, tc.wantUserID)
 			}
 		})

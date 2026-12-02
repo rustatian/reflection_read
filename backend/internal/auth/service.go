@@ -34,54 +34,54 @@ const (
 	pgUniqueViolationCode = "23505"
 )
 
-// Response matches the OpenAPI AuthResponse schema.
+// Response holds issued access and refresh tokens with the reader profile.
 type Response struct {
-	AccessToken  string     `json:"access_token"`
-	TokenType    string     `json:"token_type"`
-	ExpiresIn    int        `json:"expires_in"`
-	RefreshToken string     `json:"refresh_token"`
-	User         MeResponse `json:"user"`
+	AccessToken  string
+	TokenType    string
+	ExpiresIn    int
+	RefreshToken string
+	User         MeResponse
 }
 
-// MeResponse matches the OpenAPI MeResponse schema.
+// MeResponse holds the reader profile, entitlement summary, and monthly quota usage.
 type MeResponse struct {
-	ID           string             `json:"id"`
-	DisplayName  string             `json:"display_name"`
-	RoleHeadline *string            `json:"role_headline"`
-	Bio          *string            `json:"bio"`
-	AvatarURL    *string            `json:"avatar_url"`
-	FocusSkills  []UserSkill        `json:"focus_skills"`
-	AIConsentAt  *time.Time         `json:"ai_consent_at"`
-	Entitlement  EntitlementSummary `json:"entitlement"`
-	Quota        QuotaSummary       `json:"quota"`
-	UpdatedAt    time.Time          `json:"updated_at"`
+	ID           string
+	DisplayName  string
+	RoleHeadline *string
+	Bio          *string
+	AvatarURL    *string
+	FocusSkills  []UserSkill
+	AIConsentAt  *time.Time
+	Entitlement  EntitlementSummary
+	Quota        QuotaSummary
+	UpdatedAt    time.Time
 }
 
-// UserSkill matches the OpenAPI UserSkill schema.
+// UserSkill represents a reader skill tag.
 type UserSkill struct {
-	ID        string     `json:"id"`
-	Name      string     `json:"name"`
-	UpdatedAt time.Time  `json:"updated_at"`
-	DeletedAt *time.Time `json:"deleted_at"`
-	SyncSeq   int64      `json:"sync_seq"`
+	ID        string
+	Name      string
+	UpdatedAt time.Time
+	DeletedAt *time.Time
+	SyncSeq   int64
 }
 
-// EntitlementSummary matches the OpenAPI EntitlementSummary schema.
+// EntitlementSummary describes a user's current subscription tier and status.
 type EntitlementSummary struct {
-	Tier      string     `json:"tier"`
-	Status    string     `json:"status"`
-	ExpiresAt *time.Time `json:"expires_at"`
-	WillRenew bool       `json:"will_renew"`
-	UpdatedAt time.Time  `json:"updated_at"`
+	Tier      string
+	Status    string
+	ExpiresAt *time.Time
+	WillRenew bool
+	UpdatedAt time.Time
 }
 
-// QuotaSummary matches the OpenAPI QuotaSummary schema.
+// QuotaSummary reports monthly AI usage against tier caps.
 type QuotaSummary struct {
-	VoiceMinutesUsed  float64   `json:"voice_minutes_used"`
-	VoiceMinutesLimit int       `json:"voice_minutes_limit"`
-	ReflectionsUsed   int       `json:"reflections_used"`
-	ReflectionsLimit  int       `json:"reflections_limit"`
-	PeriodResetsAt    time.Time `json:"period_resets_at"`
+	VoiceMinutesUsed  float64
+	VoiceMinutesLimit int
+	ReflectionsUsed   int
+	ReflectionsLimit  int
+	PeriodResetsAt    time.Time
 }
 
 // ServiceConfig wires dependencies for the authentication service.

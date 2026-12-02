@@ -68,6 +68,7 @@ func run(logger *slog.Logger) error {
 	srv := &http.Server{
 		Addr:              ":" + port,
 		Handler:           server.NewHandler(pinger, authRoutes),
+		Protocols:         server.NewProtocols(),
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
 	}
@@ -163,7 +164,7 @@ func buildAuthRoutes(pool *pgxpool.Pool, logger *slog.Logger) (func(*http.ServeM
 
 	svc := auth.NewService(cfg)
 	return func(mux *http.ServeMux) {
-		auth.RegisterRoutes(mux, svc, signer)
+		auth.RegisterConnectRoutes(mux, svc, signer)
 	}, nil
 }
 
