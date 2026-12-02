@@ -1,0 +1,189 @@
+syntax = "proto3";
+
+package reflectionread.v1;
+
+import "google/protobuf/timestamp.proto";
+
+enum SubscriptionTier {
+  SUBSCRIPTION_TIER_UNSPECIFIED = 0;
+  SUBSCRIPTION_TIER_FREE = 1;
+  SUBSCRIPTION_TIER_PRO = 2;
+}
+
+enum EntitlementStatus {
+  ENTITLEMENT_STATUS_UNSPECIFIED = 0;
+  ENTITLEMENT_STATUS_ACTIVE = 1;
+  ENTITLEMENT_STATUS_GRACE_PERIOD = 2;
+  ENTITLEMENT_STATUS_EXPIRED = 3;
+  ENTITLEMENT_STATUS_REVOKED = 4;
+}
+
+enum ReadingStatus {
+  READING_STATUS_UNSPECIFIED = 0;
+  READING_STATUS_READING = 1;
+  READING_STATUS_READ = 2;
+  READING_STATUS_WANT_TO_READ = 3;
+}
+
+enum NoteKind {
+  NOTE_KIND_UNSPECIFIED = 0;
+  NOTE_KIND_TEXT = 1;
+  NOTE_KIND_VOICE = 2;
+}
+
+enum TranscriptionStatus {
+  TRANSCRIPTION_STATUS_UNSPECIFIED = 0;
+  TRANSCRIPTION_STATUS_PENDING_UPLOAD = 1;
+  TRANSCRIPTION_STATUS_PROCESSING = 2;
+  TRANSCRIPTION_STATUS_READY = 3;
+  TRANSCRIPTION_STATUS_FAILED = 4;
+}
+
+enum ReflectionStatus {
+  REFLECTION_STATUS_UNSPECIFIED = 0;
+  REFLECTION_STATUS_QUEUED = 1;
+  REFLECTION_STATUS_PROCESSING = 2;
+  REFLECTION_STATUS_READY = 3;
+  REFLECTION_STATUS_FAILED = 4;
+}
+
+enum InsightsPeriod {
+  INSIGHTS_PERIOD_UNSPECIFIED = 0;
+  INSIGHTS_PERIOD_THREE_MONTHS = 1;
+  INSIGHTS_PERIOD_YEAR = 2;
+  INSIGHTS_PERIOD_ALL = 3;
+}
+
+enum InsightSnapshotStatus {
+  INSIGHT_SNAPSHOT_STATUS_UNSPECIFIED = 0;
+  INSIGHT_SNAPSHOT_STATUS_QUEUED = 1;
+  INSIGHT_SNAPSHOT_STATUS_PROCESSING = 2;
+  INSIGHT_SNAPSHOT_STATUS_READY = 3;
+  INSIGHT_SNAPSHOT_STATUS_INSUFFICIENT_DATA = 4;
+  INSIGHT_SNAPSHOT_STATUS_FAILED = 5;
+}
+
+message UserSkill {
+  string id = 1;
+  string name = 2;
+  google.protobuf.Timestamp updated_at = 3;
+  google.protobuf.Timestamp deleted_at = 4;
+  int64 sync_seq = 5;
+}
+
+message EntitlementSummary {
+  SubscriptionTier tier = 1;
+  EntitlementStatus status = 2;
+  google.protobuf.Timestamp expires_at = 3;
+  bool will_renew = 4;
+  google.protobuf.Timestamp updated_at = 5;
+}
+
+message QuotaSummary {
+  double voice_minutes_used = 1;
+  int32 voice_minutes_limit = 2;
+  int32 reflections_used = 3;
+  int32 reflections_limit = 4;
+  google.protobuf.Timestamp period_resets_at = 5;
+}
+
+message UserProfile {
+  string id = 1;
+  string display_name = 2;
+  optional string role_headline = 3;
+  optional string bio = 4;
+  optional string avatar_url = 5;
+  repeated UserSkill focus_skills = 6;
+  google.protobuf.Timestamp ai_consent_at = 7;
+  EntitlementSummary entitlement = 8;
+  QuotaSummary quota = 9;
+  google.protobuf.Timestamp updated_at = 10;
+}
+
+message SignedUpload {
+  string object_key = 1;
+  string upload_url = 2;
+  map<string, string> upload_headers = 3;
+  google.protobuf.Timestamp expires_at = 4;
+  int64 max_bytes = 5;
+}
+
+message UserBook {
+  string id = 1;
+  optional string catalog_book_id = 2;
+  string title = 3;
+  string author = 4;
+  optional int32 published_year = 5;
+  optional int32 page_count = 6;
+  int32 current_page = 7;
+  int32 progress_percent = 8;
+  ReadingStatus status = 9;
+  optional string cover_url = 10;
+  repeated UserSkill skills = 11;
+  int32 notes_count = 12;
+  google.protobuf.Timestamp started_at = 13;
+  google.protobuf.Timestamp finished_at = 14;
+  google.protobuf.Timestamp created_at = 15;
+  google.protobuf.Timestamp updated_at = 16;
+  google.protobuf.Timestamp deleted_at = 17;
+  int64 sync_seq = 18;
+}
+
+message Note {
+  string id = 1;
+  string user_book_id = 2;
+  NoteKind kind = 3;
+  string content = 4;
+  repeated float waveform_peaks = 5;
+  optional int32 audio_duration_sec = 6;
+  optional int32 audio_size_bytes = 7;
+  TranscriptionStatus transcription_status = 8;
+  optional string transcription_error = 9;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp updated_at = 11;
+  google.protobuf.Timestamp deleted_at = 12;
+  int64 sync_seq = 13;
+}
+
+message Reflection {
+  string id = 1;
+  string user_book_id = 2;
+  int32 version = 3;
+  ReflectionStatus status = 4;
+  optional string what_stayed = 5;
+  optional string where_stuck = 6;
+  optional string aha_moments = 7;
+  optional string personal_connections = 8;
+  optional string summary_short = 9;
+  int64 source_notes_watermark = 10;
+  google.protobuf.Timestamp generated_at = 11;
+  bool stale = 12;
+  google.protobuf.Timestamp updated_at = 13;
+  google.protobuf.Timestamp deleted_at = 14;
+  int64 sync_seq = 15;
+}
+
+message ReflectionAction {
+  string id = 1;
+  string user_book_id = 2;
+  optional string reflection_id = 3;
+  string text = 4;
+  bool is_completed = 5;
+  google.protobuf.Timestamp completed_at = 6;
+  bool is_user_edited = 7;
+  int32 sort_order = 8;
+  google.protobuf.Timestamp updated_at = 9;
+  google.protobuf.Timestamp deleted_at = 10;
+  int64 sync_seq = 11;
+}
+
+message InsightSnapshot {
+  string id = 1;
+  InsightsPeriod period = 2;
+  InsightSnapshotStatus status = 3;
+  optional string key_insight = 4;
+  google.protobuf.Timestamp generated_at = 5;
+  google.protobuf.Timestamp updated_at = 6;
+  google.protobuf.Timestamp deleted_at = 7;
+  int64 sync_seq = 8;
+}

@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package reflectionread.v1;
+
+import "google/protobuf/timestamp.proto";
+import "reflectionread/v1/common.proto";
+
+// SyncService streams cursor-paginated tenant deltas and tombstones for offline-first clients.
+service SyncService {
+  rpc PullDelta(PullDeltaRequest) returns (PullDeltaResponse);
+}
+
+message PullDeltaRequest {
+  int64 cursor = 1;
+  int32 limit = 2;
+}
+
+message PullDeltaResponse {
+  int64 next_cursor = 1;
+  bool has_more = 2;
+  google.protobuf.Timestamp server_time = 3;
+  repeated UserBook books = 4;
+  repeated UserSkill skills = 5;
+  repeated Note notes = 6;
+  repeated Reflection reflections = 7;
+  repeated ReflectionAction actions = 8;
+  repeated InsightSnapshot insight_snapshots = 9;
+  UserProfile profile = 10;
+  EntitlementSummary entitlement = 11;
+}

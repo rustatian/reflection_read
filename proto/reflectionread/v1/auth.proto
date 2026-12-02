@@ -1,0 +1,64 @@
+syntax = "proto3";
+
+package reflectionread.v1;
+
+import "reflectionread/v1/common.proto";
+
+// AuthService provides Direct OIDC sign-in with Apple and Google, JWT issuance, and rotating refresh sessions.
+service AuthService {
+  // SignInWithApple verifies an Apple ID token, exchanges the authorization code, and issues a session.
+  rpc SignInWithApple(SignInWithAppleRequest) returns (SignInWithAppleResponse);
+
+  // SignInWithGoogle verifies a Google ID token and issues a session.
+  rpc SignInWithGoogle(SignInWithGoogleRequest) returns (SignInWithGoogleResponse);
+
+  // RefreshSession rotates an active refresh token and revokes the full family on reuse.
+  rpc RefreshSession(RefreshSessionRequest) returns (RefreshSessionResponse);
+
+  // Logout revokes the authenticated user's refresh token family (requires Bearer authorization metadata).
+  rpc Logout(LogoutRequest) returns (LogoutResponse);
+}
+
+message AuthSession {
+  string access_token = 1;
+  string token_type = 2;
+  int32 expires_in = 3;
+  string refresh_token = 4;
+  UserProfile user = 5;
+}
+
+message SignInWithAppleRequest {
+  string id_token = 1;
+  string authorization_code = 2;
+  // Raw nonce preimage whose lowercase hex SHA-256 hash was sent to Apple Sign-In.
+  string nonce = 3;
+  optional string display_name = 4;
+}
+
+message SignInWithAppleResponse {
+  AuthSession session = 1;
+}
+
+message SignInWithGoogleRequest {
+  string id_token = 1;
+  // Raw nonce preimage whose lowercase hex SHA-256 hash was sent to Google Sign-In.
+  string nonce = 2;
+}
+
+message SignInWithGoogleResponse {
+  AuthSession session = 1;
+}
+
+message RefreshSessionRequest {
+  string refresh_token = 1;
+}
+
+message RefreshSessionResponse {
+  AuthSession session = 1;
+}
+
+message LogoutRequest {
+  string refresh_token = 1;
+}
+
+message LogoutResponse {}

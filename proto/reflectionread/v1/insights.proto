@@ -1,0 +1,60 @@
+syntax = "proto3";
+
+package reflectionread.v1;
+
+import "google/protobuf/timestamp.proto";
+import "reflectionread/v1/common.proto";
+
+// InsightService serves reading totals, themes, timeline entries, and AI key insights.
+service InsightService {
+  rpc GetInsights(GetInsightsRequest) returns (GetInsightsResponse);
+  rpc RefreshInsights(RefreshInsightsRequest) returns (RefreshInsightsResponse);
+}
+
+message InsightsTotals {
+  int32 books = 1;
+  int32 pages = 2;
+  int32 actions_completed = 3;
+}
+
+message ThemeShare {
+  string skill_id = 1;
+  string name = 2;
+  int32 percentage = 3;
+  int32 book_count = 4;
+}
+
+message TimelineEntry {
+  int32 year = 1;
+  int32 month = 2;
+  string user_book_id = 3;
+  string title = 4;
+  string author = 5;
+  optional string cover_url = 6;
+  repeated string skills = 7;
+  ReadingStatus status = 8;
+  google.protobuf.Timestamp finished_at = 9;
+}
+
+message GetInsightsRequest {
+  InsightsPeriod period = 1;
+  optional int32 year = 2;
+}
+
+message GetInsightsResponse {
+  InsightsPeriod period = 1;
+  int32 year = 2;
+  InsightsTotals totals = 3;
+  repeated ThemeShare themes = 4;
+  repeated TimelineEntry timeline = 5;
+  InsightSnapshot snapshot = 6;
+}
+
+message RefreshInsightsRequest {
+  InsightsPeriod period = 1;
+}
+
+message RefreshInsightsResponse {
+  InsightSnapshot snapshot = 1;
+  bool queued = 2;
+}

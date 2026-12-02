@@ -80,5 +80,6 @@ override.tf.json
 .terraformrc
 terraform.rc
 
-# Local agent scratch files
+# Local working files
 .superpowers/
+prototypes/

@@ -1,15 +1,31 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json/v2"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"connectrpc.com/grpchealth"
+	"google.golang.org/protobuf/encoding/protowire"
+
 	"github.com/rustatian/reflection_read/backend/internal/server"
 )
+
+func newH2CClient() *http.Client {
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	return &http.Client{
+		Transport: &http.Transport{
+			Protocols: protocols,
+		},
+	}
+}
 
 func TestHealthAndReadinessEndpoints(t *testing.T) {
 	t.Parallel()
@@ -97,6 +113,111 @@ func TestHealthAndReadinessEndpoints(t *testing.T) {
 			}
 			if payload.Status != tc.wantBodyStatus {
 				t.Fatalf("payload.status = %q, want %q", payload.Status, tc.wantBodyStatus)
+			}
+		})
+	}
+}
+
+func TestGRPCHealthOverH2C(t *testing.T) {
+	t.Parallel()
+
+	errDBDown := errors.New("db unavailable")
+
+	tests := []struct {
+		name       string
+		service    string
+		ping       func(context.Context) error
+		wantStatus grpchealth.Status
+	}{
+		{
+			name:       "overall liveness returns SERVING even without database pinger",
+			service:    "",
+			ping:       nil,
+			wantStatus: grpchealth.StatusServing,
+		},
+		{
+			name:       "named service returns SERVING when database ping succeeds",
+			service:    "reflectionread.v1.AuthService",
+			ping:       func(context.Context) error { return nil },
+			wantStatus: grpchealth.StatusServing,
+		},
+		{
+			name:       "named service returns NOT_SERVING when database ping fails",
+			service:    "reflectionread.v1.AuthService",
+			ping:       func(context.Context) error { return errDBDown },
+			wantStatus: grpchealth.StatusNotServing,
+		},
+		{
+			name:       "named service returns NOT_SERVING when pinger is nil",
+			service:    "reflectionread.v1.AuthService",
+			ping:       nil,
+			wantStatus: grpchealth.StatusNotServing,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := httptest.NewUnstartedServer(server.NewHandler(tc.ping))
+			srv.Config.Protocols = server.NewProtocols()
+			srv.Start()
+			t.Cleanup(srv.Close)
+
+			var protoPayload []byte
+			if tc.service != "" {
+				protoPayload = protowire.AppendTag(protoPayload, 1, protowire.BytesType)
+				protoPayload = protowire.AppendString(protoPayload, tc.service)
+			}
+			frame := make([]byte, 5+len(protoPayload))
+			binary.BigEndian.PutUint32(frame[1:5], uint32(len(protoPayload)))
+			copy(frame[5:], protoPayload)
+
+			req, err := http.NewRequestWithContext(
+				t.Context(),
+				http.MethodPost,
+				srv.URL+"/"+grpchealth.HealthV1ServiceName+"/Check",
+				bytes.NewReader(frame),
+			)
+			if err != nil {
+				t.Fatalf("build grpc health request: %v", err)
+			}
+			req.Header.Set("Content-Type", "application/grpc")
+
+			resp, err := newH2CClient().Do(req)
+			if err != nil {
+				t.Fatalf("grpc health request failed: %v", err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatalf("read grpc health response: %v", err)
+			}
+			if resp.ProtoMajor != 2 {
+				t.Fatalf("ProtoMajor = %d, want 2 (h2c)", resp.ProtoMajor)
+			}
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200", resp.StatusCode)
+			}
+			if grpcStatus := resp.Trailer.Get("Grpc-Status"); grpcStatus != "0" {
+				t.Fatalf("Grpc-Status trailer = %q, want %q", grpcStatus, "0")
+			}
+			if len(body) < 5 {
+				t.Fatalf("short gRPC frame: %x", body)
+			}
+			msgLen := binary.BigEndian.Uint32(body[1:5])
+			msg := body[5 : 5+msgLen]
+			num, typ, n := protowire.ConsumeTag(msg)
+			if num != 1 || typ != protowire.VarintType || n < 0 {
+				t.Fatalf("unexpected health response tag (%d, %v, %d)", num, typ, n)
+			}
+			val, m := protowire.ConsumeVarint(msg[n:])
+			if m < 0 {
+				t.Fatalf("invalid varint in health response")
+			}
+			if got := grpchealth.Status(val); got != tc.wantStatus {
+				t.Fatalf("health status = %v, want %v", got, tc.wantStatus)
 			}
 		})
 	}
