@@ -1,0 +1,2343 @@
+openapi: 3.1.0
+info:
+  title: Reflection Read API
+  version: 1.0.0
+  summary: REST/JSON API contract for the Reflection Read iOS client and Go backend.
+  description: >-
+    Shared OpenAPI 3.1 contract for Reflection Read MVP. All tenant-owned entities use client-generated
+    RFC 9562 UUIDv7 identifiers, soft-delete tombstones, monotonic sync_seq cursors, and entity-level
+    last-write-wins synchronization.
+  license:
+    name: MIT
+    identifier: MIT
+  contact:
+    name: Reflection Read
+    url: https://github.com/rustatian/reflection_read
+
+servers:
+  - url: https://reflection-read-api-isx25dxi2a-ez.a.run.app
+    description: Production Cloud Run API in europe-west4
+  - url: http://127.0.0.1:8080
+    description: Local development server
+
+security:
+  - BearerAuth: []
+
+tags:
+  - name: System
+    description: Liveness and readiness probes for Cloud Run.
+  - name: Auth
+    description: Direct OIDC sign-in with Apple and Google, JWT issuance, and rotating refresh sessions.
+  - name: Me
+    description: Reader profile, avatar uploads, mandatory AI consent gate, and account deletion.
+  - name: Books
+    description: Book catalog search and globally cached skill tag suggestions.
+  - name: Library
+    description: Tenant book library CRUD, reading progress, skill tags, and private custom covers.
+  - name: Notes
+    description: Text and voice notes, V4 Signed GCS upload and playback URLs, and cloud transcription.
+  - name: Reflections
+    description: Structured AI book reflections with staleness watermarks and cost guards.
+  - name: Actions
+    description: Checkable action items derived from book reflections or added by the reader.
+  - name: Insights
+    description: Reading analytics totals, theme shares, reading timeline, and AI key insight.
+  - name: Billing
+    description: StoreKit 2 and RevenueCat subscription entitlement sync and webhooks.
+  - name: Sync
+    description: Cursor-based delta pull for offline-first SwiftData clients.
+
+paths:
+  /health:
+    get:
+      tags: [System]
+      operationId: getHealth
+      summary: Liveness probe
+      description: Returns process liveness status without external dependencies.
+      security: []
+      responses:
+        "200":
+          description: Service process is alive.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProbeStatusResponse"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /ready:
+    get:
+      tags: [System]
+      operationId: getReady
+      summary: Readiness probe
+      description: Verifies service readiness and database connectivity when configured.
+      security: []
+      responses:
+        "200":
+          description: Service is ready to handle traffic.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProbeStatusResponse"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "503":
+          description: Database dependency is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProbeStatusResponse"
+
+  /v1/auth/apple:
+    post:
+      tags: [Auth]
+      operationId: signInWithApple
+      summary: Sign in with Apple
+      description: >-
+        Verifies an Apple OIDC ID token, exchanges the one-time authorization code for an Apple refresh
+        token stored encrypted for account deletion revocation, and issues session tokens.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AppleAuthRequest"
+      responses:
+        "200":
+          description: Authentication succeeded and session tokens were issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/auth/google:
+    post:
+      tags: [Auth]
+      operationId: signInWithGoogle
+      summary: Sign in with Google
+      description: Verifies a Google OIDC ID token and issues short-lived JWT and rotating refresh tokens.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GoogleAuthRequest"
+      responses:
+        "200":
+          description: Authentication succeeded and session tokens were issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/auth/refresh:
+    post:
+      tags: [Auth]
+      operationId: refreshAuthSession
+      summary: Rotate refresh token and issue a new access token
+      description: >-
+        Rotates an active opaque refresh token and returns a fresh JWT access token. Reusing a rotated
+        refresh token immediately revokes all sessions in the token family.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshAuthRequest"
+      responses:
+        "200":
+          description: New access and refresh tokens issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logoutAuthSession
+      summary: Revoke current session
+      description: Revokes the refresh token family for the signed-in device.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LogoutRequest"
+      responses:
+        "204":
+          description: Session revoked.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/me:
+    get:
+      tags: [Me]
+      operationId: getMe
+      summary: Get reader profile, consent status, entitlement, and quota
+      description: Returns the authenticated reader profile shown in the Me tab along with billing entitlement and monthly usage limits.
+      responses:
+        "200":
+          description: Current reader profile and account state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+    patch:
+      tags: [Me]
+      operationId: updateMe
+      summary: Update reader profile
+      description: Updates display name, role headline, bio, avatar object key, and reading focus skills.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateMeRequest"
+      responses:
+        "200":
+          description: Updated reader profile.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+    delete:
+      tags: [Me]
+      operationId: deleteMe
+      summary: Permanently delete account and all tenant data
+      description: >-
+        Revokes Apple Sign-In tokens when present, revokes all active sessions, deletes all GCS objects
+        under users/{user_id}/, and hard-deletes the user row cascading all tenant data.
+      responses:
+        "204":
+          description: Account and all associated data permanently deleted.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/me/avatar-init:
+    post:
+      tags: [Me]
+      operationId: initAvatarUpload
+      summary: Create signed GCS upload URL for profile avatar
+      description: Returns a 5-minute V4 Signed PUT URL scoped to users/{user_id}/avatars/ in the private user bucket.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ImageUploadInitRequest"
+      responses:
+        "200":
+          description: Signed PUT URL generated for avatar upload.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignedUploadResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+
+  /v1/me/consent:
+    post:
+      tags: [Me]
+      operationId: recordAiConsent
+      summary: Record user AI processing consent
+      description: Records acceptance of cloud AI audio transcription and reflection processing and unlocks AI endpoints.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecordConsentRequest"
+      responses:
+        "200":
+          description: AI consent timestamp recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/books/search:
+    get:
+      tags: [Books]
+      operationId: searchCatalogBooks
+      summary: Search shared book catalog
+      description: >-
+        Searches cached book metadata and ISBNdb behind server-side rate limiting and singleflight
+        coalescing. Supports free-text query or exact ISBN lookup from barcode scanning.
+      parameters:
+        - name: q
+          in: query
+          description: Free-text title or author query (required when isbn is omitted).
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 200
+        - name: isbn
+          in: query
+          description: Exact ISBN-10 or ISBN-13 scanned or typed by the user.
+          schema:
+            type: string
+            pattern: "^[0-9X-]{10,17}$"
+        - name: limit
+          in: query
+          description: Maximum number of catalog candidates to return.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 20
+            default: 10
+      responses:
+        "200":
+          description: Matching catalog books.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookSearchResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /v1/books/suggest-skills:
+    post:
+      tags: [Books]
+      operationId: suggestBookSkills
+      summary: Suggest skill tags for a book
+      description: Returns 3 to 4 clean skill tags, cached globally on books_catalog when a catalog_book_id is provided.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SuggestSkillsRequest"
+      responses:
+        "200":
+          description: Suggested skill tag labels.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuggestSkillsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ConsentRequired"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /v1/library/books:
+    get:
+      tags: [Library]
+      operationId: listLibraryBooks
+      summary: List books in the user library
+      description: Returns active user books filtered by reading status along with status tab counts for the My Library screen.
+      parameters:
+        - name: status
+          in: query
+          description: Optional reading status filter.
+          schema:
+            $ref: "#/components/schemas/ReadingStatus"
+        - name: cursor
+          in: query
+          description: Opaque pagination cursor from the previous response.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: Maximum number of books to return per page.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        "200":
+          description: Paginated library books and status counts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibraryBookListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+    post:
+      tags: [Library]
+      operationId: addLibraryBook
+      summary: Add a book to the user library
+      description: >-
+        Creates a tenant book entry from catalog metadata or manual fields using a client-generated UUIDv7.
+        When catalog_book_id is provided, caches the normalized book cover in GCS on first add.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateLibraryBookRequest"
+      responses:
+        "201":
+          description: Book added to library.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserBook"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/library/books/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+
+    get:
+      tags: [Library]
+      operationId: getLibraryBook
+      summary: Get a library book by ID
+      description: Returns book metadata, reading progress, skill tags, and note count.
+      responses:
+        "200":
+          description: Library book details.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserBook"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    patch:
+      tags: [Library]
+      operationId: updateLibraryBook
+      summary: Update a library book
+      description: Updates editable metadata, reading status, page progress, skill tags, or custom cover key and advances sync_seq.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateLibraryBookRequest"
+      responses:
+        "200":
+          description: Updated library book.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserBook"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    delete:
+      tags: [Library]
+      operationId: deleteLibraryBook
+      summary: Soft-delete a library book
+      description: Marks the library book deleted with a deleted_at tombstone and advances sync_seq for offline clients.
+      responses:
+        "204":
+          description: Library book soft-deleted.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/library/books/{id}/cover-init:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+
+    post:
+      tags: [Library]
+      operationId: initBookCoverUpload
+      summary: Create signed GCS upload URL for private custom book cover
+      description: Returns a 5-minute V4 Signed PUT URL scoped to users/{user_id}/covers/ in the private user bucket.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ImageUploadInitRequest"
+      responses:
+        "200":
+          description: Signed PUT URL generated for custom cover upload.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignedUploadResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+
+  /v1/library/books/{id}/notes:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+
+    get:
+      tags: [Notes]
+      operationId: listBookNotes
+      summary: List notes for a library book
+      description: Returns chronological text and voice notes for the Notes tab of a book.
+      parameters:
+        - name: kind
+          in: query
+          description: Optional filter by note kind.
+          schema:
+            type: string
+            enum: [all, text, voice]
+            default: all
+        - name: cursor
+          in: query
+          description: Opaque pagination cursor from the previous response.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: Maximum number of notes to return per page.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        "200":
+          description: Paginated list of book notes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NoteListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    post:
+      tags: [Notes]
+      operationId: createTextNote
+      summary: Create a text note for a book
+      description: Creates a text note using a client-generated UUIDv7 and advances sync_seq.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTextNoteRequest"
+      responses:
+        "201":
+          description: Text note created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Note"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/library/books/{id}/notes/voice-init:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+
+    post:
+      tags: [Notes]
+      operationId: initVoiceNote
+      summary: Initialize a voice note and mint a signed GCS upload URL
+      description: >-
+        Creates a voice note record with normalized waveform peaks and returns a 5-minute V4 Signed PUT
+        URL locked to audio/mp4 and capped at 2 MB (5 minutes at 32 kbps AAC/M4A).
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VoiceInitRequest"
+      responses:
+        "201":
+          description: Voice note initialized with signed GCS PUT URL.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VoiceInitResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+
+  /v1/notes/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+
+    patch:
+      tags: [Notes]
+      operationId: updateNote
+      summary: Update note text or transcript
+      description: Updates the content of a text note or user-edited voice transcript and advances sync_seq.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateNoteRequest"
+      responses:
+        "200":
+          description: Updated note.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Note"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    delete:
+      tags: [Notes]
+      operationId: deleteNote
+      summary: Soft-delete a note
+      description: Soft-deletes a text or voice note with a deleted_at tombstone and advances sync_seq.
+      responses:
+        "204":
+          description: Note soft-deleted.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/notes/{id}/transcribe:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+
+    post:
+      tags: [Notes]
+      operationId: enqueueNoteTranscription
+      summary: Enqueue cloud transcription for an uploaded voice note
+      description: >-
+        Enforces AI consent, verifies the uploaded GCS object exists and does not exceed 2 MB, checks the
+        monthly voice-minute quota, marks transcription_status as processing, and enqueues a Cloud Tasks job.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "202":
+          description: Transcription job enqueued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Note"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ConsentRequired"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /v1/notes/{id}/audio-url:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+
+    get:
+      tags: [Notes]
+      operationId: getNoteAudioUrl
+      summary: Mint signed GCS playback URL for a voice note
+      description: Returns a 15-minute V4 Signed GET URL for playing back a user voice recording.
+      responses:
+        "200":
+          description: Short-lived audio playback URL.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudioUrlResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/library/books/{id}/reflections/generate:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+
+    post:
+      tags: [Reflections]
+      operationId: generateBookReflection
+      summary: Generate or refresh a structured AI reflection for a book
+      description: >-
+        Enforces AI consent, 60-second refresh cooldown, monthly reflection quota, and daily cost circuit
+        breaker. Returns 200 with the existing reflection when source_notes_watermark is unchanged, or 202
+        when a new Cloud Tasks reflection job is queued.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: Existing reflection is already up to date with all book notes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReflectionDetailResponse"
+        "202":
+          description: Reflection generation job queued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReflectionDetailResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ConsentRequired"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /v1/library/books/{id}/reflections/latest:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+
+    get:
+      tags: [Reflections]
+      operationId: getLatestBookReflection
+      summary: Get the latest reflection and action checklist for a book
+      description: Returns the latest versioned structured reflection, staleness flag, and preserved reflection actions.
+      responses:
+        "200":
+          description: Latest reflection and actions for the book.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReflectionDetailResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/library/books/{id}/actions:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+
+    post:
+      tags: [Actions]
+      operationId: createBookAction
+      summary: Add a user-authored action item to a book
+      description: Creates a reflection action item owned by the user that is preserved across reflection refreshes.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateActionRequest"
+      responses:
+        "201":
+          description: Action item created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReflectionAction"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/actions/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ResourceId"
+
+    patch:
+      tags: [Actions]
+      operationId: updateReflectionAction
+      summary: Update a reflection action item
+      description: Updates completion status, completed timestamp, edited text, or sort order and advances sync_seq.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateActionRequest"
+      responses:
+        "200":
+          description: Updated reflection action.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReflectionAction"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    delete:
+      tags: [Actions]
+      operationId: deleteReflectionAction
+      summary: Soft-delete a reflection action item
+      description: Soft-deletes a reflection action with a deleted_at tombstone and advances sync_seq.
+      responses:
+        "204":
+          description: Action item soft-deleted.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/insights:
+    get:
+      tags: [Insights]
+      operationId: getReadingInsights
+      summary: Get reading insights, themes, timeline, and key insight
+      description: Computes period totals, normalized theme percentages, yearly reading timeline entries, and latest cached AI key insight.
+      parameters:
+        - name: period
+          in: query
+          description: Analytics aggregation window.
+          schema:
+            $ref: "#/components/schemas/InsightsPeriod"
+            default: year
+        - name: year
+          in: query
+          description: Calendar year for the My Reading Timeline view (defaults to current UTC year).
+          schema:
+            type: integer
+            minimum: 2000
+            maximum: 2100
+      responses:
+        "200":
+          description: Reading insights payload.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InsightsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/insights/refresh:
+    post:
+      tags: [Insights]
+      operationId: refreshReadingInsights
+      summary: Refresh AI key insight for a period
+      description: Enqueues asynchronous AI key insight generation for the selected period after enforcing consent and cost guards.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshInsightsRequest"
+      responses:
+        "200":
+          description: Existing insight snapshot is already up to date.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InsightSnapshot"
+        "202":
+          description: Insight generation job queued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InsightSnapshot"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ConsentRequired"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /v1/billing/sync:
+    post:
+      tags: [Billing]
+      operationId: syncBillingEntitlements
+      summary: Sync StoreKit subscription state via RevenueCat
+      description: Queries RevenueCat for appUserID = users.id and updates authoritative entitlements immediately after purchase or restore.
+      responses:
+        "200":
+          description: Synchronized entitlement and monthly quota summary.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingSyncResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /v1/webhooks/revenuecat:
+    post:
+      tags: [Billing]
+      operationId: handleRevenueCatWebhook
+      summary: Receive RevenueCat subscription lifecycle webhook
+      description: >-
+        Validates the configured Authorization header secret, records event.id in iap_events for strict
+        idempotency, and updates user entitlements across purchase, renewal, grace period, expiration, and
+        refund events.
+      security:
+        - RevenueCatWebhookAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RevenueCatWebhookRequest"
+      responses:
+        "200":
+          description: Webhook processed or acknowledged as duplicate.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookAckResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/sync:
+    get:
+      tags: [Sync]
+      operationId: pullSyncDeltas
+      summary: Pull monotonic tenant deltas since cursor
+      description: >-
+        Returns all tenant records and deleted_at tombstones whose sync_seq exceeds cursor, ordered by
+        sync_seq ascending for offline-first SwiftData LWW merge.
+      parameters:
+        - name: cursor
+          in: query
+          description: Last applied monotonic sync_seq cursor (0 for initial full sync).
+          required: false
+          schema:
+            $ref: "#/components/schemas/SyncSeq"
+            default: 0
+        - name: limit
+          in: query
+          description: Maximum total entity deltas returned in one page.
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 200
+      responses:
+        "200":
+          description: Delta page with next cursor and server timestamp.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Short-lived 15-minute signed JWT access token issued by /v1/auth/*.
+    RevenueCatWebhookAuth:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: Shared bearer secret configured in RevenueCat webhook settings and Secret Manager.
+
+  parameters:
+    ResourceId:
+      name: id
+      in: path
+      required: true
+      description: Client-generated RFC 9562 UUIDv7 resource identifier.
+      schema:
+        $ref: "#/components/schemas/UUIDv7"
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Client-generated key used to make retried Outbox mutations idempotent.
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+
+  responses:
+    BadRequest:
+      description: Request parameters or payload failed validation.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: Authentication token is missing, invalid, expired, or revoked.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ConsentRequired:
+      description: User has not accepted cloud AI processing consent (error.code = consent_required).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Requested resource does not exist for the authenticated user.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    MethodNotAllowed:
+      description: HTTP method is not allowed on this route.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Conflict:
+      description: Resource conflicts with existing state or idempotency key mismatch.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    PayloadTooLarge:
+      description: Uploaded media exceeds the maximum allowed byte size or audio duration.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    TooManyRequests:
+      description: Monthly fair-use quota reached (quota_exceeded) or cooldown/rate limit active (rate_limited).
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying when rate_limited.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ServiceUnavailable:
+      description: Upstream AI, billing provider, or global daily cost circuit breaker is temporarily unavailable.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    UUIDv7:
+      type: string
+      format: uuid
+      description: Lowercase RFC 9562 Section 5.7 UUIDv7 identifier.
+      pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+
+    SyncSeq:
+      type: integer
+      format: int64
+      minimum: 0
+      description: Monotonic sequence number assigned by PostgreSQL on every tenant mutation.
+
+    Timestamp:
+      type: string
+      format: date-time
+      description: RFC 3339 UTC timestamp.
+
+    NullableTimestamp:
+      type:
+        - string
+        - "null"
+      format: date-time
+      description: RFC 3339 UTC timestamp or null.
+
+    ProbeStatusResponse:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [ok, unavailable]
+
+    ErrorCode:
+      type: string
+      enum:
+        - validation_error
+        - unauthorized
+        - consent_required
+        - not_found
+        - method_not_allowed
+        - conflict
+        - payload_too_large
+        - quota_exceeded
+        - rate_limited
+        - service_unavailable
+
+    ErrorDetail:
+      type: object
+      required: [code, message]
+      additionalProperties: false
+      properties:
+        code:
+          $ref: "#/components/schemas/ErrorCode"
+        message:
+          type: string
+        retry_after_seconds:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        details:
+          type:
+            - object
+            - "null"
+          additionalProperties: true
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      additionalProperties: false
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorDetail"
+
+    AppleAuthRequest:
+      type: object
+      required: [id_token, authorization_code, nonce]
+      additionalProperties: false
+      properties:
+        id_token:
+          type: string
+          minLength: 1
+        authorization_code:
+          type: string
+          minLength: 1
+        nonce:
+          type: string
+          minLength: 8
+          maxLength: 256
+        display_name:
+          type:
+            - string
+            - "null"
+          maxLength: 120
+
+    GoogleAuthRequest:
+      type: object
+      required: [id_token, nonce]
+      additionalProperties: false
+      properties:
+        id_token:
+          type: string
+          minLength: 1
+        nonce:
+          type: string
+          minLength: 8
+          maxLength: 256
+
+    RefreshAuthRequest:
+      type: object
+      required: [refresh_token]
+      additionalProperties: false
+      properties:
+        refresh_token:
+          type: string
+          minLength: 16
+
+    LogoutRequest:
+      type: object
+      required: [refresh_token]
+      additionalProperties: false
+      properties:
+        refresh_token:
+          type: string
+          minLength: 16
+
+    AuthResponse:
+      type: object
+      required: [access_token, token_type, expires_in, refresh_token, user]
+      additionalProperties: false
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          const: Bearer
+        expires_in:
+          type: integer
+          minimum: 60
+          description: Access token lifetime in seconds (900 for 15 minutes).
+        refresh_token:
+          type: string
+        user:
+          $ref: "#/components/schemas/MeResponse"
+
+    SubscriptionTier:
+      type: string
+      enum: [free, pro]
+
+    EntitlementStatus:
+      type: string
+      enum: [active, grace_period, expired, revoked]
+
+    EntitlementSummary:
+      type: object
+      required: [tier, status, expires_at, will_renew, updated_at]
+      additionalProperties: false
+      properties:
+        tier:
+          $ref: "#/components/schemas/SubscriptionTier"
+        status:
+          $ref: "#/components/schemas/EntitlementStatus"
+        expires_at:
+          $ref: "#/components/schemas/NullableTimestamp"
+        will_renew:
+          type: boolean
+        updated_at:
+          $ref: "#/components/schemas/Timestamp"
+
+    QuotaSummary:
+      type: object
+      required:
+        - voice_minutes_used
+        - voice_minutes_limit
+        - reflections_used
+        - reflections_limit
+        - period_resets_at
+      additionalProperties: false
+      properties:
+        voice_minutes_used:
+          type: number
+          minimum: 0
+        voice_minutes_limit:
+          type: integer
+          minimum: 0
+        reflections_used:
+          type: integer
+          minimum: 0
+        reflections_limit:
+          type: integer
+          minimum: 0
+        period_resets_at:
+          $ref: "#/components/schemas/Timestamp"
+
+    UserSkill:
+      type: object
+      required: [id, name, updated_at, deleted_at, sync_seq]
+      additionalProperties: false
+      properties:
+        id:
+          $ref: "#/components/schemas/UUIDv7"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 60
+        updated_at:
+          $ref: "#/components/schemas/Timestamp"
+        deleted_at:
+          $ref: "#/components/schemas/NullableTimestamp"
+        sync_seq:
+          $ref: "#/components/schemas/SyncSeq"
+
+    MeResponse:
+      type: object
+      required:
+        - id
+        - display_name
+        - role_headline
+        - bio
+        - avatar_url
+        - focus_skills
+        - ai_consent_at
+        - entitlement
+        - quota
+        - updated_at
+      additionalProperties: false
+      properties:
+        id:
+          $ref: "#/components/schemas/UUIDv7"
+        display_name:
+          type: string
+          maxLength: 120
+        role_headline:
+          type:
+            - string
+            - "null"
+          maxLength: 160
+        bio:
+          type:
+            - string
+            - "null"
+          maxLength: 1000
+        avatar_url:
+          type:
+            - string
+            - "null"
+          format: uri
+        focus_skills:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserSkill"
+        ai_consent_at:
+          $ref: "#/components/schemas/NullableTimestamp"
+        entitlement:
+          $ref: "#/components/schemas/EntitlementSummary"
+        quota:
+          $ref: "#/components/schemas/QuotaSummary"
+        updated_at:
+          $ref: "#/components/schemas/Timestamp"
+
+    UpdateMeRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        role_headline:
+          type:
+            - string
+            - "null"
+          maxLength: 160
+        bio:
+          type:
+            - string
+            - "null"
+          maxLength: 1000
+        avatar_gcs_key:
+          type:
+            - string
+            - "null"
+          maxLength: 512
+        focus_skills:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            minLength: 1
+            maxLength: 60
+
+    RecordConsentRequest:
+      type: object
+      required: [consent_version]
+      additionalProperties: false
+      properties:
+        consent_version:
+          type: string
+          minLength: 1
+          maxLength: 32
+
+    ImageUploadInitRequest:
+      type: object
+      required: [content_type, size_bytes]
+      additionalProperties: false
+      properties:
+        content_type:
+          type: string
+          enum: [image/jpeg, image/png, image/webp]
+        size_bytes:
+          type: integer
+          minimum: 1
+          maximum: 5242880
+
+    SignedUploadResponse:
+      type: object
+      required: [object_key, upload_url, upload_headers, expires_at, max_bytes]
+      additionalProperties: false
+      properties:
+        object_key:
+          type: string
+        upload_url:
+          type: string
+          format: uri
+        upload_headers:
+          type: object
+          additionalProperties:
+            type: string
+        expires_at:
+          $ref: "#/components/schemas/Timestamp"
+        max_bytes:
+          type: integer
+          minimum: 1
+
+    BookSearchItem:
+      type: object
+      required:
+        - catalog_book_id
+        - isbn13
+        - isbn10
+        - title
+        - author
+        - published_year
+        - page_count
+        - cover_url
+        - suggested_skills
+      additionalProperties: false
+      properties:
+        catalog_book_id:
+          $ref: "#/components/schemas/UUIDv7"
+        isbn13:
+          type:
+            - string
+            - "null"
+        isbn10:
+          type:
+            - string
+            - "null"
+        title:
+          type: string
+        author:
+          type: string
+        published_year:
+          type:
+            - integer
+            - "null"
+          minimum: 1000
+          maximum: 2100
+        page_count:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        cover_url:
+          type:
+            - string
+            - "null"
+          format: uri
+        suggested_skills:
+          type: array
+          items:
+            type: string
+
+    BookSearchResponse:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BookSearchItem"
+
+    SuggestSkillsRequest:
+      type: object
+      required: [title, author]
+      additionalProperties: false
+      properties:
+        catalog_book_id:
+          oneOf:
+            - $ref: "#/components/schemas/UUIDv7"
+            - type: "null"
+        title:
+          type: string
+          minLength: 1
+          maxLength: 300
+        author:
+          type: string
+          minLength: 1
+          maxLength: 200
+        subjects:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            maxLength: 100
+
+    SuggestSkillsResponse:
+      type: object
+      required: [skills, cached]
+      additionalProperties: false
+      properties:
+        skills:
+          type: array
+          minItems: 1
+          maxItems: 6
+          items:
+            type: string
+            minLength: 1
+            maxLength: 60
+        cached:
+          type: boolean
+
+    ReadingStatus:
+      type: string
+      enum: [reading, read, want_to_read]
+
+    UserBook:
+      type: object
+      required:
+        - id
+        - catalog_book_id
+        - title
+        - author
+        - published_year
+        - page_count
+        - current_page
+        - progress_percent
+        - status
+        - cover_url
+        - skills
+        - notes_count
+        - started_at
+        - finished_at
+        - created_at
+        - updated_at
+        - deleted_at
+        - sync_seq
+      additionalProperties: false
+      properties:
+        id:
+          $ref: "#/components/schemas/UUIDv7"
+        catalog_book_id:
+          oneOf:
+            - $ref: "#/components/schemas/UUIDv7"
+            - type: "null"
+        title:
+          type: string
+          minLength: 1
+          maxLength: 300
+        author:
+          type: string
+          minLength: 1
+          maxLength: 200
+        published_year:
+          type:
+            - integer
+            - "null"
+          minimum: 1000
+          maximum: 2100
+        page_count:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        current_page:
+          type: integer
+          minimum: 0
+        progress_percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+        status:
+          $ref: "#/components/schemas/ReadingStatus"
+        cover_url:
+          type:
+            - string
+            - "null"
+          format: uri
+        skills:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserSkill"
+        notes_count:
+          type: integer
+          minimum: 0
+        started_at:
+          $ref: "#/components/schemas/NullableTimestamp"
+        finished_at:
+          $ref: "#/components/schemas/NullableTimestamp"
+        created_at:
+          $ref: "#/components/schemas/Timestamp"
+        updated_at:
+          $ref: "#/components/schemas/Timestamp"
+        deleted_at:
+          $ref: "#/components/schemas/NullableTimestamp"
+        sync_seq:
+          $ref: "#/components/schemas/SyncSeq"
+
+    LibraryCounts:
+      type: object
+      required: [reading, read, want_to_read, all]
+      additionalProperties: false
+      properties:
+        reading:
+          type: integer
+          minimum: 0
+        read:
+          type: integer
+          minimum: 0
+        want_to_read:
+          type: integer
+          minimum: 0
+        all:
+          type: integer
+          minimum: 0
+
+    LibraryBookListResponse:
+      type: object
+      required: [counts, items, next_cursor]
+      additionalProperties: false
+      properties:
+        counts:
+          $ref: "#/components/schemas/LibraryCounts"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserBook"
+        next_cursor:
+          type:
+            - string
+            - "null"
+
+    CreateLibraryBookRequest:
+      type: object
+      required: [id, title, author, status]
+      additionalProperties: false
+      properties:
+        id:
+          $ref: "#/components/schemas/UUIDv7"
+        catalog_book_id:
+          oneOf:
+            - $ref: "#/components/schemas/UUIDv7"
+            - type: "null"
+        title:
+          type: string
+          minLength: 1
+          maxLength: 300
+        author:
+          type: string
+          minLength: 1
+          maxLength: 200
+        published_year:
+          type:
+            - integer
+            - "null"
+          minimum: 1000
+          maximum: 2100
+        page_count:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        current_page:
+          type: integer
+          minimum: 0
+          default: 0
+        status:
+          $ref: "#/components/schemas/ReadingStatus"
+        skills:
+          type: array
+          maxItems: 15
+          items:
+            type: string
+            minLength: 1
+            maxLength: 60
+        started_at:
+          $ref: "#/components/schemas/NullableTimestamp"
+        finished_at:
+          $ref: "#/components/schemas/NullableTimestamp"
+
+    UpdateLibraryBookRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 300
+        author:
+          type: string
+          minLength: 1
+          maxLength: 200
+        published_year:
+          type:
+            - integer
+            - "null"
+          minimum: 1000
+          maximum: 2100
+        page_count:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        current_page:
+          type: integer
+          minimum: 0
+        status:
+          $ref: "#/components/schemas/ReadingStatus"
+        custom_cover_gcs_key:
+          type:
+            - string
+            - "null"
+          maxLength: 512
+        skills:
+          type: array
+          maxItems: 15
+          items:
+            type: string
+            minLength: 1
+            maxLength: 60
+        started_at:
+          $ref: "#/components/schemas/NullableTimestamp"
+        finished_at:
+          $ref: "#/components/schemas/NullableTimestamp"
+
+    NoteKind:
+      type: string
+      enum: [text, voice]
+
+    TranscriptionStatus:
+      type: string
+      enum: [pending_upload, processing, ready, failed]
+
+    Note:
+      type: object
+      required:
+        - id
+        - user_book_id
+        - kind
+        - content
+        - waveform_peaks
+        - audio_duration_sec
+        - audio_size_bytes
+        - transcription_status
+        - transcription_error
+        - created_at
+        - updated_at
+        - deleted_at
+        - sync_seq
+      additionalProperties: false
+      properties:
+        id:
+          $ref: "#/components/schemas/UUIDv7"
+        user_book_id:
+          $ref: "#/components/schemas/UUIDv7"
+        kind:
+          $ref: "#/components/schemas/NoteKind"
+        content:
+          type: string
+          maxLength: 20000
+        waveform_peaks:
+          type:
+            - array
+            - "null"
+          maxItems: 64
+          items:
+            type: number
+            minimum: 0
+            maximum: 1
+        audio_duration_sec:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+          maximum: 300
+        audio_size_bytes:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+          maximum: 2097152
+        transcription_status:
+          oneOf:
+            - $ref: "#/components/schemas/TranscriptionStatus"
+            - type: "null"
+        transcription_error:
+          type:
+            - string
+            - "null"
+        created_at:
+          $ref: "#/components/schemas/Timestamp"
+        updated_at:
+          $ref: "#/components/schemas/Timestamp"
+        deleted_at:
+          $ref: "#/components/schemas/NullableTimestamp"
+        sync_seq:
+          $ref: "#/components/schemas/SyncSeq"
+
+    NoteListResponse:
+      type: object
+      required: [items, next_cursor]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Note"
+        next_cursor:
+          type:
+            - string
+            - "null"
+
+    CreateTextNoteRequest:
+      type: object
+      required: [id, content]
+      additionalProperties: false
+      properties:
+        id:
+          $ref: "#/components/schemas/UUIDv7"
+        content:
+          type: string
+          minLength: 1
+          maxLength: 20000
+        created_at:
+          $ref: "#/components/schemas/Timestamp"
+
+    UpdateNoteRequest:
+      type: object
+      required: [content]
+      additionalProperties: false
+      properties:
+        content:
+          type: string
+          minLength: 1
+          maxLength: 20000
+
+    VoiceInitRequest:
+      type: object
+      required: [id, audio_duration_sec, audio_size_bytes, waveform_peaks]
+      additionalProperties: false
+      properties:
+        id:
+          $ref: "#/components/schemas/UUIDv7"
+        audio_duration_sec:
+          type: integer
+          minimum: 1
+          maximum: 300
+        audio_size_bytes:
+          type: integer
+          minimum: 1
+          maximum: 2097152
+        waveform_peaks:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items:
+            type: number
+            minimum: 0
+            maximum: 1
+        created_at:
+          $ref: "#/components/schemas/Timestamp"
+
+    VoiceInitResponse:
+      type: object
+      required: [note, upload_url, upload_headers, expires_at, max_bytes]
+      additionalProperties: false
+      properties:
+        note:
+          $ref: "#/components/schemas/Note"
+        upload_url:
+          type: string
+          format: uri
+        upload_headers:
+          type: object
+          additionalProperties:
+            type: string
+        expires_at:
+          $ref: "#/components/schemas/Timestamp"
+        max_bytes:
+          type: integer
+          const: 2097152
+
+    AudioUrlResponse:
+      type: object
+      required: [audio_url, expires_at]
+      additionalProperties: false
+      properties:
+        audio_url:
+          type: string
+          format: uri
+        expires_at:
+          $ref: "#/components/schemas/Timestamp"
+
+    ReflectionStatus:
+      type: string
+      enum: [queued, processing, ready, failed]
+
+    Reflection:
+      type: object
+      required:
+        - id
+        - user_book_id
+        - version
+        - status
+        - what_stayed
+        - where_stuck
+        - aha_moments
+        - personal_connections
+        - summary_short
+        - source_notes_watermark
+        - generated_at
+        - stale
+        - updated_at
+        - deleted_at
+        - sync_seq
+      additionalProperties: false
+      properties:
+        id:
+          $ref: "#/components/schemas/UUIDv7"
+        user_book_id:
+          $ref: "#/components/schemas/UUIDv7"
+        version:
+          type: integer
+          minimum: 1
+        status:
+          $ref: "#/components/schemas/ReflectionStatus"
+        what_stayed:
+          type:
+            - string
+            - "null"
+        where_stuck:
+          type:
+            - string
+            - "null"
+        aha_moments:
+          type:
+            - string
+            - "null"
+        personal_connections:
+          type:
+            - string
+            - "null"
+        summary_short:
+          type:
+            - string
+            - "null"
+        source_notes_watermark:
+          $ref: "#/components/schemas/SyncSeq"
+        generated_at:
+          $ref: "#/components/schemas/NullableTimestamp"
+        stale:
+          type: boolean
+        updated_at:
+          $ref: "#/components/schemas/Timestamp"
+        deleted_at:
+          $ref: "#/components/schemas/NullableTimestamp"
+        sync_seq:
+          $ref: "#/components/schemas/SyncSeq"
+
+    ReflectionAction:
+      type: object
+      required:
+        - id
+        - user_book_id
+        - reflection_id
+        - text
+        - is_completed
+        - completed_at
+        - is_user_edited
+        - sort_order
+        - updated_at
+        - deleted_at
+        - sync_seq
+      additionalProperties: false
+      properties:
+        id:
+          $ref: "#/components/schemas/UUIDv7"
+        user_book_id:
+          $ref: "#/components/schemas/UUIDv7"
+        reflection_id:
+          oneOf:
+            - $ref: "#/components/schemas/UUIDv7"
+            - type: "null"
+        text:
+          type: string
+          minLength: 1
+          maxLength: 500
+        is_completed:
+          type: boolean
+        completed_at:
+          $ref: "#/components/schemas/NullableTimestamp"
+        is_user_edited:
+          type: boolean
+        sort_order:
+          type: integer
+          minimum: 0
+        updated_at:
+          $ref: "#/components/schemas/Timestamp"
+        deleted_at:
+          $ref: "#/components/schemas/NullableTimestamp"
+        sync_seq:
+          $ref: "#/components/schemas/SyncSeq"
+
+    ReflectionDetailResponse:
+      type: object
+      required: [reflection, actions]
+      additionalProperties: false
+      properties:
+        reflection:
+          $ref: "#/components/schemas/Reflection"
+        actions:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReflectionAction"
+
+    CreateActionRequest:
+      type: object
+      required: [id, text]
+      additionalProperties: false
+      properties:
+        id:
+          $ref: "#/components/schemas/UUIDv7"
+        reflection_id:
+          oneOf:
+            - $ref: "#/components/schemas/UUIDv7"
+            - type: "null"
+        text:
+          type: string
+          minLength: 1
+          maxLength: 500
+        sort_order:
+          type: integer
+          minimum: 0
+          default: 0
+
+    UpdateActionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 500
+        is_completed:
+          type: boolean
+        completed_at:
+          $ref: "#/components/schemas/NullableTimestamp"
+        is_user_edited:
+          type: boolean
+        sort_order:
+          type: integer
+          minimum: 0
+
+    InsightsPeriod:
+      type: string
+      enum: [3m, year, all]
+
+    InsightsTotals:
+      type: object
+      required: [books, pages, actions_completed]
+      additionalProperties: false
+      properties:
+        books:
+          type: integer
+          minimum: 0
+        pages:
+          type: integer
+          minimum: 0
+        actions_completed:
+          type: integer
+          minimum: 0
+
+    ThemeShare:
+      type: object
+      required: [skill_id, name, percentage, book_count]
+      additionalProperties: false
+      properties:
+        skill_id:
+          $ref: "#/components/schemas/UUIDv7"
+        name:
+          type: string
+        percentage:
+          type: integer
+          minimum: 0
+          maximum: 100
+        book_count:
+          type: integer
+          minimum: 0
+
+    TimelineEntry:
+      type: object
+      required: [year, month, user_book_id, title, author, cover_url, skills, status, finished_at]
+      additionalProperties: false
+      properties:
+        year:
+          type: integer
+          minimum: 2000
+          maximum: 2100
+        month:
+          type: integer
+          minimum: 1
+          maximum: 12
+        user_book_id:
+          $ref: "#/components/schemas/UUIDv7"
+        title:
+          type: string
+        author:
+          type: string
+        cover_url:
+          type:
+            - string
+            - "null"
+          format: uri
+        skills:
+          type: array
+          items:
+            type: string
+        status:
+          $ref: "#/components/schemas/ReadingStatus"
+        finished_at:
+          $ref: "#/components/schemas/NullableTimestamp"
+
+    InsightSnapshotStatus:
+      type: string
+      enum: [queued, processing, ready, insufficient_data, failed]
+
+    InsightSnapshot:
+      type: object
+      required:
+        - id
+        - period
+        - status
+        - key_insight
+        - generated_at
+        - updated_at
+        - deleted_at
+        - sync_seq
+      additionalProperties: false
+      properties:
+        id:
+          $ref: "#/components/schemas/UUIDv7"
+        period:
+          $ref: "#/components/schemas/InsightsPeriod"
+        status:
+          $ref: "#/components/schemas/InsightSnapshotStatus"
+        key_insight:
+          type:
+            - string
+            - "null"
+        generated_at:
+          $ref: "#/components/schemas/NullableTimestamp"
+        updated_at:
+          $ref: "#/components/schemas/Timestamp"
+        deleted_at:
+          $ref: "#/components/schemas/NullableTimestamp"
+        sync_seq:
+          $ref: "#/components/schemas/SyncSeq"
+
+    InsightsResponse:
+      type: object
+      required: [period, year, totals, themes, timeline, snapshot]
+      additionalProperties: false
+      properties:
+        period:
+          $ref: "#/components/schemas/InsightsPeriod"
+        year:
+          type: integer
+          minimum: 2000
+          maximum: 2100
+        totals:
+          $ref: "#/components/schemas/InsightsTotals"
+        themes:
+          type: array
+          items:
+            $ref: "#/components/schemas/ThemeShare"
+        timeline:
+          type: array
+          items:
+            $ref: "#/components/schemas/TimelineEntry"
+        snapshot:
+          oneOf:
+            - $ref: "#/components/schemas/InsightSnapshot"
+            - type: "null"
+
+    RefreshInsightsRequest:
+      type: object
+      required: [period]
+      additionalProperties: false
+      properties:
+        period:
+          $ref: "#/components/schemas/InsightsPeriod"
+
+    BillingSyncResponse:
+      type: object
+      required: [entitlement, quota]
+      additionalProperties: false
+      properties:
+        entitlement:
+          $ref: "#/components/schemas/EntitlementSummary"
+        quota:
+          $ref: "#/components/schemas/QuotaSummary"
+
+    RevenueCatEvent:
+      type: object
+      required: [id, type, app_user_id]
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+          minLength: 1
+        type:
+          type: string
+          minLength: 1
+        app_user_id:
+          type: string
+          minLength: 1
+        entitlement_ids:
+          type:
+            - array
+            - "null"
+          items:
+            type: string
+        expiration_at_ms:
+          type:
+            - integer
+            - "null"
+          format: int64
+        event_timestamp_ms:
+          type:
+            - integer
+            - "null"
+          format: int64
+
+    RevenueCatWebhookRequest:
+      type: object
+      required: [api_version, event]
+      additionalProperties: true
+      properties:
+        api_version:
+          type: string
+        event:
+          $ref: "#/components/schemas/RevenueCatEvent"
+
+    WebhookAckResponse:
+      type: object
+      required: [status, duplicate]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          const: ok
+        duplicate:
+          type: boolean
+
+    SyncResponse:
+      type: object
+      required:
+        - next_cursor
+        - has_more
+        - server_time
+        - books
+        - skills
+        - notes
+        - reflections
+        - actions
+        - insight_snapshots
+        - profile
+        - entitlement
+      additionalProperties: false
+      properties:
+        next_cursor:
+          $ref: "#/components/schemas/SyncSeq"
+        has_more:
+          type: boolean
+        server_time:
+          $ref: "#/components/schemas/Timestamp"
+        books:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserBook"
+        skills:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserSkill"
+        notes:
+          type: array
+          items:
+            $ref: "#/components/schemas/Note"
+        reflections:
+          type: array
+          items:
+            $ref: "#/components/schemas/Reflection"
+        actions:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReflectionAction"
+        insight_snapshots:
+          type: array
+          items:
+            $ref: "#/components/schemas/InsightSnapshot"
+        profile:
+          $ref: "#/components/schemas/MeResponse"
+        entitlement:
+          $ref: "#/components/schemas/EntitlementSummary"

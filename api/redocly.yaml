@@ -1,0 +1,9 @@
+extends:
+  - recommended-strict
+
+rules:
+  no-unused-components: error
+  operation-operationId: error
+  operation-operationId-unique: error
+  operation-4xx-response: error
+  security-defined: error
