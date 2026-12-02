@@ -1,0 +1,1413 @@
+package library_test
+
+import (
+	"cmp"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+	"uuid"
+
+	"connectrpc.com/connect"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/protobuf/types/known/fieldmaskpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	reflectionreadv1 "github.com/rustatian/reflection_read/backend/gen/reflectionread/v1"
+	"github.com/rustatian/reflection_read/backend/gen/reflectionread/v1/reflectionreadv1connect"
+	"github.com/rustatian/reflection_read/backend/internal/auth"
+	"github.com/rustatian/reflection_read/backend/internal/books"
+	"github.com/rustatian/reflection_read/backend/internal/db"
+	"github.com/rustatian/reflection_read/backend/internal/library"
+	"github.com/rustatian/reflection_read/backend/internal/me"
+	"github.com/rustatian/reflection_read/backend/internal/server"
+)
+
+const (
+	defaultMigratorURL = "postgres://migrator:migrator_dev@127.0.0.1:5432/reflection_read?sslmode=disable"
+	defaultAppUserURL  = "postgres://app_user:app_dev@127.0.0.1:5432/reflection_read?sslmode=disable"
+)
+
+var runMigrations = sync.OnceValue(func() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	migratorDSN := cmp.Or(os.Getenv("MIGRATOR_DATABASE_URL"), defaultMigratorURL)
+	return db.Migrate(ctx, migratorDSN)
+})
+
+func openAppPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+
+	if err := runMigrations(); err != nil {
+		t.Fatalf("db.Migrate failed: %v", err)
+	}
+	appDSN := cmp.Or(os.Getenv("APP_DATABASE_URL"), defaultAppUserURL)
+	pool, err := db.Open(t.Context(), appDSN)
+	if err != nil {
+		t.Fatalf("db.Open failed: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+func newH2CClient() *http.Client {
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	return &http.Client{
+		Transport: &http.Transport{
+			Protocols: protocols,
+		},
+	}
+}
+
+func generateEd25519PEM(t *testing.T) []byte {
+	t.Helper()
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ed25519 key: %v", err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatalf("marshal ed25519 pkcs8: %v", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+}
+
+type fakeMediaStore struct {
+	mu       sync.Mutex
+	putCalls []signedPutCall
+	getCalls []string
+	putErr   error
+	getErr   error
+}
+
+type signedPutCall struct {
+	objectKey   string
+	contentType string
+	maxBytes    int64
+	expiresAt   time.Time
+}
+
+func (f *fakeMediaStore) SignPutURL(_ context.Context, objectKey, contentType string, maxBytes int64, expiresAt time.Time) (string, map[string]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.putErr != nil {
+		return "", nil, f.putErr
+	}
+	f.putCalls = append(f.putCalls, signedPutCall{
+		objectKey:   objectKey,
+		contentType: contentType,
+		maxBytes:    maxBytes,
+		expiresAt:   expiresAt,
+	})
+	return "https://storage.googleapis.com/private-bucket/" + objectKey + "?sig=put", map[string]string{
+		"Content-Type":                contentType,
+		"x-goog-content-length-range": fmt.Sprintf("1,%d", maxBytes),
+	}, nil
+}
+
+func (f *fakeMediaStore) SignGetURL(_ context.Context, objectKey string, expiresAt time.Time) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.getErr != nil {
+		return "", f.getErr
+	}
+	f.getCalls = append(f.getCalls, objectKey)
+	return fmt.Sprintf("https://storage.googleapis.com/private-bucket/%s?sig=get&exp=%d", objectKey, expiresAt.Unix()), nil
+}
+
+type fakeCatalogCoverURLer struct{}
+
+func (fakeCatalogCoverURLer) PublicURL(objectKey string) string {
+	return "https://storage.googleapis.com/catalog-bucket/" + objectKey
+}
+
+type fakeCoverEnsurer struct {
+	pool  *pgxpool.Pool
+	calls atomic.Int32
+	fn    func(ctx context.Context, catalogBookID uuid.UUID) (string, error)
+}
+
+func (f *fakeCoverEnsurer) EnsureCatalogCover(ctx context.Context, catalogBookID uuid.UUID) (string, error) {
+	f.calls.Add(1)
+	if f.fn != nil {
+		return f.fn(ctx, catalogBookID)
+	}
+	objectKey := "covers/" + catalogBookID.String() + ".jpg"
+	tag, err := f.pool.Exec(ctx, "UPDATE books_catalog SET cover_gcs_key = $2 WHERE id = $1", catalogBookID.String(), objectKey)
+	if err != nil {
+		return "", err
+	}
+	if tag.RowsAffected() == 0 {
+		return "", books.ErrCatalogBookNotFound
+	}
+	return "https://storage.googleapis.com/catalog-bucket/" + objectKey, nil
+}
+
+type testHarness struct {
+	pool    *pgxpool.Pool
+	media   *fakeMediaStore
+	ensurer *fakeCoverEnsurer
+	signer  *auth.TokenSigner
+	client  reflectionreadv1connect.LibraryServiceClient
+	nowMu   sync.RWMutex
+	now     time.Time
+}
+
+func (h *testHarness) currentNow() time.Time {
+	h.nowMu.RLock()
+	defer h.nowMu.RUnlock()
+	return h.now
+}
+
+func (h *testHarness) advanceNow(d time.Duration) {
+	h.nowMu.Lock()
+	defer h.nowMu.Unlock()
+	h.now = h.now.Add(d)
+}
+
+func newHarness(t *testing.T) *testHarness {
+	t.Helper()
+
+	pool := openAppPool(t)
+	h := &testHarness{
+		pool:    pool,
+		media:   new(fakeMediaStore),
+		ensurer: &fakeCoverEnsurer{pool: pool},
+		now:     time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC),
+	}
+
+	signer, err := auth.NewTokenSigner(generateEd25519PEM(t), "reflection-read", "reflection-read-ios", 48*time.Hour, h.currentNow)
+	if err != nil {
+		t.Fatalf("new token signer: %v", err)
+	}
+	h.signer = signer
+
+	meSvc := me.NewService(&me.ServiceConfig{
+		Pool: pool,
+		Now:  h.currentNow,
+	})
+	libSvc := library.NewService(&library.ServiceConfig{
+		Pool:          pool,
+		Media:         h.media,
+		CatalogCovers: fakeCatalogCoverURLer{},
+		CoverEnsurer:  h.ensurer,
+		Now:           h.currentNow,
+	})
+
+	handler := server.NewHandler(pool.Ping, func(mux *http.ServeMux) {
+		library.RegisterConnectRoutes(mux, libSvc, signer, meSvc, nil)
+	})
+	ts := httptest.NewUnstartedServer(handler)
+	ts.Config.Protocols = server.NewProtocols()
+	ts.Start()
+	t.Cleanup(ts.Close)
+
+	h.client = reflectionreadv1connect.NewLibraryServiceClient(newH2CClient(), ts.URL, connect.WithGRPC())
+	return h
+}
+
+func (h *testHarness) createUser(t *testing.T, consented bool) (uuid.UUID, string) {
+	t.Helper()
+
+	uid := uuid.NewV7()
+	err := db.WithTenantTx(t.Context(), h.pool, uid, func(tx pgx.Tx) error {
+		var consentAt *time.Time
+		if consented {
+			consentAt = new(h.now)
+		}
+		if _, err := tx.Exec(t.Context(),
+			"INSERT INTO users (id, display_name, ai_consent_at) VALUES ($1, $2, $3)",
+			uid.String(), "Reader "+uid.String()[:8], consentAt,
+		); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(),
+			"INSERT INTO entitlements (user_id, tier, status) VALUES ($1, 'free', 'active')",
+			uid.String(),
+		)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = db.WithTenantTx(ctx, h.pool, uid, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, "DELETE FROM users WHERE id = $1", uid.String())
+			return err
+		})
+	})
+
+	token, err := h.signer.Issue(uid)
+	if err != nil {
+		t.Fatalf("issue access token: %v", err)
+	}
+	return uid, token
+}
+
+func (h *testHarness) seedCatalogBook(t *testing.T, sourceCover *string) uuid.UUID {
+	t.Helper()
+
+	id := uuid.NewV7()
+	if _, err := h.pool.Exec(t.Context(),
+		"INSERT INTO books_catalog (id, title, author, source_cover_url) VALUES ($1, 'Catalog Title', 'Catalog Author', $2)",
+		id.String(), sourceCover,
+	); err != nil {
+		t.Fatalf("seed catalog book: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = h.pool.Exec(ctx, "DELETE FROM books_catalog WHERE id = $1", id.String())
+	})
+	return id
+}
+
+func authReq[T any](token string, msg *T, idemKey ...string) *connect.Request[T] {
+	req := connect.NewRequest(msg)
+	if token != "" {
+		req.Header().Set("Authorization", "Bearer "+token)
+	}
+	if len(idemKey) > 0 && idemKey[0] != "" {
+		req.Header().Set("Idempotency-Key", idemKey[0])
+	}
+	return req
+}
+
+func assertConnectCode(t *testing.T, err error, want connect.Code) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected connect error %v, got nil", want)
+	}
+	if got := connect.CodeOf(err); got != want {
+		t.Fatalf("connect code = %v, want %v (err: %v)", got, want, err)
+	}
+}
+
+func TestLibraryBooksCRUDAndCoverCaching(t *testing.T) {
+	h := newHarness(t)
+	ctx := t.Context()
+	userA, tokenA := h.createUser(t, false)
+	_, tokenB := h.createUser(t, false)
+
+	t.Run("manual add, progress_percent, skills dedup, update mask, custom cover, and soft delete", func(t *testing.T) {
+		bookID := uuid.NewV7().String()
+		started := h.now.Add(-48 * time.Hour)
+
+		addResp, err := h.client.AddBook(ctx, authReq(tokenA, &reflectionreadv1.AddBookRequest{
+			Id:            bookID,
+			Title:         "  Designing Data-Intensive Applications  ",
+			Author:        "Martin Kleppmann",
+			PublishedYear: new(int32(2017)),
+			PageCount:     new(int32(600)),
+			CurrentPage:   150,
+			Status:        reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+			Skills:        []string{"Distributed Systems", "distributed systems", " Architecture "},
+			StartedAt:     timestamppb.New(started),
+		}))
+		if err != nil {
+			t.Fatalf("AddBook failed: %v", err)
+		}
+
+		book := addResp.Msg.GetBook()
+		if book.GetId() != bookID {
+			t.Fatalf("book.id = %q, want %q", book.GetId(), bookID)
+		}
+		if book.GetTitle() != "Designing Data-Intensive Applications" {
+			t.Fatalf("book.title = %q, want trimmed title", book.GetTitle())
+		}
+		if book.GetProgressPercent() != 25 {
+			t.Fatalf("progress_percent = %d, want 25", book.GetProgressPercent())
+		}
+		if book.GetSyncSeq() <= 0 {
+			t.Fatalf("sync_seq = %d, want > 0", book.GetSyncSeq())
+		}
+		if len(book.GetSkills()) != 2 || book.GetSkills()[0].GetName() != "Distributed Systems" || book.GetSkills()[1].GetName() != "Architecture" {
+			t.Fatalf("skills = %+v, want [Distributed Systems, Architecture]", book.GetSkills())
+		}
+
+		// Cross-tenant GetBook must fail with NotFound under RLS.
+		_, err = h.client.GetBook(ctx, authReq(tokenB, &reflectionreadv1.GetBookRequest{Id: bookID}))
+		assertConnectCode(t, err, connect.CodeNotFound)
+
+		// InitBookCoverUpload mints a 5-minute V4 Signed PUT URL scoped to users/<uid>/covers/.
+		coverInit, err := h.client.InitBookCoverUpload(ctx, authReq(tokenA, &reflectionreadv1.InitBookCoverUploadRequest{
+			UserBookId:  bookID,
+			ContentType: "image/webp",
+			SizeBytes:   204800,
+		}))
+		if err != nil {
+			t.Fatalf("InitBookCoverUpload failed: %v", err)
+		}
+		upload := coverInit.Msg.GetUpload()
+		wantPrefix := "users/" + userA.String() + "/covers/"
+		if !strings.HasPrefix(upload.GetObjectKey(), wantPrefix) || !strings.HasSuffix(upload.GetObjectKey(), ".webp") {
+			t.Fatalf("cover object_key = %q, want prefix %q and .webp suffix", upload.GetObjectKey(), wantPrefix)
+		}
+		if upload.GetMaxBytes() != library.MaxCoverSizeBytes {
+			t.Fatalf("max_bytes = %d, want %d", upload.GetMaxBytes(), library.MaxCoverSizeBytes)
+		}
+		if !upload.GetExpiresAt().AsTime().Equal(h.now.Add(library.DefaultCoverUploadTTL)) {
+			t.Fatalf("expires_at = %v, want %v", upload.GetExpiresAt().AsTime(), h.now.Add(library.DefaultCoverUploadTTL))
+		}
+
+		// UpdateBook applies FieldMask updates including custom cover, clearing nullable published_year,
+		// replacing skills, and transitioning status to READ (progress_percent = 100).
+		finished := h.now
+		updResp, err := h.client.UpdateBook(ctx, authReq(tokenA, &reflectionreadv1.UpdateBookRequest{
+			Id:                bookID,
+			PublishedYear:     nil,
+			Status:            new(reflectionreadv1.ReadingStatus_READING_STATUS_READ),
+			CustomCoverGcsKey: new(upload.GetObjectKey()),
+			Skills:            []string{"Data Engineering"},
+			FinishedAt:        timestamppb.New(finished),
+			UpdateMask: &fieldmaskpb.FieldMask{
+				Paths: []string{"published_year", "status", "custom_cover_gcs_key", "skills", "finished_at"},
+			},
+		}))
+		if err != nil {
+			t.Fatalf("UpdateBook failed: %v", err)
+		}
+		updated := updResp.Msg.GetBook()
+		if updated.PublishedYear != nil {
+			t.Fatalf("published_year = %v, want nil after mask clear", *updated.PublishedYear)
+		}
+		if updated.GetStatus() != reflectionreadv1.ReadingStatus_READING_STATUS_READ {
+			t.Fatalf("status = %v, want READ", updated.GetStatus())
+		}
+		if updated.GetProgressPercent() != 100 {
+			t.Fatalf("progress_percent = %d, want 100 for READ book", updated.GetProgressPercent())
+		}
+		if !strings.Contains(updated.GetCoverUrl(), upload.GetObjectKey()) || !strings.Contains(updated.GetCoverUrl(), "sig=get") {
+			t.Fatalf("cover_url = %q, want signed GET URL for custom cover", updated.GetCoverUrl())
+		}
+		if len(updated.GetSkills()) != 1 || updated.GetSkills()[0].GetName() != "Data Engineering" {
+			t.Fatalf("skills = %+v, want [Data Engineering]", updated.GetSkills())
+		}
+		if updated.GetSyncSeq() <= book.GetSyncSeq() {
+			t.Fatalf("sync_seq = %d, want > %d", updated.GetSyncSeq(), book.GetSyncSeq())
+		}
+
+		// Clearing skills via FieldMask empties skills and advances sync_seq.
+		clearSkillsResp, err := h.client.UpdateBook(ctx, authReq(tokenA, &reflectionreadv1.UpdateBookRequest{
+			Id:         bookID,
+			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"skills"}},
+		}))
+		if err != nil {
+			t.Fatalf("UpdateBook clear skills failed: %v", err)
+		}
+		if len(clearSkillsResp.Msg.GetBook().GetSkills()) != 0 {
+			t.Fatalf("skills = %+v, want empty", clearSkillsResp.Msg.GetBook().GetSkills())
+		}
+		if clearSkillsResp.Msg.GetBook().GetSyncSeq() <= updated.GetSyncSeq() {
+			t.Fatalf("sync_seq = %d, want > %d", clearSkillsResp.Msg.GetBook().GetSyncSeq(), updated.GetSyncSeq())
+		}
+
+		// DeleteBook soft-deletes the book so GetBook returns NotFound and row keeps deleted_at tombstone.
+		if _, err := h.client.DeleteBook(ctx, authReq(tokenA, &reflectionreadv1.DeleteBookRequest{Id: bookID})); err != nil {
+			t.Fatalf("DeleteBook failed: %v", err)
+		}
+		_, err = h.client.GetBook(ctx, authReq(tokenA, &reflectionreadv1.GetBookRequest{Id: bookID}))
+		assertConnectCode(t, err, connect.CodeNotFound)
+
+		var deletedAt *time.Time
+		err = db.WithTenantTx(ctx, h.pool, userA, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, "SELECT deleted_at FROM user_books WHERE id = $1", bookID).Scan(&deletedAt)
+		})
+		if err != nil || deletedAt == nil {
+			t.Fatalf("expected non-nil deleted_at tombstone, got deletedAt=%v err=%v", deletedAt, err)
+		}
+	})
+
+	t.Run("catalog book add triggers EnsureCatalogCover and falls back to source_cover_url on transient cover error", func(t *testing.T) {
+		sourceURL := "https://images.example.com/book.jpg"
+		catID := h.seedCatalogBook(t, new(sourceURL))
+
+		addResp, err := h.client.AddBook(ctx, authReq(tokenA, &reflectionreadv1.AddBookRequest{
+			Id:            uuid.NewV7().String(),
+			CatalogBookId: new(catID.String()),
+			Title:         "Catalog Title",
+			Author:        "Catalog Author",
+			Status:        reflectionreadv1.ReadingStatus_READING_STATUS_WANT_TO_READ,
+		}))
+		if err != nil {
+			t.Fatalf("AddBook with catalog_book_id failed: %v", err)
+		}
+		wantCover := "https://storage.googleapis.com/catalog-bucket/covers/" + catID.String() + ".jpg"
+		if addResp.Msg.GetBook().GetCoverUrl() != wantCover {
+			t.Fatalf("cover_url = %q, want %q", addResp.Msg.GetBook().GetCoverUrl(), wantCover)
+		}
+
+		// Transient cover caching failure must not block AddBook and must preserve source_cover_url fallback.
+		catID2 := h.seedCatalogBook(t, new("https://images.example.com/fallback.jpg"))
+		h.ensurer.fn = func(context.Context, uuid.UUID) (string, error) {
+			return "", errors.New("upstream cover timeout")
+		}
+		t.Cleanup(func() { h.ensurer.fn = nil })
+
+		addResp2, err := h.client.AddBook(ctx, authReq(tokenA, &reflectionreadv1.AddBookRequest{
+			Id:            uuid.NewV7().String(),
+			CatalogBookId: new(catID2.String()),
+			Title:         "Fallback Title",
+			Author:        "Fallback Author",
+			Status:        reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+		}))
+		if err != nil {
+			t.Fatalf("AddBook fallback failed: %v", err)
+		}
+		if addResp2.Msg.GetBook().GetCoverUrl() != "https://images.example.com/fallback.jpg" {
+			t.Fatalf("fallback cover_url = %q, want source_cover_url", addResp2.Msg.GetBook().GetCoverUrl())
+		}
+	})
+
+	t.Run("ListBooks returns tab counts, status filter, and stable cursor pagination", func(t *testing.T) {
+		_, tok := h.createUser(t, false)
+		statuses := []reflectionreadv1.ReadingStatus{
+			reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+			reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+			reflectionreadv1.ReadingStatus_READING_STATUS_READ,
+			reflectionreadv1.ReadingStatus_READING_STATUS_WANT_TO_READ,
+		}
+		addedIDs := make([]string, 0, len(statuses))
+		for i, st := range statuses {
+			id := uuid.NewV7().String()
+			addedIDs = append(addedIDs, id)
+			if _, err := h.client.AddBook(ctx, authReq(tok, &reflectionreadv1.AddBookRequest{
+				Id:     id,
+				Title:  fmt.Sprintf("Book %d", i),
+				Author: "Author",
+				Status: st,
+			})); err != nil {
+				t.Fatalf("seed book %d: %v", i, err)
+			}
+		}
+
+		// Paginate all books with limit=2.
+		var seen []string
+		var cursor *string
+		for {
+			resp, err := h.client.ListBooks(ctx, authReq(tok, &reflectionreadv1.ListBooksRequest{
+				Cursor: cursor,
+				Limit:  2,
+			}))
+			if err != nil {
+				t.Fatalf("ListBooks page failed: %v", err)
+			}
+			counts := resp.Msg.GetCounts()
+			if counts.GetReading() != 2 || counts.GetRead() != 1 || counts.GetWantToRead() != 1 || counts.GetAll() != 4 {
+				t.Fatalf("counts = %+v, want {2,1,1,4}", counts)
+			}
+			for _, item := range resp.Msg.GetItems() {
+				seen = append(seen, item.GetId())
+			}
+			if resp.Msg.NextCursor == nil {
+				break
+			}
+			cursor = resp.Msg.NextCursor
+		}
+		if len(seen) != len(addedIDs) {
+			t.Fatalf("paginated count = %d, want %d", len(seen), len(addedIDs))
+		}
+		slices.Sort(seen)
+		slices.Sort(addedIDs)
+		if !slices.Equal(seen, addedIDs) {
+			t.Fatalf("paginated IDs = %v, want %v", seen, addedIDs)
+		}
+
+		// Filtered list still reports global status tab counts.
+		filtered, err := h.client.ListBooks(ctx, authReq(tok, &reflectionreadv1.ListBooksRequest{
+			Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+			Limit:  10,
+		}))
+		if err != nil {
+			t.Fatalf("ListBooks filtered failed: %v", err)
+		}
+		if len(filtered.Msg.GetItems()) != 2 {
+			t.Fatalf("filtered items = %d, want 2", len(filtered.Msg.GetItems()))
+		}
+		if filtered.Msg.GetCounts().GetAll() != 4 {
+			t.Fatalf("counts.all = %d, want 4", filtered.Msg.GetCounts().GetAll())
+		}
+	})
+}
+
+func TestLibraryValidationTable(t *testing.T) {
+	h := newHarness(t)
+	ctx := t.Context()
+	userA, tokenA := h.createUser(t, false)
+	userB, _ := h.createUser(t, false)
+
+	validBookID := uuid.NewV7().String()
+	if _, err := h.client.AddBook(ctx, authReq(tokenA, &reflectionreadv1.AddBookRequest{
+		Id:     validBookID,
+		Title:  "Valid Book",
+		Author: "Valid Author",
+		Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+	})); err != nil {
+		t.Fatalf("seed book: %v", err)
+	}
+
+	tests := []struct {
+		name     string
+		call     func() error
+		wantCode connect.Code
+	}{
+		{
+			name: "rejects unauthenticated ListBooks",
+			call: func() error {
+				_, err := h.client.ListBooks(ctx, authReq("", &reflectionreadv1.ListBooksRequest{}))
+				return err
+			},
+			wantCode: connect.CodeUnauthenticated,
+		},
+		{
+			name: "rejects UUIDv4 id on AddBook",
+			call: func() error {
+				_, err := h.client.AddBook(ctx, authReq(tokenA, &reflectionreadv1.AddBookRequest{
+					Id:     uuid.New().String(),
+					Title:  "Book",
+					Author: "Author",
+					Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+				}))
+				return err
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects uppercase UUIDv7 on AddBook",
+			call: func() error {
+				_, err := h.client.AddBook(ctx, authReq(tokenA, &reflectionreadv1.AddBookRequest{
+					Id:     strings.ToUpper(uuid.NewV7().String()),
+					Title:  "Book",
+					Author: "Author",
+					Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+				}))
+				return err
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects unspecified status on AddBook",
+			call: func() error {
+				_, err := h.client.AddBook(ctx, authReq(tokenA, &reflectionreadv1.AddBookRequest{
+					Id:     uuid.NewV7().String(),
+					Title:  "Book",
+					Author: "Author",
+				}))
+				return err
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects out-of-range published_year on AddBook",
+			call: func() error {
+				_, err := h.client.AddBook(ctx, authReq(tokenA, &reflectionreadv1.AddBookRequest{
+					Id:            uuid.NewV7().String(),
+					Title:         "Book",
+					Author:        "Author",
+					PublishedYear: new(int32(999)),
+					Status:        reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+				}))
+				return err
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects duplicate book id without idempotency key",
+			call: func() error {
+				_, err := h.client.AddBook(ctx, authReq(tokenA, &reflectionreadv1.AddBookRequest{
+					Id:     validBookID,
+					Title:  "Duplicate",
+					Author: "Author",
+					Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+				}))
+				return err
+			},
+			wantCode: connect.CodeAlreadyExists,
+		},
+		{
+			name: "rejects unknown catalog_book_id on AddBook",
+			call: func() error {
+				_, err := h.client.AddBook(ctx, authReq(tokenA, &reflectionreadv1.AddBookRequest{
+					Id:            uuid.NewV7().String(),
+					CatalogBookId: new(uuid.NewV7().String()),
+					Title:         "Missing Catalog",
+					Author:        "Author",
+					Status:        reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+				}))
+				return err
+			},
+			wantCode: connect.CodeNotFound,
+		},
+		{
+			name: "rejects empty update_mask on UpdateBook",
+			call: func() error {
+				_, err := h.client.UpdateBook(ctx, authReq(tokenA, &reflectionreadv1.UpdateBookRequest{
+					Id:    validBookID,
+					Title: new("New Title"),
+				}))
+				return err
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects cross-tenant custom_cover_gcs_key on UpdateBook",
+			call: func() error {
+				_, err := h.client.UpdateBook(ctx, authReq(tokenA, &reflectionreadv1.UpdateBookRequest{
+					Id:                validBookID,
+					CustomCoverGcsKey: new("users/" + userB.String() + "/covers/" + uuid.NewV7().String() + ".jpg"),
+					UpdateMask:        &fieldmaskpb.FieldMask{Paths: []string{"custom_cover_gcs_key"}},
+				}))
+				return err
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects path traversal custom_cover_gcs_key on UpdateBook",
+			call: func() error {
+				_, err := h.client.UpdateBook(ctx, authReq(tokenA, &reflectionreadv1.UpdateBookRequest{
+					Id:                validBookID,
+					CustomCoverGcsKey: new("users/" + userA.String() + "/covers/../avatars/a.jpg"),
+					UpdateMask:        &fieldmaskpb.FieldMask{Paths: []string{"custom_cover_gcs_key"}},
+				}))
+				return err
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects oversized cover upload init",
+			call: func() error {
+				_, err := h.client.InitBookCoverUpload(ctx, authReq(tokenA, &reflectionreadv1.InitBookCoverUploadRequest{
+					UserBookId:  validBookID,
+					ContentType: "image/jpeg",
+					SizeBytes:   library.MaxCoverSizeBytes + 1,
+				}))
+				return err
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects malformed cursor on ListBooks",
+			call: func() error {
+				_, err := h.client.ListBooks(ctx, authReq(tokenA, &reflectionreadv1.ListBooksRequest{
+					Cursor: new("not-a-valid-cursor"),
+				}))
+				return err
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects voice note exceeding 2 MiB cap",
+			call: func() error {
+				_, err := h.client.InitVoiceNote(ctx, authReq(tokenA, &reflectionreadv1.InitVoiceNoteRequest{
+					Id:               uuid.NewV7().String(),
+					UserBookId:       validBookID,
+					AudioDurationSec: 60,
+					AudioSizeBytes:   int32(library.MaxVoiceSizeBytes) + 1,
+					WaveformPeaks:    []float32{0.5},
+				}))
+				return err
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects voice note exceeding 300 second cap",
+			call: func() error {
+				_, err := h.client.InitVoiceNote(ctx, authReq(tokenA, &reflectionreadv1.InitVoiceNoteRequest{
+					Id:               uuid.NewV7().String(),
+					UserBookId:       validBookID,
+					AudioDurationSec: 301,
+					AudioSizeBytes:   1024,
+					WaveformPeaks:    []float32{0.5},
+				}))
+				return err
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects voice note with NaN waveform peak",
+			call: func() error {
+				_, err := h.client.InitVoiceNote(ctx, authReq(tokenA, &reflectionreadv1.InitVoiceNoteRequest{
+					Id:               uuid.NewV7().String(),
+					UserBookId:       validBookID,
+					AudioDurationSec: 30,
+					AudioSizeBytes:   1024,
+					WaveformPeaks:    []float32{float32(math.NaN())},
+				}))
+				return err
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects voice note with waveform peak above 1",
+			call: func() error {
+				_, err := h.client.InitVoiceNote(ctx, authReq(tokenA, &reflectionreadv1.InitVoiceNoteRequest{
+					Id:               uuid.NewV7().String(),
+					UserBookId:       validBookID,
+					AudioDurationSec: 30,
+					AudioSizeBytes:   1024,
+					WaveformPeaks:    []float32{1.01},
+				}))
+				return err
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects short idempotency-key header",
+			call: func() error {
+				_, err := h.client.CreateTextNote(ctx, authReq(tokenA, &reflectionreadv1.CreateTextNoteRequest{
+					Id:         uuid.NewV7().String(),
+					UserBookId: validBookID,
+					Content:    "note",
+				}, "short"))
+				return err
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects unknown UpdateBook update_mask path",
+			call: func() error {
+				_, err := h.client.UpdateBook(ctx, authReq(tokenA, &reflectionreadv1.UpdateBookRequest{
+					Id:         validBookID,
+					UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"unknown_field"}},
+				}))
+				return err
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects clearing non-nullable title on UpdateBook",
+			call: func() error {
+				_, err := h.client.UpdateBook(ctx, authReq(tokenA, &reflectionreadv1.UpdateBookRequest{
+					Id:         validBookID,
+					UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"title"}},
+				}))
+				return err
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects empty update_mask on UpdateAction",
+			call: func() error {
+				_, err := h.client.UpdateAction(ctx, authReq(tokenA, &reflectionreadv1.UpdateActionRequest{
+					Id: uuid.NewV7().String(),
+				}))
+				return err
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects unknown update_mask path on UpdateAction",
+			call: func() error {
+				_, err := h.client.UpdateAction(ctx, authReq(tokenA, &reflectionreadv1.UpdateActionRequest{
+					Id:         uuid.NewV7().String(),
+					UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"bad_path"}},
+				}))
+				return err
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name: "rejects negative sort_order on UpdateAction",
+			call: func() error {
+				_, err := h.client.UpdateAction(ctx, authReq(tokenA, &reflectionreadv1.UpdateActionRequest{
+					Id:         uuid.NewV7().String(),
+					SortOrder:  new(int32(-1)),
+					UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"sort_order"}},
+				}))
+				return err
+			},
+			wantCode: connect.CodeInvalidArgument,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assertConnectCode(t, tc.call(), tc.wantCode)
+		})
+	}
+}
+
+func TestLibraryNotesVoiceAndAudioURLs(t *testing.T) {
+	h := newHarness(t)
+	ctx := t.Context()
+	userA, tokenA := h.createUser(t, false)
+	_, tokenB := h.createUser(t, false)
+
+	bookID := uuid.NewV7().String()
+	if _, err := h.client.AddBook(ctx, authReq(tokenA, &reflectionreadv1.AddBookRequest{
+		Id:     bookID,
+		Title:  "Thinking in Systems",
+		Author: "Donella Meadows",
+		Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+	})); err != nil {
+		t.Fatalf("seed book: %v", err)
+	}
+
+	textID := uuid.NewV7().String()
+	t1 := h.now.Add(-2 * time.Hour)
+	textResp, err := h.client.CreateTextNote(ctx, authReq(tokenA, &reflectionreadv1.CreateTextNoteRequest{
+		Id:         textID,
+		UserBookId: bookID,
+		Content:    "Feedback loops stabilize or amplify system behavior.",
+		CreatedAt:  timestamppb.New(t1),
+	}))
+	if err != nil {
+		t.Fatalf("CreateTextNote failed: %v", err)
+	}
+	if textResp.Msg.GetNote().GetKind() != reflectionreadv1.NoteKind_NOTE_KIND_TEXT {
+		t.Fatalf("kind = %v, want TEXT", textResp.Msg.GetNote().GetKind())
+	}
+
+	voiceID := uuid.NewV7().String()
+	t2 := h.now.Add(-1 * time.Hour)
+	peaks := []float32{0.1, 0.45, 0.9, 0.3}
+	voiceResp, err := h.client.InitVoiceNote(ctx, authReq(tokenA, &reflectionreadv1.InitVoiceNoteRequest{
+		Id:               voiceID,
+		UserBookId:       bookID,
+		AudioDurationSec: 45,
+		AudioSizeBytes:   180000,
+		WaveformPeaks:    peaks,
+		CreatedAt:        timestamppb.New(t2),
+	}))
+	if err != nil {
+		t.Fatalf("InitVoiceNote failed: %v", err)
+	}
+	vNote := voiceResp.Msg.GetNote()
+	vUpload := voiceResp.Msg.GetUpload()
+	wantAudioKey := "users/" + userA.String() + "/audio/" + voiceID + ".m4a"
+	if vNote.GetKind() != reflectionreadv1.NoteKind_NOTE_KIND_VOICE {
+		t.Fatalf("voice kind = %v, want VOICE", vNote.GetKind())
+	}
+	if vNote.GetTranscriptionStatus() != reflectionreadv1.TranscriptionStatus_TRANSCRIPTION_STATUS_PENDING_UPLOAD {
+		t.Fatalf("transcription_status = %v, want PENDING_UPLOAD", vNote.GetTranscriptionStatus())
+	}
+	if !slices.Equal(vNote.GetWaveformPeaks(), peaks) {
+		t.Fatalf("waveform_peaks = %v, want %v", vNote.GetWaveformPeaks(), peaks)
+	}
+	if vUpload.GetObjectKey() != wantAudioKey {
+		t.Fatalf("object_key = %q, want %q", vUpload.GetObjectKey(), wantAudioKey)
+	}
+	if vUpload.GetMaxBytes() != library.MaxVoiceSizeBytes {
+		t.Fatalf("max_bytes = %d, want %d", vUpload.GetMaxBytes(), library.MaxVoiceSizeBytes)
+	}
+	if vUpload.GetUploadHeaders()["Content-Type"] != "audio/mp4" {
+		t.Fatalf("Content-Type header = %q, want audio/mp4", vUpload.GetUploadHeaders()["Content-Type"])
+	}
+	if !vUpload.GetExpiresAt().AsTime().Equal(h.now.Add(library.DefaultVoiceUploadTTL)) {
+		t.Fatalf("voice upload expires_at = %v, want %v", vUpload.GetExpiresAt().AsTime(), h.now.Add(library.DefaultVoiceUploadTTL))
+	}
+
+	// GetBook reflects notes_count = 2.
+	bookResp, err := h.client.GetBook(ctx, authReq(tokenA, &reflectionreadv1.GetBookRequest{Id: bookID}))
+	if err != nil {
+		t.Fatalf("GetBook failed: %v", err)
+	}
+	if bookResp.Msg.GetBook().GetNotesCount() != 2 {
+		t.Fatalf("notes_count = %d, want 2", bookResp.Msg.GetBook().GetNotesCount())
+	}
+
+	// ListBookNotes paginates newest-first and supports kind filter.
+	page1, err := h.client.ListBookNotes(ctx, authReq(tokenA, &reflectionreadv1.ListBookNotesRequest{
+		UserBookId: bookID,
+		Limit:      1,
+	}))
+	if err != nil {
+		t.Fatalf("ListBookNotes page 1 failed: %v", err)
+	}
+	if len(page1.Msg.GetItems()) != 1 || page1.Msg.GetItems()[0].GetId() != voiceID || page1.Msg.NextCursor == nil {
+		t.Fatalf("page1 = %+v, want voice note with next_cursor", page1.Msg)
+	}
+	page2, err := h.client.ListBookNotes(ctx, authReq(tokenA, &reflectionreadv1.ListBookNotesRequest{
+		UserBookId: bookID,
+		Cursor:     page1.Msg.NextCursor,
+		Limit:      1,
+	}))
+	if err != nil {
+		t.Fatalf("ListBookNotes page 2 failed: %v", err)
+	}
+	if len(page2.Msg.GetItems()) != 1 || page2.Msg.GetItems()[0].GetId() != textID || page2.Msg.NextCursor != nil {
+		t.Fatalf("page2 = %+v, want text note without next_cursor", page2.Msg)
+	}
+
+	voiceOnly, err := h.client.ListBookNotes(ctx, authReq(tokenA, &reflectionreadv1.ListBookNotesRequest{
+		UserBookId: bookID,
+		Kind:       reflectionreadv1.NoteKind_NOTE_KIND_VOICE,
+	}))
+	if err != nil || len(voiceOnly.Msg.GetItems()) != 1 || voiceOnly.Msg.GetItems()[0].GetId() != voiceID {
+		t.Fatalf("voice-only list = %+v, err=%v", voiceOnly, err)
+	}
+
+	// UpdateNote updates content and advances sync_seq.
+	updNote, err := h.client.UpdateNote(ctx, authReq(tokenA, &reflectionreadv1.UpdateNoteRequest{
+		Id:      voiceID,
+		Content: "Edited transcript",
+	}))
+	if err != nil {
+		t.Fatalf("UpdateNote failed: %v", err)
+	}
+	if updNote.Msg.GetNote().GetContent() != "Edited transcript" || updNote.Msg.GetNote().GetSyncSeq() <= vNote.GetSyncSeq() {
+		t.Fatalf("updated note = %+v, want updated content and higher sync_seq", updNote.Msg.GetNote())
+	}
+
+	// GetNoteAudioUrl mints 15-minute V4 Signed GET URL for voice note; rejects text note & cross-tenant access.
+	audioResp, err := h.client.GetNoteAudioUrl(ctx, authReq(tokenA, &reflectionreadv1.GetNoteAudioUrlRequest{NoteId: voiceID}))
+	if err != nil {
+		t.Fatalf("GetNoteAudioUrl failed: %v", err)
+	}
+	if !strings.Contains(audioResp.Msg.GetAudioUrl(), wantAudioKey) {
+		t.Fatalf("audio_url = %q, want key %q", audioResp.Msg.GetAudioUrl(), wantAudioKey)
+	}
+	if !audioResp.Msg.GetExpiresAt().AsTime().Equal(h.now.Add(library.DefaultMediaDownloadTTL)) {
+		t.Fatalf("audio expires_at = %v, want %v", audioResp.Msg.GetExpiresAt().AsTime(), h.now.Add(library.DefaultMediaDownloadTTL))
+	}
+
+	_, err = h.client.GetNoteAudioUrl(ctx, authReq(tokenA, &reflectionreadv1.GetNoteAudioUrlRequest{NoteId: textID}))
+	assertConnectCode(t, err, connect.CodeNotFound)
+
+	_, err = h.client.GetNoteAudioUrl(ctx, authReq(tokenB, &reflectionreadv1.GetNoteAudioUrlRequest{NoteId: voiceID}))
+	assertConnectCode(t, err, connect.CodeNotFound)
+
+	// DeleteNote soft-deletes note and drops notes_count to 1.
+	if _, err := h.client.DeleteNote(ctx, authReq(tokenA, &reflectionreadv1.DeleteNoteRequest{Id: textID})); err != nil {
+		t.Fatalf("DeleteNote failed: %v", err)
+	}
+	bookResp, err = h.client.GetBook(ctx, authReq(tokenA, &reflectionreadv1.GetBookRequest{Id: bookID}))
+	if err != nil || bookResp.Msg.GetBook().GetNotesCount() != 1 {
+		t.Fatalf("notes_count after delete = %d (err=%v), want 1", bookResp.Msg.GetBook().GetNotesCount(), err)
+	}
+}
+
+func TestLibraryReflectionsAndActions(t *testing.T) {
+	h := newHarness(t)
+	ctx := t.Context()
+	userA, tokenA := h.createUser(t, false)
+
+	bookID := uuid.NewV7().String()
+	if _, err := h.client.AddBook(ctx, authReq(tokenA, &reflectionreadv1.AddBookRequest{
+		Id:     bookID,
+		Title:  "Good Strategy Bad Strategy",
+		Author: "Richard Rumelt",
+		Status: reflectionreadv1.ReadingStatus_READING_STATUS_READ,
+	})); err != nil {
+		t.Fatalf("seed book: %v", err)
+	}
+
+	noteResp, err := h.client.CreateTextNote(ctx, authReq(tokenA, &reflectionreadv1.CreateTextNoteRequest{
+		Id:         uuid.NewV7().String(),
+		UserBookId: bookID,
+		Content:    "Kernel of good strategy: diagnosis, guiding policy, coherent actions.",
+	}))
+	if err != nil {
+		t.Fatalf("seed note: %v", err)
+	}
+	watermark := noteResp.Msg.GetNote().GetSyncSeq()
+
+	// Before any reflection exists, GetLatestBookReflection returns nil reflection and user-authored actions.
+	act1ID := uuid.NewV7().String()
+	act1Resp, err := h.client.CreateBookAction(ctx, authReq(tokenA, &reflectionreadv1.CreateBookActionRequest{
+		Id:         act1ID,
+		UserBookId: bookID,
+		Text:       "Write one-page diagnosis before sprint planning",
+		SortOrder:  2,
+	}))
+	if err != nil {
+		t.Fatalf("CreateBookAction failed: %v", err)
+	}
+	if !act1Resp.Msg.GetAction().GetIsUserEdited() {
+		t.Fatal("user-authored action must have is_user_edited = true")
+	}
+
+	emptyRef, err := h.client.GetLatestBookReflection(ctx, authReq(tokenA, &reflectionreadv1.GetLatestBookReflectionRequest{
+		UserBookId: bookID,
+	}))
+	if err != nil {
+		t.Fatalf("GetLatestBookReflection before reflection failed: %v", err)
+	}
+	if emptyRef.Msg.GetReflection() != nil || len(emptyRef.Msg.GetActions()) != 1 {
+		t.Fatalf("got reflection=%v actions=%d, want nil and 1", emptyRef.Msg.GetReflection(), len(emptyRef.Msg.GetActions()))
+	}
+
+	// Seed version 1 and version 2 reflections; version 2 has watermark == note sync_seq so stale == false.
+	refV2ID := uuid.NewV7().String()
+	err = db.WithTenantWriteTx(ctx, h.pool, userA, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO reflections (id, user_id, user_book_id, version, status, sections, summary_short, source_notes_watermark, generated_at)
+			 VALUES ($1, $2, $3, 1, 'ready', '{}'::jsonb, 'Old summary', $4, $5)`,
+			uuid.NewV7().String(), userA.String(), bookID, watermark-1, h.now.Add(-time.Hour),
+		); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx,
+			`INSERT INTO reflections (id, user_id, user_book_id, version, status, sections, summary_short, source_notes_watermark, generated_at)
+			 VALUES ($1, $2, $3, 2, 'ready', '{"what_stayed":"Diagnosis first","where_stuck":"Trade-offs","aha_moments":"Kernel","personal_connections":"Roadmap"}'::jsonb, 'Latest summary', $4, $5)`,
+			refV2ID, userA.String(), bookID, watermark, h.now,
+		)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("seed reflections: %v", err)
+	}
+
+	act2ID := uuid.NewV7().String()
+	if _, err := h.client.CreateBookAction(ctx, authReq(tokenA, &reflectionreadv1.CreateBookActionRequest{
+		Id:           act2ID,
+		UserBookId:   bookID,
+		ReflectionId: new(refV2ID),
+		Text:         "Cut two low-leverage initiatives",
+		SortOrder:    1,
+	})); err != nil {
+		t.Fatalf("CreateBookAction linked to reflection failed: %v", err)
+	}
+
+	latest, err := h.client.GetLatestBookReflection(ctx, authReq(tokenA, &reflectionreadv1.GetLatestBookReflectionRequest{
+		UserBookId: bookID,
+	}))
+	if err != nil {
+		t.Fatalf("GetLatestBookReflection failed: %v", err)
+	}
+	ref := latest.Msg.GetReflection()
+	if ref.GetId() != refV2ID || ref.GetVersion() != 2 || ref.GetStale() {
+		t.Fatalf("reflection = %+v, want v2 non-stale", ref)
+	}
+	if ref.GetWhatStayed() != "Diagnosis first" || ref.GetWhereStuck() != "Trade-offs" || ref.GetAhaMoments() != "Kernel" || ref.GetPersonalConnections() != "Roadmap" {
+		t.Fatalf("reflection sections mismatch: %+v", ref)
+	}
+	if len(latest.Msg.GetActions()) != 2 || latest.Msg.GetActions()[0].GetId() != act2ID || latest.Msg.GetActions()[1].GetId() != act1ID {
+		t.Fatalf("actions order = %+v, want [%s, %s]", latest.Msg.GetActions(), act2ID, act1ID)
+	}
+
+	// Mutating a note advances notes.sync_seq past source_notes_watermark and flips stale to true.
+	if _, err := h.client.UpdateNote(ctx, authReq(tokenA, &reflectionreadv1.UpdateNoteRequest{
+		Id:      noteResp.Msg.GetNote().GetId(),
+		Content: "Updated strategy note",
+	})); err != nil {
+		t.Fatalf("UpdateNote failed: %v", err)
+	}
+	latestStale, err := h.client.GetLatestBookReflection(ctx, authReq(tokenA, &reflectionreadv1.GetLatestBookReflectionRequest{
+		UserBookId: bookID,
+	}))
+	if err != nil || !latestStale.Msg.GetReflection().GetStale() {
+		t.Fatalf("expected stale=true after note mutation, got stale=%v err=%v", latestStale.Msg.GetReflection().GetStale(), err)
+	}
+
+	// UpdateAction toggles completion (auto-filling completed_at when not in mask), updates text/sort_order, then clears completion.
+	completedResp, err := h.client.UpdateAction(ctx, authReq(tokenA, &reflectionreadv1.UpdateActionRequest{
+		Id:          act2ID,
+		IsCompleted: new(true),
+		SortOrder:   new(int32(5)),
+		UpdateMask:  &fieldmaskpb.FieldMask{Paths: []string{"is_completed", "sort_order"}},
+	}))
+	if err != nil {
+		t.Fatalf("UpdateAction complete failed: %v", err)
+	}
+	act := completedResp.Msg.GetAction()
+	if !act.GetIsCompleted() || act.GetCompletedAt() == nil || act.GetSortOrder() != 5 {
+		t.Fatalf("completed action = %+v, want completed with non-nil completed_at and sort_order 5", act)
+	}
+
+	reopenedResp, err := h.client.UpdateAction(ctx, authReq(tokenA, &reflectionreadv1.UpdateActionRequest{
+		Id:          act2ID,
+		IsCompleted: new(false),
+		UpdateMask:  &fieldmaskpb.FieldMask{Paths: []string{"is_completed"}},
+	}))
+	if err != nil {
+		t.Fatalf("UpdateAction reopen failed: %v", err)
+	}
+	if reopenedResp.Msg.GetAction().GetIsCompleted() || reopenedResp.Msg.GetAction().GetCompletedAt() != nil {
+		t.Fatalf("reopened action = %+v, want is_completed=false and completed_at=nil", reopenedResp.Msg.GetAction())
+	}
+
+	// Explicit completed_at mask sets and clears completed_at directly.
+	explicitTime := h.currentNow().Add(-30 * time.Minute).Truncate(time.Microsecond)
+	explicitResp, err := h.client.UpdateAction(ctx, authReq(tokenA, &reflectionreadv1.UpdateActionRequest{
+		Id:          act2ID,
+		IsCompleted: new(true),
+		CompletedAt: timestamppb.New(explicitTime),
+		UpdateMask:  &fieldmaskpb.FieldMask{Paths: []string{"is_completed", "completed_at"}},
+	}))
+	if err != nil {
+		t.Fatalf("UpdateAction explicit completed_at failed: %v", err)
+	}
+	if !explicitResp.Msg.GetAction().GetCompletedAt().AsTime().Equal(explicitTime) {
+		t.Fatalf("completed_at = %v, want %v", explicitResp.Msg.GetAction().GetCompletedAt().AsTime(), explicitTime)
+	}
+
+	clearedAtResp, err := h.client.UpdateAction(ctx, authReq(tokenA, &reflectionreadv1.UpdateActionRequest{
+		Id:         act2ID,
+		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"completed_at"}},
+	}))
+	if err != nil {
+		t.Fatalf("UpdateAction clear completed_at failed: %v", err)
+	}
+	if clearedAtResp.Msg.GetAction().GetCompletedAt() != nil {
+		t.Fatalf("completed_at = %v, want nil after mask clear", clearedAtResp.Msg.GetAction().GetCompletedAt())
+	}
+
+	// DeleteAction soft-deletes and hides action from GetLatestBookReflection.
+	if _, err := h.client.DeleteAction(ctx, authReq(tokenA, &reflectionreadv1.DeleteActionRequest{Id: act1ID})); err != nil {
+		t.Fatalf("DeleteAction failed: %v", err)
+	}
+	afterDelete, err := h.client.GetLatestBookReflection(ctx, authReq(tokenA, &reflectionreadv1.GetLatestBookReflectionRequest{
+		UserBookId: bookID,
+	}))
+	if err != nil || len(afterDelete.Msg.GetActions()) != 1 || afterDelete.Msg.GetActions()[0].GetId() != act2ID {
+		t.Fatalf("actions after delete = %+v, err=%v", afterDelete, err)
+	}
+
+	// DeleteBook cascades soft-deletes to remaining child notes, reflections, and actions.
+	if _, err := h.client.DeleteBook(ctx, authReq(tokenA, &reflectionreadv1.DeleteBookRequest{Id: bookID})); err != nil {
+		t.Fatalf("DeleteBook failed: %v", err)
+	}
+	err = db.WithTenantTx(ctx, h.pool, userA, func(tx pgx.Tx) error {
+		for _, tbl := range []string{"notes", "reflections", "reflection_actions"} {
+			var activeCount int
+			if scanErr := tx.QueryRow(ctx, "SELECT count(*) FROM "+tbl+" WHERE user_book_id = $1 AND deleted_at IS NULL", bookID).Scan(&activeCount); scanErr != nil {
+				return scanErr
+			}
+			if activeCount != 0 {
+				t.Errorf("%s active rows after DeleteBook = %d, want 0", tbl, activeCount)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("verify cascade soft-deletes: %v", err)
+	}
+}
+
+func TestLibraryIdempotencyAndAIConsentGating(t *testing.T) {
+	h := newHarness(t)
+	ctx := t.Context()
+	_, tokenNoConsent := h.createUser(t, false)
+	_, tokenConsented := h.createUser(t, true)
+	_, tokenOther := h.createUser(t, false)
+
+	// Same idempotency-key + same payload replays exact AddBook response without advancing sync_seq.
+	idemKey := "idem-add-book-" + uuid.NewV7().String()
+	addMsg := &reflectionreadv1.AddBookRequest{
+		Id:     uuid.NewV7().String(),
+		Title:  "Idempotent Book",
+		Author: "Author",
+		Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+	}
+	first, err := h.client.AddBook(ctx, authReq(tokenNoConsent, addMsg, idemKey))
+	if err != nil {
+		t.Fatalf("first AddBook failed: %v", err)
+	}
+	replay, err := h.client.AddBook(ctx, authReq(tokenNoConsent, addMsg, idemKey))
+	if err != nil {
+		t.Fatalf("replay AddBook failed: %v", err)
+	}
+	if replay.Msg.GetBook().GetId() != first.Msg.GetBook().GetId() || replay.Msg.GetBook().GetSyncSeq() != first.Msg.GetBook().GetSyncSeq() {
+		t.Fatalf("replay = %+v, want exact match with first = %+v", replay.Msg.GetBook(), first.Msg.GetBook())
+	}
+
+	// Same idempotency-key with a different request payload fails with AlreadyExists (409).
+	diffMsg := &reflectionreadv1.AddBookRequest{
+		Id:     uuid.NewV7().String(),
+		Title:  "Different Book",
+		Author: "Author",
+		Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+	}
+	_, err = h.client.AddBook(ctx, authReq(tokenNoConsent, diffMsg, idemKey))
+	assertConnectCode(t, err, connect.CodeAlreadyExists)
+
+	// Another tenant can safely use the same idempotency-key value.
+	_, err = h.client.AddBook(ctx, authReq(tokenOther, diffMsg, idemKey))
+	if err != nil {
+		t.Fatalf("other tenant with same idempotency key failed: %v", err)
+	}
+
+	// InitBookCoverUpload honors idempotency-key and replays the exact same object_key.
+	coverKey := "idem-cover-" + uuid.NewV7().String()
+	coverReq := &reflectionreadv1.InitBookCoverUploadRequest{
+		UserBookId:  first.Msg.GetBook().GetId(),
+		ContentType: "image/png",
+		SizeBytes:   12345,
+	}
+	c1, err := h.client.InitBookCoverUpload(ctx, authReq(tokenNoConsent, coverReq, coverKey))
+	if err != nil {
+		t.Fatalf("first InitBookCoverUpload failed: %v", err)
+	}
+	c2, err := h.client.InitBookCoverUpload(ctx, authReq(tokenNoConsent, coverReq, coverKey))
+	if err != nil {
+		t.Fatalf("replay InitBookCoverUpload failed: %v", err)
+	}
+	if c1.Msg.GetUpload().GetObjectKey() != c2.Msg.GetUpload().GetObjectKey() {
+		t.Fatalf("replayed cover object_key = %q, want %q", c2.Msg.GetUpload().GetObjectKey(), c1.Msg.GetUpload().GetObjectKey())
+	}
+
+	// Reusing an idempotency-key across a different procedure fails with AlreadyExists.
+	_, err = h.client.CreateTextNote(ctx, authReq(tokenNoConsent, &reflectionreadv1.CreateTextNoteRequest{
+		Id:         uuid.NewV7().String(),
+		UserBookId: first.Msg.GetBook().GetId(),
+		Content:    "Cross procedure key reuse",
+	}, idemKey))
+	assertConnectCode(t, err, connect.CodeAlreadyExists)
+
+	// A failed request must not poison the idempotency-key for a subsequent valid request.
+	poisonKey := "idem-non-poison-" + uuid.NewV7().String()
+	_, err = h.client.AddBook(ctx, authReq(tokenNoConsent, &reflectionreadv1.AddBookRequest{
+		Id:     uuid.NewV7().String(),
+		Title:  "   ",
+		Author: "Author",
+		Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+	}, poisonKey))
+	assertConnectCode(t, err, connect.CodeInvalidArgument)
+
+	if _, err := h.client.AddBook(ctx, authReq(tokenNoConsent, &reflectionreadv1.AddBookRequest{
+		Id:          uuid.NewV7().String(),
+		Title:       "Valid After Failure",
+		Author:      "Author",
+		PageCount:   new(int32(1)),
+		CurrentPage: math.MaxInt32,
+		Status:      reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+	}, poisonKey)); err != nil {
+		t.Fatalf("AddBook after failed attempt with same idempotency-key failed: %v", err)
+	}
+
+	// Concurrent duplicate AddBook requests with the same idempotency-key both succeed with identical results.
+	concKey := "idem-concurrent-" + uuid.NewV7().String()
+	concBookReq := &reflectionreadv1.AddBookRequest{
+		Id:     uuid.NewV7().String(),
+		Title:  "Concurrent Idempotent Book",
+		Author: "Author",
+		Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+	}
+	var (
+		concWG   sync.WaitGroup
+		concRes  = make([]*reflectionreadv1.UserBook, 4)
+		concErrs = make([]error, 4)
+	)
+	for i := range 4 {
+		concWG.Go(func() {
+			r, callErr := h.client.AddBook(ctx, authReq(tokenNoConsent, concBookReq, concKey))
+			if callErr != nil {
+				concErrs[i] = callErr
+				return
+			}
+			concRes[i] = r.Msg.GetBook()
+		})
+	}
+	concWG.Wait()
+	for i := range 4 {
+		if concErrs[i] != nil {
+			t.Fatalf("concurrent AddBook[%d] failed: %v", i, concErrs[i])
+		}
+		if concRes[i].GetSyncSeq() != concRes[0].GetSyncSeq() {
+			t.Fatalf("concurrent AddBook[%d] sync_seq = %d, want %d", i, concRes[i].GetSyncSeq(), concRes[0].GetSyncSeq())
+		}
+	}
+
+	// Idempotent UpdateBook and DeleteBook replay cleanly without advancing sync_seq or failing NotFound.
+	updKey := "idem-update-" + uuid.NewV7().String()
+	updReq := &reflectionreadv1.UpdateBookRequest{
+		Id:          concBookReq.GetId(),
+		CurrentPage: new(int32(10)),
+		UpdateMask:  &fieldmaskpb.FieldMask{Paths: []string{"current_page"}},
+	}
+	u1, err := h.client.UpdateBook(ctx, authReq(tokenNoConsent, updReq, updKey))
+	if err != nil {
+		t.Fatalf("first UpdateBook failed: %v", err)
+	}
+	u2, err := h.client.UpdateBook(ctx, authReq(tokenNoConsent, updReq, updKey))
+	if err != nil {
+		t.Fatalf("replay UpdateBook failed: %v", err)
+	}
+	if u1.Msg.GetBook().GetSyncSeq() != u2.Msg.GetBook().GetSyncSeq() {
+		t.Fatalf("replayed UpdateBook sync_seq = %d, want %d", u2.Msg.GetBook().GetSyncSeq(), u1.Msg.GetBook().GetSyncSeq())
+	}
+
+	delKey := "idem-delete-" + uuid.NewV7().String()
+	delReq := &reflectionreadv1.DeleteBookRequest{Id: concBookReq.GetId()}
+	if _, err := h.client.DeleteBook(ctx, authReq(tokenNoConsent, delReq, delKey)); err != nil {
+		t.Fatalf("first DeleteBook failed: %v", err)
+	}
+	if _, err := h.client.DeleteBook(ctx, authReq(tokenNoConsent, delReq, delKey)); err != nil {
+		t.Fatalf("replay DeleteBook failed: %v", err)
+	}
+
+	// Advancing past the 24-hour TTL lets an expired idempotency-key be reused with a new payload.
+	h.advanceNow(library.DefaultIdempotencyTTL + time.Hour)
+	if _, err := h.client.AddBook(ctx, authReq(tokenNoConsent, &reflectionreadv1.AddBookRequest{
+		Id:     uuid.NewV7().String(),
+		Title:  "Reused After Expiry",
+		Author: "Author",
+		Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+	}, idemKey)); err != nil {
+		t.Fatalf("AddBook with expired idempotency-key failed: %v", err)
+	}
+
+	// AI-gated placeholder RPCs enforce AI consent before returning Unimplemented.
+	aiCases := []struct {
+		name     string
+		call     func() error
+		wantCode connect.Code
+	}{
+		{
+			name: "blocks unconsented EnqueueNoteTranscription with consent_required",
+			call: func() error {
+				_, err := h.client.EnqueueNoteTranscription(ctx, authReq(tokenNoConsent, &reflectionreadv1.EnqueueNoteTranscriptionRequest{
+					NoteId: uuid.NewV7().String(),
+				}))
+				return err
+			},
+			wantCode: connect.CodeFailedPrecondition,
+		},
+		{
+			name: "blocks unconsented GenerateBookReflection with consent_required",
+			call: func() error {
+				_, err := h.client.GenerateBookReflection(ctx, authReq(tokenNoConsent, &reflectionreadv1.GenerateBookReflectionRequest{
+					UserBookId: first.Msg.GetBook().GetId(),
+				}))
+				return err
+			},
+			wantCode: connect.CodeFailedPrecondition,
+		},
+		{
+			name: "returns Unimplemented for consented EnqueueNoteTranscription",
+			call: func() error {
+				_, err := h.client.EnqueueNoteTranscription(ctx, authReq(tokenConsented, &reflectionreadv1.EnqueueNoteTranscriptionRequest{
+					NoteId: uuid.NewV7().String(),
+				}))
+				return err
+			},
+			wantCode: connect.CodeUnimplemented,
+		},
+		{
+			name: "returns Unimplemented for consented GenerateBookReflection",
+			call: func() error {
+				_, err := h.client.GenerateBookReflection(ctx, authReq(tokenConsented, &reflectionreadv1.GenerateBookReflectionRequest{
+					UserBookId: uuid.NewV7().String(),
+				}))
+				return err
+			},
+			wantCode: connect.CodeUnimplemented,
+		},
+	}
+
+	for _, tc := range aiCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertConnectCode(t, tc.call(), tc.wantCode)
+		})
+	}
+}

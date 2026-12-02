@@ -1,0 +1,552 @@
+package library
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+	"unicode/utf8"
+	"uuid"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/rustatian/reflection_read/backend/internal/db"
+)
+
+const voiceAudioContentType = "audio/mp4"
+
+// ListBookNotesInput holds query parameters for ListBookNotes.
+type ListBookNotesInput struct {
+	UserBookID string
+	Kind       string
+	Cursor     *string
+	Limit      int
+}
+
+// ListBookNotesOutput holds paginated notes for one book.
+type ListBookNotesOutput struct {
+	Items      []*Note
+	NextCursor *string
+}
+
+// CreateTextNoteInput holds parameters for creating a text note.
+type CreateTextNoteInput struct {
+	ID         string
+	UserBookID string
+	Content    string
+	CreatedAt  *time.Time
+}
+
+// InitVoiceNoteInput holds parameters for initializing a voice note and minting its upload URL.
+type InitVoiceNoteInput struct {
+	ID               string
+	UserBookID       string
+	AudioDurationSec int32
+	AudioSizeBytes   int32
+	WaveformPeaks    []float32
+	CreatedAt        *time.Time
+}
+
+// InitVoiceNoteOutput holds the initialized voice note and its 5-minute V4 Signed PUT URL.
+type InitVoiceNoteOutput struct {
+	Note   *Note         `json:"note"`
+	Upload *SignedUpload `json:"upload"`
+}
+
+// AudioURLOutput holds a 15-minute V4 Signed GET URL for playing a voice note.
+type AudioURLOutput struct {
+	AudioURL  string
+	ExpiresAt time.Time
+}
+
+// ListBookNotes returns active notes for a book ordered newest-first with opaque keyset pagination.
+func (s *Service) ListBookNotes(ctx context.Context, userID uuid.UUID, input *ListBookNotesInput) (*ListBookNotesOutput, error) {
+	if s.pool == nil {
+		return nil, errors.New("library database pool is not configured")
+	}
+	if input == nil {
+		return nil, fmt.Errorf("%w: list book notes input is required", ErrInvalidInput)
+	}
+	bookID, err := parseUUIDv7("user_book_id", input.UserBookID)
+	if err != nil {
+		return nil, err
+	}
+	if input.Kind != "" && input.Kind != "text" && input.Kind != "voice" {
+		return nil, fmt.Errorf("%w: unsupported note kind", ErrInvalidInput)
+	}
+
+	limit := cmp.Or(input.Limit, defaultPageLimit)
+	if limit < 1 || limit > maxPageLimit {
+		return nil, fmt.Errorf("%w: limit must be between 1 and %d", ErrInvalidInput, maxPageLimit)
+	}
+
+	var (
+		hasCursor bool
+		curTime   time.Time
+		curID     string
+	)
+	if input.Cursor != nil && *input.Cursor != "" {
+		curTime, curID, err = decodeTimeIDCursor(*input.Cursor)
+		if err != nil {
+			return nil, err
+		}
+		hasCursor = true
+	}
+
+	var (
+		items      []*Note
+		nextCursor *string
+	)
+	err = db.WithTenantSnapshotTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+		if err := requireActiveBookTx(ctx, tx, bookID.String()); err != nil {
+			return err
+		}
+
+		args := []any{bookID.String()}
+		where := []string{"user_book_id = $1", "deleted_at IS NULL"}
+		if input.Kind != "" {
+			args = append(args, input.Kind)
+			where = append(where, fmt.Sprintf("kind = $%d", len(args)))
+		}
+		if hasCursor {
+			args = append(args, curTime, curID)
+			where = append(where, fmt.Sprintf("(created_at < $%d OR (created_at = $%d AND id < $%d::uuid))", len(args)-1, len(args)-1, len(args)))
+		}
+		args = append(args, limit+1)
+
+		query := fmt.Sprintf(
+			`SELECT id::text, user_book_id::text, kind, content, audio_gcs_key,
+			        waveform_peaks, audio_duration_sec, audio_size_bytes,
+			        transcription_status, transcription_error,
+			        created_at, updated_at, deleted_at, sync_seq
+			 FROM notes
+			 WHERE %s
+			 ORDER BY created_at DESC, id DESC
+			 LIMIT $%d`,
+			strings.Join(where, " AND "),
+			len(args),
+		)
+
+		rows, err := tx.Query(ctx, query, args...)
+		if err != nil {
+			return fmt.Errorf("list book notes: %w", err)
+		}
+		defer rows.Close()
+
+		loaded, err := scanNotes(rows)
+		if err != nil {
+			return err
+		}
+		if len(loaded) > limit {
+			loaded = loaded[:limit]
+			last := loaded[len(loaded)-1]
+			nextCursor = new(encodeTimeIDCursor(last.CreatedAt, last.ID))
+		}
+		items = loaded
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &ListBookNotesOutput{
+		Items:      items,
+		NextCursor: nextCursor,
+	}, nil
+}
+
+// CreateTextNote inserts a text note with a client UUIDv7 ID and honors idempotency-key.
+func (s *Service) CreateTextNote(ctx context.Context, userID uuid.UUID, input *CreateTextNoteInput, idem *IdempotencyMeta) (*Note, error) {
+	if s.pool == nil {
+		return nil, errors.New("library database pool is not configured")
+	}
+	if err := validateIdempotencyMeta(idem); err != nil {
+		return nil, err
+	}
+	if input == nil {
+		return nil, fmt.Errorf("%w: text note input is required", ErrInvalidInput)
+	}
+
+	noteID, err := parseUUIDv7("id", input.ID)
+	if err != nil {
+		return nil, err
+	}
+	bookID, err := parseUUIDv7("user_book_id", input.UserBookID)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateNoteContent(input.Content); err != nil {
+		return nil, err
+	}
+
+	now := s.now().UTC()
+	createdAt := now
+	if input.CreatedAt != nil {
+		createdAt = input.CreatedAt.UTC()
+	}
+
+	note, _, err := runIdempotentTx(ctx, s, userID, idem, now, func(tx pgx.Tx) (*Note, error) {
+		if err := requireActiveBookTx(ctx, tx, bookID.String()); err != nil {
+			return nil, err
+		}
+
+		row := tx.QueryRow(ctx,
+			`INSERT INTO notes (id, user_id, user_book_id, kind, content, created_at)
+			 VALUES ($1, $2, $3, 'text', $4, $5)
+			 RETURNING id::text, user_book_id::text, kind, content, audio_gcs_key,
+			           waveform_peaks, audio_duration_sec, audio_size_bytes,
+			           transcription_status, transcription_error,
+			           created_at, updated_at, deleted_at, sync_seq`,
+			noteID.String(), userID.String(), bookID.String(), input.Content, createdAt,
+		)
+		n, err := scanNoteRow(row)
+		if err != nil {
+			if isPGCode(err, pgUniqueViolationCode) {
+				return nil, ErrAlreadyExists
+			}
+			return nil, fmt.Errorf("insert text note: %w", err)
+		}
+		return n, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return note, nil
+}
+
+// InitVoiceNote creates a pending_upload voice note with normalized waveform peaks and mints a 5-minute V4 Signed PUT URL locked to audio/mp4.
+func (s *Service) InitVoiceNote(ctx context.Context, userID uuid.UUID, input *InitVoiceNoteInput, idem *IdempotencyMeta) (*InitVoiceNoteOutput, error) {
+	if s.pool == nil || s.media == nil {
+		return nil, errors.New("voice note upload storage is not configured")
+	}
+	if err := validateIdempotencyMeta(idem); err != nil {
+		return nil, err
+	}
+	if input == nil {
+		return nil, fmt.Errorf("%w: voice note input is required", ErrInvalidInput)
+	}
+
+	noteID, err := parseUUIDv7("id", input.ID)
+	if err != nil {
+		return nil, err
+	}
+	bookID, err := parseUUIDv7("user_book_id", input.UserBookID)
+	if err != nil {
+		return nil, err
+	}
+	if input.AudioDurationSec < 1 || input.AudioDurationSec > maxVoiceDurationSec {
+		return nil, fmt.Errorf("%w: audio_duration_sec must be between 1 and %d", ErrInvalidInput, maxVoiceDurationSec)
+	}
+	if input.AudioSizeBytes < 1 || int64(input.AudioSizeBytes) > MaxVoiceSizeBytes {
+		return nil, fmt.Errorf("%w: audio_size_bytes must be between 1 and %d", ErrInvalidInput, MaxVoiceSizeBytes)
+	}
+	if err := validateWaveformPeaks(input.WaveformPeaks); err != nil {
+		return nil, err
+	}
+
+	now := s.now().UTC()
+	cached, hit, err := peekIdempotency[InitVoiceNoteOutput](ctx, s, userID, idem, now)
+	if err != nil {
+		return nil, err
+	}
+	if hit {
+		return cached, nil
+	}
+
+	if err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+		return requireActiveBookTx(ctx, tx, bookID.String())
+	}); err != nil {
+		return nil, err
+	}
+
+	objectKey := fmt.Sprintf("users/%s/audio/%s.m4a", userID.String(), noteID.String())
+	expiresAt := now.Add(DefaultVoiceUploadTTL)
+
+	// Mint the signed URL outside the DB transaction so IAM signing never holds tenant write locks.
+	uploadURL, headers, err := s.media.SignPutURL(ctx, objectKey, voiceAudioContentType, MaxVoiceSizeBytes, expiresAt)
+	if err != nil {
+		return nil, fmt.Errorf("sign voice note upload url: %w", err)
+	}
+
+	createdAt := now
+	if input.CreatedAt != nil {
+		createdAt = input.CreatedAt.UTC()
+	}
+
+	signedUpload := &SignedUpload{
+		ObjectKey:     objectKey,
+		UploadURL:     uploadURL,
+		UploadHeaders: headers,
+		ExpiresAt:     expiresAt,
+		MaxBytes:      MaxVoiceSizeBytes,
+	}
+
+	out, _, err := runIdempotentTx(ctx, s, userID, idem, now, func(tx pgx.Tx) (*InitVoiceNoteOutput, error) {
+		if err := requireActiveBookTx(ctx, tx, bookID.String()); err != nil {
+			return nil, err
+		}
+
+		row := tx.QueryRow(ctx,
+			`INSERT INTO notes (
+			     id, user_id, user_book_id, kind, content,
+			     audio_gcs_key, audio_duration_sec, audio_size_bytes,
+			     waveform_peaks, transcription_status, created_at
+			 ) VALUES ($1, $2, $3, 'voice', '', $4, $5, $6, $7, 'pending_upload', $8)
+			 RETURNING id::text, user_book_id::text, kind, content, audio_gcs_key,
+			           waveform_peaks, audio_duration_sec, audio_size_bytes,
+			           transcription_status, transcription_error,
+			           created_at, updated_at, deleted_at, sync_seq`,
+			noteID.String(),
+			userID.String(),
+			bookID.String(),
+			objectKey,
+			input.AudioDurationSec,
+			input.AudioSizeBytes,
+			input.WaveformPeaks,
+			createdAt,
+		)
+		note, err := scanNoteRow(row)
+		if err != nil {
+			if isPGCode(err, pgUniqueViolationCode) {
+				return nil, ErrAlreadyExists
+			}
+			return nil, fmt.Errorf("insert voice note: %w", err)
+		}
+
+		return &InitVoiceNoteOutput{
+			Note:   note,
+			Upload: signedUpload,
+		}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// UpdateNote updates the content of an active text or voice note and advances sync_seq.
+func (s *Service) UpdateNote(ctx context.Context, userID uuid.UUID, rawNoteID, content string, idem *IdempotencyMeta) (*Note, error) {
+	if s.pool == nil {
+		return nil, errors.New("library database pool is not configured")
+	}
+	if err := validateIdempotencyMeta(idem); err != nil {
+		return nil, err
+	}
+	noteID, err := parseUUIDv7("id", rawNoteID)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateNoteContent(content); err != nil {
+		return nil, err
+	}
+
+	now := s.now().UTC()
+	note, _, err := runIdempotentTx(ctx, s, userID, idem, now, func(tx pgx.Tx) (*Note, error) {
+		row := tx.QueryRow(ctx,
+			`UPDATE notes
+			 SET content = $2
+			 WHERE id = $1 AND deleted_at IS NULL
+			 RETURNING id::text, user_book_id::text, kind, content, audio_gcs_key,
+			           waveform_peaks, audio_duration_sec, audio_size_bytes,
+			           transcription_status, transcription_error,
+			           created_at, updated_at, deleted_at, sync_seq`,
+			noteID.String(), content,
+		)
+		n, err := scanNoteRow(row)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, fmt.Errorf("update note: %w", err)
+		}
+		return n, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return note, nil
+}
+
+// DeleteNote soft-deletes an active note and advances sync_seq.
+func (s *Service) DeleteNote(ctx context.Context, userID uuid.UUID, rawNoteID string, idem *IdempotencyMeta) error {
+	if s.pool == nil {
+		return errors.New("library database pool is not configured")
+	}
+	if err := validateIdempotencyMeta(idem); err != nil {
+		return err
+	}
+	noteID, err := parseUUIDv7("id", rawNoteID)
+	if err != nil {
+		return err
+	}
+
+	now := s.now().UTC()
+	_, _, err = runIdempotentTx(ctx, s, userID, idem, now, func(tx pgx.Tx) (*struct{}, error) {
+		tag, err := tx.Exec(ctx,
+			`UPDATE notes
+			 SET deleted_at = $2
+			 WHERE id = $1 AND deleted_at IS NULL`,
+			noteID.String(), now,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("soft-delete note: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return nil, ErrNotFound
+		}
+		return &struct{}{}, nil
+	})
+	return err
+}
+
+// GetNoteAudioURL mints a 15-minute V4 Signed GET URL for an active voice note.
+func (s *Service) GetNoteAudioURL(ctx context.Context, userID uuid.UUID, rawNoteID string) (*AudioURLOutput, error) {
+	if s.pool == nil || s.media == nil {
+		return nil, errors.New("voice note audio playback storage is not configured")
+	}
+	noteID, err := parseUUIDv7("note_id", rawNoteID)
+	if err != nil {
+		return nil, err
+	}
+
+	var audioKey string
+	err = db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+		var (
+			kind string
+			key  *string
+		)
+		rowErr := tx.QueryRow(ctx,
+			`SELECT kind, audio_gcs_key
+			 FROM notes
+			 WHERE id = $1 AND deleted_at IS NULL`,
+			noteID.String(),
+		).Scan(&kind, &key)
+		if errors.Is(rowErr, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if rowErr != nil {
+			return fmt.Errorf("load note audio key: %w", rowErr)
+		}
+		if kind != "voice" || key == nil || *key == "" {
+			return ErrNotFound
+		}
+		audioKey = *key
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	expiresAt := s.now().UTC().Add(DefaultMediaDownloadTTL)
+	signedURL, err := s.media.SignGetURL(ctx, audioKey, expiresAt)
+	if err != nil {
+		return nil, fmt.Errorf("sign note audio url: %w", err)
+	}
+
+	return &AudioURLOutput{
+		AudioURL:  signedURL,
+		ExpiresAt: expiresAt,
+	}, nil
+}
+
+// LoadNotesByIDsTx loads tenant notes (including tombstones) in the exact order of ids.
+func LoadNotesByIDsTx(ctx context.Context, tx pgx.Tx, ids []string) ([]*Note, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	rows, err := tx.Query(ctx,
+		`SELECT id::text, user_book_id::text, kind, content, audio_gcs_key,
+		        waveform_peaks, audio_duration_sec, audio_size_bytes,
+		        transcription_status, transcription_error,
+		        created_at, updated_at, deleted_at, sync_seq
+		 FROM notes
+		 WHERE id = ANY($1::uuid[])`,
+		ids,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load notes: %w", err)
+	}
+	defer rows.Close()
+
+	loaded, err := scanNotes(rows)
+	if err != nil {
+		return nil, err
+	}
+
+	byID := make(map[string]*Note, len(loaded))
+	for _, n := range loaded {
+		byID[n.ID] = n
+	}
+	ordered := make([]*Note, 0, len(byID))
+	for _, id := range ids {
+		if n, ok := byID[id]; ok {
+			ordered = append(ordered, n)
+		}
+	}
+	return ordered, nil
+}
+
+func scanNotes(rows pgx.Rows) ([]*Note, error) {
+	var out []*Note
+	for rows.Next() {
+		n, err := scanNoteRow(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan note: %w", err)
+		}
+		out = append(out, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate notes: %w", err)
+	}
+	return out, nil
+}
+
+func scanNoteRow(row pgx.Row) (*Note, error) {
+	n := new(Note)
+	if err := row.Scan(
+		&n.ID,
+		&n.UserBookID,
+		&n.Kind,
+		&n.Content,
+		&n.AudioGCSKey,
+		&n.WaveformPeaks,
+		&n.AudioDurationSec,
+		&n.AudioSizeBytes,
+		&n.TranscriptionStatus,
+		&n.TranscriptionError,
+		&n.CreatedAt,
+		&n.UpdatedAt,
+		&n.DeletedAt,
+		&n.SyncSeq,
+	); err != nil {
+		return nil, err
+	}
+	return n, nil
+}
+
+func validateNoteContent(content string) error {
+	if strings.TrimSpace(content) == "" {
+		return fmt.Errorf("%w: content must not be empty", ErrInvalidInput)
+	}
+	if utf8.RuneCountInString(content) > maxNoteContentLength {
+		return fmt.Errorf("%w: content must be at most %d characters", ErrInvalidInput, maxNoteContentLength)
+	}
+	return nil
+}
+
+func validateWaveformPeaks(peaks []float32) error {
+	if len(peaks) < 1 || len(peaks) > maxWaveformPeaks {
+		return fmt.Errorf("%w: waveform_peaks must contain between 1 and %d values", ErrInvalidInput, maxWaveformPeaks)
+	}
+	for _, v := range peaks {
+		f := float64(v)
+		if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 1 {
+			return fmt.Errorf("%w: each waveform peak must be between 0 and 1", ErrInvalidInput)
+		}
+	}
+	return nil
+}
