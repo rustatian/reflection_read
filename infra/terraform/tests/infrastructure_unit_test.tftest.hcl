@@ -33,6 +33,18 @@ mock_provider "google" {
       id = "projects/reflection-read/secrets/mock-secret"
     }
   }
+
+  mock_resource "google_iam_workload_identity_pool" {
+    defaults = {
+      name = "projects/475346654586/locations/global/workloadIdentityPools/github-actions"
+    }
+  }
+
+  mock_resource "google_iam_workload_identity_pool_provider" {
+    defaults = {
+      name = "projects/475346654586/locations/global/workloadIdentityPools/github-actions/providers/github-oidc"
+    }
+  }
 }
 
 mock_provider "google-beta" {
@@ -130,6 +142,18 @@ run "rejects_unsupported_cloud_tasks_location" {
 
   expect_failures = [
     var.cloud_tasks_location,
+  ]
+}
+
+run "rejects_invalid_github_repository" {
+  command = plan
+
+  variables {
+    github_repository = "not-a-valid-repo"
+  }
+
+  expect_failures = [
+    var.github_repository,
   ]
 }
 
@@ -345,5 +369,44 @@ run "propagates_custom_overrides" {
   assert {
     condition     = google_billing_budget.monthly.amount[0].specified_amount[0].currency_code == "USD" && google_billing_budget.monthly.amount[0].specified_amount[0].units == "500"
     error_message = "Custom budget currency and units must propagate to the billing budget."
+  }
+}
+
+run "configures_github_wif_for_master_deploy_only" {
+  command = apply
+
+  assert {
+    condition     = contains(keys(google_project_service.apis), "sts.googleapis.com")
+    error_message = "Security Token Service API must be enabled for Workload Identity Federation."
+  }
+
+  assert {
+    condition     = google_iam_workload_identity_pool_provider.github.oidc[0].issuer_uri == "https://token.actions.githubusercontent.com"
+    error_message = "GitHub WIF provider must trust GitHub Actions OIDC issuer."
+  }
+
+  assert {
+    condition     = google_iam_workload_identity_pool_provider.github.attribute_condition == "assertion.repository == 'rustatian/reflection_read'"
+    error_message = "GitHub WIF provider must restrict authentication to rustatian/reflection_read."
+  }
+
+  assert {
+    condition     = google_service_account_iam_member.github_deployer_wif.role == "roles/iam.workloadIdentityUser" && google_service_account_iam_member.github_deployer_wif.member == "principal://iam.googleapis.com/projects/475346654586/locations/global/workloadIdentityPools/github-actions/subject/repo:rustatian/reflection_read:ref:refs/heads/master"
+    error_message = "Deployer impersonation must be restricted to refs/heads/master on rustatian/reflection_read."
+  }
+
+  assert {
+    condition     = google_artifact_registry_repository_iam_member.github_deployer_ar_writer.role == "roles/artifactregistry.writer" && google_project_iam_member.github_deployer_run_admin.role == "roles/run.admin"
+    error_message = "GitHub deployer service account must have Artifact Registry writer and Cloud Run admin roles."
+  }
+
+  assert {
+    condition     = google_service_account_iam_member.github_deployer_act_as_api.role == "roles/iam.serviceAccountUser" && google_service_account_iam_member.github_deployer_act_as_migrator.role == "roles/iam.serviceAccountUser"
+    error_message = "GitHub deployer service account must be allowed to act as API and migrator runtime service accounts."
+  }
+
+  assert {
+    condition     = google_compute_subnetwork_iam_member.github_deployer_subnet_user.role == "roles/compute.networkUser"
+    error_message = "GitHub deployer service account must have networkUser on the Cloud Run subnet for Direct VPC Egress."
   }
 }

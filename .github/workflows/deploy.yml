@@ -1,0 +1,92 @@
+name: Deploy
+
+on:
+  push:
+    branches: ["master"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-master
+  cancel-in-progress: false
+
+env:
+  PROJECT_ID: reflection-read
+  REGION: europe-west4
+  ARTIFACT_REGISTRY: europe-west4-docker.pkg.dev/reflection-read/backend
+  WORKLOAD_IDENTITY_PROVIDER: projects/475346654586/locations/global/workloadIdentityPools/github-actions/providers/github-oidc
+  DEPLOYER_SERVICE_ACCOUNT: reflection-read-deployer@reflection-read.iam.gserviceaccount.com
+  API_SERVICE_NAME: reflection-read-api
+  API_SERVICE_ACCOUNT: reflection-read-api@reflection-read.iam.gserviceaccount.com
+  MIGRATE_JOB_NAME: reflection-read-migrate
+  MIGRATOR_SERVICE_ACCOUNT: reflection-read-migrator@reflection-read.iam.gserviceaccount.com
+  VPC_NETWORK: reflection-read-vpc
+  VPC_SUBNET: reflection-read-cloud-run
+
+jobs:
+  deploy:
+    name: Build, migrate, and deploy Cloud Run
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ env.WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.DEPLOYER_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v3
+
+      - name: Configure Artifact Registry Docker auth
+        run: gcloud auth configure-docker europe-west4-docker.pkg.dev --quiet
+
+      - name: Build and push distroless container image
+        run: |
+          IMAGE="${ARTIFACT_REGISTRY}/api:${GITHUB_SHA}"
+          docker build --platform linux/amd64 -t "${IMAGE}" -f backend/Dockerfile backend
+          docker push "${IMAGE}"
+
+      - name: Deploy and run migration Cloud Run Job
+        run: |
+          IMAGE="${ARTIFACT_REGISTRY}/api:${GITHUB_SHA}"
+          gcloud run jobs deploy "${MIGRATE_JOB_NAME}" \
+            --project="${PROJECT_ID}" \
+            --region="${REGION}" \
+            --image="${IMAGE}" \
+            --command="/migrate" \
+            --service-account="${MIGRATOR_SERVICE_ACCOUNT}" \
+            --network="${VPC_NETWORK}" \
+            --subnet="${VPC_SUBNET}" \
+            --vpc-egress="private-ranges-only" \
+            --max-retries=0 \
+            --execute-now \
+            --wait \
+            --quiet
+
+      - name: Deploy Cloud Run API service
+        run: |
+          IMAGE="${ARTIFACT_REGISTRY}/api:${GITHUB_SHA}"
+          gcloud run deploy "${API_SERVICE_NAME}" \
+            --project="${PROJECT_ID}" \
+            --region="${REGION}" \
+            --image="${IMAGE}" \
+            --port=8080 \
+            --service-account="${API_SERVICE_ACCOUNT}" \
+            --network="${VPC_NETWORK}" \
+            --subnet="${VPC_SUBNET}" \
+            --vpc-egress="private-ranges-only" \
+            --min-instances=0 \
+            --max-instances=5 \
+            --allow-unauthenticated \
+            --quiet
+
+      - name: Verify deployed health endpoint
+        run: |
+          SERVICE_URL="$(gcloud run services describe "${API_SERVICE_NAME}" --project="${PROJECT_ID}" --region="${REGION}" --format="value(status.url)" --quiet)"
+          curl --fail --silent --show-error "${SERVICE_URL}/healthz"

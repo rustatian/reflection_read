@@ -48,6 +48,16 @@ output "db_private_ip" {
   value       = google_sql_database_instance.main.private_ip_address
 }
 
+output "github_deployer_service_account_email" {
+  description = "Email address of the GitHub Actions deployment service account."
+  value       = google_service_account.github_deployer.email
+}
+
+output "github_workload_identity_provider_name" {
+  description = "Full resource name of the GitHub Actions Workload Identity Provider."
+  value       = google_iam_workload_identity_pool_provider.github.name
+}
+
 output "migrator_service_account_email" {
   description = "Email address of the database migration Cloud Run Job service account."
   value       = google_service_account.migrator.email
