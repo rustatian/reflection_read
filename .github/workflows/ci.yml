@@ -60,3 +60,19 @@ jobs:
         with:
           version: v2.15
           working-directory: backend
+
+  openapi:
+    name: OpenAPI 3.1 validation
+    runs-on: ubuntu-latest
+    container:
+      image: node:24-bookworm
+      options: --init
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Lint OpenAPI 3.1 specification
+        run: npx --yes @redocly/cli@2 lint api/openapi.yaml --config api/redocly.yaml
+
+      - name: Run OpenAPI contract tests
+        run: node --test api/openapi_test.mjs
