@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package reflectionread.v1;
+
+import "reflectionread/v1/common.proto";
+
+// BillingService refreshes server-side Pro subscription entitlements from RevenueCat.
+service BillingService {
+  rpc SyncBilling(SyncBillingRequest) returns (SyncBillingResponse);
+}
+
+message SyncBillingRequest {}
+
+message SyncBillingResponse {
+  EntitlementSummary entitlement = 1;
+  QuotaSummary quota = 2;
+}

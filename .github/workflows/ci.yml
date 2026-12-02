@@ -43,6 +43,21 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
+      - name: Set up Buf CLI
+        uses: bufbuild/buf-action@v1
+        with:
+          setup_only: true
+
+      - name: Lint and build Protobuf image
+        run: |
+          buf lint
+          buf build --as-file-descriptor-set -o /tmp/reflectionread.binpb
+
+      - name: Verify generated Protobuf Go code is up to date
+        run: |
+          buf generate
+          test -z "$(git status --porcelain -- backend/gen)"
+
       - name: Initialize PostgreSQL extensions and roles
         run: |
           apt-get update
