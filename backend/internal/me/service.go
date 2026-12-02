@@ -157,7 +157,7 @@ func (s *Service) UpdateMe(ctx context.Context, userID uuid.UUID, input *UpdateP
 	now := s.now().UTC()
 	var profile *auth.MeResponse
 
-	err = db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+	err = db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		if err := applyUserColumnUpdatesTx(ctx, tx, userID, validated); err != nil {
 			return err
 		}

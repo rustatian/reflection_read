@@ -185,6 +185,40 @@ func TestWithTenantTxBehavior(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "snapshot transaction rejects writes and preserves repeatable read isolation",
+			run: func(t *testing.T) {
+				f := seedTenantFixture(t, appPool, "snapshot-iso")
+				ctx := t.Context()
+
+				err := db.WithTenantSnapshotTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
+					_, execErr := tx.Exec(ctx, "UPDATE users SET display_name = 'forbidden' WHERE id = $1", f.userID.String())
+					return execErr
+				})
+				assertPGCode(t, err, "25006")
+
+				// A read-only REPEATABLE READ snapshot must not see writes committed after its first query.
+				var beforeName, afterName string
+				err = db.WithTenantSnapshotTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
+					if err := tx.QueryRow(ctx, "SELECT display_name FROM users WHERE id = $1", f.userID.String()).Scan(&beforeName); err != nil {
+						return err
+					}
+					if err := db.WithTenantWriteTx(ctx, appPool, f.userID, func(wtx pgx.Tx) error {
+						_, execErr := wtx.Exec(ctx, "UPDATE users SET display_name = 'updated-concurrently' WHERE id = $1", f.userID.String())
+						return execErr
+					}); err != nil {
+						return err
+					}
+					return tx.QueryRow(ctx, "SELECT display_name FROM users WHERE id = $1", f.userID.String()).Scan(&afterName)
+				})
+				if err != nil {
+					t.Fatalf("verify repeatable read snapshot: %v", err)
+				}
+				if beforeName != "snapshot-iso" || afterName != "snapshot-iso" {
+					t.Fatalf("snapshot read names = (%q, %q), want (%q, %q)", beforeName, afterName, "snapshot-iso", "snapshot-iso")
+				}
+			},
+		},
 	}
 
 	for _, tc := range tests {
@@ -277,6 +311,10 @@ func seedTenantFixture(t *testing.T, pool *pgxpool.Pool, label string) tenantFix
 				sql:  "INSERT INTO usage_ledger (id, user_id, idempotency_key, operation, model) VALUES ($1, $2, $3, 'reflect', 'gemini-4-hydrogen')",
 				args: []any{uuid.NewV7().String(), f.userID.String(), "ledger-" + f.userID.String()},
 			},
+			{
+				sql:  "INSERT INTO idempotency_keys (user_id, idempotency_key, procedure, request_hash, response_payload, expires_at) VALUES ($1, $2, '/reflectionread.v1.LibraryService/AddBook', $3, $4, $5)",
+				args: []any{f.userID.String(), "idem-key-" + f.userID.String(), []byte("reqhash"), []byte("resp-" + label), time.Now().Add(time.Hour)},
+			},
 		}
 
 		for _, s := range stmts {
@@ -331,6 +369,16 @@ func TestRowLevelSecurityIsolation(t *testing.T) {
 		checkTenantBIntact string
 		wantBValue         string
 	}{
+		{
+			name:               "idempotency_keys",
+			table:              "idempotency_keys",
+			crossInsertSQL:     "INSERT INTO idempotency_keys (user_id, idempotency_key, procedure, request_hash, response_payload, expires_at) VALUES ($1, $2, '/reflectionread.v1.LibraryService/AddBook', $3, $4, now())",
+			crossInsertArgs:    []any{tenantB.userID.String(), "forged-key-" + uuid.NewV7().String(), []byte("h"), []byte("p")},
+			unfilteredUpdate:   "UPDATE idempotency_keys SET procedure = '/hijacked'",
+			unfilteredDelete:   "DELETE FROM idempotency_keys",
+			checkTenantBIntact: "SELECT procedure FROM idempotency_keys",
+			wantBValue:         "/reflectionread.v1.LibraryService/AddBook",
+		},
 		{
 			name:               "usage_ledger",
 			table:              "usage_ledger",
@@ -765,7 +813,7 @@ func TestSyncSequenceAndSchemaConstraints(t *testing.T) {
 					if _, err := tx.Exec(ctx, "DELETE FROM users"); err != nil {
 						return err
 					}
-					for _, tbl := range []string{"user_books", "notes", "reflections", "reflection_actions", "entitlements", "usage_ledger"} {
+					for _, tbl := range []string{"user_books", "notes", "reflections", "reflection_actions", "entitlements", "usage_ledger", "idempotency_keys"} {
 						var n int
 						if err := tx.QueryRow(ctx, "SELECT count(*) FROM "+tbl).Scan(&n); err != nil {
 							return err
