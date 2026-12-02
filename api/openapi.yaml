@@ -1229,6 +1229,7 @@ components:
           type: string
           minLength: 8
           maxLength: 256
+          description: Raw nonce preimage whose lowercase hex SHA-256 hash was sent to Apple Sign-In.
         display_name:
           type:
             - string
@@ -1247,6 +1248,7 @@ components:
           type: string
           minLength: 8
           maxLength: 256
+          description: Raw nonce preimage whose lowercase hex SHA-256 hash was sent to Google Sign-In.
 
     RefreshAuthRequest:
       type: object

@@ -14,9 +14,9 @@ type statusResponse struct {
 	Status string `json:"status"`
 }
 
-// NewHandler creates the HTTP handler with liveness and readiness probes.
+// NewHandler creates the HTTP handler with liveness and readiness probes and any registered route groups.
 // Cloud Run Google Frontend reserves /healthz, so probes use /health and /ready.
-func NewHandler(ping func(context.Context) error) http.Handler {
+func NewHandler(ping func(context.Context) error, registerRoutes ...func(*http.ServeMux)) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		writeStatus(w, http.StatusOK, "ok")
@@ -36,6 +36,11 @@ func NewHandler(ping func(context.Context) error) http.Handler {
 		}
 		writeStatus(w, http.StatusOK, "ok")
 	})
+	for _, register := range registerRoutes {
+		if register != nil {
+			register(mux)
+		}
+	}
 	return mux
 }
 
