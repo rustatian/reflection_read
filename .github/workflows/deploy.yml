@@ -89,4 +89,4 @@ jobs:
       - name: Verify deployed health endpoint
         run: |
           SERVICE_URL="$(gcloud run services describe "${API_SERVICE_NAME}" --project="${PROJECT_ID}" --region="${REGION}" --format="value(status.url)" --quiet)"
-          curl --fail --silent --show-error "${SERVICE_URL}/healthz"
+          curl --fail --silent --show-error "${SERVICE_URL}/health"
