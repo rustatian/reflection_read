@@ -34,6 +34,9 @@ const (
 	pgUniqueViolationCode = "23505"
 )
 
+// ErrUserNotFound indicates that no users row exists for the authenticated user ID.
+var ErrUserNotFound = errors.New("user not found")
+
 // Response holds issued access and refresh tokens with the reader profile.
 type Response struct {
 	AccessToken  string
@@ -49,6 +52,7 @@ type MeResponse struct {
 	DisplayName  string
 	RoleHeadline *string
 	Bio          *string
+	AvatarGCSKey *string
 	AvatarURL    *string
 	FocusSkills  []UserSkill
 	AIConsentAt  *time.Time
@@ -92,6 +96,7 @@ type ServiceConfig struct {
 	AppleClient    *AppleClient
 	TokenSigner    *TokenSigner
 	TokenCipher    *TokenCipher
+	SignAvatarURL  func(ctx context.Context, objectKey string) (string, error)
 	RefreshTTL     time.Duration
 	Now            func() time.Time
 	Logger         *slog.Logger
@@ -105,6 +110,7 @@ type Service struct {
 	appleClient    *AppleClient
 	tokenSigner    *TokenSigner
 	tokenCipher    *TokenCipher
+	signAvatarURL  func(ctx context.Context, objectKey string) (string, error)
 	refreshTTL     time.Duration
 	now            func() time.Time
 	logger         *slog.Logger
@@ -132,6 +138,7 @@ func NewService(cfg ServiceConfig) *Service {
 		appleClient:    cfg.AppleClient,
 		tokenSigner:    cfg.TokenSigner,
 		tokenCipher:    cfg.TokenCipher,
+		signAvatarURL:  cfg.SignAvatarURL,
 		refreshTTL:     refreshTTL,
 		now:            nowFn,
 		logger:         logger,
@@ -193,7 +200,7 @@ func (s *Service) signInOIDC(ctx context.Context, provider string, claims OIDCCl
 		return Response{}, fmt.Errorf("lookup identity: %w", err)
 	}
 
-	var me MeResponse
+	var me *MeResponse
 	if !found {
 		candidateID := uuid.NewV7()
 		err = db.WithTenantTx(ctx, s.pool, candidateID, func(tx pgx.Tx) error {
@@ -228,10 +235,11 @@ func (s *Service) signInOIDC(ctx context.Context, provider string, claims OIDCCl
 			}
 
 			var loadErr error
-			me, loadErr = loadMeTx(ctx, tx, candidateID, now)
+			me, loadErr = LoadProfileTx(ctx, tx, candidateID, now)
 			return loadErr
 		})
 		if err == nil {
+			s.populateAvatarURL(ctx, me)
 			return s.buildResponse(candidateID, rawRefresh, me)
 		}
 
@@ -286,13 +294,14 @@ func (s *Service) signInOIDC(ctx context.Context, provider string, claims OIDCCl
 		}
 
 		var loadErr error
-		me, loadErr = loadMeTx(ctx, tx, userID, now)
+		me, loadErr = LoadProfileTx(ctx, tx, userID, now)
 		return loadErr
 	})
 	if err != nil {
 		return Response{}, err
 	}
 
+	s.populateAvatarURL(ctx, me)
 	return s.buildResponse(userID, rawRefresh, me)
 }
 
@@ -322,7 +331,7 @@ func (s *Service) Refresh(ctx context.Context, rawRefreshToken string) (Response
 
 	var (
 		invalidToken bool
-		me           MeResponse
+		me           *MeResponse
 	)
 
 	err = db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
@@ -395,7 +404,7 @@ func (s *Service) Refresh(ctx context.Context, rawRefreshToken string) (Response
 			return fmt.Errorf("mark old session rotated: %w", err)
 		}
 
-		me, err = loadMeTx(ctx, tx, userID, now)
+		me, err = LoadProfileTx(ctx, tx, userID, now)
 		return err
 	})
 	if err != nil {
@@ -405,6 +414,7 @@ func (s *Service) Refresh(ctx context.Context, rawRefreshToken string) (Response
 		return Response{}, ErrInvalidToken
 	}
 
+	s.populateAvatarURL(ctx, me)
 	return s.buildResponse(userID, newRaw, me)
 }
 
@@ -437,7 +447,7 @@ func (s *Service) Logout(ctx context.Context, userID uuid.UUID, rawRefreshToken 
 	})
 }
 
-func (s *Service) buildResponse(userID uuid.UUID, rawRefresh string, me MeResponse) (Response, error) {
+func (s *Service) buildResponse(userID uuid.UUID, rawRefresh string, me *MeResponse) (Response, error) {
 	accessToken, err := s.tokenSigner.Issue(userID)
 	if err != nil {
 		return Response{}, err
@@ -448,21 +458,37 @@ func (s *Service) buildResponse(userID uuid.UUID, rawRefresh string, me MeRespon
 		TokenType:    "Bearer",
 		ExpiresIn:    int(s.tokenSigner.TTL().Seconds()),
 		RefreshToken: rawRefresh,
-		User:         me,
+		User:         *me,
 	}, nil
 }
 
-func loadMeTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time) (MeResponse, error) {
-	var me MeResponse
+func (s *Service) populateAvatarURL(ctx context.Context, me *MeResponse) {
+	if s.signAvatarURL == nil || me == nil || me.AvatarGCSKey == nil || *me.AvatarGCSKey == "" {
+		return
+	}
+	signed, err := s.signAvatarURL(ctx, *me.AvatarGCSKey)
+	if err != nil {
+		s.logger.WarnContext(ctx, "failed to sign avatar url", slog.String("error", err.Error()))
+		return
+	}
+	me.AvatarURL = new(signed)
+}
+
+// LoadProfileTx loads the reader profile, focus skills, entitlement summary, and monthly quota usage.
+func LoadProfileTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time) (*MeResponse, error) {
+	me := new(MeResponse)
 
 	err := tx.QueryRow(ctx,
-		`SELECT id::text, display_name, role_headline, bio, ai_consent_at, updated_at
+		`SELECT id::text, display_name, role_headline, bio, avatar_gcs_key, ai_consent_at, updated_at
 		 FROM users
 		 WHERE id = $1`,
 		userID.String(),
-	).Scan(&me.ID, &me.DisplayName, &me.RoleHeadline, &me.Bio, &me.AIConsentAt, &me.UpdatedAt)
+	).Scan(&me.ID, &me.DisplayName, &me.RoleHeadline, &me.Bio, &me.AvatarGCSKey, &me.AIConsentAt, &me.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrUserNotFound
+	}
 	if err != nil {
-		return MeResponse{}, fmt.Errorf("load user profile: %w", err)
+		return nil, fmt.Errorf("load user profile: %w", err)
 	}
 	me.UpdatedAt = me.UpdatedAt.UTC()
 	if me.AIConsentAt != nil {
@@ -478,14 +504,14 @@ func loadMeTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time) (
 		userID.String(),
 	)
 	if err != nil {
-		return MeResponse{}, fmt.Errorf("load focus skills: %w", err)
+		return nil, fmt.Errorf("load focus skills: %w", err)
 	}
 	defer rows.Close()
 
 	for rows.Next() {
 		var skill UserSkill
 		if err := rows.Scan(&skill.ID, &skill.Name, &skill.UpdatedAt, &skill.DeletedAt, &skill.SyncSeq); err != nil {
-			return MeResponse{}, fmt.Errorf("scan focus skill: %w", err)
+			return nil, fmt.Errorf("scan focus skill: %w", err)
 		}
 		skill.UpdatedAt = skill.UpdatedAt.UTC()
 		if skill.DeletedAt != nil {
@@ -494,7 +520,7 @@ func loadMeTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time) (
 		me.FocusSkills = append(me.FocusSkills, skill)
 	}
 	if err := rows.Err(); err != nil {
-		return MeResponse{}, fmt.Errorf("iterate focus skills: %w", err)
+		return nil, fmt.Errorf("iterate focus skills: %w", err)
 	}
 
 	err = tx.QueryRow(ctx,
@@ -512,7 +538,7 @@ func loadMeTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time) (
 			UpdatedAt: me.UpdatedAt,
 		}
 	case err != nil:
-		return MeResponse{}, fmt.Errorf("load entitlement: %w", err)
+		return nil, fmt.Errorf("load entitlement: %w", err)
 	default:
 		me.Entitlement.UpdatedAt = me.Entitlement.UpdatedAt.UTC()
 		if me.Entitlement.ExpiresAt != nil {
@@ -520,6 +546,7 @@ func loadMeTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time) (
 		}
 	}
 
+	now = now.UTC()
 	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	periodResetsAt := monthStart.AddDate(0, 1, 0)
 
@@ -535,7 +562,7 @@ func loadMeTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time) (
 		 WHERE user_id = $1 AND created_at >= $2 AND created_at < $3`,
 		userID.String(), monthStart, periodResetsAt,
 	).Scan(&audioSeconds, &reflectionsUsed); err != nil {
-		return MeResponse{}, fmt.Errorf("load monthly usage: %w", err)
+		return nil, fmt.Errorf("load monthly usage: %w", err)
 	}
 
 	voiceLimit := freeVoiceMinutesLimit

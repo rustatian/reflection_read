@@ -161,11 +161,15 @@ func toProtoAuthSession(resp Response) *reflectionreadv1.AuthSession {
 		TokenType:    resp.TokenType,
 		ExpiresIn:    int32(resp.ExpiresIn),
 		RefreshToken: resp.RefreshToken,
-		User:         toProtoUserProfile(resp.User),
+		User:         ToProtoUserProfile(&resp.User),
 	}
 }
 
-func toProtoUserProfile(me MeResponse) *reflectionreadv1.UserProfile {
+// ToProtoUserProfile converts a domain MeResponse into the Protobuf UserProfile message.
+func ToProtoUserProfile(me *MeResponse) *reflectionreadv1.UserProfile {
+	if me == nil {
+		return nil
+	}
 	skills := make([]*reflectionreadv1.UserSkill, 0, len(me.FocusSkills))
 	for _, s := range me.FocusSkills {
 		skills = append(skills, &reflectionreadv1.UserSkill{
