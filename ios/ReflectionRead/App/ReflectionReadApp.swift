@@ -88,7 +88,7 @@ struct ReflectionReadApp: App {
                 sessionStore: sessionStore,
                 syncCoordinator: syncCoordinator,
                 googleClientID: configuration.googleClientID,
-                previewOpensAddBook: resolvedPreviewOpensAddBook,
+                previewLibraryRoute: resolvedPreviewLibraryRoute,
                 selectedTab: $selectedTab,
                 themeMode: $themeMode
             )
@@ -106,11 +106,11 @@ struct ReflectionReadApp: App {
         return themeMode
     }
 
-    private var resolvedPreviewOpensAddBook: Bool {
+    private var resolvedPreviewLibraryRoute: LibraryRoute? {
         #if DEBUG
-        configuration.launchPreviewMode?.opensAddBook ?? false
+        configuration.launchPreviewMode?.initialLibraryRoute
         #else
-        false
+        nil
         #endif
     }
 }
