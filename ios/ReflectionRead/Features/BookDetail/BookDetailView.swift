@@ -15,7 +15,7 @@ struct BookDetailView: View {
     let onRequestAIConsent: () -> Void
     let onUpdateProgress: () -> Void
 
-    @State private var selectedTab: BookDetailTab = .notes
+    @State private var selectedTab: BookDetailTab
     @State private var selectedFilter: BookNotesFilter = .allTime
     @State private var recorder: VoiceRecorderController
     @State private var audioPlayer: VoiceAudioPlayerController
@@ -28,6 +28,7 @@ struct BookDetailView: View {
         book: LocalBook,
         syncCoordinator: AppSyncCoordinator?,
         hasAIConsent: Bool,
+        initialTab: BookDetailTab = .notes,
         onRequestAIConsent: @escaping () -> Void,
         onUpdateProgress: @escaping () -> Void
     ) {
@@ -36,6 +37,7 @@ struct BookDetailView: View {
         self.hasAIConsent = hasAIConsent
         self.onRequestAIConsent = onRequestAIConsent
         self.onUpdateProgress = onUpdateProgress
+        _selectedTab = State(initialValue: initialTab)
 
         let targetBookID = book.id
         _bookNotes = Query(
@@ -84,7 +86,13 @@ struct BookDetailView: View {
                 case .notes:
                     notesSection(palette: palette)
                 case .reflection:
-                    reflectionPlaceholderSection(palette: palette)
+                    BookReflectionTabView(
+                        book: book,
+                        bookNotes: bookNotes,
+                        syncCoordinator: syncCoordinator,
+                        hasAIConsent: hasAIConsent,
+                        onRequestAIConsent: onRequestAIConsent
+                    )
                 }
             }
             .padding(.horizontal, 20)
@@ -310,6 +318,11 @@ struct BookDetailView: View {
             selectedTab = tab
             if tab != .notes {
                 audioPlayer.stop()
+                if recorder.isRecording, let completed = recorder.stopAndFinalize() {
+                    Task {
+                        await persistVoiceRecording(completed)
+                    }
+                }
             }
         } label: {
             HStack(spacing: 6) {
@@ -429,29 +442,6 @@ struct BookDetailView: View {
             Text(bookNotes.isEmpty
                 ? "Tap Record a thought below to save a voice note offline, or tap the pencil icon to write a text note."
                 : "Switch the filter above to see all notes for this book.")
-                .font(AppTypography.subheadline)
-                .foregroundStyle(palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .editorialCard(cornerRadius: 18)
-    }
-
-    private func reflectionPlaceholderSection(palette: AppPalette) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "sparkles")
-                    .font(.headline)
-                    .foregroundStyle(palette.accent)
-                    .accessibilityHidden(true)
-
-                Text("Structured AI Reflection")
-                    .font(AppTypography.cardTitle)
-                    .foregroundStyle(palette.textPrimary)
-            }
-
-            Text("Generate structured reflections and personal actions from your notes in the next milestone.")
                 .font(AppTypography.subheadline)
                 .foregroundStyle(palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

@@ -89,6 +89,7 @@ struct ReflectionReadApp: App {
                 syncCoordinator: syncCoordinator,
                 googleClientID: configuration.googleClientID,
                 previewLibraryRoute: resolvedPreviewLibraryRoute,
+                previewOpensTimeline: resolvedPreviewOpensTimeline,
                 selectedTab: $selectedTab,
                 themeMode: $themeMode
             )
@@ -111,6 +112,14 @@ struct ReflectionReadApp: App {
         configuration.launchPreviewMode?.initialLibraryRoute
         #else
         nil
+        #endif
+    }
+
+    private var resolvedPreviewOpensTimeline: Bool {
+        #if DEBUG
+        configuration.launchPreviewMode?.opensTimeline ?? false
+        #else
+        false
         #endif
     }
 }

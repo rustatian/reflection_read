@@ -111,8 +111,27 @@ struct WireContractTests {
         #expect(testCase.mutation.updateMaskPaths == testCase.expectedPaths)
     }
 
+    struct PeriodCase: Sendable, CustomTestStringConvertible {
+        let name: String
+        let period: InsightsPeriodValue
+
+        var testDescription: String { name }
+    }
+
+    private static let periodCases: [PeriodCase] = [
+        PeriodCase(name: "three months period", period: .threeMonths),
+        PeriodCase(name: "year period", period: .year),
+        PeriodCase(name: "all time period", period: .all),
+    ]
+
     @Test(arguments: meMaskCases)
     func buildsMeUpdateFieldMaskPaths(_ testCase: MeMaskCase) {
         #expect(testCase.mutation.updateMaskPaths == testCase.expectedPaths)
+    }
+
+    @Test(arguments: periodCases)
+    func mapsInsightsPeriodRoundTrip(_ testCase: PeriodCase) {
+        let proto = SyncProtoMapper.toProtoInsightsPeriod(testCase.period)
+        #expect(SyncProtoMapper.mapInsightsPeriod(proto) == testCase.period)
     }
 }

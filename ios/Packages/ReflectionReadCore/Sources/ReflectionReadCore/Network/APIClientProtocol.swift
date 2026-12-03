@@ -10,12 +10,14 @@ public protocol APIClientProtocol: Sendable {
     func deleteNote(id: String, idempotencyKey: String) async throws(APIError)
     func enqueueNoteTranscription(noteID: String, idempotencyKey: String) async throws(APIError) -> NoteDTO
     func getNoteAudioURL(noteID: String) async throws(APIError) -> SignedAudioURL
-    func generateBookReflection(userBookID: String, idempotencyKey: String) async throws(APIError) -> ReflectionDTO
+    func generateBookReflection(userBookID: String, idempotencyKey: String) async throws(APIError) -> GenerateReflectionResult
     func createBookAction(_ mutation: CreateBookActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO
     func updateAction(_ mutation: UpdateActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO
     func deleteAction(id: String, idempotencyKey: String) async throws(APIError)
     func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO]
     func suggestSkills(catalogBookID: String?, title: String, author: String, subjects: [String]) async throws(APIError) -> [String]
+    func getInsights(period: InsightsPeriodValue, year: Int?) async throws(APIError) -> InsightsOverviewDTO
+    func refreshInsights(period: InsightsPeriodValue) async throws(APIError) -> RefreshInsightsResult
     func updateMe(_ mutation: UpdateMeMutation) async throws(APIError) -> ReaderProfile
     func initAvatarUpload(contentType: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo
     func deleteMe() async throws(APIError)

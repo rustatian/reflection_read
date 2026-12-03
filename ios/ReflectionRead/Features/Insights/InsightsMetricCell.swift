@@ -21,5 +21,6 @@ struct InsightsMetricCell: View {
                 .foregroundStyle(palette.textSecondary)
         }
         .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
     }
 }

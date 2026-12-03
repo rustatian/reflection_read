@@ -136,6 +136,49 @@ public enum SyncProtoMapper: Sendable {
         )
     }
 
+    public static func mapInsightsOverview(_ proto: Reflectionread_V1_GetInsightsResponse) -> InsightsOverviewDTO {
+        InsightsOverviewDTO(
+            period: mapInsightsPeriod(proto.period),
+            year: Int(proto.year),
+            totals: InsightsTotalsDTO(
+                books: Int(proto.totals.books),
+                pages: Int(proto.totals.pages),
+                actionsCompleted: Int(proto.totals.actionsCompleted)
+            ),
+            themes: proto.themes.map { share in
+                ThemeShareDTO(
+                    skillID: share.skillID,
+                    name: share.name,
+                    percentage: Int(share.percentage),
+                    bookCount: Int(share.bookCount)
+                )
+            },
+            timeline: proto.timeline.map { entry in
+                TimelineEntryDTO(
+                    year: Int(entry.year),
+                    month: Int(entry.month),
+                    userBookID: entry.userBookID,
+                    title: entry.title,
+                    author: entry.author,
+                    coverURL: entry.hasCoverURL ? URL(string: entry.coverURL) : nil,
+                    skills: entry.skills,
+                    status: mapReadingStatus(entry.status),
+                    finishedAt: entry.hasFinishedAt ? entry.finishedAt.date : nil
+                )
+            },
+            snapshot: proto.hasSnapshot ? mapInsightSnapshot(proto.snapshot) : nil
+        )
+    }
+
+    public static func toProtoInsightsPeriod(_ value: InsightsPeriodValue) -> Reflectionread_V1_InsightsPeriod {
+        switch value {
+        case .unspecified: .unspecified
+        case .threeMonths: .threeMonths
+        case .year: .year
+        case .all: .all
+        }
+    }
+
     public static func toProtoReadingStatus(_ value: ReadingStatusValue) -> Reflectionread_V1_ReadingStatus {
         switch value {
         case .unspecified: .unspecified
@@ -228,7 +271,7 @@ public enum SyncProtoMapper: Sendable {
         }
     }
 
-    private static func mapInsightsPeriod(_ proto: Reflectionread_V1_InsightsPeriod) -> InsightsPeriodValue {
+    public static func mapInsightsPeriod(_ proto: Reflectionread_V1_InsightsPeriod) -> InsightsPeriodValue {
         switch proto {
         case .threeMonths: .threeMonths
         case .year: .year

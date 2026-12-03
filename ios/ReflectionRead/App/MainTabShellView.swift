@@ -7,6 +7,7 @@ struct MainTabShellView: View {
     let sessionStore: AuthSessionStore
     let syncCoordinator: AppSyncCoordinator?
     var previewLibraryRoute: LibraryRoute?
+    var previewOpensTimeline: Bool = false
     @Binding var selectedTab: AppTab
     @Binding var themeMode: AppThemeMode
 
@@ -29,13 +30,21 @@ struct MainTabShellView: View {
             }
 
             Tab("Insights", systemImage: "chart.bar", value: AppTab.insights) {
-                InsightsShellView()
+                InsightsShellView(
+                    syncCoordinator: syncCoordinator,
+                    hasAIConsent: profile.hasAIConsent,
+                    onRequestAIConsent: {
+                        sessionStore.presentAIConsent()
+                    },
+                    previewOpensTimeline: previewOpensTimeline
+                )
             }
 
             Tab("Me", systemImage: "person", value: AppTab.me) {
                 MeShellView(
                     profile: profile,
                     sessionStore: sessionStore,
+                    syncCoordinator: syncCoordinator,
                     themeMode: $themeMode
                 )
             }

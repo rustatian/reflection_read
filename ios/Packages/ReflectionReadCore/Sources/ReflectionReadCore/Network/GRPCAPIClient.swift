@@ -185,7 +185,7 @@ public struct GRPCAPIClient: APIClientProtocol {
         )
     }
 
-    public func generateBookReflection(userBookID: String, idempotencyKey: String) async throws(APIError) -> ReflectionDTO {
+    public func generateBookReflection(userBookID: String, idempotencyKey: String) async throws(APIError) -> GenerateReflectionResult {
         let request = Reflectionread_V1_GenerateBookReflectionRequest.with { $0.userBookID = userBookID }
         let metadata = idempotencyMetadata(idempotencyKey)
         let options = callOptions()
@@ -193,7 +193,11 @@ public struct GRPCAPIClient: APIClientProtocol {
             let client = Reflectionread_V1_LibraryService.Client(wrapping: grpcClient)
             return try await client.generateBookReflection(request, metadata: metadata, options: options)
         }
-        return SyncProtoMapper.mapReflection(response.reflection)
+        return GenerateReflectionResult(
+            reflection: SyncProtoMapper.mapReflection(response.reflection),
+            actions: response.actions.map(SyncProtoMapper.mapAction),
+            queued: response.queued
+        )
     }
 
     public func createBookAction(_ mutation: CreateBookActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO {
@@ -266,6 +270,36 @@ public struct GRPCAPIClient: APIClientProtocol {
             return try await client.suggestSkills(request, options: options)
         }
         return response.skills
+    }
+
+    public func getInsights(period: InsightsPeriodValue, year: Int?) async throws(APIError) -> InsightsOverviewDTO {
+        let request = Reflectionread_V1_GetInsightsRequest.with {
+            $0.period = SyncProtoMapper.toProtoInsightsPeriod(period)
+            if let year {
+                $0.year = Int32(year)
+            }
+        }
+        let options = callOptions()
+        let response = try await runAuthenticatedRPC { grpcClient in
+            let client = Reflectionread_V1_InsightService.Client(wrapping: grpcClient)
+            return try await client.getInsights(request, options: options)
+        }
+        return SyncProtoMapper.mapInsightsOverview(response)
+    }
+
+    public func refreshInsights(period: InsightsPeriodValue) async throws(APIError) -> RefreshInsightsResult {
+        let request = Reflectionread_V1_RefreshInsightsRequest.with {
+            $0.period = SyncProtoMapper.toProtoInsightsPeriod(period)
+        }
+        let options = callOptions()
+        let response = try await runAuthenticatedRPC { grpcClient in
+            let client = Reflectionread_V1_InsightService.Client(wrapping: grpcClient)
+            return try await client.refreshInsights(request, options: options)
+        }
+        return RefreshInsightsResult(
+            snapshot: response.hasSnapshot ? SyncProtoMapper.mapInsightSnapshot(response.snapshot) : nil,
+            queued: response.queued
+        )
     }
 
     public func updateMe(_ mutation: UpdateMeMutation) async throws(APIError) -> ReaderProfile {

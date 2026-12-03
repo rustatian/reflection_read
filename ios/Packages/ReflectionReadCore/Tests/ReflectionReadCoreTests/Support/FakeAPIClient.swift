@@ -225,7 +225,7 @@ actor FakeAPIClient: APIClientProtocol {
         throw .unavailable("unused")
     }
 
-    func generateBookReflection(userBookID: String, idempotencyKey: String) async throws(APIError) -> ReflectionDTO {
+    func generateBookReflection(userBookID: String, idempotencyKey: String) async throws(APIError) -> GenerateReflectionResult {
         throw .unavailable("unused")
     }
 
@@ -250,6 +250,14 @@ actor FakeAPIClient: APIClientProtocol {
 
     func suggestSkills(catalogBookID: String?, title: String, author: String, subjects: [String]) async throws(APIError) -> [String] {
         []
+    }
+
+    func getInsights(period: InsightsPeriodValue, year: Int?) async throws(APIError) -> InsightsOverviewDTO {
+        InsightsOverviewDTO(period: period, year: year ?? 2026)
+    }
+
+    func refreshInsights(period: InsightsPeriodValue) async throws(APIError) -> RefreshInsightsResult {
+        RefreshInsightsResult(snapshot: nil, queued: false)
     }
 
     func updateMe(_ mutation: UpdateMeMutation) async throws(APIError) -> ReaderProfile {
