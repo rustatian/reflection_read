@@ -1,4 +1,5 @@
 import Foundation
+import ReflectionReadCore
 import Testing
 import UIKit
 
@@ -61,6 +62,14 @@ struct BundleReleaseReadinessTests {
         #expect(apiKey.hasPrefix("appl_"))
         #expect(apiKey.count > "appl_".count)
         #expect(entitlementKey == "reflection_read_pro")
+    }
+
+    @Test
+    func pointsPrivacyPolicyURLToLiveHTTPSHost() {
+        #expect(
+            GDPRConsentPolicy.privacyPolicyURL.absoluteString
+                == "https://reflection-read-api-isx25dxi2a-ez.a.run.app/privacy"
+        )
     }
 
     @Test
