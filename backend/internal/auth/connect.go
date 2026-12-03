@@ -189,21 +189,37 @@ func ToProtoUserProfile(me *MeResponse) *reflectionreadv1.UserProfile {
 		AvatarUrl:    me.AvatarURL,
 		FocusSkills:  skills,
 		AiConsentAt:  toProtoOptionalTime(me.AIConsentAt),
-		Entitlement: &reflectionreadv1.EntitlementSummary{
-			Tier:      toProtoSubscriptionTier(me.Entitlement.Tier),
-			Status:    toProtoEntitlementStatus(me.Entitlement.Status),
-			ExpiresAt: toProtoOptionalTime(me.Entitlement.ExpiresAt),
-			WillRenew: me.Entitlement.WillRenew,
-			UpdatedAt: timestamppb.New(me.Entitlement.UpdatedAt),
-		},
-		Quota: &reflectionreadv1.QuotaSummary{
-			VoiceMinutesUsed:  me.Quota.VoiceMinutesUsed,
-			VoiceMinutesLimit: int32(me.Quota.VoiceMinutesLimit),
-			ReflectionsUsed:   int32(me.Quota.ReflectionsUsed),
-			ReflectionsLimit:  int32(me.Quota.ReflectionsLimit),
-			PeriodResetsAt:    timestamppb.New(me.Quota.PeriodResetsAt),
-		},
-		UpdatedAt: timestamppb.New(me.UpdatedAt),
+		Entitlement:  ToProtoEntitlementSummary(&me.Entitlement),
+		Quota:        ToProtoQuotaSummary(&me.Quota),
+		UpdatedAt:    timestamppb.New(me.UpdatedAt),
+	}
+}
+
+// ToProtoEntitlementSummary converts a domain EntitlementSummary into its Protobuf message.
+func ToProtoEntitlementSummary(e *EntitlementSummary) *reflectionreadv1.EntitlementSummary {
+	if e == nil {
+		return nil
+	}
+	return &reflectionreadv1.EntitlementSummary{
+		Tier:      toProtoSubscriptionTier(e.Tier),
+		Status:    toProtoEntitlementStatus(e.Status),
+		ExpiresAt: toProtoOptionalTime(e.ExpiresAt),
+		WillRenew: e.WillRenew,
+		UpdatedAt: timestamppb.New(e.UpdatedAt),
+	}
+}
+
+// ToProtoQuotaSummary converts a domain QuotaSummary into its Protobuf message.
+func ToProtoQuotaSummary(q *QuotaSummary) *reflectionreadv1.QuotaSummary {
+	if q == nil {
+		return nil
+	}
+	return &reflectionreadv1.QuotaSummary{
+		VoiceMinutesUsed:  q.VoiceMinutesUsed,
+		VoiceMinutesLimit: int32(q.VoiceMinutesLimit),
+		ReflectionsUsed:   int32(q.ReflectionsUsed),
+		ReflectionsLimit:  int32(q.ReflectionsLimit),
+		PeriodResetsAt:    timestamppb.New(q.PeriodResetsAt),
 	}
 }
 

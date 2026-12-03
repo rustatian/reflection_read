@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/rustatian/reflection_read/backend/internal/auth"
 	"github.com/rustatian/reflection_read/backend/internal/db"
 )
 
@@ -298,14 +299,18 @@ func (s *Service) checkReflectionCooldownTx(ctx context.Context, tx pgx.Tx, now 
 }
 
 func (s *Service) checkMonthlyReflectionQuotaTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time) error {
-	var tier, status string
-	err := tx.QueryRow(ctx, "SELECT tier, status FROM entitlements WHERE user_id = $1", userID.String()).Scan(&tier, &status)
+	var (
+		tier      string
+		status    string
+		expiresAt *time.Time
+	)
+	err := tx.QueryRow(ctx, "SELECT tier, status, expires_at FROM entitlements WHERE user_id = $1", userID.String()).Scan(&tier, &status, &expiresAt)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("load entitlement for reflection quota: %w", err)
 	}
 
 	limit := s.freeReflectionsLimit
-	if tier == "pro" && (status == "active" || status == "grace_period") {
+	if auth.HasActiveProEntitlement(tier, status, expiresAt, now) {
 		limit = s.proReflectionsLimit
 	}
 

@@ -69,6 +69,20 @@ func (q QuotaLimits) Normalize() QuotaLimits {
 	return q
 }
 
+// HasActiveProEntitlement reports whether an entitlement unlocks Pro monthly caps at now.
+func HasActiveProEntitlement(tier, status string, expiresAt *time.Time, now time.Time) bool {
+	if tier != "pro" {
+		return false
+	}
+	if status != "active" && status != "grace_period" {
+		return false
+	}
+	if expiresAt != nil && !expiresAt.After(now) {
+		return false
+	}
+	return true
+}
+
 // ErrUserNotFound indicates that no users row exists for the authenticated user ID.
 var ErrUserNotFound = errors.New("user not found")
 
@@ -642,7 +656,7 @@ func LoadProfileTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Ti
 	normalizedLimits := limits.Normalize()
 	voiceLimit := normalizedLimits.FreeVoiceMinutes
 	reflectionsLimit := normalizedLimits.FreeReflections
-	if me.Entitlement.Tier == "pro" && (me.Entitlement.Status == "active" || me.Entitlement.Status == "grace_period") {
+	if HasActiveProEntitlement(me.Entitlement.Tier, me.Entitlement.Status, me.Entitlement.ExpiresAt, now) {
 		voiceLimit = normalizedLimits.ProVoiceMinutes
 		reflectionsLimit = normalizedLimits.ProReflections
 	}
