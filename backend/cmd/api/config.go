@@ -3,8 +3,13 @@ package main
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"os"
+	"strconv"
 	"strings"
+
+	"github.com/rustatian/reflection_read/backend/internal/auth"
+	"github.com/rustatian/reflection_read/backend/internal/db"
 )
 
 type apiConfig struct {
@@ -32,6 +37,16 @@ type apiConfig struct {
 	CloudTasksTargetURL    string
 	CloudTasksInvokerEmail string
 	CloudTasksAudience     string
+	FreeVoiceMinutesLimit  string
+	ProVoiceMinutesLimit   string
+	FreeReflectionsLimit   string
+	ProReflectionsLimit    string
+	DailyAICostLimitMicros string
+}
+
+type apiLimits struct {
+	quota                  auth.QuotaLimits
+	dailyAICostLimitMicros int64
 }
 
 func loadAPIConfig() *apiConfig {
@@ -60,6 +75,11 @@ func loadAPIConfig() *apiConfig {
 		CloudTasksTargetURL:    strings.TrimSpace(os.Getenv("CLOUD_TASKS_TARGET_URL")),
 		CloudTasksInvokerEmail: strings.TrimSpace(os.Getenv("CLOUD_TASKS_INVOKER_EMAIL")),
 		CloudTasksAudience:     strings.TrimSpace(os.Getenv("CLOUD_TASKS_AUDIENCE")),
+		FreeVoiceMinutesLimit:  strings.TrimSpace(os.Getenv("FREE_VOICE_MINUTES_LIMIT")),
+		ProVoiceMinutesLimit:   strings.TrimSpace(os.Getenv("PRO_VOICE_MINUTES_LIMIT")),
+		FreeReflectionsLimit:   strings.TrimSpace(os.Getenv("FREE_REFLECTIONS_LIMIT")),
+		ProReflectionsLimit:    strings.TrimSpace(os.Getenv("PRO_REFLECTIONS_LIMIT")),
+		DailyAICostLimitMicros: strings.TrimSpace(os.Getenv("DAILY_AI_COST_LIMIT_MICROS")),
 	}
 }
 
@@ -77,7 +97,45 @@ func (c *apiConfig) hasDependentFeatureConfig() bool {
 		c.hasCloudTasksConfig()
 }
 
+func (c *apiConfig) parseLimits() (apiLimits, error) {
+	defaults := auth.DefaultQuotaLimits()
+
+	freeVoice, err := parseOptionalPositiveInt("FREE_VOICE_MINUTES_LIMIT", c.FreeVoiceMinutesLimit, defaults.FreeVoiceMinutes)
+	if err != nil {
+		return apiLimits{}, err
+	}
+	proVoice, err := parseOptionalPositiveInt("PRO_VOICE_MINUTES_LIMIT", c.ProVoiceMinutesLimit, defaults.ProVoiceMinutes)
+	if err != nil {
+		return apiLimits{}, err
+	}
+	freeReflect, err := parseOptionalPositiveInt("FREE_REFLECTIONS_LIMIT", c.FreeReflectionsLimit, defaults.FreeReflections)
+	if err != nil {
+		return apiLimits{}, err
+	}
+	proReflect, err := parseOptionalPositiveInt("PRO_REFLECTIONS_LIMIT", c.ProReflectionsLimit, defaults.ProReflections)
+	if err != nil {
+		return apiLimits{}, err
+	}
+	dailyMicros, err := parseOptionalPositiveInt64("DAILY_AI_COST_LIMIT_MICROS", c.DailyAICostLimitMicros, db.DefaultDailyAICostLimitMicros)
+	if err != nil {
+		return apiLimits{}, err
+	}
+
+	return apiLimits{
+		quota: auth.QuotaLimits{
+			FreeVoiceMinutes: freeVoice,
+			ProVoiceMinutes:  proVoice,
+			FreeReflections:  freeReflect,
+			ProReflections:   proReflect,
+		},
+		dailyAICostLimitMicros: dailyMicros,
+	}, nil
+}
+
 func (c *apiConfig) validate(hasPool bool) error {
+	if _, err := c.parseLimits(); err != nil {
+		return err
+	}
 	if c.JWTKeyPEM == "" {
 		if c.hasDependentFeatureConfig() {
 			return errors.New("JWT_SIGNING_KEY_PEM is required when auth, media, catalog, or task settings are configured")
@@ -94,6 +152,28 @@ func (c *apiConfig) validate(hasPool bool) error {
 		return errors.New("USER_MEDIA_BUCKET is required when Cloud Tasks settings are configured")
 	}
 	return nil
+}
+
+func parseOptionalPositiveInt(envName, raw string, fallback int) (int, error) {
+	if raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer", envName)
+	}
+	return v, nil
+}
+
+func parseOptionalPositiveInt64(envName, raw string, fallback int64) (int64, error) {
+	if raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || v <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer", envName)
+	}
+	return v, nil
 }
 
 func envPEM(key string) string {

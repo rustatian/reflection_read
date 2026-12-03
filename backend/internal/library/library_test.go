@@ -173,6 +173,40 @@ func (f *fakeTranscribeEnqueuer) EnqueueTranscribe(_ context.Context, userID, no
 	return nil
 }
 
+type enqueuedReflect struct {
+	userID         uuid.UUID
+	userBookID     uuid.UUID
+	reflectionID   uuid.UUID
+	idempotencyKey string
+}
+
+type fakeReflectEnqueuer struct {
+	mu    sync.Mutex
+	calls []enqueuedReflect
+	err   error
+}
+
+func (f *fakeReflectEnqueuer) EnqueueReflect(_ context.Context, userID, userBookID, reflectionID uuid.UUID, idempotencyKey string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	f.calls = append(f.calls, enqueuedReflect{
+		userID:         userID,
+		userBookID:     userBookID,
+		reflectionID:   reflectionID,
+		idempotencyKey: idempotencyKey,
+	})
+	return nil
+}
+
+func (f *fakeReflectEnqueuer) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
+}
+
 type fakeCatalogCoverURLer struct{}
 
 func (fakeCatalogCoverURLer) PublicURL(objectKey string) string {
@@ -202,14 +236,15 @@ func (f *fakeCoverEnsurer) EnsureCatalogCover(ctx context.Context, catalogBookID
 }
 
 type testHarness struct {
-	pool     *pgxpool.Pool
-	media    *fakeMediaStore
-	ensurer  *fakeCoverEnsurer
-	enqueuer *fakeTranscribeEnqueuer
-	signer   *auth.TokenSigner
-	client   reflectionreadv1connect.LibraryServiceClient
-	nowMu    sync.RWMutex
-	now      time.Time
+	pool            *pgxpool.Pool
+	media           *fakeMediaStore
+	ensurer         *fakeCoverEnsurer
+	enqueuer        *fakeTranscribeEnqueuer
+	reflectEnqueuer *fakeReflectEnqueuer
+	signer          *auth.TokenSigner
+	client          reflectionreadv1connect.LibraryServiceClient
+	nowMu           sync.RWMutex
+	now             time.Time
 }
 
 func (h *testHarness) currentNow() time.Time {
@@ -225,6 +260,10 @@ func (h *testHarness) advanceNow(d time.Duration) {
 }
 
 func newHarness(t *testing.T) *testHarness {
+	return newHarnessWithConfig(t, time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC), 0)
+}
+
+func newHarnessWithConfig(t *testing.T, initialNow time.Time, dailyLimitMicros int64) *testHarness {
 	t.Helper()
 
 	pool := openAppPool(t)
@@ -234,9 +273,10 @@ func newHarness(t *testing.T) *testHarness {
 			objectSizes: make(map[string]int64),
 			objectErrs:  make(map[string]error),
 		},
-		ensurer:  &fakeCoverEnsurer{pool: pool},
-		enqueuer: new(fakeTranscribeEnqueuer),
-		now:      time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC),
+		ensurer:         &fakeCoverEnsurer{pool: pool},
+		enqueuer:        new(fakeTranscribeEnqueuer),
+		reflectEnqueuer: new(fakeReflectEnqueuer),
+		now:             initialNow,
 	}
 
 	signer, err := auth.NewTokenSigner(generateEd25519PEM(t), "reflection-read", "reflection-read-ios", 48*time.Hour, h.currentNow)
@@ -250,13 +290,15 @@ func newHarness(t *testing.T) *testHarness {
 		Now:  h.currentNow,
 	})
 	libSvc := library.NewService(&library.ServiceConfig{
-		Pool:               pool,
-		Media:              h.media,
-		AudioObjects:       h.media,
-		TranscribeEnqueuer: h.enqueuer,
-		CatalogCovers:      fakeCatalogCoverURLer{},
-		CoverEnsurer:       h.ensurer,
-		Now:                h.currentNow,
+		Pool:                   pool,
+		Media:                  h.media,
+		AudioObjects:           h.media,
+		TranscribeEnqueuer:     h.enqueuer,
+		ReflectEnqueuer:        h.reflectEnqueuer,
+		CatalogCovers:          fakeCatalogCoverURLer{},
+		CoverEnsurer:           h.ensurer,
+		DailyAICostLimitMicros: dailyLimitMicros,
+		Now:                    h.currentNow,
 	})
 
 	handler := server.NewHandler(pool.Ping, func(mux *http.ServeMux) {
@@ -1443,14 +1485,14 @@ func TestLibraryIdempotencyAndAIConsentGating(t *testing.T) {
 			wantCode: connect.CodeNotFound,
 		},
 		{
-			name: "returns Unimplemented for consented GenerateBookReflection",
+			name: "returns NotFound for consented GenerateBookReflection on unknown book",
 			call: func() error {
 				_, err := h.client.GenerateBookReflection(ctx, authReq(tokenConsented, &reflectionreadv1.GenerateBookReflectionRequest{
 					UserBookId: uuid.NewV7().String(),
 				}))
 				return err
 			},
-			wantCode: connect.CodeUnimplemented,
+			wantCode: connect.CodeNotFound,
 		},
 	}
 
@@ -1729,4 +1771,281 @@ func TestEnqueueNoteTranscriptionGuardsQuotaAndCompensation(t *testing.T) {
 	if retryFailedResp.Msg.GetNote().GetTranscriptionStatus() != reflectionreadv1.TranscriptionStatus_TRANSCRIPTION_STATUS_PROCESSING || retryFailedResp.Msg.GetNote().TranscriptionError != nil {
 		t.Fatalf("retried failed note = %+v, want PROCESSING and nil transcription_error", retryFailedResp.Msg.GetNote())
 	}
+}
+
+func TestGenerateBookReflectionGuardsWatermarkQuotaAndCircuitBreaker(t *testing.T) {
+	t.Run("enforces note presence, watermark dedup, 60s cooldown, monthly Free/Pro quota, compensation, and idempotency", func(t *testing.T) {
+		startTime := time.Date(2098, time.April, 10, 12, 0, 0, 0, time.UTC)
+		h := newHarnessWithConfig(t, startTime, 0)
+		ctx := t.Context()
+		userID, token := h.createUser(t, true)
+
+		bookID := uuid.NewV7().String()
+		if _, err := h.client.AddBook(ctx, authReq(token, &reflectionreadv1.AddBookRequest{
+			Id:     bookID,
+			Title:  "Thinking in Systems",
+			Author: "Donella Meadows",
+			Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+		})); err != nil {
+			t.Fatalf("AddBook: %v", err)
+		}
+
+		// Book without notes cannot generate a reflection.
+		_, err := h.client.GenerateBookReflection(ctx, authReq(token, &reflectionreadv1.GenerateBookReflectionRequest{
+			UserBookId: bookID,
+		}))
+		assertConnectCode(t, err, connect.CodeInvalidArgument)
+		if h.reflectEnqueuer.count() != 0 {
+			t.Fatalf("reflect enqueuer calls = %d, want 0", h.reflectEnqueuer.count())
+		}
+
+		// Add a text note and enqueue v1 with an Idempotency-Key.
+		note1, err := h.client.CreateTextNote(ctx, authReq(token, &reflectionreadv1.CreateTextNoteRequest{
+			Id:         uuid.NewV7().String(),
+			UserBookId: bookID,
+			Content:    "Stocks and flows explain why delays destabilize systems.",
+		}))
+		if err != nil {
+			t.Fatalf("CreateTextNote 1: %v", err)
+		}
+
+		reqV1 := authReq(token, &reflectionreadv1.GenerateBookReflectionRequest{UserBookId: bookID})
+		reqV1.Header().Set("Idempotency-Key", "reflect-idem-v1-0001")
+		genV1, err := h.client.GenerateBookReflection(ctx, reqV1)
+		if err != nil {
+			t.Fatalf("GenerateBookReflection v1: %v", err)
+		}
+		if !genV1.Msg.GetQueued() || genV1.Msg.GetReflection().GetVersion() != 1 ||
+			genV1.Msg.GetReflection().GetStatus() != reflectionreadv1.ReflectionStatus_REFLECTION_STATUS_QUEUED {
+			t.Fatalf("unexpected v1 response: %+v", genV1.Msg)
+		}
+		if h.reflectEnqueuer.count() != 1 {
+			t.Fatalf("reflect enqueuer calls = %d, want 1", h.reflectEnqueuer.count())
+		}
+
+		// Idempotency replay returns cached response without enqueueing again.
+		reqV1Replay := authReq(token, &reflectionreadv1.GenerateBookReflectionRequest{UserBookId: bookID})
+		reqV1Replay.Header().Set("Idempotency-Key", "reflect-idem-v1-0001")
+		replayV1, err := h.client.GenerateBookReflection(ctx, reqV1Replay)
+		if err != nil {
+			t.Fatalf("GenerateBookReflection v1 replay: %v", err)
+		}
+		if replayV1.Msg.GetReflection().GetId() != genV1.Msg.GetReflection().GetId() || h.reflectEnqueuer.count() != 1 {
+			t.Fatalf("idempotency replay triggered duplicate work: id=%s calls=%d", replayV1.Msg.GetReflection().GetId(), h.reflectEnqueuer.count())
+		}
+
+		// Idempotency conflict on different book returns AlreadyExists.
+		reqConflict := authReq(token, &reflectionreadv1.GenerateBookReflectionRequest{UserBookId: uuid.NewV7().String()})
+		reqConflict.Header().Set("Idempotency-Key", "reflect-idem-v1-0001")
+		_, err = h.client.GenerateBookReflection(ctx, reqConflict)
+		assertConnectCode(t, err, connect.CodeAlreadyExists)
+
+		// In-flight dedup without idempotency key returns queued=false and skips Cloud Tasks.
+		inFlightResp, err := h.client.GenerateBookReflection(ctx, authReq(token, &reflectionreadv1.GenerateBookReflectionRequest{
+			UserBookId: bookID,
+		}))
+		if err != nil {
+			t.Fatalf("GenerateBookReflection in-flight: %v", err)
+		}
+		if inFlightResp.Msg.GetQueued() || inFlightResp.Msg.GetReflection().GetId() != genV1.Msg.GetReflection().GetId() {
+			t.Fatalf("unexpected in-flight response: %+v", inFlightResp.Msg)
+		}
+		if h.reflectEnqueuer.count() != 1 {
+			t.Fatalf("in-flight dedup enqueued extra task: calls=%d", h.reflectEnqueuer.count())
+		}
+
+		// Simulate worker finishing v1 with current note watermark and usage_ledger entry.
+		refV1ID := genV1.Msg.GetReflection().GetId()
+		err = db.WithTenantWriteTx(ctx, h.pool, userID, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx,
+				`UPDATE reflections
+				 SET status = 'ready',
+				     sections = '{"what_stayed":"Leverage points"}'::jsonb,
+				     summary_short = 'Systems summary.',
+				     source_notes_watermark = $2,
+				     generated_at = $3
+				 WHERE id = $1`,
+				refV1ID, note1.Msg.GetNote().GetSyncSeq(), h.currentNow(),
+			); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx,
+				`INSERT INTO usage_ledger (id, user_id, idempotency_key, operation, model, cost_micros, created_at)
+				 VALUES ($1, $2, $3, 'reflect', 'gemini-4-hydrogen', 500, $4)`,
+				uuid.NewV7().String(), userID.String(), "reflect:"+refV1ID, h.currentNow(),
+			)
+			return err
+		})
+		if err != nil {
+			t.Fatalf("mark v1 ready: %v", err)
+		}
+
+		// Watermark dedup: unchanged notes returns cached v1 with queued=false even within 60s cooldown.
+		cachedResp, err := h.client.GenerateBookReflection(ctx, authReq(token, &reflectionreadv1.GenerateBookReflectionRequest{
+			UserBookId: bookID,
+		}))
+		if err != nil {
+			t.Fatalf("GenerateBookReflection cached: %v", err)
+		}
+		if cachedResp.Msg.GetQueued() || cachedResp.Msg.GetReflection().GetId() != refV1ID || cachedResp.Msg.GetReflection().GetStale() {
+			t.Fatalf("expected fresh cached v1: %+v", cachedResp.Msg)
+		}
+		if h.reflectEnqueuer.count() != 1 {
+			t.Fatalf("watermark dedup enqueued extra task: calls=%d", h.reflectEnqueuer.count())
+		}
+
+		// Add a second note -> reflection becomes stale. Within 60s cooldown -> ResourceExhausted.
+		if _, err := h.client.CreateTextNote(ctx, authReq(token, &reflectionreadv1.CreateTextNoteRequest{
+			Id:         uuid.NewV7().String(),
+			UserBookId: bookID,
+			Content:    "Feedback delays create oscillation in teams.",
+		})); err != nil {
+			t.Fatalf("CreateTextNote 2: %v", err)
+		}
+
+		h.advanceNow(30 * time.Second)
+		_, err = h.client.GenerateBookReflection(ctx, authReq(token, &reflectionreadv1.GenerateBookReflectionRequest{
+			UserBookId: bookID,
+		}))
+		assertConnectCode(t, err, connect.CodeResourceExhausted)
+		if h.reflectEnqueuer.count() != 1 {
+			t.Fatalf("cooldown violation enqueued task: calls=%d", h.reflectEnqueuer.count())
+		}
+
+		// Advance past 60s cooldown -> enqueue failure compensates by marking v2 failed.
+		h.advanceNow(31 * time.Second)
+		h.reflectEnqueuer.err = errors.New("cloud tasks down")
+		_, err = h.client.GenerateBookReflection(ctx, authReq(token, &reflectionreadv1.GenerateBookReflectionRequest{
+			UserBookId: bookID,
+		}))
+		assertConnectCode(t, err, connect.CodeUnavailable)
+		h.reflectEnqueuer.err = nil
+
+		// Retry after enqueue failure succeeds and creates v3 (consuming Free slot 2 of 2).
+		genV3, err := h.client.GenerateBookReflection(ctx, authReq(token, &reflectionreadv1.GenerateBookReflectionRequest{
+			UserBookId: bookID,
+		}))
+		if err != nil {
+			t.Fatalf("GenerateBookReflection v3 after compensation: %v", err)
+		}
+		if !genV3.Msg.GetQueued() || genV3.Msg.GetReflection().GetVersion() != 3 {
+			t.Fatalf("unexpected v3: %+v", genV3.Msg)
+		}
+		if h.reflectEnqueuer.count() != 2 {
+			t.Fatalf("reflect enqueuer calls = %d, want 2", h.reflectEnqueuer.count())
+		}
+
+		// Add a second book with a note after cooldown -> Free monthly limit (2) is reached (1 billed + 1 in-flight queued).
+		book2ID := uuid.NewV7().String()
+		if _, err := h.client.AddBook(ctx, authReq(token, &reflectionreadv1.AddBookRequest{
+			Id:     book2ID,
+			Title:  "Deep Work",
+			Author: "Cal Newport",
+			Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+		})); err != nil {
+			t.Fatalf("AddBook 2: %v", err)
+		}
+		if _, err := h.client.CreateTextNote(ctx, authReq(token, &reflectionreadv1.CreateTextNoteRequest{
+			Id:         uuid.NewV7().String(),
+			UserBookId: book2ID,
+			Content:    "Deep focus blocks produce better craft.",
+		})); err != nil {
+			t.Fatalf("CreateTextNote book2: %v", err)
+		}
+
+		h.advanceNow(61 * time.Second)
+		_, err = h.client.GenerateBookReflection(ctx, authReq(token, &reflectionreadv1.GenerateBookReflectionRequest{
+			UserBookId: book2ID,
+		}))
+		assertConnectCode(t, err, connect.CodeResourceExhausted)
+		if h.reflectEnqueuer.count() != 2 {
+			t.Fatalf("monthly free cap breach enqueued task: calls=%d", h.reflectEnqueuer.count())
+		}
+
+		// Upgrade user to Pro -> 3rd monthly reflection is now permitted.
+		err = db.WithTenantWriteTx(ctx, h.pool, userID, func(tx pgx.Tx) error {
+			_, execErr := tx.Exec(ctx, "UPDATE entitlements SET tier = 'pro', status = 'active' WHERE user_id = $1", userID.String())
+			return execErr
+		})
+		if err != nil {
+			t.Fatalf("upgrade entitlement to pro: %v", err)
+		}
+
+		genBook2, err := h.client.GenerateBookReflection(ctx, authReq(token, &reflectionreadv1.GenerateBookReflectionRequest{
+			UserBookId: book2ID,
+		}))
+		if err != nil {
+			t.Fatalf("GenerateBookReflection book2 as pro: %v", err)
+		}
+		if !genBook2.Msg.GetQueued() || h.reflectEnqueuer.count() != 3 {
+			t.Fatalf("expected pro reflection queued, resp=%+v calls=%d", genBook2.Msg, h.reflectEnqueuer.count())
+		}
+	})
+
+	t.Run("daily global cost circuit breaker blocks GenerateBookReflection and EnqueueNoteTranscription with Unavailable", func(t *testing.T) {
+		breakerDay := time.Date(2098, time.April, 11, 12, 0, 0, 0, time.UTC)
+		h := newHarnessWithConfig(t, breakerDay, 50_000)
+		ctx := t.Context()
+
+		spenderID, _ := h.createUser(t, true)
+		_, token := h.createUser(t, true)
+
+		err := db.WithTenantWriteTx(ctx, h.pool, spenderID, func(tx pgx.Tx) error {
+			_, execErr := tx.Exec(ctx,
+				`INSERT INTO usage_ledger (id, user_id, idempotency_key, operation, model, cost_micros, created_at)
+				 VALUES ($1, $2, 'lib-breaker-1', 'reflect', 'gemini-4-hydrogen', 50000, $3)`,
+				uuid.NewV7().String(), spenderID.String(), breakerDay,
+			)
+			return execErr
+		})
+		if err != nil {
+			t.Fatalf("seed daily spend: %v", err)
+		}
+
+		bookID := uuid.NewV7().String()
+		if _, err := h.client.AddBook(ctx, authReq(token, &reflectionreadv1.AddBookRequest{
+			Id:     bookID,
+			Title:  "Staff Engineer",
+			Author: "Will Larson",
+			Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+		})); err != nil {
+			t.Fatalf("AddBook: %v", err)
+		}
+		if _, err := h.client.CreateTextNote(ctx, authReq(token, &reflectionreadv1.CreateTextNoteRequest{
+			Id:         uuid.NewV7().String(),
+			UserBookId: bookID,
+			Content:    "Strategy documents clarify tradeoffs.",
+		})); err != nil {
+			t.Fatalf("CreateTextNote: %v", err)
+		}
+
+		voiceNoteID := uuid.NewV7().String()
+		initVoice, err := h.client.InitVoiceNote(ctx, authReq(token, &reflectionreadv1.InitVoiceNoteRequest{
+			Id:               voiceNoteID,
+			UserBookId:       bookID,
+			AudioDurationSec: 45,
+			AudioSizeBytes:   120000,
+			WaveformPeaks:    []float32{0.3, 0.7},
+		}))
+		if err != nil {
+			t.Fatalf("InitVoiceNote: %v", err)
+		}
+		h.media.objectSizes[initVoice.Msg.GetUpload().GetObjectKey()] = 120000
+
+		_, err = h.client.GenerateBookReflection(ctx, authReq(token, &reflectionreadv1.GenerateBookReflectionRequest{
+			UserBookId: bookID,
+		}))
+		assertConnectCode(t, err, connect.CodeUnavailable)
+		if h.reflectEnqueuer.count() != 0 {
+			t.Fatalf("reflect enqueued despite daily circuit breaker: %d", h.reflectEnqueuer.count())
+		}
+
+		_, err = h.client.EnqueueNoteTranscription(ctx, authReq(token, &reflectionreadv1.EnqueueNoteTranscriptionRequest{
+			NoteId: voiceNoteID,
+		}))
+		assertConnectCode(t, err, connect.CodeUnavailable)
+		if len(h.enqueuer.calls) != 0 {
+			t.Fatalf("transcribe enqueued despite daily circuit breaker: %d", len(h.enqueuer.calls))
+		}
+	})
 }

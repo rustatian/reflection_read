@@ -598,6 +598,9 @@ func (s *Service) markNoteProcessingTx(
 		if err := s.checkMonthlyVoiceQuotaTx(ctx, tx, userID, noteID.String(), durationSec, now); err != nil {
 			return err
 		}
+		if err := db.CheckDailyAICostLimit(ctx, tx, now, s.dailyCostLimitMicros); err != nil {
+			return err
+		}
 
 		out.prevStatus = current.TranscriptionStatus
 		out.prevErr = current.TranscriptionError
@@ -668,7 +671,7 @@ func (s *Service) checkMonthlyVoiceQuotaTx(ctx context.Context, tx pgx.Tx, userI
 	}
 
 	if usedSec+inFlightSec+int64(requestedSec) > int64(limitMinutes)*60 {
-		return ErrQuotaExceeded
+		return fmt.Errorf("%w: monthly voice transcription limit reached", ErrQuotaExceeded)
 	}
 	return nil
 }
@@ -697,18 +700,6 @@ func (s *Service) revertProcessingStatusBestEffort(
 			slog.String("note_id", noteID.String()),
 			slog.String("error", err.Error()),
 		)
-	}
-}
-
-func (s *Service) saveIdempotencyBestEffort(ctx context.Context, userID uuid.UUID, idem *IdempotencyMeta, note *Note, now time.Time) {
-	if idem == nil || idem.Key == "" {
-		return
-	}
-	err := db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
-		return saveIdempotencyTx(ctx, tx, userID, idem, note, now.Add(s.idempotencyTTL))
-	})
-	if err != nil {
-		s.logger.WarnContext(ctx, "failed to save transcribe idempotency record", slog.String("error", err.Error()))
 	}
 }
 

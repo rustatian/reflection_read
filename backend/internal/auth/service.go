@@ -34,6 +34,41 @@ const (
 	pgUniqueViolationCode = "23505"
 )
 
+// QuotaLimits holds configurable monthly AI caps for Free and Pro subscription tiers.
+type QuotaLimits struct {
+	FreeVoiceMinutes int
+	ProVoiceMinutes  int
+	FreeReflections  int
+	ProReflections   int
+}
+
+// DefaultQuotaLimits returns the default monthly Free and Pro voice and reflection limits.
+func DefaultQuotaLimits() QuotaLimits {
+	return QuotaLimits{
+		FreeVoiceMinutes: freeVoiceMinutesLimit,
+		ProVoiceMinutes:  proVoiceMinutesLimit,
+		FreeReflections:  freeReflectionsLimit,
+		ProReflections:   proReflectionsLimit,
+	}
+}
+
+// Normalize replaces any non-positive limit with its default value.
+func (q QuotaLimits) Normalize() QuotaLimits {
+	if q.FreeVoiceMinutes <= 0 {
+		q.FreeVoiceMinutes = freeVoiceMinutesLimit
+	}
+	if q.ProVoiceMinutes <= 0 {
+		q.ProVoiceMinutes = proVoiceMinutesLimit
+	}
+	if q.FreeReflections <= 0 {
+		q.FreeReflections = freeReflectionsLimit
+	}
+	if q.ProReflections <= 0 {
+		q.ProReflections = proReflectionsLimit
+	}
+	return q
+}
+
 // ErrUserNotFound indicates that no users row exists for the authenticated user ID.
 var ErrUserNotFound = errors.New("user not found")
 
@@ -97,6 +132,7 @@ type ServiceConfig struct {
 	TokenSigner    *TokenSigner
 	TokenCipher    *TokenCipher
 	SignAvatarURL  func(ctx context.Context, objectKey string) (string, error)
+	QuotaLimits    QuotaLimits
 	RefreshTTL     time.Duration
 	Now            func() time.Time
 	Logger         *slog.Logger
@@ -111,6 +147,7 @@ type Service struct {
 	tokenSigner    *TokenSigner
 	tokenCipher    *TokenCipher
 	signAvatarURL  func(ctx context.Context, objectKey string) (string, error)
+	quotaLimits    QuotaLimits
 	refreshTTL     time.Duration
 	now            func() time.Time
 	logger         *slog.Logger
@@ -139,6 +176,7 @@ func NewService(cfg ServiceConfig) *Service {
 		tokenSigner:    cfg.TokenSigner,
 		tokenCipher:    cfg.TokenCipher,
 		signAvatarURL:  cfg.SignAvatarURL,
+		quotaLimits:    cfg.QuotaLimits.Normalize(),
 		refreshTTL:     refreshTTL,
 		now:            nowFn,
 		logger:         logger,
@@ -285,7 +323,7 @@ func (s *Service) provisionNewUserTx(ctx context.Context, userID uuid.UUID, p *o
 		}
 
 		var loadErr error
-		me, loadErr = LoadProfileTx(ctx, tx, userID, p.now)
+		me, loadErr = LoadProfileTx(ctx, tx, userID, p.now, s.quotaLimits)
 		return loadErr
 	})
 	if err != nil {
@@ -332,7 +370,7 @@ func (s *Service) signInReturningUserTx(ctx context.Context, userID uuid.UUID, p
 		}
 
 		var loadErr error
-		me, loadErr = LoadProfileTx(ctx, tx, userID, p.now)
+		me, loadErr = LoadProfileTx(ctx, tx, userID, p.now, s.quotaLimits)
 		return loadErr
 	})
 	if err != nil {
@@ -440,7 +478,7 @@ func (s *Service) Refresh(ctx context.Context, rawRefreshToken string) (Response
 			return fmt.Errorf("mark old session rotated: %w", err)
 		}
 
-		me, err = LoadProfileTx(ctx, tx, userID, now)
+		me, err = LoadProfileTx(ctx, tx, userID, now, s.quotaLimits)
 		return err
 	})
 	if err != nil {
@@ -511,7 +549,7 @@ func (s *Service) populateAvatarURL(ctx context.Context, me *MeResponse) {
 }
 
 // LoadProfileTx loads the reader profile, focus skills, entitlement summary, and monthly quota usage.
-func LoadProfileTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time) (*MeResponse, error) {
+func LoadProfileTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time, limits QuotaLimits) (*MeResponse, error) {
 	me := new(MeResponse)
 
 	err := tx.QueryRow(ctx,
@@ -601,11 +639,12 @@ func LoadProfileTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Ti
 		return nil, fmt.Errorf("load monthly usage: %w", err)
 	}
 
-	voiceLimit := freeVoiceMinutesLimit
-	reflectionsLimit := freeReflectionsLimit
+	normalizedLimits := limits.Normalize()
+	voiceLimit := normalizedLimits.FreeVoiceMinutes
+	reflectionsLimit := normalizedLimits.FreeReflections
 	if me.Entitlement.Tier == "pro" && (me.Entitlement.Status == "active" || me.Entitlement.Status == "grace_period") {
-		voiceLimit = proVoiceMinutesLimit
-		reflectionsLimit = proReflectionsLimit
+		voiceLimit = normalizedLimits.ProVoiceMinutes
+		reflectionsLimit = normalizedLimits.ProReflections
 	}
 
 	me.Quota = QuotaSummary{
