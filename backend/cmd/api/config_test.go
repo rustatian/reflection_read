@@ -1,0 +1,79 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestAPIConfigValidate(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		cfg     apiConfig
+		hasPool bool
+		wantErr string
+	}{
+		{
+			name: "allows probe-only mode when no auth or feature settings are configured",
+			cfg:  apiConfig{},
+		},
+		{
+			name:    "rejects auth settings when JWT_SIGNING_KEY_PEM is missing",
+			cfg:     apiConfig{GoogleClientID: "google-client-id"},
+			wantErr: "JWT_SIGNING_KEY_PEM is required",
+		},
+		{
+			name:    "rejects Cloud Tasks settings when JWT_SIGNING_KEY_PEM is missing",
+			cfg:     apiConfig{CloudTasksTargetURL: "https://api.example.com"},
+			wantErr: "JWT_SIGNING_KEY_PEM is required",
+		},
+		{
+			name:    "rejects JWT_SIGNING_KEY_PEM without database pool",
+			cfg:     apiConfig{JWTKeyPEM: "pem"},
+			hasPool: false,
+			wantErr: "DATABASE_URL is required",
+		},
+		{
+			name:    "rejects Apple client without TOKEN_ENCRYPTION_KEY_BASE64",
+			cfg:     apiConfig{JWTKeyPEM: "pem", AppleClientID: "com.example.app"},
+			hasPool: true,
+			wantErr: "TOKEN_ENCRYPTION_KEY_BASE64 is required",
+		},
+		{
+			name:    "rejects Cloud Tasks settings without USER_MEDIA_BUCKET",
+			cfg:     apiConfig{JWTKeyPEM: "pem", CloudTasksTargetURL: "https://api.example.com", CloudTasksInvokerEmail: "tasks@example.iam.gserviceaccount.com"},
+			hasPool: true,
+			wantErr: "USER_MEDIA_BUCKET is required",
+		},
+		{
+			name: "accepts valid full configuration",
+			cfg: apiConfig{
+				JWTKeyPEM:              "pem",
+				TokenEncryptionKeyB64:  "enc",
+				AppleClientID:          "com.example.app",
+				UserMediaBucket:        "reflection-read-user-media",
+				CloudTasksTargetURL:    "https://api.example.com",
+				CloudTasksInvokerEmail: "tasks@example.iam.gserviceaccount.com",
+			},
+			hasPool: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := tc.cfg.validate(tc.hasPool)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("validate() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("validate() = %v, want error containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}

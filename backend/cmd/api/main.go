@@ -50,13 +50,15 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	cfg := loadAPIConfig()
+
 	var (
 		pool   *pgxpool.Pool
 		pinger func(context.Context) error
 	)
-	if databaseURL := strings.TrimSpace(os.Getenv("DATABASE_URL")); databaseURL != "" {
+	if cfg.DatabaseURL != "" {
 		openCtx, cancel := context.WithTimeout(ctx, startupTimeout)
-		opened, err := db.Open(openCtx, databaseURL)
+		opened, err := db.Open(openCtx, cfg.DatabaseURL)
 		cancel()
 		if err != nil {
 			return err
@@ -66,7 +68,7 @@ func run(logger *slog.Logger) error {
 		pinger = pool.Ping
 	}
 
-	apiRoutes, cleanup, err := buildAPIRoutes(ctx, pool, logger)
+	apiRoutes, cleanup, err := buildAPIRoutes(ctx, cfg, pool, logger)
 	if err != nil {
 		return err
 	}
@@ -74,9 +76,8 @@ func run(logger *slog.Logger) error {
 		defer cleanup()
 	}
 
-	port := cmp.Or(strings.TrimSpace(os.Getenv("PORT")), "8080")
 	srv := &http.Server{
-		Addr:              ":" + port,
+		Addr:              ":" + cfg.Port,
 		Handler:           server.NewHandler(pinger, apiRoutes),
 		Protocols:         server.NewProtocols(),
 		ReadHeaderTimeout: readHeaderTimeout,
@@ -103,39 +104,18 @@ func run(logger *slog.Logger) error {
 	}
 }
 
-func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger) (func(*http.ServeMux), func(), error) {
-	jwtKeyPEM := envPEM("JWT_SIGNING_KEY_PEM")
-	rawEncKey := strings.TrimSpace(os.Getenv("TOKEN_ENCRYPTION_KEY_BASE64"))
-	appleClientID := strings.TrimSpace(os.Getenv("APPLE_CLIENT_ID"))
-	googleClientID := strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID"))
-	userMediaBucket := strings.TrimSpace(os.Getenv("USER_MEDIA_BUCKET"))
-	signingSA := strings.TrimSpace(os.Getenv("GCS_SIGNING_SERVICE_ACCOUNT"))
-	catalogCoversBucket := strings.TrimSpace(os.Getenv("CATALOG_COVERS_BUCKET"))
-	isbndbAPIKey := strings.TrimSpace(os.Getenv("ISBNDB_API_KEY"))
-	gcpProject := strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT"))
-	gcpLocation := strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_LOCATION"))
-	geminiSkillModel := strings.TrimSpace(os.Getenv("GEMINI_SKILL_MODEL"))
-	geminiAIModel := strings.TrimSpace(os.Getenv("GEMINI_AI_MODEL"))
-	cloudTasksLocation := strings.TrimSpace(os.Getenv("CLOUD_TASKS_LOCATION"))
-	cloudTasksQueue := strings.TrimSpace(os.Getenv("CLOUD_TASKS_QUEUE"))
-	cloudTasksTargetURL := strings.TrimSpace(os.Getenv("CLOUD_TASKS_TARGET_URL"))
-	cloudTasksInvokerEmail := strings.TrimSpace(os.Getenv("CLOUD_TASKS_INVOKER_EMAIL"))
-	cloudTasksAudience := strings.TrimSpace(os.Getenv("CLOUD_TASKS_AUDIENCE"))
-
-	if jwtKeyPEM == "" {
-		if rawEncKey != "" || appleClientID != "" || googleClientID != "" || userMediaBucket != "" || catalogCoversBucket != "" || isbndbAPIKey != "" || cloudTasksTargetURL != "" || cloudTasksInvokerEmail != "" {
-			return nil, nil, errors.New("JWT_SIGNING_KEY_PEM is required when auth, media, catalog, or task settings are configured")
-		}
-		return nil, nil, nil
+func buildAPIRoutes(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, logger *slog.Logger) (func(*http.ServeMux), func(), error) {
+	if err := cfg.validate(pool != nil); err != nil {
+		return nil, nil, err
 	}
-	if pool == nil {
-		return nil, nil, errors.New("DATABASE_URL is required when JWT_SIGNING_KEY_PEM is configured")
+	if cfg.JWTKeyPEM == "" {
+		return nil, nil, nil
 	}
 
 	signer, err := auth.NewTokenSigner(
-		[]byte(jwtKeyPEM),
-		cmp.Or(strings.TrimSpace(os.Getenv("JWT_ISSUER")), defaultJWTIssuer),
-		cmp.Or(strings.TrimSpace(os.Getenv("JWT_AUDIENCE")), defaultJWTAudience),
+		[]byte(cfg.JWTKeyPEM),
+		cfg.JWTIssuer,
+		cfg.JWTAudience,
 		auth.DefaultAccessTTL,
 		time.Now,
 	)
@@ -166,8 +146,8 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 		Logger: logger,
 	}
 
-	if rawEncKey != "" {
-		encKey, err := base64.StdEncoding.DecodeString(rawEncKey)
+	if cfg.TokenEncryptionKeyB64 != "" {
+		encKey, err := base64.StdEncoding.DecodeString(cfg.TokenEncryptionKeyB64)
 		if err != nil {
 			return nil, nil, fmt.Errorf("decode TOKEN_ENCRYPTION_KEY_BASE64: %w", err)
 		}
@@ -180,27 +160,24 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 	}
 
 	// Use context.Background so SIGTERM does not cancel in-flight JWKS refreshes during srv.Shutdown drain.
-	if appleClientID != "" {
-		authCfg.AppleVerifier = auth.NewRemoteOIDCVerifier(context.Background(), auth.DefaultAppleIssuer, auth.DefaultAppleJWKSURL, appleClientID, nil)
+	if cfg.AppleClientID != "" {
+		authCfg.AppleVerifier = auth.NewRemoteOIDCVerifier(context.Background(), auth.DefaultAppleIssuer, auth.DefaultAppleJWKSURL, cfg.AppleClientID, nil)
 
 		appleClient, err := auth.NewAppleClient(auth.AppleClientConfig{
-			ClientID:      appleClientID,
-			TeamID:        strings.TrimSpace(os.Getenv("APPLE_TEAM_ID")),
-			KeyID:         strings.TrimSpace(os.Getenv("APPLE_KEY_ID")),
-			PrivateKeyPEM: []byte(envPEM("APPLE_PRIVATE_KEY_PEM")),
+			ClientID:      cfg.AppleClientID,
+			TeamID:        cfg.AppleTeamID,
+			KeyID:         cfg.AppleKeyID,
+			PrivateKeyPEM: []byte(cfg.ApplePrivateKeyPEM),
 		})
 		if err != nil {
 			return nil, nil, fmt.Errorf("configure apple client: %w", err)
-		}
-		if authCfg.TokenCipher == nil {
-			return nil, nil, errors.New("TOKEN_ENCRYPTION_KEY_BASE64 is required when APPLE_CLIENT_ID is configured")
 		}
 		authCfg.AppleClient = appleClient
 		meCfg.AppleRevoker = appleClient
 	}
 
-	if googleClientID != "" {
-		authCfg.GoogleVerifier = auth.NewRemoteOIDCVerifier(context.Background(), auth.DefaultGoogleIssuer, auth.DefaultGoogleJWKSURL, googleClientID, nil)
+	if cfg.GoogleClientID != "" {
+		authCfg.GoogleVerifier = auth.NewRemoteOIDCVerifier(context.Background(), auth.DefaultGoogleIssuer, auth.DefaultGoogleJWKSURL, cfg.GoogleClientID, nil)
 	}
 
 	var cleanups []func()
@@ -211,11 +188,11 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 	}
 
 	var mediaStore *media.GCSStore
-	if userMediaBucket != "" {
+	if cfg.UserMediaBucket != "" {
 		openCtx, cancel := context.WithTimeout(ctx, startupTimeout)
 		openedMedia, err := media.NewGCSStore(openCtx, &media.GCSStoreConfig{
-			Bucket:              userMediaBucket,
-			ServiceAccountEmail: signingSA,
+			Bucket:              cfg.UserMediaBucket,
+			ServiceAccountEmail: cfg.SigningServiceAccount,
 		})
 		cancel()
 		if err != nil {
@@ -242,18 +219,18 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 		Pool:   pool,
 		Logger: logger,
 	}
-	if isbndbAPIKey != "" {
-		provider, err := books.NewISBNdbProvider(&books.ISBNdbConfig{APIKey: isbndbAPIKey})
+	if cfg.ISBNdbAPIKey != "" {
+		provider, err := books.NewISBNdbProvider(&books.ISBNdbConfig{APIKey: cfg.ISBNdbAPIKey})
 		if err != nil {
 			closeAll()
 			return nil, nil, fmt.Errorf("configure isbndb provider: %w", err)
 		}
 		bookCfg.Provider = provider
 	}
-	if catalogCoversBucket != "" {
+	if cfg.CatalogCoversBucket != "" {
 		openCtx, cancel := context.WithTimeout(ctx, startupTimeout)
 		catalogStore, err := media.NewCatalogStore(openCtx, &media.CatalogStoreConfig{
-			Bucket: catalogCoversBucket,
+			Bucket: cfg.CatalogCoversBucket,
 		})
 		cancel()
 		if err != nil {
@@ -270,12 +247,12 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 			}
 		})
 	}
-	if gcpProject != "" {
+	if cfg.GCPProject != "" {
 		openCtx, cancel := context.WithTimeout(ctx, startupTimeout)
 		suggester, err := books.NewGeminiSkillSuggester(openCtx, &books.GeminiSkillConfig{
-			Project:  gcpProject,
-			Location: gcpLocation,
-			Model:    geminiSkillModel,
+			Project:  cfg.GCPProject,
+			Location: cfg.GCPLocation,
+			Model:    cfg.GeminiSkillModel,
 		})
 		cancel()
 		if err != nil {
@@ -289,20 +266,15 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 		taskOIDCVerifier tasks.OIDCVerifier
 		transcribeWorker *tasks.TranscribeWorker
 	)
-	if cloudTasksTargetURL != "" || cloudTasksInvokerEmail != "" {
-		if mediaStore == nil {
-			closeAll()
-			return nil, nil, errors.New("USER_MEDIA_BUCKET is required when Cloud Tasks settings are configured")
-		}
-
+	if cfg.hasCloudTasksConfig() {
 		openCtx, cancel := context.WithTimeout(ctx, startupTimeout)
 		taskEnqueuer, err := tasks.NewCloudTasksEnqueuer(openCtx, &tasks.CloudTasksConfig{
-			Project:      gcpProject,
-			Location:     cloudTasksLocation,
-			Queue:        cloudTasksQueue,
-			TargetURL:    cloudTasksTargetURL,
-			InvokerEmail: cloudTasksInvokerEmail,
-			Audience:     cloudTasksAudience,
+			Project:      cfg.GCPProject,
+			Location:     cfg.CloudTasksLocation,
+			Queue:        cfg.CloudTasksQueue,
+			TargetURL:    cfg.CloudTasksTargetURL,
+			InvokerEmail: cfg.CloudTasksInvokerEmail,
+			Audience:     cfg.CloudTasksAudience,
 		})
 		cancel()
 		if err != nil {
@@ -318,15 +290,15 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 
 		// Use context.Background so SIGTERM does not cancel in-flight JWKS refreshes during srv.Shutdown drain.
 		taskOIDCVerifier = tasks.NewGoogleOIDCVerifier(context.Background(), &tasks.OIDCVerifierConfig{
-			Audience:      cmp.Or(cloudTasksAudience, strings.TrimRight(cloudTasksTargetURL, "/")),
-			ExpectedEmail: cloudTasksInvokerEmail,
+			Audience:      cmp.Or(cfg.CloudTasksAudience, strings.TrimRight(cfg.CloudTasksTargetURL, "/")),
+			ExpectedEmail: cfg.CloudTasksInvokerEmail,
 		})
 
 		openCtx, cancel = context.WithTimeout(ctx, startupTimeout)
 		transcriber, err := tasks.NewGeminiTranscriber(openCtx, &tasks.GeminiTranscribeConfig{
-			Project:  gcpProject,
-			Location: gcpLocation,
-			Model:    geminiAIModel,
+			Project:  cfg.GCPProject,
+			Location: cfg.GCPLocation,
+			Model:    cfg.GeminiAIModel,
 		})
 		cancel()
 		if err != nil {
@@ -362,12 +334,4 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 			tasks.RegisterTranscribeRoute(mux, taskOIDCVerifier, logger, transcribeWorker.Handle)
 		}
 	}, closeAll, nil
-}
-
-func envPEM(key string) string {
-	raw := strings.TrimSpace(os.Getenv(key))
-	if raw == "" {
-		return ""
-	}
-	return strings.ReplaceAll(raw, `\n`, "\n")
 }
