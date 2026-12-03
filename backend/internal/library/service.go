@@ -39,6 +39,10 @@ const (
 	MaxVoiceSizeBytes int64 = 2 * 1024 * 1024
 	// DefaultIdempotencyTTL is the retention period for stored mutating RPC idempotency records.
 	DefaultIdempotencyTTL = 24 * time.Hour
+	// DefaultFreeVoiceMinutesLimit is the monthly transcription cap in minutes for free-tier readers.
+	DefaultFreeVoiceMinutesLimit = 10
+	// DefaultProVoiceMinutesLimit is the monthly transcription cap in minutes for active pro-tier readers.
+	DefaultProVoiceMinutesLimit = 300
 
 	defaultPageLimit     = 50
 	maxPageLimit         = 100
@@ -69,6 +73,8 @@ var (
 	ErrAlreadyExists = errors.New("resource already exists")
 	// ErrIdempotencyConflict marks an idempotency-key reused for a different procedure or payload.
 	ErrIdempotencyConflict = errors.New("idempotency key conflict")
+	// ErrQuotaExceeded marks a monthly AI usage cap breach mapped to CodeResourceExhausted.
+	ErrQuotaExceeded = errors.New("monthly voice transcription quota exceeded")
 )
 
 // MediaStore signs private user media upload and download URLs.
@@ -90,6 +96,16 @@ type CatalogCoverURLer interface {
 // CatalogCoverEnsurer caches normalized catalog covers on first library add.
 type CatalogCoverEnsurer interface {
 	EnsureCatalogCover(ctx context.Context, catalogBookID uuid.UUID) (string, error)
+}
+
+// AudioObjectInspector verifies uploaded private voice objects and their stored byte size via GCS gRPC Attrs.
+type AudioObjectInspector interface {
+	ObjectSize(ctx context.Context, objectKey string) (int64, error)
+}
+
+// TranscriptionEnqueuer enqueues asynchronous voice transcription jobs in Cloud Tasks.
+type TranscriptionEnqueuer interface {
+	EnqueueTranscribe(ctx context.Context, userID, noteID uuid.UUID, idempotencyKey string) error
 }
 
 // IdempotencyMeta carries validated request metadata for mutating RPC idempotency.
@@ -195,24 +211,32 @@ type ReflectionAction struct {
 
 // ServiceConfig wires dependencies for LibraryService.
 type ServiceConfig struct {
-	Pool           *pgxpool.Pool
-	Media          MediaStore
-	CatalogCovers  CatalogCoverURLer
-	CoverEnsurer   CatalogCoverEnsurer
-	IdempotencyTTL time.Duration
-	Now            func() time.Time
-	Logger         *slog.Logger
+	Pool                  *pgxpool.Pool
+	Media                 MediaStore
+	AudioObjects          AudioObjectInspector
+	TranscribeEnqueuer    TranscriptionEnqueuer
+	CatalogCovers         CatalogCoverURLer
+	CoverEnsurer          CatalogCoverEnsurer
+	IdempotencyTTL        time.Duration
+	FreeVoiceMinutesLimit int
+	ProVoiceMinutesLimit  int
+	Now                   func() time.Time
+	Logger                *slog.Logger
 }
 
 // Service implements tenant library books, notes, reflection reads, and actions.
 type Service struct {
-	pool           *pgxpool.Pool
-	media          MediaStore
-	catalogCovers  CatalogCoverURLer
-	coverEnsurer   CatalogCoverEnsurer
-	idempotencyTTL time.Duration
-	now            func() time.Time
-	logger         *slog.Logger
+	pool                  *pgxpool.Pool
+	media                 MediaStore
+	audioObjects          AudioObjectInspector
+	transcribeEnqueuer    TranscriptionEnqueuer
+	catalogCovers         CatalogCoverURLer
+	coverEnsurer          CatalogCoverEnsurer
+	idempotencyTTL        time.Duration
+	freeVoiceMinutesLimit int
+	proVoiceMinutesLimit  int
+	now                   func() time.Time
+	logger                *slog.Logger
 }
 
 // NewService constructs a LibraryService with safe defaults.
@@ -224,6 +248,14 @@ func NewService(cfg *ServiceConfig) *Service {
 	if idemTTL <= 0 {
 		idemTTL = DefaultIdempotencyTTL
 	}
+	freeVoiceLimit := cfg.FreeVoiceMinutesLimit
+	if freeVoiceLimit <= 0 {
+		freeVoiceLimit = DefaultFreeVoiceMinutesLimit
+	}
+	proVoiceLimit := cfg.ProVoiceMinutesLimit
+	if proVoiceLimit <= 0 {
+		proVoiceLimit = DefaultProVoiceMinutesLimit
+	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -234,13 +266,17 @@ func NewService(cfg *ServiceConfig) *Service {
 	}
 
 	return &Service{
-		pool:           cfg.Pool,
-		media:          cfg.Media,
-		catalogCovers:  cfg.CatalogCovers,
-		coverEnsurer:   cfg.CoverEnsurer,
-		idempotencyTTL: idemTTL,
-		now:            nowFn,
-		logger:         logger,
+		pool:                  cfg.Pool,
+		media:                 cfg.Media,
+		audioObjects:          cfg.AudioObjects,
+		transcribeEnqueuer:    cfg.TranscribeEnqueuer,
+		catalogCovers:         cfg.CatalogCovers,
+		coverEnsurer:          cfg.CoverEnsurer,
+		idempotencyTTL:        idemTTL,
+		freeVoiceMinutesLimit: freeVoiceLimit,
+		proVoiceMinutesLimit:  proVoiceLimit,
+		now:                   nowFn,
+		logger:                logger,
 	}
 }
 

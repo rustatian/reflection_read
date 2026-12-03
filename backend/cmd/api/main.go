@@ -26,6 +26,7 @@ import (
 	"github.com/rustatian/reflection_read/backend/internal/me"
 	"github.com/rustatian/reflection_read/backend/internal/media"
 	"github.com/rustatian/reflection_read/backend/internal/server"
+	"github.com/rustatian/reflection_read/backend/internal/tasks"
 )
 
 const (
@@ -114,10 +115,16 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 	gcpProject := strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT"))
 	gcpLocation := strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_LOCATION"))
 	geminiSkillModel := strings.TrimSpace(os.Getenv("GEMINI_SKILL_MODEL"))
+	geminiAIModel := strings.TrimSpace(os.Getenv("GEMINI_AI_MODEL"))
+	cloudTasksLocation := strings.TrimSpace(os.Getenv("CLOUD_TASKS_LOCATION"))
+	cloudTasksQueue := strings.TrimSpace(os.Getenv("CLOUD_TASKS_QUEUE"))
+	cloudTasksTargetURL := strings.TrimSpace(os.Getenv("CLOUD_TASKS_TARGET_URL"))
+	cloudTasksInvokerEmail := strings.TrimSpace(os.Getenv("CLOUD_TASKS_INVOKER_EMAIL"))
+	cloudTasksAudience := strings.TrimSpace(os.Getenv("CLOUD_TASKS_AUDIENCE"))
 
 	if jwtKeyPEM == "" {
-		if rawEncKey != "" || appleClientID != "" || googleClientID != "" || userMediaBucket != "" || catalogCoversBucket != "" || isbndbAPIKey != "" {
-			return nil, nil, errors.New("JWT_SIGNING_KEY_PEM is required when auth, media, or catalog settings are configured")
+		if rawEncKey != "" || appleClientID != "" || googleClientID != "" || userMediaBucket != "" || catalogCoversBucket != "" || isbndbAPIKey != "" || cloudTasksTargetURL != "" || cloudTasksInvokerEmail != "" {
+			return nil, nil, errors.New("JWT_SIGNING_KEY_PEM is required when auth, media, catalog, or task settings are configured")
 		}
 		return nil, nil, nil
 	}
@@ -203,9 +210,10 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 		}
 	}
 
+	var mediaStore *media.GCSStore
 	if userMediaBucket != "" {
 		openCtx, cancel := context.WithTimeout(ctx, startupTimeout)
-		mediaStore, err := media.NewGCSStore(openCtx, &media.GCSStoreConfig{
+		openedMedia, err := media.NewGCSStore(openCtx, &media.GCSStoreConfig{
 			Bucket:              userMediaBucket,
 			ServiceAccountEmail: signingSA,
 		})
@@ -214,8 +222,10 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 			closeAll()
 			return nil, nil, fmt.Errorf("configure user media store: %w", err)
 		}
+		mediaStore = openedMedia
 		meCfg.Media = mediaStore
 		libCfg.Media = mediaStore
+		libCfg.AudioObjects = mediaStore
 		insightCfg.Media = mediaStore
 		syncCfg.Media = mediaStore
 		authCfg.SignAvatarURL = func(signCtx context.Context, objectKey string) (string, error) {
@@ -275,6 +285,63 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 		bookCfg.Suggester = suggester
 	}
 
+	var (
+		taskOIDCVerifier tasks.OIDCVerifier
+		transcribeWorker *tasks.TranscribeWorker
+	)
+	if cloudTasksTargetURL != "" || cloudTasksInvokerEmail != "" {
+		if mediaStore == nil {
+			closeAll()
+			return nil, nil, errors.New("USER_MEDIA_BUCKET is required when Cloud Tasks settings are configured")
+		}
+
+		openCtx, cancel := context.WithTimeout(ctx, startupTimeout)
+		taskEnqueuer, err := tasks.NewCloudTasksEnqueuer(openCtx, &tasks.CloudTasksConfig{
+			Project:      gcpProject,
+			Location:     cloudTasksLocation,
+			Queue:        cloudTasksQueue,
+			TargetURL:    cloudTasksTargetURL,
+			InvokerEmail: cloudTasksInvokerEmail,
+			Audience:     cloudTasksAudience,
+		})
+		cancel()
+		if err != nil {
+			closeAll()
+			return nil, nil, fmt.Errorf("configure cloud tasks enqueuer: %w", err)
+		}
+		libCfg.TranscribeEnqueuer = taskEnqueuer
+		cleanups = append(cleanups, func() {
+			if closeErr := taskEnqueuer.Close(); closeErr != nil {
+				logger.Warn("failed to close cloud tasks enqueuer", slog.Any("error", closeErr))
+			}
+		})
+
+		// Use context.Background so SIGTERM does not cancel in-flight JWKS refreshes during srv.Shutdown drain.
+		taskOIDCVerifier = tasks.NewGoogleOIDCVerifier(context.Background(), &tasks.OIDCVerifierConfig{
+			Audience:      cmp.Or(cloudTasksAudience, strings.TrimRight(cloudTasksTargetURL, "/")),
+			ExpectedEmail: cloudTasksInvokerEmail,
+		})
+
+		openCtx, cancel = context.WithTimeout(ctx, startupTimeout)
+		transcriber, err := tasks.NewGeminiTranscriber(openCtx, &tasks.GeminiTranscribeConfig{
+			Project:  gcpProject,
+			Location: gcpLocation,
+			Model:    geminiAIModel,
+		})
+		cancel()
+		if err != nil {
+			closeAll()
+			return nil, nil, fmt.Errorf("configure gemini transcriber: %w", err)
+		}
+
+		transcribeWorker = tasks.NewTranscribeWorker(&tasks.TranscribeWorkerConfig{
+			Pool:        pool,
+			Objects:     mediaStore,
+			Transcriber: transcriber,
+			Logger:      logger,
+		})
+	}
+
 	authSvc := auth.NewService(authCfg)
 	meSvc := me.NewService(&meCfg)
 	bookSvc := books.NewService(&bookCfg)
@@ -291,6 +358,9 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 		library.RegisterConnectRoutes(mux, libSvc, signer, meSvc, logger)
 		insights.RegisterConnectRoutes(mux, insightSvc, signer, meSvc, logger)
 		deltas.RegisterConnectRoutes(mux, syncSvc, signer)
+		if taskOIDCVerifier != nil && transcribeWorker != nil {
+			tasks.RegisterTranscribeRoute(mux, taskOIDCVerifier, logger, transcribeWorker.Handle)
+		}
 	}, closeAll, nil
 }
 

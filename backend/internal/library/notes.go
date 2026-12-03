@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/rustatian/reflection_read/backend/internal/db"
+	"github.com/rustatian/reflection_read/backend/internal/media"
 )
 
 const voiceAudioContentType = "audio/mp4"
@@ -450,6 +452,255 @@ func (s *Service) GetNoteAudioURL(ctx context.Context, userID uuid.UUID, rawNote
 		AudioURL:  signedURL,
 		ExpiresAt: expiresAt,
 	}, nil
+}
+
+// EnqueueNoteTranscription verifies the uploaded GCS object size (<= 2 MiB), enforces the monthly
+// voice-minute quota, marks transcription_status as processing, and enqueues a Cloud Tasks job.
+func (s *Service) EnqueueNoteTranscription(ctx context.Context, userID uuid.UUID, rawNoteID string, idem *IdempotencyMeta) (*Note, error) {
+	if s.pool == nil || s.audioObjects == nil || s.transcribeEnqueuer == nil {
+		return nil, errors.New("voice transcription dependencies are not configured")
+	}
+	if err := validateIdempotencyMeta(idem); err != nil {
+		return nil, err
+	}
+	noteID, err := parseUUIDv7("note_id", rawNoteID)
+	if err != nil {
+		return nil, err
+	}
+
+	now := s.now().UTC()
+	cached, hit, err := s.peekIdempotency[Note](ctx, userID, idem, now)
+	if err != nil {
+		return nil, err
+	}
+	if hit {
+		return cached, nil
+	}
+
+	// Preflight note lookup so GCS Attrs runs outside any tenant write lock.
+	var (
+		audioKey   string
+		alreadySet *Note
+	)
+	if err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+		n, loadErr := loadActiveNoteTx(ctx, tx, noteID.String())
+		if loadErr != nil {
+			return loadErr
+		}
+		if n.Kind != "voice" || n.AudioGCSKey == nil || *n.AudioGCSKey == "" {
+			return fmt.Errorf("%w: only voice notes can be transcribed", ErrInvalidInput)
+		}
+		if n.TranscriptionStatus != nil && (*n.TranscriptionStatus == "ready" || *n.TranscriptionStatus == "processing") {
+			alreadySet = n
+			return nil
+		}
+		audioKey = *n.AudioGCSKey
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if alreadySet != nil {
+		if alreadySet.TranscriptionStatus != nil && *alreadySet.TranscriptionStatus == "ready" {
+			s.saveIdempotencyBestEffort(ctx, userID, idem, alreadySet, now)
+		}
+		return alreadySet, nil
+	}
+
+	realSize, err := s.audioObjects.ObjectSize(ctx, audioKey)
+	if errors.Is(err, media.ErrObjectNotFound) {
+		return nil, fmt.Errorf("%w: voice audio object is not uploaded yet", ErrInvalidInput)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("verify uploaded voice object: %w", err)
+	}
+	if realSize < 1 || realSize > MaxVoiceSizeBytes {
+		return nil, fmt.Errorf("%w: uploaded audio size must be between 1 and %d bytes", ErrInvalidInput, MaxVoiceSizeBytes)
+	}
+
+	var (
+		updated    *Note
+		replayed   bool
+		shouldSend bool
+		prevStatus *string
+		prevErr    *string
+	)
+	if err := db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+		if idem != nil && idem.Key != "" {
+			stored, found, lookupErr := lookupIdempotencyTx[Note](ctx, tx, idem, now)
+			if lookupErr != nil {
+				return lookupErr
+			}
+			if found {
+				updated = stored
+				replayed = true
+				return nil
+			}
+		}
+
+		current, loadErr := loadActiveNoteTx(ctx, tx, noteID.String())
+		if loadErr != nil {
+			return loadErr
+		}
+		if current.Kind != "voice" || current.AudioGCSKey == nil || *current.AudioGCSKey == "" {
+			return fmt.Errorf("%w: only voice notes can be transcribed", ErrInvalidInput)
+		}
+		if current.TranscriptionStatus != nil && (*current.TranscriptionStatus == "ready" || *current.TranscriptionStatus == "processing") {
+			updated = current
+			if *current.TranscriptionStatus == "ready" && idem != nil && idem.Key != "" {
+				return saveIdempotencyTx(ctx, tx, userID, idem, updated, now.Add(s.idempotencyTTL))
+			}
+			return nil
+		}
+
+		var durationSec int32
+		if current.AudioDurationSec != nil && *current.AudioDurationSec > 0 {
+			durationSec = *current.AudioDurationSec
+		}
+		if err := s.checkMonthlyVoiceQuotaTx(ctx, tx, userID, noteID.String(), durationSec, now); err != nil {
+			return err
+		}
+
+		prevStatus = current.TranscriptionStatus
+		prevErr = current.TranscriptionError
+
+		row := tx.QueryRow(ctx,
+			`UPDATE notes
+			 SET transcription_status = 'processing',
+			     transcription_error = NULL,
+			     audio_size_bytes = $2
+			 WHERE id = $1 AND deleted_at IS NULL
+			 RETURNING id::text, user_book_id::text, kind, content, audio_gcs_key,
+			           waveform_peaks, audio_duration_sec, audio_size_bytes,
+			           transcription_status, transcription_error,
+			           created_at, updated_at, deleted_at, sync_seq`,
+			noteID.String(), int32(realSize),
+		)
+		scanned, scanErr := scanNoteRow(row)
+		if errors.Is(scanErr, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if scanErr != nil {
+			return fmt.Errorf("mark voice note processing: %w", scanErr)
+		}
+		updated = scanned
+		shouldSend = true
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if replayed || !shouldSend {
+		return updated, nil
+	}
+
+	taskKey := fmt.Sprintf("transcribe:%s:%d", noteID.String(), updated.SyncSeq)
+	if err := s.transcribeEnqueuer.EnqueueTranscribe(ctx, userID, noteID, taskKey); err != nil {
+		s.revertProcessingStatusBestEffort(ctx, userID, noteID, updated.SyncSeq, prevStatus, prevErr)
+		return nil, fmt.Errorf("enqueue transcription task: %w", err)
+	}
+
+	s.saveIdempotencyBestEffort(ctx, userID, idem, updated, now)
+	return updated, nil
+}
+
+func (s *Service) checkMonthlyVoiceQuotaTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, noteID string, requestedSec int32, now time.Time) error {
+	var tier, status string
+	err := tx.QueryRow(ctx, "SELECT tier, status FROM entitlements WHERE user_id = $1", userID.String()).Scan(&tier, &status)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("load entitlement for voice quota: %w", err)
+	}
+
+	limitMinutes := s.freeVoiceMinutesLimit
+	if tier == "pro" && (status == "active" || status == "grace_period") {
+		limitMinutes = s.proVoiceMinutesLimit
+	}
+
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	periodResetsAt := monthStart.AddDate(0, 1, 0)
+
+	var usedSec int64
+	if err := tx.QueryRow(ctx,
+		`SELECT COALESCE(SUM(audio_seconds), 0)
+		 FROM usage_ledger
+		 WHERE user_id = $1 AND operation = 'transcribe' AND created_at >= $2 AND created_at < $3`,
+		userID.String(), monthStart, periodResetsAt,
+	).Scan(&usedSec); err != nil {
+		return fmt.Errorf("load monthly voice usage: %w", err)
+	}
+
+	// Count in-flight processing notes alongside usage_ledger so concurrent enqueues cannot bypass monthly caps.
+	var inFlightSec int64
+	if err := tx.QueryRow(ctx,
+		`SELECT COALESCE(SUM(audio_duration_sec), 0)
+		 FROM notes
+		 WHERE kind = 'voice' AND deleted_at IS NULL AND transcription_status = 'processing' AND id <> $1`,
+		noteID,
+	).Scan(&inFlightSec); err != nil {
+		return fmt.Errorf("load in-flight voice usage: %w", err)
+	}
+
+	if usedSec+inFlightSec+int64(requestedSec) > int64(limitMinutes)*60 {
+		return ErrQuotaExceeded
+	}
+	return nil
+}
+
+func (s *Service) revertProcessingStatusBestEffort(
+	ctx context.Context,
+	userID, noteID uuid.UUID,
+	expectedSyncSeq int64,
+	prevStatus, prevErr *string,
+) {
+	revertCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
+	err := db.WithTenantWriteTx(revertCtx, s.pool, userID, func(tx pgx.Tx) error {
+		_, execErr := tx.Exec(revertCtx,
+			`UPDATE notes
+			 SET transcription_status = $2,
+			     transcription_error = $3
+			 WHERE id = $1 AND sync_seq = $4 AND transcription_status = 'processing'`,
+			noteID.String(), prevStatus, prevErr, expectedSyncSeq,
+		)
+		return execErr
+	})
+	if err != nil {
+		s.logger.WarnContext(ctx, "failed to revert voice note processing status after enqueue error",
+			slog.String("note_id", noteID.String()),
+			slog.String("error", err.Error()),
+		)
+	}
+}
+
+func (s *Service) saveIdempotencyBestEffort(ctx context.Context, userID uuid.UUID, idem *IdempotencyMeta, note *Note, now time.Time) {
+	if idem == nil || idem.Key == "" {
+		return
+	}
+	err := db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+		return saveIdempotencyTx(ctx, tx, userID, idem, note, now.Add(s.idempotencyTTL))
+	})
+	if err != nil {
+		s.logger.WarnContext(ctx, "failed to save transcribe idempotency record", slog.String("error", err.Error()))
+	}
+}
+
+func loadActiveNoteTx(ctx context.Context, tx pgx.Tx, noteID string) (*Note, error) {
+	row := tx.QueryRow(ctx,
+		`SELECT id::text, user_book_id::text, kind, content, audio_gcs_key,
+		        waveform_peaks, audio_duration_sec, audio_size_bytes,
+		        transcription_status, transcription_error,
+		        created_at, updated_at, deleted_at, sync_seq
+		 FROM notes
+		 WHERE id = $1 AND deleted_at IS NULL`,
+		noteID,
+	)
+	n, err := scanNoteRow(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load active note: %w", err)
+	}
+	return n, nil
 }
 
 // LoadNotesByIDsTx loads tenant notes (including tombstones) in the exact order of ids.
