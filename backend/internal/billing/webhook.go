@@ -152,7 +152,7 @@ func (s *Service) HandleWebhook(ctx context.Context, rawBody []byte) (*WebhookAc
 			return fmt.Errorf("insert iap_event: %w", insertErr)
 		}
 
-		if !eventMatchesEntitlement(event, s.entitlementID) {
+		if !eventMatchesEntitlement(event, s.entitlementLookupKey, s.entitlementID) {
 			return nil
 		}
 
@@ -236,14 +236,18 @@ func parseLowercaseUUIDv7(raw string) (uuid.UUID, bool) {
 	return uid, true
 }
 
-func eventMatchesEntitlement(event *WebhookEvent, entitlementID string) bool {
+func eventMatchesEntitlement(event *WebhookEvent, entitlementLookupKey, entitlementID string) bool {
 	if len(event.EntitlementIDs) == 0 && strings.TrimSpace(event.EntitlementID) == "" {
 		return true
 	}
-	if strings.TrimSpace(event.EntitlementID) == entitlementID {
+	single := strings.TrimSpace(event.EntitlementID)
+	if single != "" && (single == entitlementLookupKey || (entitlementID != "" && single == entitlementID)) {
 		return true
 	}
-	return slices.Contains(event.EntitlementIDs, entitlementID)
+	if slices.Contains(event.EntitlementIDs, entitlementLookupKey) {
+		return true
+	}
+	return entitlementID != "" && slices.Contains(event.EntitlementIDs, entitlementID)
 }
 
 func loadStoredEntitlementTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID) (storedEntitlement, error) {

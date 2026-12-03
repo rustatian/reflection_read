@@ -163,8 +163,8 @@
   <text x="900" y="450" class="sans muted">audio, reflect, insight</text>
   <text x="770" y="471" class="mono code-b">gemini-3.5-flash-lite</text>
   <text x="920" y="471" class="sans muted">catalog skill tags</text>
-  <text x="770" y="492" class="mono code-b">RevenueCat REST v1</text>
-  <text x="902" y="492" class="sans muted">subscriber entitlement</text>
+  <text x="770" y="492" class="mono code-b">RevenueCat REST v2</text>
+  <text x="902" y="492" class="sans muted">customer entitlements</text>
   <text x="770" y="513" class="mono code-b">ISBNdb Basic API</text>
   <text x="892" y="513" class="sans muted">2 req/s + 24h cache</text>
 

@@ -375,6 +375,7 @@ func (a *apiApp) initTasks(ctx context.Context, cfg *apiConfig, pool *pgxpool.Po
 
 func (a *apiApp) initBilling(cfg *apiConfig, deps *appDeps) error {
 	deps.billing.EntitlementID = cfg.RevenueCatEntitlementID
+	deps.billing.EntitlementLookupKey = cfg.RevenueCatEntitlementLookupKey
 	deps.billing.WebhookSecret = cfg.RevenueCatWebhookSecret
 
 	if cfg.RevenueCatAPIKey == "" {
@@ -382,8 +383,10 @@ func (a *apiApp) initBilling(cfg *apiConfig, deps *appDeps) error {
 	}
 
 	rcClient, err := billing.NewRevenueCatClient(&billing.RevenueCatConfig{
-		APIKey:        cfg.RevenueCatAPIKey,
-		EntitlementID: cfg.RevenueCatEntitlementID,
+		APIKey:               cfg.RevenueCatAPIKey,
+		ProjectID:            cfg.RevenueCatProjectID,
+		EntitlementID:        cfg.RevenueCatEntitlementID,
+		EntitlementLookupKey: cfg.RevenueCatEntitlementLookupKey,
 	})
 	if err != nil {
 		return fmt.Errorf("configure revenuecat client: %w", err)

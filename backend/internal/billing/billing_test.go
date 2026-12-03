@@ -89,187 +89,38 @@ func generateEd25519PEM(t *testing.T) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
 }
 
-func TestRevenueCatHTTPClient(t *testing.T) {
+func TestNewRevenueCatClientValidation(t *testing.T) {
 	t.Parallel()
 
-	now := time.Date(2026, time.July, 10, 12, 0, 0, 0, time.UTC)
-	future := now.Add(30 * 24 * time.Hour)
-	graceFuture := now.Add(5 * 24 * time.Hour)
-	past := now.Add(-24 * time.Hour)
-
 	tests := []struct {
-		name          string
-		statusCode    int
-		responseBody  string
-		wantErr       bool
-		wantTier      string
-		wantStatus    string
-		wantWillRenew bool
-		wantExpiresAt *time.Time
+		name    string
+		cfg     *billing.RevenueCatConfig
+		wantErr string
 	}{
 		{
-			name:       "active auto-renewing pro subscription",
-			statusCode: http.StatusOK,
-			responseBody: fmt.Sprintf(`{
-				"request_date": %q,
-				"subscriber": {
-					"original_app_user_id": "orig-user-1",
-					"entitlements": {
-						"pro": {
-							"expires_date": %q,
-							"grace_period_expires_date": null,
-							"product_identifier": "com.reflectionread.pro.monthly",
-							"purchase_date": %q
-						}
-					},
-					"subscriptions": {
-						"com.reflectionread.pro.monthly": {
-							"expires_date": %q,
-							"purchase_date": %q,
-							"unsubscribe_detected_at": null,
-							"billing_issues_detected_at": null,
-							"refunded_at": null
-						}
-					}
-				}
-			}`, now.Format(time.RFC3339), future.Format(time.RFC3339), past.Format(time.RFC3339), future.Format(time.RFC3339), past.Format(time.RFC3339)),
-			wantTier:      "pro",
-			wantStatus:    "active",
-			wantWillRenew: true,
-			wantExpiresAt: new(future),
+			name:    "nil config",
+			cfg:     nil,
+			wantErr: "config is required",
 		},
 		{
-			name:       "canceled subscription still active until period end",
-			statusCode: http.StatusOK,
-			responseBody: fmt.Sprintf(`{
-				"request_date": %q,
-				"subscriber": {
-					"original_app_user_id": "orig-user-2",
-					"entitlements": {
-						"pro": {
-							"expires_date": %q,
-							"product_identifier": "com.reflectionread.pro.yearly"
-						}
-					},
-					"subscriptions": {
-						"com.reflectionread.pro.yearly": {
-							"expires_date": %q,
-							"purchase_date": %q,
-							"unsubscribe_detected_at": %q
-						}
-					}
-				}
-			}`, now.Format(time.RFC3339), future.Format(time.RFC3339), future.Format(time.RFC3339), past.Format(time.RFC3339), now.Add(-time.Hour).Format(time.RFC3339)),
-			wantTier:      "pro",
-			wantStatus:    "active",
-			wantWillRenew: false,
-			wantExpiresAt: new(future),
+			name:    "missing api key",
+			cfg:     &billing.RevenueCatConfig{ProjectID: "proj48524acb"},
+			wantErr: "api key is required",
 		},
 		{
-			name:       "active grace period keeps pro access until grace period expiry",
-			statusCode: http.StatusOK,
-			responseBody: fmt.Sprintf(`{
-				"request_date": %q,
-				"subscriber": {
-					"original_app_user_id": "orig-user-3",
-					"entitlements": {
-						"pro": {
-							"expires_date": %q,
-							"grace_period_expires_date": %q,
-							"product_identifier": "com.reflectionread.pro.monthly"
-						}
-					},
-					"subscriptions": {
-						"com.reflectionread.pro.monthly": {
-							"expires_date": %q,
-							"grace_period_expires_date": %q,
-							"billing_issues_detected_at": %q
-						}
-					}
-				}
-			}`, now.Format(time.RFC3339), past.Format(time.RFC3339), graceFuture.Format(time.RFC3339), past.Format(time.RFC3339), graceFuture.Format(time.RFC3339), now.Add(-2*time.Hour).Format(time.RFC3339)),
-			wantTier:      "pro",
-			wantStatus:    "grace_period",
-			wantWillRenew: true,
-			wantExpiresAt: new(graceFuture),
+			name:    "missing project id",
+			cfg:     &billing.RevenueCatConfig{APIKey: "sk_test", EntitlementID: "entl89c69535b2"},
+			wantErr: "project id is required",
 		},
 		{
-			name:       "refunded subscription revokes access immediately",
-			statusCode: http.StatusOK,
-			responseBody: fmt.Sprintf(`{
-				"request_date": %q,
-				"subscriber": {
-					"original_app_user_id": "orig-user-4",
-					"entitlements": {
-						"pro": {
-							"expires_date": %q,
-							"product_identifier": "com.reflectionread.pro.yearly"
-						}
-					},
-					"subscriptions": {
-						"com.reflectionread.pro.yearly": {
-							"expires_date": %q,
-							"purchase_date": %q,
-							"refunded_at": %q
-						}
-					}
-				}
-			}`, now.Format(time.RFC3339), future.Format(time.RFC3339), future.Format(time.RFC3339), past.Format(time.RFC3339), now.Add(-time.Minute).Format(time.RFC3339)),
-			wantTier:      "free",
-			wantStatus:    "revoked",
-			wantWillRenew: false,
+			name:    "missing entitlement id",
+			cfg:     &billing.RevenueCatConfig{APIKey: "sk_test", ProjectID: "proj48524acb"},
+			wantErr: "entitlement id is required",
 		},
 		{
-			name:       "expired subscription drops back to free expired",
-			statusCode: http.StatusOK,
-			responseBody: fmt.Sprintf(`{
-				"request_date": %q,
-				"subscriber": {
-					"original_app_user_id": "orig-user-5",
-					"entitlements": {
-						"pro": {
-							"expires_date": %q,
-							"product_identifier": "com.reflectionread.pro.monthly"
-						}
-					},
-					"subscriptions": {
-						"com.reflectionread.pro.monthly": {
-							"expires_date": %q,
-							"purchase_date": %q
-						}
-					}
-				}
-			}`, now.Format(time.RFC3339), past.Format(time.RFC3339), past.Format(time.RFC3339), past.Add(-30*24*time.Hour).Format(time.RFC3339)),
-			wantTier:      "free",
-			wantStatus:    "expired",
-			wantWillRenew: false,
-			wantExpiresAt: new(past),
-		},
-		{
-			name:       "no pro entitlement returns free active",
-			statusCode: http.StatusOK,
-			responseBody: fmt.Sprintf(`{
-				"request_date": %q,
-				"subscriber": {
-					"original_app_user_id": "orig-user-6",
-					"entitlements": {},
-					"subscriptions": {}
-				}
-			}`, now.Format(time.RFC3339)),
-			wantTier:      "free",
-			wantStatus:    "active",
-			wantWillRenew: false,
-		},
-		{
-			name:       "404 subscriber returns free active",
-			statusCode: http.StatusNotFound,
-			wantTier:   "free",
-			wantStatus: "active",
-		},
-		{
-			name:       "upstream 500 returns error",
-			statusCode: http.StatusInternalServerError,
-			wantErr:    true,
+			name:    "invalid base url scheme",
+			cfg:     &billing.RevenueCatConfig{APIKey: "sk_test", ProjectID: "proj48524acb", EntitlementID: "entl89c69535b2", BaseURL: "ftp://api.revenuecat.com"},
+			wantErr: "valid http or https url",
 		},
 	}
 
@@ -277,28 +128,509 @@ func TestRevenueCatHTTPClient(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			var gotAuth, gotPath string
+			_, err := billing.NewRevenueCatClient(tc.cfg)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("NewRevenueCatClient() err = %v, want error containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestRevenueCatHTTPClient(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, time.July, 10, 12, 0, 0, 0, time.UTC)
+	future := now.Add(30 * 24 * time.Hour)
+	renewedFuture := now.Add(60 * 24 * time.Hour)
+	graceFuture := now.Add(5 * 24 * time.Hour)
+	past := now.Add(-24 * time.Hour)
+	const (
+		testProjectID      = "proj48524acb"
+		testEntitlementID  = "entl89c69535b2"
+		testEntitlementKey = "reflection_read_pro"
+	)
+
+	tests := []struct {
+		name               string
+		customerStatus     int
+		customerBody       string
+		activeEntPage2Body string
+		subsStatus         int
+		subsBody           string
+		subsPage2Body      string
+		wantErr            bool
+		wantTier           string
+		wantStatus         string
+		wantWillRenew      bool
+		wantExpiresAt      *time.Time
+		wantOriginalUserID string
+		wantSubsCalled     bool
+	}{
+		{
+			name:           "active auto-renewing pro subscription",
+			customerStatus: http.StatusOK,
+			customerBody: fmt.Sprintf(`{
+				"object": "customer",
+				"id": "cust-1",
+				"project_id": %q,
+				"active_entitlements": {
+					"object": "list",
+					"items": [
+						{"object": "customer.active_entitlement", "entitlement_id": %q, "expires_at": %d}
+					]
+				}
+			}`, testProjectID, testEntitlementID, future.UnixMilli()),
+			subsStatus: http.StatusOK,
+			subsBody: fmt.Sprintf(`{
+				"object": "list",
+				"items": [
+					{
+						"object": "subscription",
+						"id": "sub-1",
+						"customer_id": "cust-1",
+						"original_customer_id": "orig-user-1",
+						"status": "active",
+						"auto_renewal_status": "will_renew",
+						"gives_access": true,
+						"pending_payment": false,
+						"starts_at": %d,
+						"current_period_starts_at": %d,
+						"current_period_ends_at": %d,
+						"ends_at": %d,
+						"entitlements": {
+							"object": "list",
+							"items": [{"id": %q, "lookup_key": %q}]
+						}
+					}
+				]
+			}`, past.UnixMilli(), past.UnixMilli(), future.UnixMilli(), future.UnixMilli(), testEntitlementID, testEntitlementKey),
+			wantTier:           "pro",
+			wantStatus:         "active",
+			wantWillRenew:      true,
+			wantExpiresAt:      new(future),
+			wantOriginalUserID: "orig-user-1",
+			wantSubsCalled:     true,
+		},
+		{
+			name:           "canceled subscription still active until period end",
+			customerStatus: http.StatusOK,
+			customerBody: fmt.Sprintf(`{
+				"object": "customer",
+				"id": "cust-2",
+				"project_id": %q,
+				"active_entitlements": {
+					"object": "list",
+					"items": [
+						{"object": "customer.active_entitlement", "entitlement_id": %q, "expires_at": %d}
+					]
+				}
+			}`, testProjectID, testEntitlementID, future.UnixMilli()),
+			subsStatus: http.StatusOK,
+			subsBody: fmt.Sprintf(`{
+				"object": "list",
+				"items": [
+					{
+						"object": "subscription",
+						"id": "sub-2",
+						"customer_id": "cust-2",
+						"original_customer_id": "orig-user-2",
+						"status": "active",
+						"auto_renewal_status": "will_not_renew",
+						"gives_access": true,
+						"starts_at": %d,
+						"current_period_starts_at": %d,
+						"current_period_ends_at": %d,
+						"entitlements": {
+							"object": "list",
+							"items": [{"id": %q, "lookup_key": %q}]
+						}
+					}
+				]
+			}`, past.UnixMilli(), past.UnixMilli(), future.UnixMilli(), testEntitlementID, testEntitlementKey),
+			wantTier:           "pro",
+			wantStatus:         "active",
+			wantWillRenew:      false,
+			wantExpiresAt:      new(future),
+			wantOriginalUserID: "orig-user-2",
+			wantSubsCalled:     true,
+		},
+		{
+			name:           "active grace period keeps pro access until grace period expiry",
+			customerStatus: http.StatusOK,
+			customerBody: fmt.Sprintf(`{
+				"object": "customer",
+				"id": "cust-3",
+				"project_id": %q,
+				"active_entitlements": {
+					"object": "list",
+					"items": [
+						{"object": "customer.active_entitlement", "entitlement_id": %q, "expires_at": %d}
+					]
+				}
+			}`, testProjectID, testEntitlementID, graceFuture.UnixMilli()),
+			subsStatus: http.StatusOK,
+			subsBody: fmt.Sprintf(`{
+				"object": "list",
+				"items": [
+					{
+						"object": "subscription",
+						"id": "sub-3",
+						"customer_id": "cust-3",
+						"original_customer_id": "orig-user-3",
+						"status": "in_grace_period",
+						"auto_renewal_status": "will_renew",
+						"gives_access": true,
+						"pending_payment": true,
+						"starts_at": %d,
+						"current_period_starts_at": %d,
+						"current_period_ends_at": %d,
+						"entitlements": {
+							"object": "list",
+							"items": [{"id": %q, "lookup_key": %q}]
+						}
+					}
+				]
+			}`, past.UnixMilli(), past.UnixMilli(), graceFuture.UnixMilli(), testEntitlementID, testEntitlementKey),
+			wantTier:           "pro",
+			wantStatus:         "grace_period",
+			wantWillRenew:      true,
+			wantExpiresAt:      new(graceFuture),
+			wantOriginalUserID: "orig-user-3",
+			wantSubsCalled:     true,
+		},
+		{
+			name:           "promotional active entitlement without subscription grants pro non-renewing",
+			customerStatus: http.StatusOK,
+			customerBody: fmt.Sprintf(`{
+				"object": "customer",
+				"id": "cust-promo",
+				"project_id": %q,
+				"active_entitlements": {
+					"object": "list",
+					"items": [
+						{"object": "customer.active_entitlement", "entitlement_id": %q, "expires_at": %d}
+					]
+				}
+			}`, testProjectID, testEntitlementID, future.UnixMilli()),
+			subsStatus:         http.StatusOK,
+			subsBody:           `{"object": "list", "items": []}`,
+			wantTier:           "pro",
+			wantStatus:         "active",
+			wantWillRenew:      false,
+			wantExpiresAt:      new(future),
+			wantOriginalUserID: "cust-promo",
+			wantSubsCalled:     true,
+		},
+		{
+			name:           "paginated subscriptions list finds active pro subscription on page 2",
+			customerStatus: http.StatusOK,
+			customerBody: fmt.Sprintf(`{
+				"object": "customer",
+				"id": "cust-page",
+				"project_id": %q,
+				"active_entitlements": {"object": "list", "items": []}
+			}`, testProjectID),
+			subsStatus: http.StatusOK,
+			subsBody: fmt.Sprintf(`{
+				"object": "list",
+				"items": [
+					{
+						"object": "subscription",
+						"id": "sub-other",
+						"original_customer_id": "orig-other",
+						"status": "expired",
+						"gives_access": false,
+						"starts_at": %d,
+						"current_period_starts_at": %d,
+						"ends_at": %d,
+						"entitlements": {"object": "list", "items": [{"id": "entl_other", "lookup_key": "other"}]}
+					}
+				],
+				"next_page": "/v2/projects/%s/customers/PAGE2_CUSTOMER/subscriptions?starting_after=sub-other"
+			}`, past.UnixMilli(), past.UnixMilli(), past.UnixMilli(), testProjectID),
+			subsPage2Body: fmt.Sprintf(`{
+				"object": "list",
+				"items": [
+					{
+						"object": "subscription",
+						"id": "sub-page2",
+						"original_customer_id": "orig-page2",
+						"status": "trialing",
+						"auto_renewal_status": "will_change_product",
+						"gives_access": true,
+						"starts_at": %d,
+						"current_period_starts_at": %d,
+						"current_period_ends_at": %d,
+						"entitlements": {"object": "list", "items": [{"id": "entl_mismatch", "lookup_key": %q}]}
+					}
+				]
+			}`, past.UnixMilli(), past.UnixMilli(), future.UnixMilli(), testEntitlementKey),
+			wantTier:           "pro",
+			wantStatus:         "active",
+			wantWillRenew:      true,
+			wantExpiresAt:      new(future),
+			wantOriginalUserID: "orig-page2",
+			wantSubsCalled:     true,
+		},
+		{
+			name:           "expired or refunded subscription with gives_access false drops back to free expired",
+			customerStatus: http.StatusOK,
+			customerBody: fmt.Sprintf(`{
+				"object": "customer",
+				"id": "cust-5",
+				"project_id": %q,
+				"active_entitlements": {"object": "list", "items": []}
+			}`, testProjectID),
+			subsStatus: http.StatusOK,
+			subsBody: fmt.Sprintf(`{
+				"object": "list",
+				"items": [
+					{
+						"object": "subscription",
+						"id": "sub-5",
+						"original_customer_id": "orig-user-5",
+						"status": "expired",
+						"auto_renewal_status": "will_not_renew",
+						"gives_access": false,
+						"starts_at": %d,
+						"current_period_starts_at": %d,
+						"current_period_ends_at": %d,
+						"ends_at": %d,
+						"entitlements": {
+							"object": "list",
+							"items": [{"id": %q, "lookup_key": %q}]
+						}
+					}
+				]
+			}`, past.Add(-30*24*time.Hour).UnixMilli(), past.Add(-30*24*time.Hour).UnixMilli(), past.UnixMilli(), past.UnixMilli(), testEntitlementID, testEntitlementKey),
+			wantTier:           "free",
+			wantStatus:         "expired",
+			wantWillRenew:      false,
+			wantExpiresAt:      new(past),
+			wantOriginalUserID: "orig-user-5",
+			wantSubsCalled:     true,
+		},
+		{
+			name:           "no pro entitlement returns free active",
+			customerStatus: http.StatusOK,
+			customerBody: fmt.Sprintf(`{
+				"object": "customer",
+				"id": "cust-6",
+				"project_id": %q,
+				"active_entitlements": {"object": "list", "items": []}
+			}`, testProjectID),
+			subsStatus:         http.StatusOK,
+			subsBody:           `{"object": "list", "items": []}`,
+			wantTier:           "free",
+			wantStatus:         "active",
+			wantWillRenew:      false,
+			wantOriginalUserID: "cust-6",
+			wantSubsCalled:     true,
+		},
+		{
+			name:           "has_already_renewed uses later ends_at over current_period_ends_at",
+			customerStatus: http.StatusOK,
+			customerBody:   `{"object": "customer", "id": "cust-renewed", "active_entitlements": {"object": "list", "items": []}}`,
+			subsStatus:     http.StatusOK,
+			subsBody: fmt.Sprintf(`{
+				"object": "list",
+				"items": [
+					{
+						"original_customer_id": "orig-renewed",
+						"status": "active",
+						"auto_renewal_status": "has_already_renewed",
+						"gives_access": true,
+						"starts_at": %d,
+						"current_period_ends_at": %d,
+						"ends_at": %d,
+						"entitlements": {"object": "list", "items": [{"id": %q, "lookup_key": %q}]}
+					}
+				]
+			}`, past.UnixMilli(), future.UnixMilli(), renewedFuture.UnixMilli(), testEntitlementID, testEntitlementKey),
+			wantTier:           "pro",
+			wantStatus:         "active",
+			wantWillRenew:      true,
+			wantExpiresAt:      new(renewedFuture),
+			wantOriginalUserID: "orig-renewed",
+			wantSubsCalled:     true,
+		},
+		{
+			name:           "paginated active_entitlements finds promotional grant on page 2",
+			customerStatus: http.StatusOK,
+			customerBody: fmt.Sprintf(`{
+				"object": "customer",
+				"id": "cust-ent-page",
+				"active_entitlements": {
+					"object": "list",
+					"items": [{"object": "customer.active_entitlement", "entitlement_id": "entl_other", "expires_at": %d}],
+					"next_page": "/v2/projects/%s/customers/PAGE2_CUSTOMER/active_entitlements?starting_after=entl_other"
+				}
+			}`, future.UnixMilli(), testProjectID),
+			activeEntPage2Body: fmt.Sprintf(`{
+				"object": "list",
+				"items": [{"object": "customer.active_entitlement", "entitlement_id": %q, "expires_at": %d}]
+			}`, testEntitlementID, future.UnixMilli()),
+			subsStatus:         http.StatusOK,
+			subsBody:           `{"object": "list", "items": []}`,
+			wantTier:           "pro",
+			wantStatus:         "active",
+			wantWillRenew:      false,
+			wantExpiresAt:      new(future),
+			wantOriginalUserID: "cust-ent-page",
+			wantSubsCalled:     true,
+		},
+		{
+			name:           "gives_access true with past expiry aligns with read-time expiry as free expired",
+			customerStatus: http.StatusOK,
+			customerBody:   `{"object": "customer", "id": "cust-skew", "active_entitlements": {"object": "list", "items": []}}`,
+			subsStatus:     http.StatusOK,
+			subsBody: fmt.Sprintf(`{
+				"object": "list",
+				"items": [
+					{
+						"original_customer_id": "orig-skew",
+						"status": "in_billing_retry",
+						"auto_renewal_status": "will_renew",
+						"gives_access": true,
+						"starts_at": %d,
+						"current_period_ends_at": %d,
+						"entitlements": {"object": "list", "items": [{"id": %q, "lookup_key": %q}]}
+					}
+				]
+			}`, past.Add(-30*24*time.Hour).UnixMilli(), past.UnixMilli(), testEntitlementID, testEntitlementKey),
+			wantTier:           "free",
+			wantStatus:         "expired",
+			wantWillRenew:      false,
+			wantExpiresAt:      new(past),
+			wantOriginalUserID: "orig-skew",
+			wantSubsCalled:     true,
+		},
+		{
+			name:           "404 unknown customer returns free active without querying subscriptions",
+			customerStatus: http.StatusNotFound,
+			customerBody:   `{"object": "error", "type": "resource_not_found", "message": "Customer not found"}`,
+			wantTier:       "free",
+			wantStatus:     "active",
+			wantSubsCalled: false,
+		},
+		{
+			name:           "404 unknown project fails closed with error",
+			customerStatus: http.StatusNotFound,
+			customerBody:   `{"object": "error", "type": "resource_not_found", "message": "Project not found"}`,
+			wantErr:        true,
+		},
+		{
+			name:           "404 non-JSON proxy page fails closed with error",
+			customerStatus: http.StatusNotFound,
+			customerBody:   `<html>404 Not Found</html>`,
+			wantErr:        true,
+		},
+		{
+			name:           "404 on subscriptions after 200 customer fails closed with error",
+			customerStatus: http.StatusOK,
+			customerBody:   `{"object": "customer", "id": "cust-sub-404"}`,
+			subsStatus:     http.StatusNotFound,
+			subsBody:       `{"object": "error", "type": "resource_not_found", "message": "Not found"}`,
+			wantErr:        true,
+			wantSubsCalled: true,
+		},
+		{
+			name:           "upstream 500 on customer endpoint returns error",
+			customerStatus: http.StatusInternalServerError,
+			wantErr:        true,
+		},
+		{
+			name:           "upstream 500 on subscriptions endpoint returns error",
+			customerStatus: http.StatusOK,
+			customerBody:   `{"object": "customer", "id": "cust-err"}`,
+			subsStatus:     http.StatusInternalServerError,
+			wantErr:        true,
+			wantSubsCalled: true,
+		},
+		{
+			name:           "cross-origin next_page is rejected without leaking Bearer header",
+			customerStatus: http.StatusOK,
+			customerBody:   `{"object": "customer", "id": "cust-ssrf"}`,
+			subsStatus:     http.StatusOK,
+			subsBody:       `{"object": "list", "items": [], "next_page": "EVIL_HOST_URL/v2/projects/proj48524acb/customers/PAGE2_CUSTOMER/subscriptions"}`,
+			wantErr:        true,
+			wantSubsCalled: true,
+		},
+		{
+			name:           "same-origin next_page outside customer path is rejected",
+			customerStatus: http.StatusOK,
+			customerBody:   `{"object": "customer", "id": "cust-walk"}`,
+			subsStatus:     http.StatusOK,
+			subsBody:       `{"object": "list", "items": [], "next_page": "/v2/projects/other/customers/other/subscriptions"}`,
+			wantErr:        true,
+			wantSubsCalled: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			appUserID := uuid.NewV7().String()
+			customerPath := "/v2/projects/" + testProjectID + "/customers/" + appUserID
+			activeEntPath := customerPath + "/active_entitlements"
+			subsPath := customerPath + "/subscriptions"
+
+			var evilCalled bool
+			evilSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				evilCalled = true
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(evilSrv.Close)
+
+			var gotAuth string
+			var customerCalled, subsCalled bool
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				gotAuth = r.Header.Get("Authorization")
-				gotPath = r.URL.Path
 				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(tc.statusCode)
-				_, _ = w.Write([]byte(tc.responseBody))
+				switch r.URL.Path {
+				case customerPath:
+					customerCalled = true
+					w.WriteHeader(tc.customerStatus)
+					body := strings.ReplaceAll(tc.customerBody, "PAGE2_CUSTOMER", appUserID)
+					_, _ = w.Write([]byte(body))
+				case activeEntPath:
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(tc.activeEntPage2Body))
+				case subsPath:
+					subsCalled = true
+					if r.URL.Query().Get("starting_after") == "sub-other" {
+						w.WriteHeader(http.StatusOK)
+						_, _ = w.Write([]byte(tc.subsPage2Body))
+						return
+					}
+					w.WriteHeader(tc.subsStatus)
+					body := strings.ReplaceAll(tc.subsBody, "PAGE2_CUSTOMER", appUserID)
+					body = strings.ReplaceAll(body, "EVIL_HOST_URL", evilSrv.URL)
+					_, _ = w.Write([]byte(body))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = fmt.Fprintf(w, `{"error":"unexpected path %s"}`, r.URL.Path)
+				}
 			}))
 			t.Cleanup(srv.Close)
 
 			client, err := billing.NewRevenueCatClient(&billing.RevenueCatConfig{
-				APIKey:        "sk_test_rc_key",
-				BaseURL:       srv.URL,
-				EntitlementID: "pro",
-				HTTPClient:    srv.Client(),
+				APIKey:               "sk_test_rc_v2_key",
+				ProjectID:            testProjectID,
+				BaseURL:              srv.URL,
+				EntitlementID:        testEntitlementID,
+				EntitlementLookupKey: testEntitlementKey,
+				HTTPClient:           srv.Client(),
 			})
 			if err != nil {
 				t.Fatalf("NewRevenueCatClient: %v", err)
 			}
 
-			appUserID := uuid.NewV7().String()
 			got, err := client.GetSubscriber(t.Context(), appUserID, now)
+			if evilCalled {
+				t.Fatal("cross-origin next_page target received a request")
+			}
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected error, got nil")
@@ -308,15 +640,21 @@ func TestRevenueCatHTTPClient(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetSubscriber: %v", err)
 			}
-			if gotAuth != "Bearer sk_test_rc_key" {
-				t.Fatalf("Authorization = %q, want Bearer sk_test_rc_key", gotAuth)
+			if gotAuth != "Bearer sk_test_rc_v2_key" {
+				t.Fatalf("Authorization = %q, want Bearer sk_test_rc_v2_key", gotAuth)
 			}
-			if gotPath != "/v1/subscribers/"+appUserID {
-				t.Fatalf("path = %q, want /v1/subscribers/%s", gotPath, appUserID)
+			if !customerCalled {
+				t.Fatal("expected customer endpoint to be called")
+			}
+			if subsCalled != tc.wantSubsCalled {
+				t.Fatalf("subsCalled = %v, want %v", subsCalled, tc.wantSubsCalled)
 			}
 			if got.Tier != tc.wantTier || got.Status != tc.wantStatus || got.WillRenew != tc.wantWillRenew {
 				t.Fatalf("entitlement = (%s, %s, willRenew=%v), want (%s, %s, willRenew=%v)",
 					got.Tier, got.Status, got.WillRenew, tc.wantTier, tc.wantStatus, tc.wantWillRenew)
+			}
+			if tc.wantOriginalUserID != "" && got.OriginalAppUserID != tc.wantOriginalUserID {
+				t.Fatalf("original_app_user_id = %q, want %q", got.OriginalAppUserID, tc.wantOriginalUserID)
 			}
 			if tc.wantExpiresAt != nil {
 				if got.ExpiresAt == nil || !got.ExpiresAt.Equal(*tc.wantExpiresAt) {
@@ -419,13 +757,14 @@ func newBillingHarness(t *testing.T, initialNow time.Time) *billingTestHarness {
 		Logger:               logger,
 	})
 	billingSvc := billing.NewService(&billing.ServiceConfig{
-		Pool:          pool,
-		RevenueCat:    h.rc,
-		EntitlementID: "pro",
-		WebhookSecret: testWebhookSecret,
-		QuotaLimits:   limits,
-		Now:           h.currentNow,
-		Logger:        logger,
+		Pool:                 pool,
+		RevenueCat:           h.rc,
+		EntitlementID:        "entl89c69535b2",
+		EntitlementLookupKey: "pro",
+		WebhookSecret:        testWebhookSecret,
+		QuotaLimits:          limits,
+		Now:                  h.currentNow,
+		Logger:               logger,
 	})
 
 	handler := server.NewHandler(pool.Ping, func(mux *http.ServeMux) {

@@ -28,24 +28,26 @@ type SyncBillingResult struct {
 
 // ServiceConfig wires dependencies for BillingService and RevenueCat webhook handling.
 type ServiceConfig struct {
-	Pool          *pgxpool.Pool
-	RevenueCat    SubscriberClient
-	EntitlementID string
-	WebhookSecret string
-	QuotaLimits   auth.QuotaLimits
-	Now           func() time.Time
-	Logger        *slog.Logger
+	Pool                 *pgxpool.Pool
+	RevenueCat           SubscriberClient
+	EntitlementID        string
+	EntitlementLookupKey string
+	WebhookSecret        string
+	QuotaLimits          auth.QuotaLimits
+	Now                  func() time.Time
+	Logger               *slog.Logger
 }
 
 // Service manages authoritative tenant entitlements synced from RevenueCat API and webhooks.
 type Service struct {
-	pool          *pgxpool.Pool
-	revenueCat    SubscriberClient
-	entitlementID string
-	webhookSecret string
-	quotaLimits   auth.QuotaLimits
-	now           func() time.Time
-	logger        *slog.Logger
+	pool                 *pgxpool.Pool
+	revenueCat           SubscriberClient
+	entitlementID        string
+	entitlementLookupKey string
+	webhookSecret        string
+	quotaLimits          auth.QuotaLimits
+	now                  func() time.Time
+	logger               *slog.Logger
 }
 
 // NewService constructs a BillingService with safe defaults.
@@ -59,13 +61,14 @@ func NewService(cfg *ServiceConfig) *Service {
 	}
 
 	return &Service{
-		pool:          cfg.Pool,
-		revenueCat:    cfg.RevenueCat,
-		entitlementID: cmp.Or(strings.TrimSpace(cfg.EntitlementID), DefaultEntitlementID),
-		webhookSecret: strings.TrimSpace(cfg.WebhookSecret),
-		quotaLimits:   cfg.QuotaLimits.Normalize(),
-		now:           nowFn,
-		logger:        cmp.Or(cfg.Logger, slog.Default()),
+		pool:                 cfg.Pool,
+		revenueCat:           cfg.RevenueCat,
+		entitlementID:        strings.TrimSpace(cfg.EntitlementID),
+		entitlementLookupKey: cmp.Or(strings.TrimSpace(cfg.EntitlementLookupKey), DefaultEntitlementLookupKey),
+		webhookSecret:        strings.TrimSpace(cfg.WebhookSecret),
+		quotaLimits:          cfg.QuotaLimits.Normalize(),
+		now:                  nowFn,
+		logger:               cmp.Or(cfg.Logger, slog.Default()),
 	}
 }
 

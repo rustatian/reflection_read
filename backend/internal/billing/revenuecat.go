@@ -1,4 +1,4 @@
-// Package billing implements RevenueCat REST API entitlement sync and idempotent webhook processing.
+// Package billing implements RevenueCat REST API v2 entitlement sync and idempotent webhook processing.
 package billing
 
 import (
@@ -10,26 +10,30 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 )
 
 const (
-	// DefaultRevenueCatBaseURL is the production RevenueCat REST API v1 base URL.
+	// DefaultRevenueCatBaseURL is the production RevenueCat REST API v2 base URL.
 	DefaultRevenueCatBaseURL = "https://api.revenuecat.com"
-	// DefaultEntitlementID is the RevenueCat entitlement identifier unlocking Pro quotas.
-	DefaultEntitlementID = "pro"
+	// DefaultEntitlementLookupKey is the default RevenueCat entitlement lookup key unlocking Pro quotas.
+	DefaultEntitlementLookupKey = "pro"
 
 	defaultHTTPTimeout    = 10 * time.Second
 	maxSubscriberBodySize = 1 << 20
+	maxPaginationPages    = 10
 )
 
-// RevenueCatConfig configures the RevenueCat REST API v1 subscriber client.
+// RevenueCatConfig configures the RevenueCat REST API v2 customer and subscription client.
 type RevenueCatConfig struct {
-	APIKey        string
-	BaseURL       string
-	EntitlementID string
-	HTTPClient    *http.Client
+	APIKey               string
+	ProjectID            string
+	BaseURL              string
+	EntitlementID        string
+	EntitlementLookupKey string
+	HTTPClient           *http.Client
 }
 
 // SubscriberEntitlement holds the resolved authoritative entitlement state from RevenueCat.
@@ -47,15 +51,17 @@ type SubscriberClient interface {
 	GetSubscriber(ctx context.Context, appUserID string, now time.Time) (*SubscriberEntitlement, error)
 }
 
-// RevenueCatClient calls RevenueCat REST API v1 (/v1/subscribers/{app_user_id}).
+// RevenueCatClient calls RevenueCat REST API v2 customer and subscription endpoints.
 type RevenueCatClient struct {
-	apiKey        string
-	baseURL       string
-	entitlementID string
-	httpClient    *http.Client
+	apiKey               string
+	projectID            string
+	baseURL              *url.URL
+	entitlementID        string
+	entitlementLookupKey string
+	httpClient           *http.Client
 }
 
-// NewRevenueCatClient creates a RevenueCat REST API v1 client.
+// NewRevenueCatClient creates a RevenueCat REST API v2 client.
 func NewRevenueCatClient(cfg *RevenueCatConfig) (*RevenueCatClient, error) {
 	if cfg == nil {
 		return nil, errors.New("revenuecat config is required")
@@ -64,163 +70,455 @@ func NewRevenueCatClient(cfg *RevenueCatConfig) (*RevenueCatClient, error) {
 	if apiKey == "" {
 		return nil, errors.New("revenuecat api key is required")
 	}
-	baseURL := strings.TrimRight(cmp.Or(strings.TrimSpace(cfg.BaseURL), DefaultRevenueCatBaseURL), "/")
-	entitlementID := cmp.Or(strings.TrimSpace(cfg.EntitlementID), DefaultEntitlementID)
+	projectID := strings.TrimSpace(cfg.ProjectID)
+	if projectID == "" {
+		return nil, errors.New("revenuecat project id is required")
+	}
+	entitlementID := strings.TrimSpace(cfg.EntitlementID)
+	if entitlementID == "" {
+		return nil, errors.New("revenuecat entitlement id is required")
+	}
+	rawBaseURL := strings.TrimRight(cmp.Or(strings.TrimSpace(cfg.BaseURL), DefaultRevenueCatBaseURL), "/")
+	parsedBase, err := url.Parse(rawBaseURL)
+	if err != nil || (parsedBase.Scheme != "http" && parsedBase.Scheme != "https") || parsedBase.Host == "" {
+		return nil, errors.New("revenuecat base url must be a valid http or https url")
+	}
+
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
 	}
 
 	return &RevenueCatClient{
-		apiKey:        apiKey,
-		baseURL:       baseURL,
-		entitlementID: entitlementID,
-		httpClient:    httpClient,
+		apiKey:               apiKey,
+		projectID:            projectID,
+		baseURL:              parsedBase,
+		entitlementID:        entitlementID,
+		entitlementLookupKey: cmp.Or(strings.TrimSpace(cfg.EntitlementLookupKey), DefaultEntitlementLookupKey),
+		httpClient:           httpClient,
 	}, nil
 }
 
-type rcSubscriberResponse struct {
-	RequestDate *time.Time   `json:"request_date"`
-	Subscriber  rcSubscriber `json:"subscriber"`
+type rcV2Error struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
 }
 
-type rcSubscriber struct {
-	OriginalAppUserID string                    `json:"original_app_user_id"`
-	Entitlements      map[string]rcEntitlement  `json:"entitlements"`
-	Subscriptions     map[string]rcSubscription `json:"subscriptions"`
+type rcV2Customer struct {
+	ID                 string                     `json:"id"`
+	ActiveEntitlements *rcV2ActiveEntitlementList `json:"active_entitlements"`
 }
 
-type rcEntitlement struct {
-	ExpiresDate            *time.Time `json:"expires_date"`
-	GracePeriodExpiresDate *time.Time `json:"grace_period_expires_date"`
-	ProductIdentifier      string     `json:"product_identifier"`
-	PurchaseDate           *time.Time `json:"purchase_date"`
+type rcV2ActiveEntitlementList struct {
+	Items    []rcV2ActiveEntitlement `json:"items"`
+	NextPage *string                 `json:"next_page"`
 }
 
-type rcSubscription struct {
-	ExpiresDate             *time.Time `json:"expires_date"`
-	GracePeriodExpiresDate  *time.Time `json:"grace_period_expires_date"`
-	PurchaseDate            *time.Time `json:"purchase_date"`
-	UnsubscribeDetectedAt   *time.Time `json:"unsubscribe_detected_at"`
-	BillingIssuesDetectedAt *time.Time `json:"billing_issues_detected_at"`
-	RefundedAt              *time.Time `json:"refunded_at"`
+type rcV2ActiveEntitlement struct {
+	EntitlementID string `json:"entitlement_id"`
+	ExpiresAt     *int64 `json:"expires_at"`
 }
 
-// GetSubscriber fetches GET /v1/subscribers/{app_user_id} and resolves the Pro entitlement state.
+type rcV2SubscriptionList struct {
+	Items    []rcV2Subscription `json:"items"`
+	NextPage *string            `json:"next_page"`
+}
+
+type rcV2Subscription struct {
+	OriginalCustomerID  string                  `json:"original_customer_id"`
+	Status              string                  `json:"status"`
+	AutoRenewalStatus   string                  `json:"auto_renewal_status"`
+	GivesAccess         bool                    `json:"gives_access"`
+	StartsAt            int64                   `json:"starts_at"`
+	CurrentPeriodEndsAt *int64                  `json:"current_period_ends_at"`
+	EndsAt              *int64                  `json:"ends_at"`
+	Entitlements        *rcV2SubEntitlementList `json:"entitlements"`
+}
+
+type rcV2SubEntitlementList struct {
+	Items []rcV2EntitlementRef `json:"items"`
+}
+
+type rcV2EntitlementRef struct {
+	ID        string `json:"id"`
+	LookupKey string `json:"lookup_key"`
+}
+
+// GetSubscriber fetches the customer profile and subscriptions from RevenueCat REST API v2
+// and resolves the authoritative Pro entitlement state.
 func (c *RevenueCatClient) GetSubscriber(ctx context.Context, appUserID string, now time.Time) (*SubscriberEntitlement, error) {
 	trimmedID := strings.TrimSpace(appUserID)
 	if trimmedID == "" {
 		return nil, errors.New("app_user_id is required")
 	}
 
-	endpoint := c.baseURL + "/v1/subscribers/" + url.PathEscape(trimmedID)
+	nowUTC := now.UTC()
+	customerPath := "/v2/projects/" + url.PathEscape(c.projectID) + "/customers/" + url.PathEscape(trimmedID)
+
+	customer, notFound, err := c.fetchCustomer(ctx, c.baseURL.String()+customerPath)
+	if err != nil {
+		return nil, err
+	}
+	if notFound {
+		return &SubscriberEntitlement{
+			Tier:     "free",
+			Status:   "active",
+			SyncedAt: nowUTC,
+		}, nil
+	}
+
+	activeEnt, err := c.findActiveEntitlement(ctx, customer.ActiveEntitlements, customerPath+"/")
+	if err != nil {
+		return nil, err
+	}
+
+	subs, err := c.fetchSubscriptions(ctx, c.baseURL.String()+customerPath+"/subscriptions", customerPath+"/")
+	if err != nil {
+		return nil, err
+	}
+
+	return resolveV2SubscriberEntitlement(customer, activeEnt, subs, c.entitlementID, c.entitlementLookupKey, nowUTC), nil
+}
+
+func (c *RevenueCatClient) fetchCustomer(ctx context.Context, endpoint string) (*rcV2Customer, bool, error) {
+	status, raw, err := c.doGet(ctx, endpoint)
+	if err != nil {
+		return nil, false, fmt.Errorf("call revenuecat customer api: %w", err)
+	}
+	if status == http.StatusNotFound {
+		var apiErr rcV2Error
+		if json.Unmarshal(raw, &apiErr) == nil {
+			errType := strings.ToLower(strings.TrimSpace(apiErr.Type))
+			lowerMsg := strings.ToLower(apiErr.Message)
+			if (errType == "resource_not_found" || errType == "not_found") &&
+				strings.Contains(lowerMsg, "customer") &&
+				!strings.Contains(lowerMsg, "project") {
+				return nil, true, nil
+			}
+		}
+		return nil, false, errors.New("revenuecat customer api returned unexpected 404")
+	}
+	if status != http.StatusOK {
+		return nil, false, fmt.Errorf("revenuecat customer api returned status %d", status)
+	}
+
+	var parsed rcV2Customer
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, false, fmt.Errorf("decode revenuecat customer response: %w", err)
+	}
+	return &parsed, false, nil
+}
+
+func (c *RevenueCatClient) findActiveEntitlement(ctx context.Context, initial *rcV2ActiveEntitlementList, allowedPathPrefix string) (*rcV2ActiveEntitlement, error) {
+	if initial == nil {
+		return nil, nil
+	}
+
+	page := initial
+	for pageNum := range maxPaginationPages {
+		for i := range page.Items {
+			if page.Items[i].EntitlementID == c.entitlementID {
+				return &page.Items[i], nil
+			}
+		}
+		if page.NextPage == nil || strings.TrimSpace(*page.NextPage) == "" {
+			return nil, nil
+		}
+		if pageNum == maxPaginationPages-1 {
+			return nil, errors.New("revenuecat active entitlements pagination exceeded limit")
+		}
+
+		nextURL, err := c.resolveNextPageURL(*page.NextPage, allowedPathPrefix)
+		if err != nil {
+			return nil, err
+		}
+		status, raw, err := c.doGet(ctx, nextURL)
+		if err != nil {
+			return nil, fmt.Errorf("call revenuecat active entitlements page: %w", err)
+		}
+		if status != http.StatusOK {
+			return nil, fmt.Errorf("revenuecat active entitlements api returned status %d", status)
+		}
+		var next rcV2ActiveEntitlementList
+		if err := json.Unmarshal(raw, &next); err != nil {
+			return nil, fmt.Errorf("decode revenuecat active entitlements page: %w", err)
+		}
+		page = &next
+	}
+	return nil, nil
+}
+
+func (c *RevenueCatClient) fetchSubscriptions(ctx context.Context, firstURL, allowedPathPrefix string) ([]rcV2Subscription, error) {
+	var all []rcV2Subscription
+	nextURL := firstURL
+
+	for pageNum := range maxPaginationPages {
+		status, raw, err := c.doGet(ctx, nextURL)
+		if err != nil {
+			return nil, fmt.Errorf("call revenuecat subscriptions api: %w", err)
+		}
+		if status != http.StatusOK {
+			return nil, fmt.Errorf("revenuecat subscriptions api returned status %d", status)
+		}
+
+		var page rcV2SubscriptionList
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return nil, fmt.Errorf("decode revenuecat subscriptions response: %w", err)
+		}
+		all = append(all, page.Items...)
+
+		if page.NextPage == nil || strings.TrimSpace(*page.NextPage) == "" {
+			return all, nil
+		}
+		if pageNum == maxPaginationPages-1 {
+			return nil, errors.New("revenuecat subscriptions pagination exceeded limit")
+		}
+		resolved, err := c.resolveNextPageURL(*page.NextPage, allowedPathPrefix)
+		if err != nil {
+			return nil, err
+		}
+		nextURL = resolved
+	}
+	return all, nil
+}
+
+func (c *RevenueCatClient) doGet(ctx context.Context, endpoint string) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, fmt.Errorf("build revenuecat request: %w", err)
+		return 0, nil, fmt.Errorf("build revenuecat request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("call revenuecat subscriber api: %w", err)
+		return 0, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode == http.StatusNotFound {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return &SubscriberEntitlement{
-			Tier:     "free",
-			Status:   "active",
-			SyncedAt: now.UTC(),
-		}, nil
-	}
+	limit := int64(maxSubscriberBodySize)
 	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("revenuecat subscriber api returned status %d", resp.StatusCode)
+		limit = 4096
 	}
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxSubscriberBodySize))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
-		return nil, fmt.Errorf("read revenuecat subscriber response: %w", err)
+		return 0, nil, fmt.Errorf("read revenuecat response: %w", err)
 	}
-
-	var parsed rcSubscriberResponse
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, fmt.Errorf("decode revenuecat subscriber response: %w", err)
-	}
-
-	return resolveSubscriberEntitlement(&parsed, c.entitlementID, now.UTC()), nil
+	return resp.StatusCode, raw, nil
 }
 
-func resolveSubscriberEntitlement(resp *rcSubscriberResponse, entitlementID string, now time.Time) *SubscriberEntitlement {
-	syncedAt := now
-	if resp.RequestDate != nil && !resp.RequestDate.IsZero() {
-		syncedAt = resp.RequestDate.UTC()
+// resolveNextPageURL enforces same-origin and customer-path-scoped pagination so Bearer credentials
+// are never sent to another host or unrelated API resource.
+func (c *RevenueCatClient) resolveNextPageURL(rawNext, allowedPathPrefix string) (string, error) {
+	trimmed := strings.TrimSpace(rawNext)
+	if trimmed == "" || strings.HasPrefix(trimmed, "//") {
+		return "", errors.New("invalid revenuecat next_page url")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("parse revenuecat next_page url: %w", err)
+	}
+	var resolved *url.URL
+	if parsed.IsAbs() {
+		resolved = parsed
+	} else {
+		if !strings.HasPrefix(parsed.Path, "/") {
+			return "", errors.New("relative revenuecat next_page url must start with slash")
+		}
+		resolved = c.baseURL.ResolveReference(parsed)
+	}
+	if resolved.Scheme != c.baseURL.Scheme || !strings.EqualFold(resolved.Host, c.baseURL.Host) || resolved.User != nil {
+		return "", errors.New("revenuecat next_page url origin mismatch")
+	}
+	expectedPrefix := strings.TrimRight(c.baseURL.EscapedPath(), "/") + allowedPathPrefix
+	if !strings.HasPrefix(path.Clean(resolved.EscapedPath()), expectedPrefix) {
+		return "", errors.New("revenuecat next_page url path mismatch")
+	}
+	return resolved.String(), nil
+}
+
+func resolveV2SubscriberEntitlement(
+	customer *rcV2Customer,
+	activeEnt *rcV2ActiveEntitlement,
+	subs []rcV2Subscription,
+	entitlementID string,
+	entitlementLookupKey string,
+	now time.Time,
+) *SubscriberEntitlement {
+	fallbackOrigID := strings.TrimSpace(customer.ID)
+	for i := range subs {
+		if orig := strings.TrimSpace(subs[i].OriginalCustomerID); orig != "" {
+			fallbackOrigID = orig
+			break
+		}
 	}
 
-	base := &SubscriberEntitlement{
+	var bestActive *rcV2Subscription
+	var latestInactive *rcV2Subscription
+	for i := range subs {
+		sub := &subs[i]
+		if !subscriptionMatchesEntitlement(sub, entitlementID, entitlementLookupKey) {
+			continue
+		}
+		if sub.GivesAccess {
+			if bestActive == nil || isBetterActiveSub(sub, bestActive) {
+				bestActive = sub
+			}
+			continue
+		}
+		if latestInactive == nil || isLaterInactiveSub(sub, latestInactive) {
+			latestInactive = sub
+		}
+	}
+
+	var bestActivePastExp *time.Time
+	if bestActive != nil {
+		exp := laterTimePtr(subscriptionEffectiveExpiry(bestActive), activeEntExpiresAt(activeEnt))
+		if exp == nil || exp.After(now) {
+			status := "active"
+			if isGraceStatus(bestActive.Status) {
+				status = "grace_period"
+			}
+			return &SubscriberEntitlement{
+				Tier:              "pro",
+				Status:            status,
+				ExpiresAt:         exp,
+				WillRenew:         subscriptionWillRenew(bestActive.AutoRenewalStatus),
+				OriginalAppUserID: cmp.Or(strings.TrimSpace(bestActive.OriginalCustomerID), fallbackOrigID),
+				SyncedAt:          now,
+			}
+		}
+		bestActivePastExp = exp
+	}
+
+	if activeEnt != nil {
+		activeExp := millisToTimePtr(activeEnt.ExpiresAt)
+		if activeExp == nil || activeExp.After(now) {
+			return &SubscriberEntitlement{
+				Tier:              "pro",
+				Status:            "active",
+				ExpiresAt:         activeExp,
+				WillRenew:         false,
+				OriginalAppUserID: fallbackOrigID,
+				SyncedAt:          now,
+			}
+		}
+	}
+
+	if bestActivePastExp != nil {
+		return &SubscriberEntitlement{
+			Tier:              "free",
+			Status:            "expired",
+			ExpiresAt:         bestActivePastExp,
+			WillRenew:         false,
+			OriginalAppUserID: cmp.Or(strings.TrimSpace(bestActive.OriginalCustomerID), fallbackOrigID),
+			SyncedAt:          now,
+		}
+	}
+
+	if latestInactive != nil {
+		return &SubscriberEntitlement{
+			Tier:              "free",
+			Status:            "expired",
+			ExpiresAt:         subscriptionEffectiveExpiry(latestInactive),
+			WillRenew:         false,
+			OriginalAppUserID: cmp.Or(strings.TrimSpace(latestInactive.OriginalCustomerID), fallbackOrigID),
+			SyncedAt:          now,
+		}
+	}
+
+	return &SubscriberEntitlement{
 		Tier:              "free",
 		Status:            "active",
-		OriginalAppUserID: strings.TrimSpace(resp.Subscriber.OriginalAppUserID),
-		SyncedAt:          syncedAt,
+		OriginalAppUserID: fallbackOrigID,
+		SyncedAt:          now,
 	}
+}
 
-	ent, ok := resp.Subscriber.Entitlements[entitlementID]
-	if !ok {
-		return base
+func activeEntExpiresAt(ent *rcV2ActiveEntitlement) *time.Time {
+	if ent == nil {
+		return nil
 	}
+	return millisToTimePtr(ent.ExpiresAt)
+}
 
-	var sub *rcSubscription
-	if ent.ProductIdentifier != "" {
-		if found, exists := resp.Subscriber.Subscriptions[ent.ProductIdentifier]; exists {
-			sub = &found
+func subscriptionEffectiveExpiry(sub *rcV2Subscription) *time.Time {
+	return laterTimePtr(millisToTimePtr(sub.CurrentPeriodEndsAt), millisToTimePtr(sub.EndsAt))
+}
+
+func laterTimePtr(a, b *time.Time) *time.Time {
+	if a == nil {
+		return b
+	}
+	if b == nil || !b.After(*a) {
+		return a
+	}
+	return b
+}
+
+func subscriptionMatchesEntitlement(sub *rcV2Subscription, entitlementID, entitlementLookupKey string) bool {
+	if sub.Entitlements == nil {
+		return false
+	}
+	for _, ent := range sub.Entitlements.Items {
+		if entitlementID != "" && ent.ID == entitlementID {
+			return true
+		}
+		if entitlementLookupKey != "" && ent.LookupKey == entitlementLookupKey {
+			return true
 		}
 	}
+	return false
+}
 
-	if sub != nil && sub.RefundedAt != nil {
-		if sub.PurchaseDate == nil || !sub.PurchaseDate.After(*sub.RefundedAt) {
-			base.Status = "revoked"
-			base.ExpiresAt = utcPtr(sub.RefundedAt)
-			return base
-		}
+func isGraceStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "in_grace_period", "in_billing_retry":
+		return true
+	default:
+		return false
 	}
+}
 
-	graceExp := utcPtr(ent.GracePeriodExpiresDate)
-	if graceExp == nil && sub != nil {
-		graceExp = utcPtr(sub.GracePeriodExpiresDate)
+func subscriptionWillRenew(autoRenewalStatus string) bool {
+	switch strings.ToLower(strings.TrimSpace(autoRenewalStatus)) {
+	case "will_renew", "will_change_product", "has_already_renewed":
+		return true
+	default:
+		return false
 	}
-	expiresAt := utcPtr(ent.ExpiresDate)
-	if expiresAt == nil && sub != nil {
-		expiresAt = utcPtr(sub.ExpiresDate)
-	}
-	willRenew := sub == nil || sub.UnsubscribeDetectedAt == nil
+}
 
-	if graceExp != nil && graceExp.After(now) {
-		base.Tier = "pro"
-		base.Status = "grace_period"
-		base.ExpiresAt = graceExp
-		base.WillRenew = willRenew
-		return base
-	}
-	if sub != nil && sub.BillingIssuesDetectedAt != nil && expiresAt != nil && expiresAt.After(now) {
-		base.Tier = "pro"
-		base.Status = "grace_period"
-		base.ExpiresAt = expiresAt
-		base.WillRenew = willRenew
-		return base
-	}
-	if expiresAt == nil || expiresAt.After(now) {
-		base.Tier = "pro"
-		base.Status = "active"
-		base.ExpiresAt = expiresAt
-		base.WillRenew = expiresAt != nil && willRenew
-		return base
+func isBetterActiveSub(candidate, current *rcV2Subscription) bool {
+	candGrace := isGraceStatus(candidate.Status)
+	currGrace := isGraceStatus(current.Status)
+	if candGrace != currGrace {
+		return !candGrace
 	}
 
-	base.Status = "expired"
-	base.ExpiresAt = expiresAt
-	return base
+	candExp := subscriptionEffectiveExpiry(candidate)
+	currExp := subscriptionEffectiveExpiry(current)
+	if candExp == nil && currExp != nil {
+		return true
+	}
+	if candExp != nil && currExp == nil {
+		return false
+	}
+	if candExp != nil && currExp != nil && !candExp.Equal(*currExp) {
+		return candExp.After(*currExp)
+	}
+	return subscriptionWillRenew(candidate.AutoRenewalStatus) && !subscriptionWillRenew(current.AutoRenewalStatus)
+}
+
+func isLaterInactiveSub(candidate, current *rcV2Subscription) bool {
+	return inactiveSortMillis(candidate) > inactiveSortMillis(current)
+}
+
+func inactiveSortMillis(sub *rcV2Subscription) int64 {
+	if exp := subscriptionEffectiveExpiry(sub); exp != nil {
+		return exp.UnixMilli()
+	}
+	return sub.StartsAt
 }
 
 func utcPtr(t *time.Time) *time.Time {
