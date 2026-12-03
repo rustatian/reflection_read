@@ -21,17 +21,20 @@ final class AuthSessionStore {
     private var hasDeferredConsentThisSession = false
     private let authClient: any AuthClientProtocol
     private let tokenCoordinator: SessionTokenCoordinator
+    private let onClearLocalData: (@Sendable () async -> Void)?
 
     init(
         authClient: any AuthClientProtocol,
         tokenCoordinator: SessionTokenCoordinator,
         initialState: AuthState = .restoring,
-        showAIConsentSheet: Bool = false
+        showAIConsentSheet: Bool = false,
+        onClearLocalData: (@Sendable () async -> Void)? = nil
     ) {
         self.authClient = authClient
         self.tokenCoordinator = tokenCoordinator
         self.state = initialState
         self.showAIConsentSheet = showAIConsentSheet
+        self.onClearLocalData = onClearLocalData
     }
 
     func restoreSession() async {
@@ -39,6 +42,7 @@ final class AuthSessionStore {
 
         do {
             guard try await tokenCoordinator.currentTokens() != nil else {
+                await onClearLocalData?()
                 state = .signedOut
                 return
             }
@@ -52,6 +56,7 @@ final class AuthSessionStore {
             return
         } catch AuthError.unauthenticated {
             try? await tokenCoordinator.clearSession()
+            await onClearLocalData?()
             state = .signedOut
         } catch {
             Self.logger.error("Session restore failed: \(error.localizedDescription, privacy: .private)")
@@ -99,10 +104,7 @@ final class AuthSessionStore {
         } catch AuthError.cancelled {
             return
         } catch AuthError.unauthenticated {
-            try? await tokenCoordinator.clearSession()
-            showAIConsentSheet = false
-            state = .signedOut
-            errorMessage = AuthError.unauthenticated.localizedDescription
+            await handleUnauthenticatedSession()
         } catch {
             Self.logger.error("Record AI consent failed: \(error.localizedDescription, privacy: .private)")
             errorMessage = error.localizedDescription
@@ -141,7 +143,19 @@ final class AuthSessionStore {
         }
 
         try? await tokenCoordinator.clearSession()
+        if let onClearLocalData {
+            await onClearLocalData()
+        }
         state = .signedOut
+    }
+
+    func handleUnauthenticatedSession() async {
+        try? await tokenCoordinator.clearSession()
+        await onClearLocalData?()
+        showAIConsentSheet = false
+        hasDeferredConsentThisSession = false
+        state = .signedOut
+        errorMessage = AuthError.unauthenticated.localizedDescription
     }
 
     func reportError(_ error: AuthError) {

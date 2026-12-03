@@ -248,7 +248,7 @@ func (s *Service) InitVoiceNote(ctx context.Context, userID uuid.UUID, input *In
 		return nil, err
 	}
 	if hit {
-		return cached, nil
+		return s.refreshVoiceUploadURL(ctx, cached, now)
 	}
 
 	if err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
@@ -320,6 +320,28 @@ func (s *Service) InitVoiceNote(ctx context.Context, userID uuid.UUID, input *In
 		return nil, err
 	}
 	return out, nil
+}
+
+const voiceUploadResignLeeway = 30 * time.Second
+
+func (s *Service) refreshVoiceUploadURL(ctx context.Context, cached *InitVoiceNoteOutput, now time.Time) (*InitVoiceNoteOutput, error) {
+	if cached == nil || cached.Upload == nil || cached.Upload.ExpiresAt.After(now.Add(voiceUploadResignLeeway)) {
+		return cached, nil
+	}
+
+	expiresAt := now.Add(DefaultVoiceUploadTTL)
+	uploadURL, headers, err := s.media.SignPutURL(ctx, cached.Upload.ObjectKey, voiceAudioContentType, MaxVoiceSizeBytes, expiresAt)
+	if err != nil {
+		return nil, fmt.Errorf("resign voice note upload url: %w", err)
+	}
+
+	refreshed := *cached
+	upload := *cached.Upload
+	upload.UploadURL = uploadURL
+	upload.UploadHeaders = headers
+	upload.ExpiresAt = expiresAt
+	refreshed.Upload = &upload
+	return &refreshed, nil
 }
 
 // UpdateNote updates the content of an active text or voice note and advances sync_seq.

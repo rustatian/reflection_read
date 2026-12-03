@@ -53,9 +53,9 @@
   <text x="42" y="172" class="mono code">SwiftData + Outbox (UUIDv7, Idempotency)</text>
   <text x="42" y="191" class="mono code">32 kbps AAC/M4A voice (&lt;=5m, &lt;=2 MiB)</text>
   <text x="42" y="210" class="sans body">Direct GCS V4 Signed PUT / GET for media</text>
-  <rect x="42" y="224" width="94" height="18" rx="4" fill="#e7f5ed" stroke="#96c7b1" stroke-width="0.9"/>
-  <text x="89" y="236.5" text-anchor="middle" class="mono" font-size="9.2" font-weight="700" fill="#1b6e42">iOS Scaffold</text>
-  <text x="144" y="236.5" class="sans muted">grpc-swift-2 + OIDC + Theme</text>
+  <rect x="42" y="224" width="98" height="18" rx="4" fill="#e7f5ed" stroke="#96c7b1" stroke-width="0.9"/>
+  <text x="91" y="236.5" text-anchor="middle" class="mono" font-size="9.2" font-weight="700" fill="#1b6e42">iOS Core Sync</text>
+  <text x="148" y="236.5" class="sans muted">SwiftData + Outbox + PullDelta</text>
 
   <!-- Card 1B: Direct OIDC Providers -->
   <rect x="28" y="272" width="296" height="114" rx="10" fill="#ffffff" stroke="#8fc4be" stroke-width="1.5"/>

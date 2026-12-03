@@ -1,0 +1,46 @@
+import Foundation
+import SwiftData
+
+@Model
+public final class LocalReflectionAction {
+    #Unique<LocalReflectionAction>([\.id])
+    #Index<LocalReflectionAction>([\.userBookID, \.sortOrder], [\.deletedAt])
+
+    public var id: String
+    public var userBookID: String
+    public var reflectionID: String?
+    public var text: String
+    public var isCompleted: Bool
+    public var completedAt: Date?
+    public var isUserEdited: Bool
+    public var sortOrder: Int
+    public var updatedAt: Date
+    public var deletedAt: Date?
+    public var syncSeq: Int64
+
+    public init(
+        id: String,
+        userBookID: String,
+        reflectionID: String? = nil,
+        text: String,
+        isCompleted: Bool = false,
+        completedAt: Date? = nil,
+        isUserEdited: Bool = false,
+        sortOrder: Int = 0,
+        updatedAt: Date = Date(),
+        deletedAt: Date? = nil,
+        syncSeq: Int64 = 0
+    ) {
+        self.id = id
+        self.userBookID = userBookID
+        self.reflectionID = reflectionID
+        self.text = text
+        self.isCompleted = isCompleted
+        self.completedAt = completedAt
+        self.isUserEdited = isUserEdited
+        self.sortOrder = sortOrder
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+        self.syncSeq = syncSeq
+    }
+}

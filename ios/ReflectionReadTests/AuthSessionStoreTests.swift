@@ -1,5 +1,6 @@
 import Foundation
 import ReflectionReadCore
+import Synchronization
 import Testing
 @testable import ReflectionRead
 
@@ -32,12 +33,20 @@ struct AuthSessionStoreTests {
             authClient: client,
             now: { Self.fixedNow }
         )
-        let store = AuthSessionStore(authClient: client, tokenCoordinator: coordinator)
+        let wiped = Mutex(false)
+        let store = AuthSessionStore(
+            authClient: client,
+            tokenCoordinator: coordinator,
+            onClearLocalData: {
+                wiped.withLock { $0 = true }
+            }
+        )
 
         await store.restoreSession()
 
         #expect(store.state == .signedOut)
         #expect(store.showAIConsentSheet == false)
+        #expect(wiped.withLock { $0 } == true)
     }
 
     @Test
@@ -73,13 +82,21 @@ struct AuthSessionStoreTests {
             authClient: client,
             now: { Self.fixedNow }
         )
-        let store = AuthSessionStore(authClient: client, tokenCoordinator: coordinator)
+        let wiped = Mutex(false)
+        let store = AuthSessionStore(
+            authClient: client,
+            tokenCoordinator: coordinator,
+            onClearLocalData: {
+                wiped.withLock { $0 = true }
+            }
+        )
 
         await store.restoreSession()
 
         #expect(store.state == .signedOut)
         #expect(store.errorMessage == nil)
         #expect(try tokenStore.loadTokens() == nil)
+        #expect(wiped.withLock { $0 } == true)
     }
 
     @Test
@@ -219,11 +236,15 @@ struct AuthSessionStoreTests {
             authClient: client,
             now: { Self.fixedNow }
         )
+        let wiped = Mutex(false)
         let store = AuthSessionStore(
             authClient: client,
             tokenCoordinator: coordinator,
             initialState: .signedIn(unconsented),
-            showAIConsentSheet: true
+            showAIConsentSheet: true,
+            onClearLocalData: {
+                wiped.withLock { $0 = true }
+            }
         )
 
         await store.acceptAIConsent()
@@ -231,6 +252,7 @@ struct AuthSessionStoreTests {
         #expect(store.state == .signedOut)
         #expect(store.showAIConsentSheet == false)
         #expect(try tokenStore.loadTokens() == nil)
+        #expect(wiped.withLock { $0 } == true)
     }
 
     @Test
@@ -244,16 +266,21 @@ struct AuthSessionStoreTests {
             authClient: client,
             now: { Self.fixedNow }
         )
+        let wiped = Mutex(false)
         let store = AuthSessionStore(
             authClient: client,
             tokenCoordinator: coordinator,
-            initialState: .signedIn(profile)
+            initialState: .signedIn(profile),
+            onClearLocalData: {
+                wiped.withLock { $0 = true }
+            }
         )
 
         await store.signOut()
 
         #expect(await client.logoutRefreshTokens == [tokens.refreshToken])
         #expect(try tokenStore.loadTokens() == nil)
+        #expect(wiped.withLock { $0 } == true)
         #expect(store.state == .signedOut)
     }
 }

@@ -2049,3 +2049,55 @@ func TestGenerateBookReflectionGuardsWatermarkQuotaAndCircuitBreaker(t *testing.
 		}
 	})
 }
+
+func TestInitVoiceNoteReplayResignsExpiredUploadURL(t *testing.T) {
+	h := newHarness(t)
+	ctx := t.Context()
+	_, token := h.createUser(t, true)
+
+	bookID := uuid.NewV7().String()
+	if _, err := h.client.AddBook(ctx, authReq(token, &reflectionreadv1.AddBookRequest{
+		Id:     bookID,
+		Title:  "Deep Work",
+		Author: "Cal Newport",
+		Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+	})); err != nil {
+		t.Fatalf("seed book: %v", err)
+	}
+
+	noteID := uuid.NewV7().String()
+	idemKey := uuid.NewV7().String()
+	makeReq := func() *connect.Request[reflectionreadv1.InitVoiceNoteRequest] {
+		req := authReq(token, &reflectionreadv1.InitVoiceNoteRequest{
+			Id:               noteID,
+			UserBookId:       bookID,
+			AudioDurationSec: 30,
+			AudioSizeBytes:   4096,
+			WaveformPeaks:    []float32{0.2, 0.8},
+		})
+		req.Header().Set("Idempotency-Key", idemKey)
+		return req
+	}
+
+	first, err := h.client.InitVoiceNote(ctx, makeReq())
+	if err != nil {
+		t.Fatalf("first InitVoiceNote failed: %v", err)
+	}
+	firstExpiry := first.Msg.GetUpload().GetExpiresAt().AsTime()
+
+	// Advance past the 5-minute V4 Signed PUT URL expiry while staying inside the 24-hour idempotency TTL.
+	h.now = h.now.Add(10 * time.Minute)
+
+	replay, err := h.client.InitVoiceNote(ctx, makeReq())
+	if err != nil {
+		t.Fatalf("replayed InitVoiceNote failed: %v", err)
+	}
+	if replay.Msg.GetNote().GetSyncSeq() != first.Msg.GetNote().GetSyncSeq() {
+		t.Fatalf("replay sync_seq = %d, want %d", replay.Msg.GetNote().GetSyncSeq(), first.Msg.GetNote().GetSyncSeq())
+	}
+	replayExpiry := replay.Msg.GetUpload().GetExpiresAt().AsTime()
+	wantReplayExpiry := h.now.Add(library.DefaultVoiceUploadTTL)
+	if !replayExpiry.Equal(wantReplayExpiry) || !replayExpiry.After(firstExpiry) {
+		t.Fatalf("replay expires_at = %v, want fresh expiry %v (> %v)", replayExpiry, wantReplayExpiry, firstExpiry)
+	}
+}
