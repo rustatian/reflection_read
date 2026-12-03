@@ -93,6 +93,11 @@ extension SyncEngine {
             for note in try fetchNotes(forBookID: remote.id) where note.deletedAt == nil {
                 note.deletedAt = remote.deletedAt
                 note.updatedAt = remote.updatedAt
+                let noteKey = entityKey(.note, id: note.id)
+                if inFlightOutboxEntityKey != noteKey, let localAudio = note.localAudioPath, !localAudio.isEmpty {
+                    try? FileManager.default.removeItem(atPath: localAudio)
+                    note.localAudioPath = nil
+                }
                 try prunePendingOutbox(entityType: .note, entityID: note.id)
             }
             for reflection in try fetchReflections(forBookID: remote.id) where reflection.deletedAt == nil {
@@ -181,6 +186,10 @@ extension SyncEngine {
             note.deletedAt = remote.deletedAt
             note.updatedAt = remote.updatedAt
             note.syncSeq = remote.syncSeq
+            if inFlightOutboxEntityKey != key, let localAudio = note.localAudioPath, !localAudio.isEmpty {
+                try? FileManager.default.removeItem(atPath: localAudio)
+                note.localAudioPath = nil
+            }
             try prunePendingOutbox(entityType: .note, entityID: remote.id)
             return
         }

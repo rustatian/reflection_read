@@ -185,4 +185,56 @@ struct DeltaSyncMergeTests {
         #expect(reflection.deletedAt == deleteTime)
         #expect(try await engine.pendingOutboxCount() == 0)
     }
+
+    @Test
+    func remoteNoteTombstoneRemovesCachedLocalAudioFile() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000751"
+        let noteID = "01950000-0000-7000-8000-000000000752"
+        let tempAudioURL = FileManager.default.temporaryDirectory.appending(path: "remote-delete-audio-\(UUID().uuidString).m4a")
+        try Data([0x10, 0x20]).write(to: tempAudioURL)
+        defer { try? FileManager.default.removeItem(at: tempAudioURL) }
+
+        let deleteTime = Self.baseTime.addingTimeInterval(30)
+        let apiClient = FakeAPIClient(
+            pullDeltaHandler: { _, _ in
+                DeltaPageDTO(
+                    nextCursor: 400,
+                    hasMore: false,
+                    serverTime: deleteTime,
+                    notes: [
+                        NoteDTO(id: noteID, userBookID: bookID, kind: .voice, updatedAt: deleteTime, deletedAt: deleteTime, syncSeq: 400),
+                    ]
+                )
+            }
+        )
+        let seedContext = ModelContext(container)
+        seedContext.insert(
+            LocalNote(
+                id: noteID,
+                userBookID: bookID,
+                kind: .voice,
+                localAudioPath: tempAudioURL.path,
+                transcriptionStatus: .ready,
+                updatedAt: Self.baseTime,
+                syncSeq: 100
+            )
+        )
+        try seedContext.save()
+
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            now: { Self.baseTime }
+        )
+
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        let readContext = ModelContext(container)
+        let note = try #require(try readContext.fetch(FetchDescriptor<LocalNote>()).first)
+        #expect(note.deletedAt == deleteTime)
+        #expect(note.localAudioPath == nil)
+        #expect(FileManager.default.fileExists(atPath: tempAudioURL.path) == false)
+    }
 }

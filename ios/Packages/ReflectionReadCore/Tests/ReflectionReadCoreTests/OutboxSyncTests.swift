@@ -417,6 +417,11 @@ struct OutboxSyncTests {
 
         #expect(finalReport.pendingOutboxCount == 0)
         #expect(await apiClient.calls.filter { $0.procedure == "InitVoiceNote" }.count == 3)
+
+        let readContext = ModelContext(container)
+        let failedNote = try #require(try readContext.fetch(FetchDescriptor<LocalNote>()).first)
+        #expect(failedNote.transcriptionStatus == .failed)
+        #expect(failedNote.transcriptionError != nil)
     }
 
     @Test
@@ -517,6 +522,131 @@ struct OutboxSyncTests {
         let initCalls = await apiClient.calls.filter { $0.procedure == "InitBookCoverUpload" }
         #expect(initCalls.count == 2)
         #expect(initCalls[0].idempotencyKey != initCalls[1].idempotencyKey)
+    }
+
+    @Test
+    func deletingVoiceNoteLocallyRemovesLocalAudioFileAndPrunesPendingUpload() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000394"
+        let voiceNoteID = "01950000-0000-7000-8000-000000000395"
+        let tempAudioURL = FileManager.default.temporaryDirectory.appending(path: "delete-note-audio-\(UUID().uuidString).m4a")
+        try Data([0x01, 0x02, 0x03]).write(to: tempAudioURL)
+        defer { try? FileManager.default.removeItem(at: tempAudioURL) }
+
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: FakeAPIClient(),
+            mediaClient: FakeMediaTransferClient(),
+            now: { Self.fixedNow }
+        )
+
+        try await engine.createVoiceNoteLocally(
+            VoiceNoteUploadMutation(
+                id: voiceNoteID,
+                userBookID: bookID,
+                localAudioPath: tempAudioURL.path,
+                audioDurationSec: 12,
+                audioSizeBytes: 3,
+                waveformPeaks: [0.2, 0.8],
+                createdAt: Self.fixedNow,
+                transcribeIdempotencyKey: "01950000-0000-7000-8000-000000000396"
+            )
+        )
+        try await engine.deleteNoteLocally(noteID: voiceNoteID)
+
+        #expect(try await engine.pendingOutboxCount() == 0)
+        #expect(FileManager.default.fileExists(atPath: tempAudioURL.path) == false)
+    }
+
+    @Test
+    func retryVoiceTranscriptionEnqueuesAndFlushesEnqueueNoteTranscription() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000397"
+        let voiceNoteID = "01950000-0000-7000-8000-000000000398"
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(
+            LocalNote(
+                id: voiceNoteID,
+                userBookID: bookID,
+                kind: .voice,
+                content: "",
+                waveformPeaks: [0.3, 0.7],
+                audioDurationSec: 25,
+                audioSizeBytes: 8000,
+                transcriptionStatus: .failed,
+                transcriptionError: "Temporary error",
+                syncSeq: 50
+            )
+        )
+        try seedContext.save()
+
+        let apiClient = FakeAPIClient(
+            enqueueTranscriptionHandler: { noteID, _ in
+                NoteDTO(
+                    id: noteID,
+                    userBookID: bookID,
+                    kind: .voice,
+                    transcriptionStatus: .processing,
+                    updatedAt: Self.fixedNow,
+                    syncSeq: 55
+                )
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            now: { Self.fixedNow }
+        )
+
+        try await engine.retryVoiceTranscriptionLocally(noteID: voiceNoteID)
+        let report = try await engine.syncNow(ignoreBackoff: true)
+
+        #expect(report.flushedCount == 1)
+        #expect(report.pendingOutboxCount == 0)
+        #expect(await apiClient.calls.map(\.procedure) == ["EnqueueNoteTranscription", "PullDelta"])
+
+        let readContext = ModelContext(container)
+        let note = try #require(try readContext.fetch(FetchDescriptor<LocalNote>()).first)
+        #expect(note.transcriptionStatus == .processing)
+        #expect(note.transcriptionError == nil)
+    }
+
+    @Test
+    func setNoteLocalAudioPathCachesDownloadedAudioWithoutEnqueueingOutbox() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let voiceNoteID = "01950000-0000-7000-8000-000000000399"
+        let seedContext = ModelContext(container)
+        seedContext.insert(
+            LocalNote(
+                id: voiceNoteID,
+                userBookID: "01950000-0000-7000-8000-000000000397",
+                kind: .voice,
+                transcriptionStatus: .ready,
+                syncSeq: 60
+            )
+        )
+        try seedContext.save()
+
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: FakeAPIClient(),
+            mediaClient: FakeMediaTransferClient(),
+            now: { Self.fixedNow }
+        )
+
+        try await engine.setNoteLocalAudioPath(noteID: voiceNoteID, localAudioPath: "/tmp/cached-note.m4a")
+
+        let readContext = ModelContext(container)
+        let note = try #require(try readContext.fetch(FetchDescriptor<LocalNote>()).first)
+        #expect(note.localAudioPath == "/tmp/cached-note.m4a")
+        #expect(try await engine.pendingOutboxCount() == 0)
+
+        try await engine.deleteNoteLocally(noteID: voiceNoteID)
+        await #expect(throws: APIError.self) {
+            try await engine.setNoteLocalAudioPath(noteID: voiceNoteID, localAudioPath: "/tmp/should-fail.m4a")
+        }
     }
 
     @Test
