@@ -13,35 +13,38 @@ import (
 )
 
 type apiConfig struct {
-	Port                   string
-	DatabaseURL            string
-	JWTKeyPEM              string
-	JWTIssuer              string
-	JWTAudience            string
-	TokenEncryptionKeyB64  string
-	AppleClientID          string
-	AppleTeamID            string
-	AppleKeyID             string
-	ApplePrivateKeyPEM     string
-	GoogleClientID         string
-	UserMediaBucket        string
-	SigningServiceAccount  string
-	CatalogCoversBucket    string
-	ISBNdbAPIKey           string
-	GCPProject             string
-	GCPLocation            string
-	GeminiSkillModel       string
-	GeminiAIModel          string
-	CloudTasksLocation     string
-	CloudTasksQueue        string
-	CloudTasksTargetURL    string
-	CloudTasksInvokerEmail string
-	CloudTasksAudience     string
-	FreeVoiceMinutesLimit  string
-	ProVoiceMinutesLimit   string
-	FreeReflectionsLimit   string
-	ProReflectionsLimit    string
-	DailyAICostLimitMicros string
+	Port                    string
+	DatabaseURL             string
+	JWTKeyPEM               string
+	JWTIssuer               string
+	JWTAudience             string
+	TokenEncryptionKeyB64   string
+	AppleClientID           string
+	AppleTeamID             string
+	AppleKeyID              string
+	ApplePrivateKeyPEM      string
+	GoogleClientID          string
+	UserMediaBucket         string
+	SigningServiceAccount   string
+	CatalogCoversBucket     string
+	ISBNdbAPIKey            string
+	GCPProject              string
+	GCPLocation             string
+	GeminiSkillModel        string
+	GeminiAIModel           string
+	CloudTasksLocation      string
+	CloudTasksQueue         string
+	CloudTasksTargetURL     string
+	CloudTasksInvokerEmail  string
+	CloudTasksAudience      string
+	RevenueCatAPIKey        string
+	RevenueCatWebhookSecret string
+	RevenueCatEntitlementID string
+	FreeVoiceMinutesLimit   string
+	ProVoiceMinutesLimit    string
+	FreeReflectionsLimit    string
+	ProReflectionsLimit     string
+	DailyAICostLimitMicros  string
 }
 
 type apiLimits struct {
@@ -51,40 +54,47 @@ type apiLimits struct {
 
 func loadAPIConfig() *apiConfig {
 	return &apiConfig{
-		Port:                   cmp.Or(strings.TrimSpace(os.Getenv("PORT")), "8080"),
-		DatabaseURL:            strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		JWTKeyPEM:              envPEM("JWT_SIGNING_KEY_PEM"),
-		JWTIssuer:              cmp.Or(strings.TrimSpace(os.Getenv("JWT_ISSUER")), defaultJWTIssuer),
-		JWTAudience:            cmp.Or(strings.TrimSpace(os.Getenv("JWT_AUDIENCE")), defaultJWTAudience),
-		TokenEncryptionKeyB64:  strings.TrimSpace(os.Getenv("TOKEN_ENCRYPTION_KEY_BASE64")),
-		AppleClientID:          strings.TrimSpace(os.Getenv("APPLE_CLIENT_ID")),
-		AppleTeamID:            strings.TrimSpace(os.Getenv("APPLE_TEAM_ID")),
-		AppleKeyID:             strings.TrimSpace(os.Getenv("APPLE_KEY_ID")),
-		ApplePrivateKeyPEM:     envPEM("APPLE_PRIVATE_KEY_PEM"),
-		GoogleClientID:         strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")),
-		UserMediaBucket:        strings.TrimSpace(os.Getenv("USER_MEDIA_BUCKET")),
-		SigningServiceAccount:  strings.TrimSpace(os.Getenv("GCS_SIGNING_SERVICE_ACCOUNT")),
-		CatalogCoversBucket:    strings.TrimSpace(os.Getenv("CATALOG_COVERS_BUCKET")),
-		ISBNdbAPIKey:           strings.TrimSpace(os.Getenv("ISBNDB_API_KEY")),
-		GCPProject:             strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT")),
-		GCPLocation:            strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_LOCATION")),
-		GeminiSkillModel:       strings.TrimSpace(os.Getenv("GEMINI_SKILL_MODEL")),
-		GeminiAIModel:          strings.TrimSpace(os.Getenv("GEMINI_AI_MODEL")),
-		CloudTasksLocation:     strings.TrimSpace(os.Getenv("CLOUD_TASKS_LOCATION")),
-		CloudTasksQueue:        strings.TrimSpace(os.Getenv("CLOUD_TASKS_QUEUE")),
-		CloudTasksTargetURL:    strings.TrimSpace(os.Getenv("CLOUD_TASKS_TARGET_URL")),
-		CloudTasksInvokerEmail: strings.TrimSpace(os.Getenv("CLOUD_TASKS_INVOKER_EMAIL")),
-		CloudTasksAudience:     strings.TrimSpace(os.Getenv("CLOUD_TASKS_AUDIENCE")),
-		FreeVoiceMinutesLimit:  strings.TrimSpace(os.Getenv("FREE_VOICE_MINUTES_LIMIT")),
-		ProVoiceMinutesLimit:   strings.TrimSpace(os.Getenv("PRO_VOICE_MINUTES_LIMIT")),
-		FreeReflectionsLimit:   strings.TrimSpace(os.Getenv("FREE_REFLECTIONS_LIMIT")),
-		ProReflectionsLimit:    strings.TrimSpace(os.Getenv("PRO_REFLECTIONS_LIMIT")),
-		DailyAICostLimitMicros: strings.TrimSpace(os.Getenv("DAILY_AI_COST_LIMIT_MICROS")),
+		Port:                    cmp.Or(strings.TrimSpace(os.Getenv("PORT")), "8080"),
+		DatabaseURL:             strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		JWTKeyPEM:               envPEM("JWT_SIGNING_KEY_PEM"),
+		JWTIssuer:               cmp.Or(strings.TrimSpace(os.Getenv("JWT_ISSUER")), defaultJWTIssuer),
+		JWTAudience:             cmp.Or(strings.TrimSpace(os.Getenv("JWT_AUDIENCE")), defaultJWTAudience),
+		TokenEncryptionKeyB64:   strings.TrimSpace(os.Getenv("TOKEN_ENCRYPTION_KEY_BASE64")),
+		AppleClientID:           strings.TrimSpace(os.Getenv("APPLE_CLIENT_ID")),
+		AppleTeamID:             strings.TrimSpace(os.Getenv("APPLE_TEAM_ID")),
+		AppleKeyID:              strings.TrimSpace(os.Getenv("APPLE_KEY_ID")),
+		ApplePrivateKeyPEM:      envPEM("APPLE_PRIVATE_KEY_PEM"),
+		GoogleClientID:          strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")),
+		UserMediaBucket:         strings.TrimSpace(os.Getenv("USER_MEDIA_BUCKET")),
+		SigningServiceAccount:   strings.TrimSpace(os.Getenv("GCS_SIGNING_SERVICE_ACCOUNT")),
+		CatalogCoversBucket:     strings.TrimSpace(os.Getenv("CATALOG_COVERS_BUCKET")),
+		ISBNdbAPIKey:            strings.TrimSpace(os.Getenv("ISBNDB_API_KEY")),
+		GCPProject:              strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT")),
+		GCPLocation:             strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_LOCATION")),
+		GeminiSkillModel:        strings.TrimSpace(os.Getenv("GEMINI_SKILL_MODEL")),
+		GeminiAIModel:           strings.TrimSpace(os.Getenv("GEMINI_AI_MODEL")),
+		CloudTasksLocation:      strings.TrimSpace(os.Getenv("CLOUD_TASKS_LOCATION")),
+		CloudTasksQueue:         strings.TrimSpace(os.Getenv("CLOUD_TASKS_QUEUE")),
+		CloudTasksTargetURL:     strings.TrimSpace(os.Getenv("CLOUD_TASKS_TARGET_URL")),
+		CloudTasksInvokerEmail:  strings.TrimSpace(os.Getenv("CLOUD_TASKS_INVOKER_EMAIL")),
+		CloudTasksAudience:      strings.TrimSpace(os.Getenv("CLOUD_TASKS_AUDIENCE")),
+		RevenueCatAPIKey:        strings.TrimSpace(os.Getenv("REVENUECAT_API_KEY")),
+		RevenueCatWebhookSecret: strings.TrimSpace(os.Getenv("REVENUECAT_WEBHOOK_SECRET")),
+		RevenueCatEntitlementID: strings.TrimSpace(os.Getenv("REVENUECAT_ENTITLEMENT_ID")),
+		FreeVoiceMinutesLimit:   strings.TrimSpace(os.Getenv("FREE_VOICE_MINUTES_LIMIT")),
+		ProVoiceMinutesLimit:    strings.TrimSpace(os.Getenv("PRO_VOICE_MINUTES_LIMIT")),
+		FreeReflectionsLimit:    strings.TrimSpace(os.Getenv("FREE_REFLECTIONS_LIMIT")),
+		ProReflectionsLimit:     strings.TrimSpace(os.Getenv("PRO_REFLECTIONS_LIMIT")),
+		DailyAICostLimitMicros:  strings.TrimSpace(os.Getenv("DAILY_AI_COST_LIMIT_MICROS")),
 	}
 }
 
 func (c *apiConfig) hasCloudTasksConfig() bool {
 	return c.CloudTasksTargetURL != "" || c.CloudTasksInvokerEmail != ""
+}
+
+func (c *apiConfig) hasBillingConfig() bool {
+	return c.RevenueCatAPIKey != "" || c.RevenueCatWebhookSecret != ""
 }
 
 func (c *apiConfig) hasDependentFeatureConfig() bool {
@@ -94,7 +104,8 @@ func (c *apiConfig) hasDependentFeatureConfig() bool {
 		c.UserMediaBucket != "" ||
 		c.CatalogCoversBucket != "" ||
 		c.ISBNdbAPIKey != "" ||
-		c.hasCloudTasksConfig()
+		c.hasCloudTasksConfig() ||
+		c.hasBillingConfig()
 }
 
 func (c *apiConfig) parseLimits() (apiLimits, error) {
@@ -138,7 +149,7 @@ func (c *apiConfig) validate(hasPool bool) error {
 	}
 	if c.JWTKeyPEM == "" {
 		if c.hasDependentFeatureConfig() {
-			return errors.New("JWT_SIGNING_KEY_PEM is required when auth, media, catalog, or task settings are configured")
+			return errors.New("JWT_SIGNING_KEY_PEM is required when auth, media, catalog, billing, or task settings are configured")
 		}
 		return nil
 	}

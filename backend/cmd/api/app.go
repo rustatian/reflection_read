@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rustatian/reflection_read/backend/internal/auth"
+	"github.com/rustatian/reflection_read/backend/internal/billing"
 	"github.com/rustatian/reflection_read/backend/internal/books"
 	"github.com/rustatian/reflection_read/backend/internal/deltas"
 	"github.com/rustatian/reflection_read/backend/internal/insights"
@@ -34,6 +35,7 @@ type apiApp struct {
 	libSvc           *library.Service
 	insightSvc       *insights.Service
 	syncSvc          *deltas.Service
+	billingSvc       *billing.Service
 	taskOIDCVerifier tasks.OIDCVerifier
 	transcribeWorker *tasks.TranscribeWorker
 	reflectWorker    *tasks.ReflectWorker
@@ -49,6 +51,7 @@ type appDeps struct {
 	lib        library.ServiceConfig
 	insights   insights.ServiceConfig
 	sync       deltas.ServiceConfig
+	billing    billing.ServiceConfig
 	mediaStore *media.GCSStore
 }
 
@@ -85,6 +88,11 @@ func newAppDeps(pool *pgxpool.Pool, logger *slog.Logger, limits apiLimits) *appD
 			Logger:                 logger,
 		},
 		sync: deltas.ServiceConfig{
+			Pool:        pool,
+			QuotaLimits: limits.quota,
+			Logger:      logger,
+		},
+		billing: billing.ServiceConfig{
 			Pool:        pool,
 			QuotaLimits: limits.quota,
 			Logger:      logger,
@@ -128,6 +136,9 @@ func newAPIApp(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, logger *
 	if err := app.initTasks(ctx, cfg, pool, limits, deps); err != nil {
 		return nil, err
 	}
+	if err := app.initBilling(cfg, deps); err != nil {
+		return nil, err
+	}
 
 	app.authSvc = auth.NewService(deps.auth)
 	app.meSvc = me.NewService(&deps.me)
@@ -138,6 +149,7 @@ func newAPIApp(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, logger *
 	app.libSvc = library.NewService(&deps.lib)
 	app.insightSvc = insights.NewService(&deps.insights)
 	app.syncSvc = deltas.NewService(&deps.sync)
+	app.billingSvc = billing.NewService(&deps.billing)
 
 	ok = true
 	return app, nil
@@ -154,6 +166,10 @@ func (a *apiApp) Handler(pinger func(context.Context) error) http.Handler {
 		library.RegisterConnectRoutes(mux, a.libSvc, a.signer, a.meSvc, a.logger)
 		insights.RegisterConnectRoutes(mux, a.insightSvc, a.signer, a.meSvc, a.logger)
 		deltas.RegisterConnectRoutes(mux, a.syncSvc, a.signer)
+		billing.RegisterConnectRoutes(mux, a.billingSvc, a.signer)
+		if a.billingSvc != nil && a.billingSvc.HasWebhookSecret() {
+			billing.RegisterWebhookRoute(mux, a.billingSvc, a.logger)
+		}
 		if a.taskOIDCVerifier != nil {
 			if a.transcribeWorker != nil {
 				tasks.RegisterTranscribeRoute(mux, a.taskOIDCVerifier, a.logger, a.transcribeWorker.Handle)
@@ -354,5 +370,24 @@ func (a *apiApp) initTasks(ctx context.Context, cfg *apiConfig, pool *pgxpool.Po
 		DailyAICostLimitMicros: limits.dailyAICostLimitMicros,
 		Logger:                 a.logger,
 	})
+	return nil
+}
+
+func (a *apiApp) initBilling(cfg *apiConfig, deps *appDeps) error {
+	deps.billing.EntitlementID = cfg.RevenueCatEntitlementID
+	deps.billing.WebhookSecret = cfg.RevenueCatWebhookSecret
+
+	if cfg.RevenueCatAPIKey == "" {
+		return nil
+	}
+
+	rcClient, err := billing.NewRevenueCatClient(&billing.RevenueCatConfig{
+		APIKey:        cfg.RevenueCatAPIKey,
+		EntitlementID: cfg.RevenueCatEntitlementID,
+	})
+	if err != nil {
+		return fmt.Errorf("configure revenuecat client: %w", err)
+	}
+	deps.billing.RevenueCat = rcClient
 	return nil
 }
