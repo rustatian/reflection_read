@@ -103,7 +103,7 @@
   <text x="504" y="252" class="sans muted">PullDelta (MVCC cursor)</text>
   <text x="406" y="270" class="mono code-b">BillingService</text>
   <text x="504" y="270" class="sans muted">SyncBilling (RevenueCat)</text>
-  <text x="406" y="294" class="sans muted">Probes: /health, /ready; Auth + Consent interceptors</text>
+  <text x="406" y="294" class="sans muted">Probes: /health, /ready; Legal: /privacy, /support</text>
 
   <!-- Card 2B: Async AI Workers, Webhooks & Cost Guards -->
   <rect x="392" y="324" width="296" height="130" rx="10" fill="#ffffff" stroke="#ddb775" stroke-width="1.6"/>
