@@ -13,6 +13,7 @@ struct BookDetailView: View {
     let syncCoordinator: AppSyncCoordinator?
     let hasAIConsent: Bool
     let onRequestAIConsent: () -> Void
+    let onUpgradeToPro: (String?) -> Void
     let onUpdateProgress: () -> Void
 
     @State private var selectedTab: BookDetailTab
@@ -30,12 +31,14 @@ struct BookDetailView: View {
         hasAIConsent: Bool,
         initialTab: BookDetailTab = .notes,
         onRequestAIConsent: @escaping () -> Void,
+        onUpgradeToPro: @escaping (String?) -> Void = { _ in },
         onUpdateProgress: @escaping () -> Void
     ) {
         self.book = book
         self.syncCoordinator = syncCoordinator
         self.hasAIConsent = hasAIConsent
         self.onRequestAIConsent = onRequestAIConsent
+        self.onUpgradeToPro = onUpgradeToPro
         self.onUpdateProgress = onUpdateProgress
         _selectedTab = State(initialValue: initialTab)
 
@@ -91,7 +94,8 @@ struct BookDetailView: View {
                         bookNotes: bookNotes,
                         syncCoordinator: syncCoordinator,
                         hasAIConsent: hasAIConsent,
-                        onRequestAIConsent: onRequestAIConsent
+                        onRequestAIConsent: onRequestAIConsent,
+                        onUpgradeToPro: onUpgradeToPro
                     )
                 }
             }
@@ -416,6 +420,9 @@ struct BookDetailView: View {
                                 }
                             },
                             onRequestConsent: onRequestAIConsent,
+                            onUpgradeToPro: { reason in
+                                onUpgradeToPro(reason)
+                            },
                             onDelete: {
                                 notePendingDeletion = note
                             }

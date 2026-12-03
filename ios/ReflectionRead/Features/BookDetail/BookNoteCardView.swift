@@ -15,6 +15,7 @@ struct BookNoteCardView: View {
     let onEdit: () -> Void
     let onRetryTranscription: () -> Void
     let onRequestConsent: () -> Void
+    let onUpgradeToPro: (String?) -> Void
     let onDelete: () -> Void
 
     private var formattedTimestamp: String {
@@ -214,10 +215,27 @@ struct BookNoteCardView: View {
     private func voicePlaceholderCaption(palette: AppPalette) -> some View {
         switch note.transcriptionStatus {
         case .failed:
-            Text(note.transcriptionError ?? "Transcription failed. Tap Retry to transcribe this recording again.")
-                .font(AppTypography.footnote)
-                .foregroundStyle(palette.destructive)
-                .fixedSize(horizontal: false, vertical: true)
+            let errorText = note.transcriptionError ?? "Transcription failed. Tap Retry to transcribe this recording again."
+            let isQuotaError = errorText.localizedCaseInsensitiveContains("quota")
+                || errorText.localizedCaseInsensitiveContains("limit reached")
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(errorText)
+                    .font(AppTypography.footnote)
+                    .foregroundStyle(palette.destructive)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if isQuotaError {
+                    Button("Upgrade to Pro") {
+                        onUpgradeToPro(errorText)
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                    .frame(minHeight: 44, alignment: .leading)
+                    .contentShape(.rect)
+                    .buttonStyle(.plain)
+                }
+            }
 
         case .pendingUpload, .processing, .unspecified:
             Text(hasAIConsent

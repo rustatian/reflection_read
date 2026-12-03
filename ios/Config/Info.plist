@@ -35,6 +35,10 @@
 	<string>$(API_BASE_URL)</string>
 	<key>GIDClientID</key>
 	<string>$(GOOGLE_IOS_CLIENT_ID)</string>
+	<key>RevenueCatAppleAPIKey</key>
+	<string>$(REVENUECAT_APPLE_API_KEY)</string>
+	<key>RevenueCatEntitlementLookupKey</key>
+	<string>$(REVENUECAT_ENTITLEMENT_LOOKUP_KEY)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSAppTransportSecurity</key>

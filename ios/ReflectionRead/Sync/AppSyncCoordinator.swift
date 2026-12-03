@@ -366,6 +366,21 @@ final class AppSyncCoordinator {
         return updatedProfile
     }
 
+    func syncBilling() async throws(APIError) -> BillingSyncResult {
+        let syncEngine = await resolveEngine()
+        let generation = await syncEngine.currentGeneration()
+        let result: BillingSyncResult
+        do {
+            result = try await apiClient.syncBilling()
+        } catch .unauthenticated {
+            await handleUnauthenticatedError()
+            throw .unauthenticated
+        }
+
+        try await syncEngine.applyBillingSync(result, expectedGeneration: generation)
+        return result
+    }
+
     func deleteAccount() async throws(APIError) {
         stopMonitoring()
         do {

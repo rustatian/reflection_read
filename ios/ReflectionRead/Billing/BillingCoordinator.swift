@@ -1,0 +1,283 @@
+import Foundation
+import Observation
+import OSLog
+import ReflectionReadCore
+
+@MainActor
+@Observable
+final class BillingCoordinator {
+    private static let logger = Logger(
+        subsystem: "com.rustatian.reflectionread",
+        category: "BillingCoordinator"
+    )
+
+    private(set) var plans: [SubscriptionPlan]
+    var selectedProductID: String
+    private(set) var isLoadingPlans = false
+    private(set) var isPurchasing = false
+    private(set) var isRestoring = false
+    var isPaywallPresented: Bool
+    private(set) var paywallTriggerMessage: String?
+    private(set) var errorMessage: String?
+    private(set) var statusMessage: String?
+
+    private let storeClient: any BillingStoreClientProtocol
+    private let syncBillingHandler: @MainActor () async throws(APIError) -> BillingSyncResult
+    private let onBillingSynced: @MainActor (BillingSyncResult) -> Void
+    private let observeEntitlementUpdates: Bool
+    private var pendingIdentityTask: Task<Void, Never>?
+    private var entitlementUpdatesTask: Task<Void, Never>?
+
+    init(
+        storeClient: any BillingStoreClientProtocol,
+        syncBillingHandler: @escaping @MainActor () async throws(APIError) -> BillingSyncResult,
+        onBillingSynced: @escaping @MainActor (BillingSyncResult) -> Void,
+        observeEntitlementUpdates: Bool = false,
+        initialPlans: [SubscriptionPlan] = [],
+        isPaywallPresented: Bool = false
+    ) {
+        self.storeClient = storeClient
+        self.syncBillingHandler = syncBillingHandler
+        self.onBillingSynced = onBillingSynced
+        self.observeEntitlementUpdates = observeEntitlementUpdates
+        self.plans = initialPlans
+        self.selectedProductID = initialPlans.first?.productID ?? SubscriptionProductCatalog.annualProductID
+        self.isPaywallPresented = isPaywallPresented
+    }
+
+    isolated deinit {
+        entitlementUpdatesTask?.cancel()
+        pendingIdentityTask?.cancel()
+    }
+
+    var selectedPlan: SubscriptionPlan? {
+        plans.first(where: { $0.productID == selectedProductID }) ?? plans.first
+    }
+
+    func identifyUser(userID: String) async {
+        let previous = pendingIdentityTask
+        let task = Task { [weak self] in
+            await previous?.value
+            guard let self, !Task.isCancelled else { return }
+            await self.storeClient.identify(userID: userID)
+            if self.observeEntitlementUpdates && self.entitlementUpdatesTask == nil {
+                self.startEntitlementUpdatesListener()
+            }
+        }
+        pendingIdentityTask = task
+        await task.value
+    }
+
+    func resetUser() async {
+        entitlementUpdatesTask?.cancel()
+        entitlementUpdatesTask = nil
+        isPaywallPresented = false
+        paywallTriggerMessage = nil
+        errorMessage = nil
+        statusMessage = nil
+
+        let previous = pendingIdentityTask
+        let task = Task { [weak self] in
+            await previous?.value
+            guard let self, !Task.isCancelled else { return }
+            await self.storeClient.resetIdentity()
+        }
+        pendingIdentityTask = task
+        await task.value
+    }
+
+    func presentPaywall(reason: String? = nil) {
+        errorMessage = nil
+        statusMessage = nil
+        paywallTriggerMessage = reason
+        isPaywallPresented = true
+    }
+
+    func handlePaywallDismissed() {
+        paywallTriggerMessage = nil
+        errorMessage = nil
+    }
+
+    func loadPlans(force: Bool = false) async {
+        await pendingIdentityTask?.value
+        if !force && !plans.isEmpty {
+            return
+        }
+        guard !isLoadingPlans else { return }
+        isLoadingPlans = true
+        errorMessage = nil
+        defer { isLoadingPlans = false }
+
+        do {
+            let loaded = try await storeClient.loadPlans()
+            plans = loaded
+            if !loaded.contains(where: { $0.productID == selectedProductID }), let first = loaded.first {
+                selectedProductID = first.productID
+            }
+            if loaded.isEmpty {
+                errorMessage = BillingError.productUnavailable.localizedDescription
+            }
+        } catch {
+            if !Task.isCancelled {
+                Self.logger.error("Failed to load subscription plans: \(error.localizedDescription, privacy: .private)")
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func purchaseSelectedPlan() async {
+        await pendingIdentityTask?.value
+        guard !isPurchasing, !isRestoring else { return }
+        guard let plan = selectedPlan else {
+            errorMessage = BillingError.productUnavailable.localizedDescription
+            return
+        }
+
+        errorMessage = nil
+        statusMessage = nil
+        isPurchasing = true
+        defer { isPurchasing = false }
+
+        let outcome: BillingPurchaseOutcome
+        do {
+            outcome = try await storeClient.purchase(productID: plan.productID)
+        } catch {
+            if !Task.isCancelled {
+                Self.logger.error("Purchase failed: \(error.localizedDescription, privacy: .private)")
+                errorMessage = error.localizedDescription
+            }
+            return
+        }
+
+        switch outcome {
+        case .cancelled:
+            return
+        case .pending:
+            statusMessage = "Your purchase is pending approval."
+            return
+        case .purchased:
+            do {
+                let synced = try await syncBillingHandler()
+                onBillingSynced(synced)
+                isPaywallPresented = false
+                paywallTriggerMessage = nil
+                statusMessage = "Reflection Read Pro is now active."
+            } catch .cancelled {
+                return
+            } catch {
+                Self.logger.error("Billing sync after purchase failed: \(error.localizedDescription, privacy: .private)")
+                errorMessage = "Purchase confirmed by Apple. Could not sync your Pro status right now; tap Restore purchases in a moment."
+            }
+        }
+    }
+
+    func restorePurchases() async {
+        await pendingIdentityTask?.value
+        guard !isPurchasing, !isRestoring else { return }
+
+        errorMessage = nil
+        statusMessage = nil
+        isRestoring = true
+        defer { isRestoring = false }
+
+        let foundLocalEntitlement: Bool
+        do {
+            foundLocalEntitlement = try await storeClient.restorePurchases()
+        } catch {
+            if !Task.isCancelled {
+                Self.logger.error("Restore purchases failed: \(error.localizedDescription, privacy: .private)")
+                errorMessage = error.localizedDescription
+            }
+            return
+        }
+
+        do {
+            let synced = try await syncBillingHandler()
+            onBillingSynced(synced)
+            if synced.entitlement.isActivePro(at: Date()) {
+                isPaywallPresented = false
+                paywallTriggerMessage = nil
+                statusMessage = "Your Reflection Read Pro subscription is active."
+            } else if foundLocalEntitlement {
+                statusMessage = "Your App Store subscription is active on this device. Pro limits update once server sync completes."
+            } else {
+                statusMessage = "No active Pro subscription was found for this Apple Account."
+            }
+        } catch .cancelled {
+            return
+        } catch {
+            Self.logger.error("Billing sync after restore failed: \(error.localizedDescription, privacy: .private)")
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func startEntitlementUpdatesListener() {
+        entitlementUpdatesTask = storeClient.observeEntitlementUpdates { [weak self] in
+            await MainActor.run {
+                self
+            }?.syncFromEntitlementUpdate() ?? false
+        }
+    }
+
+    private func syncFromEntitlementUpdate() async -> Bool {
+        do {
+            let synced = try await syncBillingHandler()
+            onBillingSynced(synced)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    #if DEBUG
+    static func makePreview(isPaywallPresented: Bool = false) -> BillingCoordinator {
+        let previewPlans = SubscriptionProductCatalog.applyAnnualSavingsBadges(to: [
+            SubscriptionPlan(
+                productID: SubscriptionProductCatalog.annualProductID,
+                period: .annual,
+                title: "Pro Annual",
+                localizedPrice: "$49.99",
+                decimalPrice: Decimal(string: "49.99") ?? 49.99,
+                introductoryOfferText: "7-day free trial"
+            ),
+            SubscriptionPlan(
+                productID: SubscriptionProductCatalog.monthlyProductID,
+                period: .monthly,
+                title: "Pro Monthly",
+                localizedPrice: "$6.99",
+                decimalPrice: Decimal(string: "6.99") ?? 6.99,
+                introductoryOfferText: "7-day free trial"
+            ),
+        ])
+        return BillingCoordinator(
+            storeClient: PreviewBillingStoreClient(plans: previewPlans),
+            syncBillingHandler: {
+                BillingSyncResult(
+                    entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true),
+                    quota: QuotaInfo(
+                        voiceMinutesUsed: 3.5,
+                        voiceMinutesLimit: 300,
+                        reflectionsUsed: 1,
+                        reflectionsLimit: 150
+                    )
+                )
+            },
+            onBillingSynced: { _ in },
+            observeEntitlementUpdates: false,
+            initialPlans: previewPlans,
+            isPaywallPresented: isPaywallPresented
+        )
+    }
+    #endif
+}
+
+#if DEBUG
+private struct PreviewBillingStoreClient: BillingStoreClientProtocol {
+    let plans: [SubscriptionPlan]
+    func identify(userID: String) async {}
+    func resetIdentity() async {}
+    func loadPlans() async throws -> [SubscriptionPlan] { plans }
+    func purchase(productID: String) async throws -> BillingPurchaseOutcome { .purchased }
+    func restorePurchases() async throws -> Bool { true }
+}
+#endif

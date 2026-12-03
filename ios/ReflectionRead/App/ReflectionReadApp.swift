@@ -16,6 +16,7 @@ struct ReflectionReadApp: App {
     private let modelContainer: ModelContainer
     private let syncCoordinator: AppSyncCoordinator?
     @State private var sessionStore: AuthSessionStore
+    @State private var billingCoordinator: BillingCoordinator
     @State private var selectedTab: AppTab
 
     init() {
@@ -43,6 +44,11 @@ struct ReflectionReadApp: App {
                     tokenCoordinator: tokenCoordinator,
                     initialState: previewMode.initialAuthState,
                     showAIConsentSheet: previewMode.showsConsentSheet
+                )
+            )
+            _billingCoordinator = State(
+                initialValue: BillingCoordinator.makePreview(
+                    isPaywallPresented: previewMode.showsPaywallSheet
                 )
             )
             _selectedTab = State(initialValue: previewMode.initialTab)
@@ -78,7 +84,29 @@ struct ReflectionReadApp: App {
         coordinator.onUnauthenticated = { [weak sessionStore] in
             await sessionStore?.handleUnauthenticatedSession()
         }
+
+        let usesRevenueCat = !configuration.revenueCatAppleAPIKey.isEmpty
+        let billingStoreClient: any BillingStoreClientProtocol = if usesRevenueCat {
+            RevenueCatStoreClient(
+                apiKey: configuration.revenueCatAppleAPIKey,
+                entitlementLookupKey: configuration.revenueCatEntitlementLookupKey
+            )
+        } else {
+            StoreKit2StoreClient()
+        }
+        let billingCoordinator = BillingCoordinator(
+            storeClient: billingStoreClient,
+            syncBillingHandler: { () async throws(APIError) in
+                try await coordinator.syncBilling()
+            },
+            onBillingSynced: { [weak sessionStore] result in
+                sessionStore?.applyBillingSync(result)
+            },
+            observeEntitlementUpdates: true
+        )
+
         _sessionStore = State(initialValue: sessionStore)
+        _billingCoordinator = State(initialValue: billingCoordinator)
         _selectedTab = State(initialValue: .library)
     }
 
@@ -86,6 +114,7 @@ struct ReflectionReadApp: App {
         WindowGroup {
             RootView(
                 sessionStore: sessionStore,
+                billingCoordinator: billingCoordinator,
                 syncCoordinator: syncCoordinator,
                 googleClientID: configuration.googleClientID,
                 previewLibraryRoute: resolvedPreviewLibraryRoute,
