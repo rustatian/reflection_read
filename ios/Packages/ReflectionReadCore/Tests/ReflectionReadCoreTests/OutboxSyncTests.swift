@@ -1,0 +1,488 @@
+import Foundation
+import ReflectionReadCore
+import SwiftData
+import Testing
+
+struct OutboxSyncTests {
+    private static let fixedNow = Date(timeIntervalSince1970: 1_800_000_000)
+
+    @Test
+    func offlineMutationsPersistAcrossEngineRelaunchAndFlushInFIFOOrder() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let apiClient = FakeAPIClient()
+        let mediaClient = FakeMediaTransferClient()
+
+        let firstEngine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: mediaClient,
+            now: { Self.fixedNow }
+        )
+
+        let bookID = "01950000-0000-7000-8000-000000000101"
+        let noteID = "01950000-0000-7000-8000-000000000102"
+        let actionID = "01950000-0000-7000-8000-000000000103"
+
+        try await firstEngine.addBookLocally(
+            AddBookMutation(id: bookID, title: "Give and Take", author: "Adam Grant", pageCount: 320, currentPage: 50, status: .reading, skills: ["Leadership"])
+        )
+        try await firstEngine.updateBookLocally(
+            UpdateBookMutation(id: bookID, currentPage: 108)
+        )
+        try await firstEngine.createTextNoteLocally(
+            CreateTextNoteMutation(id: noteID, userBookID: bookID, content: "Strategic giving creates long-term value.", createdAt: Self.fixedNow)
+        )
+        try await firstEngine.createBookActionLocally(
+            CreateBookActionMutation(id: actionID, userBookID: bookID, text: "Try give-first in next 1:1", sortOrder: 0)
+        )
+
+        #expect(try await firstEngine.pendingOutboxCount() == 4)
+
+        // Simulate full app relaunch with a brand new SyncEngine backed by the same SwiftData container.
+        let relaunchedEngine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: mediaClient,
+            now: { Self.fixedNow }
+        )
+        let report = try await relaunchedEngine.syncNow(ignoreBackoff: true)
+
+        #expect(report.flushedCount == 4)
+        #expect(report.pendingOutboxCount == 0)
+
+        let callOrder = await apiClient.calls.map(\.procedure)
+        #expect(callOrder == ["AddBook", "UpdateBook", "CreateTextNote", "CreateBookAction", "PullDelta"])
+
+        for call in await apiClient.calls.prefix(4) {
+            let key = try #require(call.idempotencyKey)
+            #expect(key.count >= 8)
+            #expect(key.count <= 128)
+        }
+    }
+
+    @Test
+    func transientFailureRetainsExactIdempotencyKeyAcrossRetry() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000201"
+        let apiClient = FakeAPIClient(addBookHandler: { _, _ throws(APIError) in
+            throw .unavailable("offline")
+        })
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            now: { Self.fixedNow }
+        )
+
+        try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Deep Work", author: "Cal Newport"))
+
+        let firstReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(firstReport.flushedCount == 0)
+        #expect(firstReport.pendingOutboxCount == 1)
+
+        await apiClient.setAddBookHandler { mutation, _ in
+            UserBookDTO(id: mutation.id, title: mutation.title, author: mutation.author, updatedAt: Self.fixedNow, syncSeq: 12)
+        }
+
+        let retryReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(retryReport.flushedCount == 1)
+        #expect(retryReport.pendingOutboxCount == 0)
+
+        let addCalls = await apiClient.calls.filter { $0.procedure == "AddBook" }
+        #expect(addCalls.count == 2)
+        #expect(addCalls[0].idempotencyKey == addCalls[1].idempotencyKey)
+    }
+
+    @Test
+    func parentBookTransientErrorBlocksDependentChildNoteUntilBookSyncs() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000251"
+        let noteID = "01950000-0000-7000-8000-000000000252"
+
+        let apiClient = FakeAPIClient(
+            addBookHandler: { _, _ throws(APIError) in
+                throw .unavailable("transient book failure")
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            now: { Self.fixedNow }
+        )
+
+        try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Deep Work", author: "Cal Newport"))
+        try await engine.createTextNoteLocally(CreateTextNoteMutation(id: noteID, userBookID: bookID, content: "Focus blocks", createdAt: Self.fixedNow))
+
+        let firstReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(firstReport.flushedCount == 0)
+        #expect(firstReport.pendingOutboxCount == 2)
+        #expect(await apiClient.calls.contains(where: { $0.procedure == "CreateTextNote" }) == false)
+
+        await apiClient.setAddBookHandler { mutation, _ in
+            UserBookDTO(id: mutation.id, title: mutation.title, author: mutation.author, updatedAt: Self.fixedNow, syncSeq: 15)
+        }
+
+        let secondReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(secondReport.flushedCount == 2)
+        #expect(secondReport.pendingOutboxCount == 0)
+    }
+
+    @Test
+    func voiceUploadResumesFromSignedUploadAndHandlesConsentRequiredWithoutBlockingOtherItems() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000301"
+        let voiceNoteID = "01950000-0000-7000-8000-000000000302"
+        let textNoteID = "01950000-0000-7000-8000-000000000303"
+        let tempAudioURL = FileManager.default.temporaryDirectory.appending(path: "voice-\(UUID().uuidString).m4a")
+        try Data([0x00, 0x01, 0x02, 0x03]).write(to: tempAudioURL)
+        defer { try? FileManager.default.removeItem(at: tempAudioURL) }
+
+        let apiClient = FakeAPIClient(enqueueTranscriptionHandler: { _, _ throws(APIError) in
+            throw .consentRequired
+        })
+        let mediaClient = FakeMediaTransferClient()
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: mediaClient,
+            now: { Self.fixedNow }
+        )
+
+        try await engine.createVoiceNoteLocally(
+            VoiceNoteUploadMutation(
+                id: voiceNoteID,
+                userBookID: bookID,
+                localAudioPath: tempAudioURL.path,
+                audioDurationSec: 42,
+                audioSizeBytes: 4,
+                waveformPeaks: [0.2, 0.8, 0.5],
+                createdAt: Self.fixedNow,
+                transcribeIdempotencyKey: "01950000-0000-7000-8000-000000000399"
+            )
+        )
+        try await engine.createTextNoteLocally(
+            CreateTextNoteMutation(id: textNoteID, userBookID: bookID, content: "Still syncs without AI consent", createdAt: Self.fixedNow)
+        )
+
+        let firstReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(firstReport.flushedCount == 1)
+        #expect(await mediaClient.uploadedObjectKeys == ["users/u1/audio/\(voiceNoteID).m4a"])
+
+        await apiClient.setEnqueueTranscriptionHandler { noteID, _ in
+            NoteDTO(id: noteID, userBookID: bookID, kind: .voice, transcriptionStatus: .processing, updatedAt: Self.fixedNow, syncSeq: 55)
+        }
+        let secondReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(secondReport.flushedCount == 1)
+        #expect(secondReport.pendingOutboxCount == 0)
+        #expect(await mediaClient.uploadedObjectKeys.count == 1)
+
+        let enqueueCalls = await apiClient.calls.filter { $0.procedure == "EnqueueNoteTranscription" }
+        #expect(enqueueCalls.count == 2)
+        #expect(enqueueCalls[0].idempotencyKey == "01950000-0000-7000-8000-000000000399")
+        #expect(enqueueCalls[1].idempotencyKey == "01950000-0000-7000-8000-000000000399")
+    }
+
+    @Test
+    func expiredSignedUpload403ClearsCachedURLAndRetriesCleanly() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000351"
+        let voiceNoteID = "01950000-0000-7000-8000-000000000352"
+        let tempAudioURL = FileManager.default.temporaryDirectory.appending(path: "voice-403-\(UUID().uuidString).m4a")
+        try Data([0x01, 0x02]).write(to: tempAudioURL)
+        defer { try? FileManager.default.removeItem(at: tempAudioURL) }
+
+        let apiClient = FakeAPIClient()
+        let mediaClient = FakeMediaTransferClient(uploadHandler: { _, _ throws(APIError) in
+            throw .mediaTransferFailed(403)
+        })
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: mediaClient,
+            now: { Self.fixedNow }
+        )
+
+        try await engine.createVoiceNoteLocally(
+            VoiceNoteUploadMutation(
+                id: voiceNoteID,
+                userBookID: bookID,
+                localAudioPath: tempAudioURL.path,
+                audioDurationSec: 15,
+                audioSizeBytes: 2,
+                waveformPeaks: [0.4],
+                createdAt: Self.fixedNow,
+                transcribeIdempotencyKey: "01950000-0000-7000-8000-000000000398"
+            )
+        )
+
+        let firstReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(firstReport.flushedCount == 0)
+        #expect(firstReport.pendingOutboxCount == 1)
+
+        await mediaClient.setUploadHandler { _, _ in }
+        let secondReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(secondReport.flushedCount == 1)
+        #expect(secondReport.pendingOutboxCount == 0)
+        #expect(await apiClient.calls.filter { $0.procedure == "InitVoiceNote" }.count == 2)
+    }
+
+    @Test
+    func deletingUnsyncedBookOfflinePrunesChildOutboxEntriesWithoutCallingServer() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000381"
+        let noteID = "01950000-0000-7000-8000-000000000382"
+        let apiClient = FakeAPIClient()
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            now: { Self.fixedNow }
+        )
+
+        try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Draft Book", author: "Author"))
+        try await engine.createTextNoteLocally(CreateTextNoteMutation(id: noteID, userBookID: bookID, content: "Draft note", createdAt: Self.fixedNow))
+        try await engine.deleteBookLocally(bookID: bookID)
+
+        #expect(try await engine.pendingOutboxCount() == 0)
+
+        let report = try await engine.syncNow(ignoreBackoff: true)
+        #expect(report.flushedCount == 0)
+        #expect(report.pendingOutboxCount == 0)
+        #expect(await apiClient.calls.map(\.procedure) == ["PullDelta"])
+    }
+
+    @Test
+    func inFlightOutboxResponseWithAheadServerClockDoesNotOverwriteNewerLocalEdit() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000385"
+        let deviceNow = Self.fixedNow
+        let serverAheadNow = Self.fixedNow.addingTimeInterval(60)
+        let gate = AsyncGate()
+
+        let apiClient = FakeAPIClient(
+            pullDeltaHandler: { _, _ in
+                DeltaPageDTO(
+                    nextCursor: 20,
+                    hasMore: false,
+                    serverTime: serverAheadNow,
+                    books: [
+                        UserBookDTO(id: bookID, title: "Deep Work", author: "Cal Newport", currentPage: 10, status: .reading, updatedAt: serverAheadNow, syncSeq: 20),
+                    ]
+                )
+            },
+            addBookHandler: { mutation, _ in
+                await gate.signalStartedAndWaitToResume()
+                return UserBookDTO(
+                    id: mutation.id,
+                    title: mutation.title,
+                    author: mutation.author,
+                    currentPage: mutation.currentPage,
+                    status: mutation.status,
+                    updatedAt: serverAheadNow,
+                    syncSeq: 20
+                )
+            },
+            updateBookHandler: { mutation, _ in
+                UserBookDTO(
+                    id: mutation.id,
+                    title: "Deep Work",
+                    author: "Cal Newport",
+                    currentPage: mutation.currentPage ?? 0,
+                    status: .reading,
+                    updatedAt: serverAheadNow.addingTimeInterval(5),
+                    syncSeq: 21
+                )
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            now: { deviceNow }
+        )
+
+        try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Deep Work", author: "Cal Newport", currentPage: 10))
+
+        let syncTask = Task {
+            try await engine.syncNow(ignoreBackoff: true)
+        }
+        await gate.waitUntilStarted()
+
+        // Queue a newer local edit while AddBook is in flight on a device whose clock lags server UTC.
+        try await engine.updateBookLocally(UpdateBookMutation(id: bookID, currentPage: 150))
+        await gate.resume()
+
+        let report = try await syncTask.value
+        #expect(report.pendingOutboxCount == 0)
+        #expect(await apiClient.calls.map(\.procedure).contains("UpdateBook"))
+
+        let readContext = ModelContext(container)
+        let book = try #require(try readContext.fetch(FetchDescriptor<LocalBook>()).first)
+        #expect(book.currentPage == 150)
+    }
+
+    @Test
+    func deletingBookWhileInitialAddBookIsInFlightEnqueuesAndSendsDeleteBook() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000386"
+        let gate = AsyncGate()
+
+        let apiClient = FakeAPIClient(
+            addBookHandler: { mutation, _ in
+                await gate.signalStartedAndWaitToResume()
+                return UserBookDTO(
+                    id: mutation.id,
+                    title: mutation.title,
+                    author: mutation.author,
+                    status: mutation.status,
+                    updatedAt: Self.fixedNow,
+                    syncSeq: 30
+                )
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            now: { Self.fixedNow }
+        )
+
+        try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Transient Book", author: "Author"))
+
+        let syncTask = Task {
+            try await engine.syncNow(ignoreBackoff: true)
+        }
+        await gate.waitUntilStarted()
+
+        try await engine.deleteBookLocally(bookID: bookID)
+        await gate.resume()
+
+        _ = try await syncTask.value
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        let procedures = await apiClient.calls.map(\.procedure)
+        #expect(procedures.contains("AddBook"))
+        #expect(procedures.contains("DeleteBook"))
+
+        let readContext = ModelContext(container)
+        let book = try #require(try readContext.fetch(FetchDescriptor<LocalBook>()).first)
+        #expect(book.deletedAt != nil)
+        #expect(try await engine.pendingOutboxCount() == 0)
+    }
+
+    @Test
+    func persistentVoiceUpload403StopsRetryingAfterRefreshCap() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000387"
+        let voiceNoteID = "01950000-0000-7000-8000-000000000388"
+        let tempAudioURL = FileManager.default.temporaryDirectory.appending(path: "voice-403-cap-\(UUID().uuidString).m4a")
+        try Data([0x01, 0x02]).write(to: tempAudioURL)
+        defer { try? FileManager.default.removeItem(at: tempAudioURL) }
+
+        let apiClient = FakeAPIClient()
+        let mediaClient = FakeMediaTransferClient(uploadHandler: { _, _ throws(APIError) in
+            throw .mediaTransferFailed(403)
+        })
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: mediaClient,
+            now: { Self.fixedNow }
+        )
+
+        try await engine.createVoiceNoteLocally(
+            VoiceNoteUploadMutation(
+                id: voiceNoteID,
+                userBookID: bookID,
+                localAudioPath: tempAudioURL.path,
+                audioDurationSec: 15,
+                audioSizeBytes: 2,
+                waveformPeaks: [0.4],
+                createdAt: Self.fixedNow,
+                transcribeIdempotencyKey: "01950000-0000-7000-8000-000000000389"
+            )
+        )
+
+        _ = try await engine.syncNow(ignoreBackoff: true)
+        _ = try await engine.syncNow(ignoreBackoff: true)
+        let finalReport = try await engine.syncNow(ignoreBackoff: true)
+
+        #expect(finalReport.pendingOutboxCount == 0)
+        #expect(await apiClient.calls.filter { $0.procedure == "InitVoiceNote" }.count == 3)
+    }
+
+    @Test
+    func wipeAllLocalDataRemovesPersistedRecordsAndLocalAudioFilesForGDPR() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let tempAudioURL = FileManager.default.temporaryDirectory.appending(path: "gdpr-wipe-\(UUID().uuidString).m4a")
+        try Data([0xAA, 0xBB]).write(to: tempAudioURL)
+        defer { try? FileManager.default.removeItem(at: tempAudioURL) }
+
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: FakeAPIClient(),
+            mediaClient: FakeMediaTransferClient(),
+            now: { Self.fixedNow }
+        )
+
+        let bookID = "01950000-0000-7000-8000-000000000401"
+        try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Atomic Habits", author: "James Clear"))
+        try await engine.createVoiceNoteLocally(
+            VoiceNoteUploadMutation(
+                id: "01950000-0000-7000-8000-000000000402",
+                userBookID: bookID,
+                localAudioPath: tempAudioURL.path,
+                audioDurationSec: 12,
+                audioSizeBytes: 2,
+                waveformPeaks: [0.5],
+                createdAt: Self.fixedNow,
+                transcribeIdempotencyKey: "01950000-0000-7000-8000-000000000403"
+            )
+        )
+
+        try await engine.wipeAllLocalData()
+
+        let verificationContext = ModelContext(container)
+        #expect(try verificationContext.fetchCount(FetchDescriptor<LocalBook>()) == 0)
+        #expect(try verificationContext.fetchCount(FetchDescriptor<LocalNote>()) == 0)
+        #expect(try verificationContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) == 0)
+        #expect(try verificationContext.fetchCount(FetchDescriptor<LocalSyncState>()) == 0)
+        #expect(FileManager.default.fileExists(atPath: tempAudioURL.path) == false)
+    }
+}
+
+private actor AsyncGate {
+    private var started = false
+    private var resumed = false
+    private var startedWaiters: [CheckedContinuation<Void, Never>] = []
+    private var resumeWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func signalStartedAndWaitToResume() async {
+        started = true
+        for waiter in startedWaiters {
+            waiter.resume()
+        }
+        startedWaiters.removeAll()
+
+        if resumed { return }
+        await withCheckedContinuation { continuation in
+            resumeWaiters.append(continuation)
+        }
+    }
+
+    func waitUntilStarted() async {
+        if started { return }
+        await withCheckedContinuation { continuation in
+            startedWaiters.append(continuation)
+        }
+    }
+
+    func resume() {
+        resumed = true
+        for waiter in resumeWaiters {
+            waiter.resume()
+        }
+        resumeWaiters.removeAll()
+    }
+}
