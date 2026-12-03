@@ -20,9 +20,9 @@ All tenant data lives in Cloud SQL PostgreSQL 18 behind `FORCE ROW LEVEL SECURIT
 
 ## Repository Layout
 
-- [backend/](backend/) - Go 1.27 modular monolith (`cmd/api`, `cmd/migrate`, and `internal/{auth,me,books,library,insights,deltas,tasks,media,db,server}`).
-- [proto/](proto/) - Protobuf contracts for ConnectRPC (`AuthService`, `MeService`, `BookService`, `LibraryService`, `InsightService`, `SyncService`).
-- [api/](api/) - OpenAPI 3.1 contract for health probes and OIDC-authenticated `/internal/tasks/*` worker endpoints.
+- [backend/](backend/) - Go 1.27 modular monolith (`cmd/api`, `cmd/migrate`, and `internal/{auth,me,billing,books,library,insights,deltas,tasks,media,db,server}`).
+- [proto/](proto/) - Protobuf contracts for ConnectRPC (`AuthService`, `MeService`, `BillingService`, `BookService`, `LibraryService`, `InsightService`, `SyncService`).
+- [api/](api/) - OpenAPI 3.1 contract for health probes, `POST /v1/webhooks/revenuecat`, and OIDC-authenticated `/internal/tasks/*` worker endpoints.
 - [infra/](infra/) - Terraform configuration for GCP (Cloud SQL, Direct VPC Egress, GCS buckets, Cloud Tasks, Secret Manager, Workload Identity Federation) and local PostgreSQL role init scripts.
 - [docs/diagrams/](docs/diagrams/) - SVG architecture diagrams kept aligned with every pull request.
 
