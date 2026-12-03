@@ -89,18 +89,9 @@ func (s *Service) ListBooks(ctx context.Context, userID uuid.UUID, input *ListBo
 		return nil, fmt.Errorf("%w: limit must be between 1 and %d", ErrInvalidInput, maxPageLimit)
 	}
 
-	var (
-		hasCursor bool
-		curTime   time.Time
-		curID     string
-	)
-	if input.Cursor != nil && *input.Cursor != "" {
-		var err error
-		curTime, curID, err = decodeTimeIDCursor(*input.Cursor)
-		if err != nil {
-			return nil, err
-		}
-		hasCursor = true
+	cursor, err := decodeOptionalCursor(input.Cursor)
+	if err != nil {
+		return nil, err
 	}
 
 	now := s.now().UTC()
@@ -110,7 +101,7 @@ func (s *Service) ListBooks(ctx context.Context, userID uuid.UUID, input *ListBo
 		nextCursor *string
 	)
 
-	err := db.WithTenantSnapshotTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+	err = db.WithTenantSnapshotTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		var err error
 		counts, err = loadLibraryCountsTx(ctx, tx)
 		if err != nil {
@@ -123,8 +114,8 @@ func (s *Service) ListBooks(ctx context.Context, userID uuid.UUID, input *ListBo
 			args = append(args, input.Status)
 			where = append(where, fmt.Sprintf("status = $%d", len(args)))
 		}
-		if hasCursor {
-			args = append(args, curTime, curID)
+		if cursor != nil {
+			args = append(args, cursor.ts, cursor.id)
 			where = append(where, fmt.Sprintf("(updated_at < $%d OR (updated_at = $%d AND id < $%d::uuid))", len(args)-1, len(args)-1, len(args)))
 		}
 		args = append(args, limit+1)
@@ -229,7 +220,7 @@ func (s *Service) AddBook(ctx context.Context, userID uuid.UUID, input *AddBookI
 		catalogIDStr = new(validated.catalogBookID.String())
 	}
 
-	book, _, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*UserBook, error) {
+	book, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*UserBook, error) {
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO user_books (
 			     id, user_id, catalog_book_id, title, author,
@@ -326,7 +317,7 @@ func (s *Service) UpdateBook(ctx context.Context, userID uuid.UUID, input *Updat
 	}
 
 	now := s.now().UTC()
-	book, _, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*UserBook, error) {
+	book, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*UserBook, error) {
 		if err := applyBookColumnUpdatesTx(ctx, tx, validated); err != nil {
 			return nil, err
 		}
@@ -367,7 +358,7 @@ func (s *Service) DeleteBook(ctx context.Context, userID uuid.UUID, rawBookID st
 	}
 
 	now := s.now().UTC()
-	_, _, err = s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*struct{}, error) {
+	return s.runIdempotentVoidTx(ctx, userID, idem, now, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx,
 			`UPDATE user_books
 			 SET deleted_at = $2
@@ -375,10 +366,10 @@ func (s *Service) DeleteBook(ctx context.Context, userID uuid.UUID, rawBookID st
 			bookID.String(), now,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("soft-delete library book: %w", err)
+			return fmt.Errorf("soft-delete library book: %w", err)
 		}
 		if tag.RowsAffected() == 0 {
-			return nil, ErrNotFound
+			return ErrNotFound
 		}
 
 		childTables := []string{"notes", "reflections", "reflection_actions"}
@@ -387,13 +378,12 @@ func (s *Service) DeleteBook(ctx context.Context, userID uuid.UUID, rawBookID st
 				"UPDATE "+tbl+" SET deleted_at = $2 WHERE user_book_id = $1 AND deleted_at IS NULL",
 				bookID.String(), now,
 			); err != nil {
-				return nil, fmt.Errorf("soft-delete %s for book: %w", tbl, err)
+				return fmt.Errorf("soft-delete %s for book: %w", tbl, err)
 			}
 		}
 
-		return &struct{}{}, nil
+		return nil
 	})
-	return err
 }
 
 // InitBookCoverUpload validates cover image parameters and mints a 5-minute V4 Signed PUT URL under users/{user_id}/covers/.
@@ -458,7 +448,7 @@ func (s *Service) InitBookCoverUpload(
 	if idem == nil || idem.Key == "" {
 		return signed, nil
 	}
-	stored, _, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*SignedUpload, error) {
+	stored, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*SignedUpload, error) {
 		if err := requireActiveBookTx(ctx, tx, bookID.String()); err != nil {
 			return nil, err
 		}

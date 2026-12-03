@@ -364,6 +364,29 @@ func (h *connectHandler) DeleteNote(
 	return connect.NewResponse(&reflectionreadv1.DeleteNoteResponse{}), nil
 }
 
+func (h *connectHandler) EnqueueNoteTranscription(
+	ctx context.Context,
+	req *connect.Request[reflectionreadv1.EnqueueNoteTranscriptionRequest],
+) (*connect.Response[reflectionreadv1.EnqueueNoteTranscriptionResponse], error) {
+	userID, err := requireAuthUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	idem, err := buildIdempotencyMeta(req.Header(), req.Spec().Procedure, req.Msg)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+
+	note, err := h.svc.EnqueueNoteTranscription(ctx, userID, req.Msg.GetNoteId(), idem)
+	if err != nil {
+		return nil, h.mapError(ctx, "enqueue note transcription failed", err)
+	}
+
+	return connect.NewResponse(&reflectionreadv1.EnqueueNoteTranscriptionResponse{
+		Note: ToProtoNote(note),
+	}), nil
+}
+
 //nolint:revive // Method name matches generated ConnectRPC LibraryServiceHandler interface.
 func (h *connectHandler) GetNoteAudioUrl(
 	ctx context.Context,
@@ -496,6 +519,9 @@ func (h *connectHandler) mapError(ctx context.Context, msg string, err error) er
 	}
 	if errors.Is(err, ErrAlreadyExists) || errors.Is(err, ErrIdempotencyConflict) {
 		return connect.NewError(connect.CodeAlreadyExists, err)
+	}
+	if errors.Is(err, ErrQuotaExceeded) {
+		return connect.NewError(connect.CodeResourceExhausted, err)
 	}
 
 	h.svc.logger.ErrorContext(ctx, msg, slog.String("error", err.Error()))

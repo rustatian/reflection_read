@@ -39,6 +39,10 @@ const (
 	MaxVoiceSizeBytes int64 = 2 * 1024 * 1024
 	// DefaultIdempotencyTTL is the retention period for stored mutating RPC idempotency records.
 	DefaultIdempotencyTTL = 24 * time.Hour
+	// DefaultFreeVoiceMinutesLimit is the monthly transcription cap in minutes for free-tier readers.
+	DefaultFreeVoiceMinutesLimit = 10
+	// DefaultProVoiceMinutesLimit is the monthly transcription cap in minutes for active pro-tier readers.
+	DefaultProVoiceMinutesLimit = 300
 
 	defaultPageLimit     = 50
 	maxPageLimit         = 100
@@ -69,6 +73,8 @@ var (
 	ErrAlreadyExists = errors.New("resource already exists")
 	// ErrIdempotencyConflict marks an idempotency-key reused for a different procedure or payload.
 	ErrIdempotencyConflict = errors.New("idempotency key conflict")
+	// ErrQuotaExceeded marks a monthly AI usage cap breach mapped to CodeResourceExhausted.
+	ErrQuotaExceeded = errors.New("monthly voice transcription quota exceeded")
 )
 
 // MediaStore signs private user media upload and download URLs.
@@ -90,6 +96,16 @@ type CatalogCoverURLer interface {
 // CatalogCoverEnsurer caches normalized catalog covers on first library add.
 type CatalogCoverEnsurer interface {
 	EnsureCatalogCover(ctx context.Context, catalogBookID uuid.UUID) (string, error)
+}
+
+// AudioObjectInspector verifies uploaded private voice objects and their stored byte size via GCS gRPC Attrs.
+type AudioObjectInspector interface {
+	ObjectSize(ctx context.Context, objectKey string) (int64, error)
+}
+
+// TranscriptionEnqueuer enqueues asynchronous voice transcription jobs in Cloud Tasks.
+type TranscriptionEnqueuer interface {
+	EnqueueTranscribe(ctx context.Context, userID, noteID uuid.UUID, idempotencyKey string) error
 }
 
 // IdempotencyMeta carries validated request metadata for mutating RPC idempotency.
@@ -195,24 +211,32 @@ type ReflectionAction struct {
 
 // ServiceConfig wires dependencies for LibraryService.
 type ServiceConfig struct {
-	Pool           *pgxpool.Pool
-	Media          MediaStore
-	CatalogCovers  CatalogCoverURLer
-	CoverEnsurer   CatalogCoverEnsurer
-	IdempotencyTTL time.Duration
-	Now            func() time.Time
-	Logger         *slog.Logger
+	Pool                  *pgxpool.Pool
+	Media                 MediaStore
+	AudioObjects          AudioObjectInspector
+	TranscribeEnqueuer    TranscriptionEnqueuer
+	CatalogCovers         CatalogCoverURLer
+	CoverEnsurer          CatalogCoverEnsurer
+	IdempotencyTTL        time.Duration
+	FreeVoiceMinutesLimit int
+	ProVoiceMinutesLimit  int
+	Now                   func() time.Time
+	Logger                *slog.Logger
 }
 
 // Service implements tenant library books, notes, reflection reads, and actions.
 type Service struct {
-	pool           *pgxpool.Pool
-	media          MediaStore
-	catalogCovers  CatalogCoverURLer
-	coverEnsurer   CatalogCoverEnsurer
-	idempotencyTTL time.Duration
-	now            func() time.Time
-	logger         *slog.Logger
+	pool                  *pgxpool.Pool
+	media                 MediaStore
+	audioObjects          AudioObjectInspector
+	transcribeEnqueuer    TranscriptionEnqueuer
+	catalogCovers         CatalogCoverURLer
+	coverEnsurer          CatalogCoverEnsurer
+	idempotencyTTL        time.Duration
+	freeVoiceMinutesLimit int
+	proVoiceMinutesLimit  int
+	now                   func() time.Time
+	logger                *slog.Logger
 }
 
 // NewService constructs a LibraryService with safe defaults.
@@ -224,6 +248,14 @@ func NewService(cfg *ServiceConfig) *Service {
 	if idemTTL <= 0 {
 		idemTTL = DefaultIdempotencyTTL
 	}
+	freeVoiceLimit := cfg.FreeVoiceMinutesLimit
+	if freeVoiceLimit <= 0 {
+		freeVoiceLimit = DefaultFreeVoiceMinutesLimit
+	}
+	proVoiceLimit := cfg.ProVoiceMinutesLimit
+	if proVoiceLimit <= 0 {
+		proVoiceLimit = DefaultProVoiceMinutesLimit
+	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -234,13 +266,17 @@ func NewService(cfg *ServiceConfig) *Service {
 	}
 
 	return &Service{
-		pool:           cfg.Pool,
-		media:          cfg.Media,
-		catalogCovers:  cfg.CatalogCovers,
-		coverEnsurer:   cfg.CoverEnsurer,
-		idempotencyTTL: idemTTL,
-		now:            nowFn,
-		logger:         logger,
+		pool:                  cfg.Pool,
+		media:                 cfg.Media,
+		audioObjects:          cfg.AudioObjects,
+		transcribeEnqueuer:    cfg.TranscribeEnqueuer,
+		catalogCovers:         cfg.CatalogCovers,
+		coverEnsurer:          cfg.CoverEnsurer,
+		idempotencyTTL:        idemTTL,
+		freeVoiceMinutesLimit: freeVoiceLimit,
+		proVoiceMinutesLimit:  proVoiceLimit,
+		now:                   nowFn,
+		logger:                logger,
 	}
 }
 
@@ -316,28 +352,39 @@ func parseUUIDv7(field, raw string) (uuid.UUID, error) {
 	return uid, nil
 }
 
+type timeIDCursor struct {
+	ts time.Time
+	id string
+}
+
 func encodeTimeIDCursor(ts time.Time, id string) string {
 	return base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, "%d:%s", ts.UTC().UnixMicro(), id))
 }
 
-func decodeTimeIDCursor(encoded string) (time.Time, string, error) {
-	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+func decodeOptionalCursor(encoded *string) (*timeIDCursor, error) {
+	if encoded == nil || *encoded == "" {
+		return nil, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(*encoded)
 	if err != nil {
-		return time.Time{}, "", fmt.Errorf("%w: invalid cursor", ErrInvalidInput)
+		return nil, fmt.Errorf("%w: invalid cursor", ErrInvalidInput)
 	}
 	microsStr, idStr, ok := strings.Cut(string(raw), ":")
 	if !ok {
-		return time.Time{}, "", fmt.Errorf("%w: invalid cursor", ErrInvalidInput)
+		return nil, fmt.Errorf("%w: invalid cursor", ErrInvalidInput)
 	}
 	micros, err := strconv.ParseInt(microsStr, 10, 64)
 	if err != nil {
-		return time.Time{}, "", fmt.Errorf("%w: invalid cursor", ErrInvalidInput)
+		return nil, fmt.Errorf("%w: invalid cursor", ErrInvalidInput)
 	}
 	uid, err := parseUUIDv7("cursor", idStr)
 	if err != nil {
-		return time.Time{}, "", fmt.Errorf("%w: invalid cursor", ErrInvalidInput)
+		return nil, fmt.Errorf("%w: invalid cursor", ErrInvalidInput)
 	}
-	return time.UnixMicro(micros).UTC(), uid.String(), nil
+	return &timeIDCursor{
+		ts: time.UnixMicro(micros).UTC(),
+		id: uid.String(),
+	}, nil
 }
 
 func validateIdempotencyMeta(idem *IdempotencyMeta) error {
@@ -399,11 +446,8 @@ func (s *Service) runIdempotentTx[T any](
 	idem *IdempotencyMeta,
 	now time.Time,
 	mutate func(tx pgx.Tx) (*T, error),
-) (*T, bool, error) {
-	var (
-		out      *T
-		replayed bool
-	)
+) (*T, error) {
+	var out *T
 
 	err := db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		if idem != nil && idem.Key != "" {
@@ -413,7 +457,6 @@ func (s *Service) runIdempotentTx[T any](
 			}
 			if hit {
 				out = cached
-				replayed = true
 				return nil
 			}
 		}
@@ -430,9 +473,25 @@ func (s *Service) runIdempotentTx[T any](
 		return nil
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	return out, replayed, nil
+	return out, nil
+}
+
+func (s *Service) runIdempotentVoidTx(
+	ctx context.Context,
+	userID uuid.UUID,
+	idem *IdempotencyMeta,
+	now time.Time,
+	mutate func(tx pgx.Tx) error,
+) error {
+	_, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*struct{}, error) {
+		if err := mutate(tx); err != nil {
+			return nil, err
+		}
+		return &struct{}{}, nil
+	})
+	return err
 }
 
 func lookupIdempotencyTx[T any](

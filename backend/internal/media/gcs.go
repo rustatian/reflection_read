@@ -18,6 +18,9 @@ import (
 	"google.golang.org/api/option"
 )
 
+// ErrObjectNotFound indicates that the requested GCS object does not exist.
+var ErrObjectNotFound = errors.New("gcs object not found")
+
 // GCSStoreConfig configures a GCSStore backed by Cloud Storage gRPC and IAM V4 signing.
 type GCSStoreConfig struct {
 	Bucket              string
@@ -115,6 +118,28 @@ func (s *GCSStore) Close() error {
 		errs = append(errs, s.iamClient.Close())
 	}
 	return errors.Join(errs...)
+}
+
+// Bucket returns the configured Cloud Storage bucket name.
+func (s *GCSStore) Bucket() string {
+	return s.bucket
+}
+
+// ObjectSize returns the stored byte size of objectKey using Cloud Storage gRPC metadata lookup.
+func (s *GCSStore) ObjectSize(ctx context.Context, objectKey string) (int64, error) {
+	key := strings.TrimSpace(objectKey)
+	if key == "" {
+		return 0, errors.New("object key is required")
+	}
+
+	attrs, err := s.client.Bucket(s.bucket).Object(key).Attrs(ctx)
+	if err != nil {
+		if errors.Is(err, storage.ErrObjectNotExist) {
+			return 0, fmt.Errorf("%w: %w", ErrObjectNotFound, err)
+		}
+		return 0, fmt.Errorf("stat gcs object %q: %w", key, err)
+	}
+	return attrs.Size, nil
 }
 
 // SignPutURL mints a V4 Signed PUT URL bound to contentType and maxBytes.

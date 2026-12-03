@@ -34,6 +34,7 @@ import (
 	"github.com/rustatian/reflection_read/backend/internal/db"
 	"github.com/rustatian/reflection_read/backend/internal/library"
 	"github.com/rustatian/reflection_read/backend/internal/me"
+	"github.com/rustatian/reflection_read/backend/internal/media"
 	"github.com/rustatian/reflection_read/backend/internal/server"
 )
 
@@ -89,11 +90,13 @@ func generateEd25519PEM(t *testing.T) []byte {
 }
 
 type fakeMediaStore struct {
-	mu       sync.Mutex
-	putCalls []signedPutCall
-	getCalls []string
-	putErr   error
-	getErr   error
+	mu          sync.Mutex
+	putCalls    []signedPutCall
+	getCalls    []string
+	objectSizes map[string]int64
+	objectErrs  map[string]error
+	putErr      error
+	getErr      error
 }
 
 type signedPutCall struct {
@@ -131,6 +134,45 @@ func (f *fakeMediaStore) SignGetURL(_ context.Context, objectKey string, expires
 	return fmt.Sprintf("https://storage.googleapis.com/private-bucket/%s?sig=get&exp=%d", objectKey, expiresAt.Unix()), nil
 }
 
+func (f *fakeMediaStore) ObjectSize(_ context.Context, objectKey string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.objectErrs[objectKey]; err != nil {
+		return 0, err
+	}
+	size, ok := f.objectSizes[objectKey]
+	if !ok {
+		return 0, media.ErrObjectNotFound
+	}
+	return size, nil
+}
+
+type enqueuedTranscribe struct {
+	userID         uuid.UUID
+	noteID         uuid.UUID
+	idempotencyKey string
+}
+
+type fakeTranscribeEnqueuer struct {
+	mu    sync.Mutex
+	calls []enqueuedTranscribe
+	err   error
+}
+
+func (f *fakeTranscribeEnqueuer) EnqueueTranscribe(_ context.Context, userID, noteID uuid.UUID, idempotencyKey string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	f.calls = append(f.calls, enqueuedTranscribe{
+		userID:         userID,
+		noteID:         noteID,
+		idempotencyKey: idempotencyKey,
+	})
+	return nil
+}
+
 type fakeCatalogCoverURLer struct{}
 
 func (fakeCatalogCoverURLer) PublicURL(objectKey string) string {
@@ -160,13 +202,14 @@ func (f *fakeCoverEnsurer) EnsureCatalogCover(ctx context.Context, catalogBookID
 }
 
 type testHarness struct {
-	pool    *pgxpool.Pool
-	media   *fakeMediaStore
-	ensurer *fakeCoverEnsurer
-	signer  *auth.TokenSigner
-	client  reflectionreadv1connect.LibraryServiceClient
-	nowMu   sync.RWMutex
-	now     time.Time
+	pool     *pgxpool.Pool
+	media    *fakeMediaStore
+	ensurer  *fakeCoverEnsurer
+	enqueuer *fakeTranscribeEnqueuer
+	signer   *auth.TokenSigner
+	client   reflectionreadv1connect.LibraryServiceClient
+	nowMu    sync.RWMutex
+	now      time.Time
 }
 
 func (h *testHarness) currentNow() time.Time {
@@ -186,10 +229,14 @@ func newHarness(t *testing.T) *testHarness {
 
 	pool := openAppPool(t)
 	h := &testHarness{
-		pool:    pool,
-		media:   new(fakeMediaStore),
-		ensurer: &fakeCoverEnsurer{pool: pool},
-		now:     time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC),
+		pool: pool,
+		media: &fakeMediaStore{
+			objectSizes: make(map[string]int64),
+			objectErrs:  make(map[string]error),
+		},
+		ensurer:  &fakeCoverEnsurer{pool: pool},
+		enqueuer: new(fakeTranscribeEnqueuer),
+		now:      time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC),
 	}
 
 	signer, err := auth.NewTokenSigner(generateEd25519PEM(t), "reflection-read", "reflection-read-ios", 48*time.Hour, h.currentNow)
@@ -203,11 +250,13 @@ func newHarness(t *testing.T) *testHarness {
 		Now:  h.currentNow,
 	})
 	libSvc := library.NewService(&library.ServiceConfig{
-		Pool:          pool,
-		Media:         h.media,
-		CatalogCovers: fakeCatalogCoverURLer{},
-		CoverEnsurer:  h.ensurer,
-		Now:           h.currentNow,
+		Pool:               pool,
+		Media:              h.media,
+		AudioObjects:       h.media,
+		TranscribeEnqueuer: h.enqueuer,
+		CatalogCovers:      fakeCatalogCoverURLer{},
+		CoverEnsurer:       h.ensurer,
+		Now:                h.currentNow,
 	})
 
 	handler := server.NewHandler(pool.Ping, func(mux *http.ServeMux) {
@@ -1384,14 +1433,14 @@ func TestLibraryIdempotencyAndAIConsentGating(t *testing.T) {
 			wantCode: connect.CodeFailedPrecondition,
 		},
 		{
-			name: "returns Unimplemented for consented EnqueueNoteTranscription",
+			name: "returns NotFound for consented EnqueueNoteTranscription on unknown note",
 			call: func() error {
 				_, err := h.client.EnqueueNoteTranscription(ctx, authReq(tokenConsented, &reflectionreadv1.EnqueueNoteTranscriptionRequest{
 					NoteId: uuid.NewV7().String(),
 				}))
 				return err
 			},
-			wantCode: connect.CodeUnimplemented,
+			wantCode: connect.CodeNotFound,
 		},
 		{
 			name: "returns Unimplemented for consented GenerateBookReflection",
@@ -1409,5 +1458,275 @@ func TestLibraryIdempotencyAndAIConsentGating(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assertConnectCode(t, tc.call(), tc.wantCode)
 		})
+	}
+}
+
+func TestEnqueueNoteTranscriptionGuardsQuotaAndCompensation(t *testing.T) {
+	h := newHarness(t)
+	ctx := t.Context()
+	userID, token := h.createUser(t, true)
+	_, tokenB := h.createUser(t, true)
+
+	bookID := uuid.NewV7().String()
+	if _, err := h.client.AddBook(ctx, authReq(token, &reflectionreadv1.AddBookRequest{
+		Id:     bookID,
+		Title:  "The Staff Engineer's Path",
+		Author: "Tanya Reilly",
+		Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
+	})); err != nil {
+		t.Fatalf("seed book: %v", err)
+	}
+
+	textID := uuid.NewV7().String()
+	if _, err := h.client.CreateTextNote(ctx, authReq(token, &reflectionreadv1.CreateTextNoteRequest{
+		Id:         textID,
+		UserBookId: bookID,
+		Content:    "Text notes cannot be transcribed",
+	})); err != nil {
+		t.Fatalf("seed text note: %v", err)
+	}
+
+	initVoice := func(t *testing.T, durationSec int32) (string, string) {
+		t.Helper()
+		nid := uuid.NewV7().String()
+		resp, err := h.client.InitVoiceNote(ctx, authReq(token, &reflectionreadv1.InitVoiceNoteRequest{
+			Id:               nid,
+			UserBookId:       bookID,
+			AudioDurationSec: durationSec,
+			AudioSizeBytes:   120000,
+			WaveformPeaks:    []float32{0.3, 0.7},
+		}))
+		if err != nil {
+			t.Fatalf("InitVoiceNote: %v", err)
+		}
+		return nid, resp.Msg.GetUpload().GetObjectKey()
+	}
+
+	voiceHappyID, happyKey := initVoice(t, 120)
+	voiceMissingID, _ := initVoice(t, 60)
+	voiceOversizeID, oversizeKey := initVoice(t, 60)
+	voiceZeroID, zeroKey := initVoice(t, 60)
+
+	h.media.mu.Lock()
+	h.media.objectSizes[happyKey] = 350000
+	h.media.objectSizes[oversizeKey] = library.MaxVoiceSizeBytes + 1
+	h.media.objectSizes[zeroKey] = 0
+	h.media.mu.Unlock()
+
+	guardCases := []struct {
+		name     string
+		token    string
+		noteID   string
+		wantCode connect.Code
+	}{
+		{
+			name:     "rejects non-voice text note",
+			token:    token,
+			noteID:   textID,
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name:     "rejects missing GCS upload before enqueue",
+			token:    token,
+			noteID:   voiceMissingID,
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name:     "rejects oversized GCS upload (> 2 MiB) before enqueue",
+			token:    token,
+			noteID:   voiceOversizeID,
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name:     "rejects zero-byte GCS upload before enqueue",
+			token:    token,
+			noteID:   voiceZeroID,
+			wantCode: connect.CodeInvalidArgument,
+		},
+		{
+			name:     "rejects cross-tenant note with NotFound",
+			token:    tokenB,
+			noteID:   voiceHappyID,
+			wantCode: connect.CodeNotFound,
+		},
+	}
+
+	for _, tc := range guardCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := h.client.EnqueueNoteTranscription(ctx, authReq(tc.token, &reflectionreadv1.EnqueueNoteTranscriptionRequest{
+				NoteId: tc.noteID,
+			}))
+			assertConnectCode(t, err, tc.wantCode)
+		})
+	}
+	if len(h.enqueuer.calls) != 0 {
+		t.Fatalf("expected 0 enqueued tasks after guard rejections, got %d", len(h.enqueuer.calls))
+	}
+
+	// Happy path: transitions note to processing, updates audio_size_bytes to real GCS size, and enqueues task.
+	idemKey := "idem-transcribe-" + uuid.NewV7().String()
+	enqResp, err := h.client.EnqueueNoteTranscription(ctx, authReq(token, &reflectionreadv1.EnqueueNoteTranscriptionRequest{
+		NoteId: voiceHappyID,
+	}, idemKey))
+	if err != nil {
+		t.Fatalf("EnqueueNoteTranscription happy path failed: %v", err)
+	}
+	enqNote := enqResp.Msg.GetNote()
+	if enqNote.GetTranscriptionStatus() != reflectionreadv1.TranscriptionStatus_TRANSCRIPTION_STATUS_PROCESSING {
+		t.Fatalf("status = %v, want PROCESSING", enqNote.GetTranscriptionStatus())
+	}
+	if enqNote.GetAudioSizeBytes() != 350000 {
+		t.Fatalf("audio_size_bytes = %d, want verified GCS size 350000", enqNote.GetAudioSizeBytes())
+	}
+	if len(h.enqueuer.calls) != 1 || h.enqueuer.calls[0].noteID.String() != voiceHappyID {
+		t.Fatalf("enqueued calls = %+v, want 1 call for %s", h.enqueuer.calls, voiceHappyID)
+	}
+	wantTaskKey := fmt.Sprintf("transcribe:%s:%d", voiceHappyID, enqNote.GetSyncSeq())
+	if h.enqueuer.calls[0].idempotencyKey != wantTaskKey {
+		t.Fatalf("task idempotency_key = %q, want %q", h.enqueuer.calls[0].idempotencyKey, wantTaskKey)
+	}
+
+	// Replay with same idempotency-key or repeat while processing returns cached note without double-enqueuing.
+	replayResp, err := h.client.EnqueueNoteTranscription(ctx, authReq(token, &reflectionreadv1.EnqueueNoteTranscriptionRequest{
+		NoteId: voiceHappyID,
+	}, idemKey))
+	if err != nil || replayResp.Msg.GetNote().GetSyncSeq() != enqNote.GetSyncSeq() {
+		t.Fatalf("idempotent replay = %+v, err=%v", replayResp, err)
+	}
+	if len(h.enqueuer.calls) != 1 {
+		t.Fatalf("expected still 1 enqueued task after replay, got %d", len(h.enqueuer.calls))
+	}
+
+	// Monthly quota check counts usage_ledger + in-flight processing notes (120s in-flight + 420s ledger = 540s used out of 600s free cap).
+	if err := db.WithTenantWriteTx(ctx, h.pool, userID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx,
+			`INSERT INTO usage_ledger (id, user_id, idempotency_key, operation, model, audio_seconds, created_at)
+			 VALUES ($1, $2, $3, 'transcribe', 'gemini-4-hydrogen', 420, $4)`,
+			uuid.NewV7().String(), userID.String(), "ledger-quota-"+uuid.NewV7().String(), h.currentNow(),
+		)
+		return err
+	}); err != nil {
+		t.Fatalf("seed usage_ledger: %v", err)
+	}
+
+	voiceQuotaID, quotaKey := initVoice(t, 120) // 540 + 120 = 660 > 600 free cap
+	h.media.mu.Lock()
+	h.media.objectSizes[quotaKey] = 200000
+	h.media.mu.Unlock()
+
+	_, err = h.client.EnqueueNoteTranscription(ctx, authReq(token, &reflectionreadv1.EnqueueNoteTranscriptionRequest{
+		NoteId: voiceQuotaID,
+	}))
+	assertConnectCode(t, err, connect.CodeResourceExhausted)
+
+	// Upgrading user to active Pro (300 min cap) allows enqueueing the 120s voice note.
+	if err := db.WithTenantWriteTx(ctx, h.pool, userID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, "UPDATE entitlements SET tier = 'pro', status = 'active' WHERE user_id = $1", userID.String())
+		return err
+	}); err != nil {
+		t.Fatalf("upgrade entitlement: %v", err)
+	}
+
+	// Enqueue failure rolls transcription_status back to pending_upload cleanly.
+	h.enqueuer.mu.Lock()
+	h.enqueuer.err = errors.New("cloud tasks unavailable")
+	h.enqueuer.mu.Unlock()
+
+	_, err = h.client.EnqueueNoteTranscription(ctx, authReq(token, &reflectionreadv1.EnqueueNoteTranscriptionRequest{
+		NoteId: voiceQuotaID,
+	}))
+	assertConnectCode(t, err, connect.CodeUnavailable)
+
+	var rolledBackStatus string
+	if err := db.WithTenantTx(ctx, h.pool, userID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "SELECT transcription_status FROM notes WHERE id = $1", voiceQuotaID).Scan(&rolledBackStatus)
+	}); err != nil || rolledBackStatus != "pending_upload" {
+		t.Fatalf("status after enqueue failure = %q (err=%v), want pending_upload", rolledBackStatus, err)
+	}
+
+	// Clearing the Cloud Tasks failure lets the retry succeed cleanly under Pro tier.
+	h.enqueuer.mu.Lock()
+	h.enqueuer.err = nil
+	h.enqueuer.mu.Unlock()
+
+	proResp, err := h.client.EnqueueNoteTranscription(ctx, authReq(token, &reflectionreadv1.EnqueueNoteTranscriptionRequest{
+		NoteId: voiceQuotaID,
+	}))
+	if err != nil {
+		t.Fatalf("Pro EnqueueNoteTranscription retry failed: %v", err)
+	}
+	if proResp.Msg.GetNote().GetTranscriptionStatus() != reflectionreadv1.TranscriptionStatus_TRANSCRIPTION_STATUS_PROCESSING {
+		t.Fatalf("pro retry status = %v, want PROCESSING", proResp.Msg.GetNote().GetTranscriptionStatus())
+	}
+
+	// Expired Pro entitlement falls back to Free 10-minute monthly cap, while grace_period retains Pro cap.
+	voiceGraceID, graceKey := initVoice(t, 120)
+	h.media.mu.Lock()
+	h.media.objectSizes[graceKey] = 200000
+	h.media.mu.Unlock()
+
+	if err := db.WithTenantWriteTx(ctx, h.pool, userID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, "UPDATE entitlements SET tier = 'pro', status = 'expired' WHERE user_id = $1", userID.String())
+		return err
+	}); err != nil {
+		t.Fatalf("set expired pro entitlement: %v", err)
+	}
+	_, err = h.client.EnqueueNoteTranscription(ctx, authReq(token, &reflectionreadv1.EnqueueNoteTranscriptionRequest{
+		NoteId: voiceGraceID,
+	}))
+	assertConnectCode(t, err, connect.CodeResourceExhausted)
+
+	if err := db.WithTenantWriteTx(ctx, h.pool, userID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, "UPDATE entitlements SET tier = 'pro', status = 'grace_period' WHERE user_id = $1", userID.String())
+		return err
+	}); err != nil {
+		t.Fatalf("set grace_period pro entitlement: %v", err)
+	}
+
+	// Retrying from a failed voice note clears transcription_error, and reverts back to failed + error if enqueue fails.
+	if err := db.WithTenantWriteTx(ctx, h.pool, userID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx,
+			"UPDATE notes SET transcription_status = 'failed', transcription_error = 'prior timeout' WHERE id = $1",
+			voiceGraceID,
+		)
+		return err
+	}); err != nil {
+		t.Fatalf("mark note failed: %v", err)
+	}
+
+	h.enqueuer.mu.Lock()
+	h.enqueuer.err = errors.New("temporary enqueue outage")
+	h.enqueuer.mu.Unlock()
+
+	_, err = h.client.EnqueueNoteTranscription(ctx, authReq(token, &reflectionreadv1.EnqueueNoteTranscriptionRequest{
+		NoteId: voiceGraceID,
+	}))
+	assertConnectCode(t, err, connect.CodeUnavailable)
+
+	var (
+		revertedStatus string
+		revertedErr    *string
+	)
+	if err := db.WithTenantTx(ctx, h.pool, userID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx,
+			"SELECT transcription_status, transcription_error FROM notes WHERE id = $1",
+			voiceGraceID,
+		).Scan(&revertedStatus, &revertedErr)
+	}); err != nil || revertedStatus != "failed" || revertedErr == nil || *revertedErr != "prior timeout" {
+		t.Fatalf("reverted failed note = (%q, %v, err=%v), want (failed, 'prior timeout')", revertedStatus, revertedErr, err)
+	}
+
+	h.enqueuer.mu.Lock()
+	h.enqueuer.err = nil
+	h.enqueuer.mu.Unlock()
+
+	retryFailedResp, err := h.client.EnqueueNoteTranscription(ctx, authReq(token, &reflectionreadv1.EnqueueNoteTranscriptionRequest{
+		NoteId: voiceGraceID,
+	}))
+	if err != nil {
+		t.Fatalf("retry from failed status failed: %v", err)
+	}
+	if retryFailedResp.Msg.GetNote().GetTranscriptionStatus() != reflectionreadv1.TranscriptionStatus_TRANSCRIPTION_STATUS_PROCESSING || retryFailedResp.Msg.GetNote().TranscriptionError != nil {
+		t.Fatalf("retried failed note = %+v, want PROCESSING and nil transcription_error", retryFailedResp.Msg.GetNote())
 	}
 }
