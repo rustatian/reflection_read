@@ -60,11 +60,13 @@ var _ encoding.Codec = rawBytesCodec{}
 
 type fakeGCSStorageServer struct {
 	mu          sync.Mutex
-	objects     map[string]map[string]struct{} // bucketResource -> objectName -> present
+	objects     map[string]map[string]int64 // bucketResource -> objectName -> size bytes
 	listCalls   int
 	deleteCalls int
+	getCalls    int
 	pageSizeCap int
 	deleteErr   map[string]error
+	getErr      map[string]error
 	listErr     error
 }
 
@@ -72,15 +74,16 @@ func newFakeGCSStorageServer(t *testing.T, bucketName string, initialObjects []s
 	t.Helper()
 
 	bucketRes := "projects/_/buckets/" + bucketName
-	objs := make(map[string]struct{}, len(initialObjects))
+	objs := make(map[string]int64, len(initialObjects))
 	for _, name := range initialObjects {
-		objs[name] = struct{}{}
+		objs[name] = 1024
 	}
 
 	fake := &fakeGCSStorageServer{
-		objects:     map[string]map[string]struct{}{bucketRes: objs},
+		objects:     map[string]map[string]int64{bucketRes: objs},
 		pageSizeCap: 2,
 		deleteErr:   make(map[string]error),
+		getErr:      make(map[string]error),
 	}
 
 	var lc net.ListenConfig
@@ -112,6 +115,16 @@ func newFakeGCSStorageServer(t *testing.T, bucketName string, initialObjects []s
 						return nil, err
 					}
 					return fake.handleDeleteObject(ctx, req.data)
+				},
+			},
+			{
+				MethodName: "GetObject",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req rawProtoFrame
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					return fake.handleGetObject(ctx, req.data)
 				},
 			},
 		},
@@ -233,6 +246,51 @@ func (f *fakeGCSStorageServer) handleDeleteObject(_ context.Context, data []byte
 	}
 	delete(bucketObjs, object)
 	return &rawProtoFrame{}, nil
+}
+
+func (f *fakeGCSStorageServer) handleGetObject(_ context.Context, data []byte) (*rawProtoFrame, error) {
+	var bucket, object string
+	for len(data) > 0 {
+		num, typ, n := protowire.ConsumeTag(data)
+		if n < 0 {
+			return nil, status.Error(codes.InvalidArgument, "bad get request tag")
+		}
+		data = data[n:]
+		var m int
+		switch {
+		case num == 1 && typ == protowire.BytesType:
+			bucket, m = protowire.ConsumeString(data)
+		case num == 2 && typ == protowire.BytesType:
+			object, m = protowire.ConsumeString(data)
+		default:
+			m = protowire.ConsumeFieldValue(num, typ, data)
+		}
+		if m < 0 {
+			return nil, status.Error(codes.InvalidArgument, "bad get request field")
+		}
+		data = data[m:]
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.getCalls++
+
+	if err := f.getErr[object]; err != nil {
+		return nil, err
+	}
+	size, exists := f.objects[bucket][object]
+	if !exists {
+		return nil, status.Error(codes.NotFound, "object not found")
+	}
+
+	var obj []byte
+	obj = protowire.AppendTag(obj, 1, protowire.BytesType)
+	obj = protowire.AppendString(obj, object)
+	obj = protowire.AppendTag(obj, 2, protowire.BytesType)
+	obj = protowire.AppendString(obj, bucket)
+	obj = protowire.AppendTag(obj, 6, protowire.VarintType)
+	obj = protowire.AppendVarint(obj, uint64(size))
+	return &rawProtoFrame{data: obj}, nil
 }
 
 func (f *fakeGCSStorageServer) remaining(bucketName string) []string {
@@ -514,6 +572,88 @@ func TestGCSStoreDeletePrefix(t *testing.T) {
 			}
 			if fake.listCalls != 0 || fake.deleteCalls != 0 {
 				t.Fatalf("unsafe prefix %q triggered RPCs (list=%d, delete=%d)", tc.prefix, fake.listCalls, fake.deleteCalls)
+			}
+		})
+	}
+}
+
+func TestGCSStoreObjectSizeAndBucket(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	bucket := "reflection-read-user-media"
+	audioKey := "users/" + uuid.NewV7().String() + "/audio/" + uuid.NewV7().String() + ".m4a"
+	errKey := "users/" + uuid.NewV7().String() + "/audio/transient.m4a"
+
+	fake, endpoint := newFakeGCSStorageServer(t, bucket, []string{audioKey, errKey})
+	fake.objects["projects/_/buckets/"+bucket][audioKey] = 1572864
+	fake.getErr[errKey] = status.Error(codes.PermissionDenied, "permission denied")
+	store := newTestGCSStore(t, bucket, endpoint, now)
+
+	if got := store.Bucket(); got != bucket {
+		t.Fatalf("Bucket() = %q, want %q", got, bucket)
+	}
+
+	tests := []struct {
+		name         string
+		objectKey    string
+		wantSize     int64
+		wantErr      error
+		wantAny      bool
+		wantNoRPC    bool
+		notErrTarget error
+	}{
+		{
+			name:      "returns object size from gRPC GetObject attrs",
+			objectKey: audioKey,
+			wantSize:  1572864,
+		},
+		{
+			name:      "maps missing object to ErrObjectNotFound",
+			objectKey: "users/" + uuid.NewV7().String() + "/audio/missing.m4a",
+			wantErr:   media.ErrObjectNotFound,
+		},
+		{
+			name:         "propagates non-NotFound gRPC backend error",
+			objectKey:    errKey,
+			wantAny:      true,
+			notErrTarget: media.ErrObjectNotFound,
+		},
+		{
+			name:      "rejects empty object key before RPC",
+			objectKey: "   ",
+			wantAny:   true,
+			wantNoRPC: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			beforeCalls := fake.getCalls
+			size, err := store.ObjectSize(t.Context(), tc.objectKey)
+			if tc.wantNoRPC && fake.getCalls != beforeCalls {
+				t.Fatalf("getCalls changed from %d to %d on invalid key", beforeCalls, fake.getCalls)
+			}
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				}
+				return
+			}
+			if tc.wantAny {
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+				if tc.notErrTarget != nil && errors.Is(err, tc.notErrTarget) {
+					t.Fatalf("err = %v, must not match %v", err, tc.notErrTarget)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ObjectSize(%q): %v", tc.objectKey, err)
+			}
+			if size != tc.wantSize {
+				t.Fatalf("ObjectSize(%q) = %d, want %d", tc.objectKey, size, tc.wantSize)
 			}
 		})
 	}
