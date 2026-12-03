@@ -84,6 +84,7 @@ type ServiceConfig struct {
 	Media        MediaStore
 	AppleRevoker AppleRevoker
 	TokenCipher  *auth.TokenCipher
+	QuotaLimits  auth.QuotaLimits
 	Now          func() time.Time
 	Logger       *slog.Logger
 }
@@ -94,6 +95,7 @@ type Service struct {
 	media        MediaStore
 	appleRevoker AppleRevoker
 	tokenCipher  *auth.TokenCipher
+	quotaLimits  auth.QuotaLimits
 	now          func() time.Time
 	logger       *slog.Logger
 }
@@ -117,6 +119,7 @@ func NewService(cfg *ServiceConfig) *Service {
 		media:        cfg.Media,
 		appleRevoker: cfg.AppleRevoker,
 		tokenCipher:  cfg.TokenCipher,
+		quotaLimits:  cfg.QuotaLimits.Normalize(),
 		now:          nowFn,
 		logger:       logger,
 	}
@@ -132,7 +135,7 @@ func (s *Service) GetMe(ctx context.Context, userID uuid.UUID) (*auth.MeResponse
 	var profile *auth.MeResponse
 	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		var loadErr error
-		profile, loadErr = auth.LoadProfileTx(ctx, tx, userID, now)
+		profile, loadErr = auth.LoadProfileTx(ctx, tx, userID, now, s.quotaLimits)
 		return loadErr
 	})
 	if err != nil {
@@ -168,7 +171,7 @@ func (s *Service) UpdateMe(ctx context.Context, userID uuid.UUID, input *UpdateP
 		}
 
 		var loadErr error
-		profile, loadErr = auth.LoadProfileTx(ctx, tx, userID, now)
+		profile, loadErr = auth.LoadProfileTx(ctx, tx, userID, now, s.quotaLimits)
 		return loadErr
 	})
 	if err != nil {
@@ -256,7 +259,7 @@ func (s *Service) RecordAIConsent(ctx context.Context, userID uuid.UUID, consent
 		}
 
 		var loadErr error
-		profile, loadErr = auth.LoadProfileTx(ctx, tx, userID, now)
+		profile, loadErr = auth.LoadProfileTx(ctx, tx, userID, now, s.quotaLimits)
 		return loadErr
 	})
 	if err != nil {

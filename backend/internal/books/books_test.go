@@ -1285,3 +1285,142 @@ func TestBookServiceSuggestSkillsAndConsent(t *testing.T) {
 		})
 	}
 }
+
+func TestSuggestSkillsDailyCostCircuitBreakerAndAccounting(t *testing.T) {
+	pool := openAppPool(t)
+	ctx := t.Context()
+	breakerDay := time.Date(2098, time.May, 12, 12, 0, 0, 0, time.UTC)
+
+	signer, err := auth.NewTokenSigner(generateEd25519PEM(t), "reflection-read", "reflection-read-ios", time.Hour, func() time.Time { return breakerDay })
+	if err != nil {
+		t.Fatalf("NewTokenSigner: %v", err)
+	}
+
+	userA := uuid.NewV7()
+	spender := uuid.NewV7()
+	cachedCatID := uuid.NewV7()
+	for _, uid := range []uuid.UUID{userA, spender} {
+		err := db.WithTenantWriteTx(ctx, pool, uid, func(tx pgx.Tx) error {
+			_, execErr := tx.Exec(ctx, "INSERT INTO users (id, display_name, ai_consent_at) VALUES ($1, 'Skill Reader', $2)", uid.String(), breakerDay)
+			return execErr
+		})
+		if err != nil {
+			t.Fatalf("seed user %s: %v", uid, err)
+		}
+		t.Cleanup(func() {
+			cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = db.WithTenantTx(cleanCtx, pool, uid, func(tx pgx.Tx) error {
+				_, _ = tx.Exec(cleanCtx, "DELETE FROM users WHERE id = $1", uid.String())
+				return nil
+			})
+		})
+	}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = pool.Exec(cleanCtx, "DELETE FROM books_catalog WHERE id = $1", cachedCatID.String())
+	})
+	if _, err := pool.Exec(ctx,
+		"INSERT INTO books_catalog (id, title, author, suggested_skills) VALUES ($1, 'Cached Book', 'Author', ARRAY['Leadership', 'Strategy', 'Focus'])",
+		cachedCatID.String(),
+	); err != nil {
+		t.Fatalf("seed cached catalog book: %v", err)
+	}
+
+	suggester := &stubSkillSuggester{
+		result: &books.SkillSuggestResult{
+			Skills:       []string{"Systems Thinking", "Decision Making", "Strategy"},
+			Model:        books.DefaultSkillModel,
+			InputTokens:  500,
+			OutputTokens: 30,
+		},
+	}
+
+	meSvc := me.NewService(&me.ServiceConfig{Pool: pool, Now: func() time.Time { return breakerDay }})
+	bookSvc := books.NewService(&books.ServiceConfig{
+		Pool:                   pool,
+		Suggester:              suggester,
+		DailyAICostLimitMicros: 20_000,
+		Now:                    func() time.Time { return breakerDay },
+	})
+
+	h := server.NewHandler(pool.Ping, func(mux *http.ServeMux) {
+		books.RegisterConnectRoutes(mux, bookSvc, signer, meSvc, nil)
+	})
+	ts := httptest.NewUnstartedServer(h)
+	ts.Config.Protocols = server.NewProtocols()
+	ts.Start()
+	t.Cleanup(ts.Close)
+
+	tokA, err := signer.Issue(userA)
+	if err != nil {
+		t.Fatalf("Issue tokA: %v", err)
+	}
+	client := reflectionreadv1connect.NewBookServiceClient(newH2CClient(), ts.URL, connect.WithGRPC())
+
+	// Before daily limit is reached, SuggestSkills calls Gemini and writes positive cost_micros.
+	req1 := connect.NewRequest(&reflectionreadv1.SuggestSkillsRequest{
+		Title:  "Uncached Strategy Book",
+		Author: "Author One",
+	})
+	req1.Header().Set("Authorization", "Bearer "+tokA)
+	if _, err := client.SuggestSkills(ctx, req1); err != nil {
+		t.Fatalf("SuggestSkills before cap: %v", err)
+	}
+
+	var recordedCost int64
+	if err := db.WithTenantTx(ctx, pool, userA, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx,
+			"SELECT COALESCE(SUM(cost_micros), 0) FROM usage_ledger WHERE operation = 'suggest_skills'",
+		).Scan(&recordedCost)
+	}); err != nil {
+		t.Fatalf("query suggest_skills cost_micros: %v", err)
+	}
+	if recordedCost <= 0 {
+		t.Fatalf("suggest_skills cost_micros = %d, want > 0", recordedCost)
+	}
+
+	// Exhaust daily global spend via another tenant.
+	err = db.WithTenantWriteTx(ctx, pool, spender, func(tx pgx.Tx) error {
+		_, execErr := tx.Exec(ctx,
+			`INSERT INTO usage_ledger (id, user_id, idempotency_key, operation, model, cost_micros, created_at)
+			 VALUES ($1, $2, 'skills-breaker-1', 'reflect', 'gemini-4-hydrogen', 20000, $3)`,
+			uuid.NewV7().String(), spender.String(), breakerDay,
+		)
+		return execErr
+	})
+	if err != nil {
+		t.Fatalf("seed daily spend: %v", err)
+	}
+
+	// Cache miss must return CodeUnavailable without calling Gemini again.
+	callsBefore := suggester.calls.Load()
+	reqMiss := connect.NewRequest(&reflectionreadv1.SuggestSkillsRequest{
+		Title:  "Blocked Uncached Book",
+		Author: "Author Two",
+	})
+	reqMiss.Header().Set("Authorization", "Bearer "+tokA)
+	_, err = client.SuggestSkills(ctx, reqMiss)
+	if got := connect.CodeOf(err); got != connect.CodeUnavailable {
+		t.Fatalf("SuggestSkills under daily breaker code = %v (err=%v), want CodeUnavailable", got, err)
+	}
+	if suggester.calls.Load() != callsBefore {
+		t.Fatalf("suggester calls increased under daily breaker: got %d, want %d", suggester.calls.Load(), callsBefore)
+	}
+
+	// Globally cached books_catalog.suggested_skills still succeeds without calling Gemini.
+	reqCached := connect.NewRequest(&reflectionreadv1.SuggestSkillsRequest{
+		CatalogBookId: new(cachedCatID.String()),
+		Title:         "Cached Book",
+		Author:        "Author",
+	})
+	reqCached.Header().Set("Authorization", "Bearer "+tokA)
+	respCached, err := client.SuggestSkills(ctx, reqCached)
+	if err != nil {
+		t.Fatalf("SuggestSkills cached under breaker: %v", err)
+	}
+	if !respCached.Msg.GetCached() || len(respCached.Msg.GetSkills()) != 3 {
+		t.Fatalf("unexpected cached response: %+v", respCached.Msg)
+	}
+}

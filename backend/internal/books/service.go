@@ -39,6 +39,10 @@ const (
 	skillSuggestTimeout   = 20 * time.Second
 	normalizedCoverMIME   = "image/jpeg"
 	normalizedCoverSuffix = ".jpg"
+
+	// Conservative microdollar rates per 1M tokens for gemini-3.5-flash-lite skill suggestions.
+	skillInputMicrosPerMillionTokens  int64 = 100_000
+	skillOutputMicrosPerMillionTokens int64 = 400_000
 )
 
 var (
@@ -90,26 +94,28 @@ type SuggestSkillsOutput struct {
 
 // ServiceConfig wires dependencies for the book catalog service.
 type ServiceConfig struct {
-	Pool            *pgxpool.Pool
-	Provider        BookProvider
-	Covers          CoverWriter
-	CoverHTTPClient *http.Client
-	Suggester       SkillSuggester
-	SearchCacheTTL  time.Duration
-	Now             func() time.Time
-	Logger          *slog.Logger
+	Pool                   *pgxpool.Pool
+	Provider               BookProvider
+	Covers                 CoverWriter
+	CoverHTTPClient        *http.Client
+	Suggester              SkillSuggester
+	SearchCacheTTL         time.Duration
+	DailyAICostLimitMicros int64
+	Now                    func() time.Time
+	Logger                 *slog.Logger
 }
 
 // Service coordinates book search caching, ISBNdb coalescing, on-add cover caching, and Gemini skill suggestions.
 type Service struct {
-	pool            *pgxpool.Pool
-	provider        BookProvider
-	covers          CoverWriter
-	coverHTTPClient *http.Client
-	suggester       SkillSuggester
-	searchCacheTTL  time.Duration
-	now             func() time.Time
-	logger          *slog.Logger
+	pool                 *pgxpool.Pool
+	provider             BookProvider
+	covers               CoverWriter
+	coverHTTPClient      *http.Client
+	suggester            SkillSuggester
+	searchCacheTTL       time.Duration
+	dailyCostLimitMicros int64
+	now                  func() time.Time
+	logger               *slog.Logger
 
 	searchGroup singleflight.Group
 	coverGroup  singleflight.Group
@@ -126,6 +132,10 @@ func NewService(cfg *ServiceConfig) *Service {
 	if cacheTTL <= 0 {
 		cacheTTL = DefaultSearchCacheTTL
 	}
+	dailyLimit := cfg.DailyAICostLimitMicros
+	if dailyLimit <= 0 {
+		dailyLimit = db.DefaultDailyAICostLimitMicros
+	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -140,14 +150,15 @@ func NewService(cfg *ServiceConfig) *Service {
 	}
 
 	return &Service{
-		pool:            cfg.Pool,
-		provider:        cfg.Provider,
-		covers:          cfg.Covers,
-		coverHTTPClient: coverClient,
-		suggester:       cfg.Suggester,
-		searchCacheTTL:  cacheTTL,
-		now:             nowFn,
-		logger:          logger,
+		pool:                 cfg.Pool,
+		provider:             cfg.Provider,
+		covers:               cfg.Covers,
+		coverHTTPClient:      coverClient,
+		suggester:            cfg.Suggester,
+		searchCacheTTL:       cacheTTL,
+		dailyCostLimitMicros: dailyLimit,
+		now:                  nowFn,
+		logger:               logger,
 	}
 }
 
@@ -316,6 +327,10 @@ func (s *Service) SuggestSkills(ctx context.Context, userID uuid.UUID, input *Su
 			if len(cachedSkills) > 0 {
 				return &SuggestSkillsOutput{Skills: cachedSkills, Cached: true}, nil
 			}
+		}
+
+		if err := db.CheckDailyAICostLimit(sfCtx, s.pool, s.now().UTC(), s.dailyCostLimitMicros); err != nil {
+			return nil, err
 		}
 
 		res, suggestErr := s.suggester.SuggestSkills(sfCtx, &SkillSuggestInput{
@@ -720,17 +735,31 @@ func (s *Service) loadCatalogSuggestedSkills(ctx context.Context, catalogBookID 
 }
 
 func (s *Service) recordSkillUsageBestEffort(ctx context.Context, userID uuid.UUID, model string, inputTokens, outputTokens int32) {
+	costMicros := estimateSkillCostMicros(inputTokens, outputTokens)
+	now := s.now().UTC()
 	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		_, execErr := tx.Exec(ctx,
-			`INSERT INTO usage_ledger (id, user_id, idempotency_key, operation, model, input_tokens, output_tokens)
-			 VALUES ($1, $2, $3, 'suggest_skills', $4, $5, $6)`,
-			uuid.NewV7().String(), userID.String(), "suggest-skills:"+uuid.NewV7().String(), model, inputTokens, outputTokens,
+			`INSERT INTO usage_ledger (id, user_id, idempotency_key, operation, model, input_tokens, output_tokens, cost_micros, created_at)
+			 VALUES ($1, $2, $3, 'suggest_skills', $4, $5, $6, $7, $8)`,
+			uuid.NewV7().String(), userID.String(), "suggest-skills:"+uuid.NewV7().String(), model,
+			max(0, inputTokens), max(0, outputTokens), costMicros, now,
 		)
 		return execErr
 	})
 	if err != nil {
 		s.logger.WarnContext(ctx, "record suggest_skills usage_ledger failed", slog.String("error", err.Error()))
 	}
+}
+
+func estimateSkillCostMicros(inputTokens, outputTokens int32) int64 {
+	var total int64
+	if inputTokens > 0 {
+		total += (int64(inputTokens)*skillInputMicrosPerMillionTokens + 999_999) / 1_000_000
+	}
+	if outputTokens > 0 {
+		total += (int64(outputTokens)*skillOutputMicrosPerMillionTokens + 999_999) / 1_000_000
+	}
+	return total
 }
 
 func (s *Service) scanCatalogBooks(rows pgx.Rows) ([]*CatalogBook, error) {

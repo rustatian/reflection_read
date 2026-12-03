@@ -16,6 +16,7 @@ import (
 	reflectionreadv1 "github.com/rustatian/reflection_read/backend/gen/reflectionread/v1"
 	"github.com/rustatian/reflection_read/backend/gen/reflectionread/v1/reflectionreadv1connect"
 	"github.com/rustatian/reflection_read/backend/internal/auth"
+	"github.com/rustatian/reflection_read/backend/internal/db"
 	"github.com/rustatian/reflection_read/backend/internal/me"
 )
 
@@ -408,6 +409,36 @@ func (h *connectHandler) GetNoteAudioUrl(
 	}), nil
 }
 
+func (h *connectHandler) GenerateBookReflection(
+	ctx context.Context,
+	req *connect.Request[reflectionreadv1.GenerateBookReflectionRequest],
+) (*connect.Response[reflectionreadv1.GenerateBookReflectionResponse], error) {
+	userID, err := requireAuthUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	idem, err := buildIdempotencyMeta(req.Header(), req.Spec().Procedure, req.Msg)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+
+	out, err := h.svc.GenerateBookReflection(ctx, userID, req.Msg.GetUserBookId(), idem)
+	if err != nil {
+		return nil, h.mapError(ctx, "generate book reflection failed", err)
+	}
+
+	actions := make([]*reflectionreadv1.ReflectionAction, 0, len(out.Actions))
+	for _, a := range out.Actions {
+		actions = append(actions, ToProtoReflectionAction(a))
+	}
+
+	return connect.NewResponse(&reflectionreadv1.GenerateBookReflectionResponse{
+		Reflection: ToProtoReflection(out.Reflection),
+		Actions:    actions,
+		Queued:     out.Queued,
+	}), nil
+}
+
 func (h *connectHandler) GetLatestBookReflection(
 	ctx context.Context,
 	req *connect.Request[reflectionreadv1.GetLatestBookReflectionRequest],
@@ -520,8 +551,12 @@ func (h *connectHandler) mapError(ctx context.Context, msg string, err error) er
 	if errors.Is(err, ErrAlreadyExists) || errors.Is(err, ErrIdempotencyConflict) {
 		return connect.NewError(connect.CodeAlreadyExists, err)
 	}
-	if errors.Is(err, ErrQuotaExceeded) {
+	if errors.Is(err, ErrQuotaExceeded) || errors.Is(err, ErrCooldownActive) {
 		return connect.NewError(connect.CodeResourceExhausted, err)
+	}
+	if errors.Is(err, db.ErrDailyAICostLimitExceeded) {
+		h.svc.logger.WarnContext(ctx, "daily global ai cost limit tripped", slog.String("context", msg))
+		return connect.NewError(connect.CodeUnavailable, errors.New("ai service is temporarily unavailable"))
 	}
 
 	h.svc.logger.ErrorContext(ctx, msg, slog.String("error", err.Error()))

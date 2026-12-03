@@ -11,6 +11,7 @@ import (
 	reflectionreadv1 "github.com/rustatian/reflection_read/backend/gen/reflectionread/v1"
 	"github.com/rustatian/reflection_read/backend/gen/reflectionread/v1/reflectionreadv1connect"
 	"github.com/rustatian/reflection_read/backend/internal/auth"
+	"github.com/rustatian/reflection_read/backend/internal/db"
 	"github.com/rustatian/reflection_read/backend/internal/me"
 )
 
@@ -107,6 +108,10 @@ func (h *connectHandler) mapError(ctx context.Context, msg string, err error) er
 	}
 	if errors.Is(err, ErrRateLimited) {
 		return connect.NewError(connect.CodeResourceExhausted, errors.New("book search rate limit exceeded"))
+	}
+	if errors.Is(err, db.ErrDailyAICostLimitExceeded) {
+		h.svc.logger.WarnContext(ctx, "daily global ai cost limit tripped", slog.String("operation", "suggest_skills"))
+		return connect.NewError(connect.CodeUnavailable, errors.New("ai service is temporarily unavailable"))
 	}
 
 	h.svc.logger.ErrorContext(ctx, msg, slog.String("error", err.Error()))

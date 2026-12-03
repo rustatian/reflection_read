@@ -47,7 +47,7 @@ func TestAPIConfigValidate(t *testing.T) {
 			wantErr: "USER_MEDIA_BUCKET is required",
 		},
 		{
-			name: "accepts valid full configuration",
+			name: "accepts valid full configuration with explicit quota and daily cost limits",
 			cfg: apiConfig{
 				JWTKeyPEM:              "pem",
 				TokenEncryptionKeyB64:  "enc",
@@ -55,8 +55,28 @@ func TestAPIConfigValidate(t *testing.T) {
 				UserMediaBucket:        "reflection-read-user-media",
 				CloudTasksTargetURL:    "https://api.example.com",
 				CloudTasksInvokerEmail: "tasks@example.iam.gserviceaccount.com",
+				FreeVoiceMinutesLimit:  "15",
+				ProVoiceMinutesLimit:   "400",
+				FreeReflectionsLimit:   "3",
+				ProReflectionsLimit:    "200",
+				DailyAICostLimitMicros: "10000000",
 			},
 			hasPool: true,
+		},
+		{
+			name:    "rejects non-positive DAILY_AI_COST_LIMIT_MICROS",
+			cfg:     apiConfig{DailyAICostLimitMicros: "0"},
+			wantErr: "DAILY_AI_COST_LIMIT_MICROS must be a positive integer",
+		},
+		{
+			name:    "rejects non-numeric FREE_REFLECTIONS_LIMIT",
+			cfg:     apiConfig{FreeReflectionsLimit: "abc"},
+			wantErr: "FREE_REFLECTIONS_LIMIT must be a positive integer",
+		},
+		{
+			name:    "rejects negative PRO_VOICE_MINUTES_LIMIT",
+			cfg:     apiConfig{ProVoiceMinutesLimit: "-10"},
+			wantErr: "PRO_VOICE_MINUTES_LIMIT must be a positive integer",
 		},
 	}
 

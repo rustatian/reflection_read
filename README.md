@@ -1,0 +1,50 @@
+# Reflection Read
+
+Reflection Read is a native iPhone application and Go modular monolith on Google Cloud Platform for recording text and voice thoughts while reading books, generating structured AI reflections, tracking actions, and viewing reading insights over time.
+
+## Architecture
+
+![Reflection Read system architecture](docs/diagrams/architecture.svg)
+
+## Voice Pipeline, AI Reflections, and Cost Guards
+
+Voice notes upload directly from iOS to private Google Cloud Storage via 5-minute V4 signed PUT URLs, so audio bytes never enter Cloud Run. Cloud Tasks (`europe-west1`) pushes OIDC-authenticated requests to `/internal/tasks/{transcribe,reflect,insight}`, where Vertex AI `gemini-4-hydrogen` (`GOOGLE_CLOUD_LOCATION=global`) transcribes audio via zero-copy `gs://` URIs and generates strict JSON Schema reflections and period insights behind five server-side cost and quality gates.
+
+![Zero-copy voice pipeline, structured reflections, insights, and server cost guards](docs/diagrams/ai-pipeline-cost-guards.svg)
+
+## Multi-Tenant RLS Isolation and Delta Sync
+
+All tenant data lives in Cloud SQL PostgreSQL 18 behind `FORCE ROW LEVEL SECURITY` enforced against the `NOBYPASSRLS` `app_user` role. Mutating RPCs and AI workers run inside per-tenant advisory-locked transactions (`WithTenantWriteTx`) so `sync_seq` values commit strictly in order for `REPEATABLE READ` cursor delta pulls (`SyncService.PullDelta`).
+
+![Multi-tenant Row-Level Security isolation and offline-first delta sync](docs/diagrams/multi-tenancy-sync.svg)
+
+## Repository Layout
+
+- [backend/](backend/) - Go 1.27 modular monolith (`cmd/api`, `cmd/migrate`, and `internal/{auth,me,books,library,insights,deltas,tasks,media,db,server}`).
+- [proto/](proto/) - Protobuf contracts for ConnectRPC (`AuthService`, `MeService`, `BookService`, `LibraryService`, `InsightService`, `SyncService`).
+- [api/](api/) - OpenAPI 3.1 contract for health probes and OIDC-authenticated `/internal/tasks/*` worker endpoints.
+- [infra/](infra/) - Terraform configuration for GCP (Cloud SQL, Direct VPC Egress, GCS buckets, Cloud Tasks, Secret Manager, Workload Identity Federation) and local PostgreSQL role init scripts.
+- [docs/diagrams/](docs/diagrams/) - SVG architecture diagrams kept aligned with every pull request.
+
+## Local Development
+
+Start PostgreSQL 18 with the `migrator` and `app_user` roles:
+
+```sh
+docker compose up -d
+```
+
+Run database migrations and backend tests:
+
+```sh
+cd backend
+go test -race -count=1 ./...
+golangci-lint run ./...
+```
+
+Validate Protobuf and OpenAPI contracts from the repository root:
+
+```sh
+buf lint
+buf build --as-file-descriptor-set -o /dev/null
+```

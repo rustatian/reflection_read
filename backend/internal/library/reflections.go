@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -21,6 +22,13 @@ import (
 type LatestReflectionOutput struct {
 	Reflection *Reflection
 	Actions    []*ReflectionAction
+}
+
+// GenerateReflectionOutput holds the reflection, active actions, and whether a new Cloud Task was enqueued.
+type GenerateReflectionOutput struct {
+	Reflection *Reflection         `json:"reflection,omitzero"`
+	Actions    []*ReflectionAction `json:"actions"`
+	Queued     bool                `json:"queued"`
 }
 
 // CreateActionInput holds fields for creating a user-authored book action item.
@@ -92,21 +100,7 @@ func (s *Service) GetLatestBookReflection(ctx context.Context, userID uuid.UUID,
 			}
 		}
 
-		rows, err := tx.Query(ctx,
-			`SELECT id::text, user_book_id::text, reflection_id::text, text,
-			        is_completed, completed_at, is_user_edited, sort_order,
-			        updated_at, deleted_at, sync_seq
-			 FROM reflection_actions
-			 WHERE user_book_id = $1 AND deleted_at IS NULL
-			 ORDER BY sort_order ASC, created_at ASC, id ASC`,
-			bookID.String(),
-		)
-		if err != nil {
-			return fmt.Errorf("list book actions: %w", err)
-		}
-		defer rows.Close()
-
-		actions, err := scanActions(rows)
+		actions, err := loadBookActionsTx(ctx, tx, bookID.String())
 		if err != nil {
 			return err
 		}
@@ -117,6 +111,298 @@ func (s *Service) GetLatestBookReflection(ctx context.Context, userID uuid.UUID,
 		return nil, err
 	}
 	return &out, nil
+}
+
+type reflectQueuePlan struct {
+	output       *GenerateReflectionOutput
+	shouldSend   bool
+	reflectionID uuid.UUID
+}
+
+// GenerateBookReflection validates note presence, deduplicates unchanged note watermarks and in-flight
+// jobs, enforces per-user cooldown, monthly tier caps, and the daily global spend circuit breaker,
+// then inserts a queued reflection version and enqueues a Cloud Tasks job.
+func (s *Service) GenerateBookReflection(
+	ctx context.Context,
+	userID uuid.UUID,
+	rawBookID string,
+	idem *IdempotencyMeta,
+) (*GenerateReflectionOutput, error) {
+	if s.pool == nil || s.reflectEnqueuer == nil {
+		return nil, errors.New("book reflection dependencies are not configured")
+	}
+	if err := validateIdempotencyMeta(idem); err != nil {
+		return nil, err
+	}
+	bookID, err := parseUUIDv7("user_book_id", rawBookID)
+	if err != nil {
+		return nil, err
+	}
+
+	now := s.now().UTC()
+	plan, err := s.planBookReflectionTx(ctx, userID, bookID, idem, now)
+	if err != nil {
+		return nil, err
+	}
+	if !plan.shouldSend {
+		return plan.output, nil
+	}
+
+	taskKey := fmt.Sprintf("reflect:%s", plan.reflectionID.String())
+	if err := s.reflectEnqueuer.EnqueueReflect(ctx, userID, bookID, plan.reflectionID, taskKey); err != nil {
+		s.failQueuedReflectionBestEffort(ctx, userID, plan.reflectionID)
+		return nil, fmt.Errorf("enqueue book reflection task: %w", err)
+	}
+
+	s.saveIdempotencyBestEffort(ctx, userID, idem, plan.output, now)
+	return plan.output, nil
+}
+
+func (s *Service) planBookReflectionTx(
+	ctx context.Context,
+	userID, bookID uuid.UUID,
+	idem *IdempotencyMeta,
+	now time.Time,
+) (reflectQueuePlan, error) {
+	var plan reflectQueuePlan
+
+	err := db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+		if idem != nil && idem.Key != "" {
+			cached, hit, lookupErr := lookupIdempotencyTx[GenerateReflectionOutput](ctx, tx, idem, now)
+			if lookupErr != nil {
+				return lookupErr
+			}
+			if hit {
+				plan.output = cached
+				return nil
+			}
+		}
+
+		if err := requireActiveBookTx(ctx, tx, bookID.String()); err != nil {
+			return err
+		}
+
+		actions, err := loadBookActionsTx(ctx, tx, bookID.String())
+		if err != nil {
+			return err
+		}
+
+		var (
+			usableNotes    int
+			notesWatermark int64
+		)
+		if err := tx.QueryRow(ctx,
+			`SELECT
+			     count(*) FILTER (WHERE deleted_at IS NULL AND char_length(trim(content)) > 0)::integer,
+			     COALESCE(MAX(sync_seq), 0)
+			 FROM notes
+			 WHERE user_book_id = $1`,
+			bookID.String(),
+		).Scan(&usableNotes, &notesWatermark); err != nil {
+			return fmt.Errorf("load book note watermark and count: %w", err)
+		}
+		if usableNotes == 0 {
+			return fmt.Errorf("%w: add at least one note before generating a reflection", ErrInvalidInput)
+		}
+
+		latest, err := loadLatestBookReflectionTx(ctx, tx, bookID.String())
+		if err != nil {
+			return err
+		}
+		if latest != nil && (latest.Status == "queued" || latest.Status == "processing") {
+			plan.output = &GenerateReflectionOutput{
+				Reflection: latest,
+				Actions:    actions,
+				Queued:     false,
+			}
+			return nil
+		}
+		if latest != nil && latest.Status == "ready" && notesWatermark <= latest.SourceNotesWatermark {
+			out := &GenerateReflectionOutput{
+				Reflection: latest,
+				Actions:    actions,
+				Queued:     false,
+			}
+			plan.output = out
+			if idem != nil && idem.Key != "" {
+				return saveIdempotencyTx(ctx, tx, userID, idem, out, now.Add(s.idempotencyTTL))
+			}
+			return nil
+		}
+
+		if err := s.checkReflectionCooldownTx(ctx, tx, now); err != nil {
+			return err
+		}
+		if err := s.checkMonthlyReflectionQuotaTx(ctx, tx, userID, now); err != nil {
+			return err
+		}
+		if err := db.CheckDailyAICostLimit(ctx, tx, now, s.dailyCostLimitMicros); err != nil {
+			return err
+		}
+
+		var nextVersion int32
+		if err := tx.QueryRow(ctx,
+			"SELECT COALESCE(MAX(version), 0)::integer + 1 FROM reflections WHERE user_book_id = $1",
+			bookID.String(),
+		).Scan(&nextVersion); err != nil {
+			return fmt.Errorf("compute next reflection version: %w", err)
+		}
+
+		reflectionID := uuid.NewV7()
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO reflections (
+			     id, user_id, user_book_id, version, status,
+			     sections, source_notes_watermark, created_at
+			 ) VALUES ($1, $2, $3, $4, 'queued', '{}'::jsonb, $5, $6)`,
+			reflectionID.String(), userID.String(), bookID.String(), nextVersion, notesWatermark, now,
+		); err != nil {
+			return fmt.Errorf("insert queued reflection: %w", err)
+		}
+
+		refs, err := LoadReflectionsByIDsTx(ctx, tx, []string{reflectionID.String()})
+		if err != nil {
+			return err
+		}
+		if len(refs) == 0 {
+			return errors.New("inserted reflection missing in transaction")
+		}
+
+		plan.reflectionID = reflectionID
+		plan.shouldSend = true
+		plan.output = &GenerateReflectionOutput{
+			Reflection: refs[0],
+			Actions:    actions,
+			Queued:     true,
+		}
+		return nil
+	})
+	if err != nil {
+		return reflectQueuePlan{}, err
+	}
+	return plan, nil
+}
+
+func (s *Service) checkReflectionCooldownTx(ctx context.Context, tx pgx.Tx, now time.Time) error {
+	var lastAt *time.Time
+	if err := tx.QueryRow(ctx,
+		`SELECT MAX(GREATEST(created_at, COALESCE(generated_at, created_at)))
+		 FROM reflections
+		 WHERE deleted_at IS NULL AND status IN ('queued', 'processing', 'ready')`,
+	).Scan(&lastAt); err != nil {
+		return fmt.Errorf("check reflection cooldown: %w", err)
+	}
+	if lastAt != nil && now.Sub(lastAt.UTC()) < s.reflectionCooldown {
+		return ErrCooldownActive
+	}
+	return nil
+}
+
+func (s *Service) checkMonthlyReflectionQuotaTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time) error {
+	var tier, status string
+	err := tx.QueryRow(ctx, "SELECT tier, status FROM entitlements WHERE user_id = $1", userID.String()).Scan(&tier, &status)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("load entitlement for reflection quota: %w", err)
+	}
+
+	limit := s.freeReflectionsLimit
+	if tier == "pro" && (status == "active" || status == "grace_period") {
+		limit = s.proReflectionsLimit
+	}
+
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	periodResetsAt := monthStart.AddDate(0, 1, 0)
+
+	var billedCount int
+	if err := tx.QueryRow(ctx,
+		`SELECT count(*)::integer
+		 FROM usage_ledger
+		 WHERE user_id = $1 AND operation = 'reflect' AND created_at >= $2 AND created_at < $3`,
+		userID.String(), monthStart, periodResetsAt,
+	).Scan(&billedCount); err != nil {
+		return fmt.Errorf("load monthly reflection usage: %w", err)
+	}
+
+	var inFlightCount int
+	if err := tx.QueryRow(ctx,
+		`SELECT count(*)::integer
+		 FROM reflections
+		 WHERE deleted_at IS NULL
+		   AND status IN ('queued', 'processing')
+		   AND created_at >= $1 AND created_at < $2`,
+		monthStart, periodResetsAt,
+	).Scan(&inFlightCount); err != nil {
+		return fmt.Errorf("load in-flight reflection usage: %w", err)
+	}
+
+	if billedCount+inFlightCount >= limit {
+		return fmt.Errorf("%w: monthly reflection limit reached", ErrQuotaExceeded)
+	}
+	return nil
+}
+
+func (s *Service) failQueuedReflectionBestEffort(ctx context.Context, userID, reflectionID uuid.UUID) {
+	failCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
+	err := db.WithTenantWriteTx(failCtx, s.pool, userID, func(tx pgx.Tx) error {
+		_, execErr := tx.Exec(failCtx,
+			`UPDATE reflections
+			 SET status = 'failed'
+			 WHERE id = $1 AND status = 'queued'`,
+			reflectionID.String(),
+		)
+		return execErr
+	})
+	if err != nil {
+		s.logger.WarnContext(ctx, "failed to mark reflection failed after enqueue error",
+			slog.String("reflection_id", reflectionID.String()),
+			slog.String("error", err.Error()),
+		)
+	}
+}
+
+func loadLatestBookReflectionTx(ctx context.Context, tx pgx.Tx, bookID string) (*Reflection, error) {
+	var latestID string
+	rowErr := tx.QueryRow(ctx,
+		`SELECT id::text
+		 FROM reflections
+		 WHERE user_book_id = $1 AND deleted_at IS NULL
+		 ORDER BY version DESC
+		 LIMIT 1`,
+		bookID,
+	).Scan(&latestID)
+	if errors.Is(rowErr, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if rowErr != nil {
+		return nil, fmt.Errorf("query latest reflection: %w", rowErr)
+	}
+
+	refs, err := LoadReflectionsByIDsTx(ctx, tx, []string{latestID})
+	if err != nil {
+		return nil, err
+	}
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	return refs[0], nil
+}
+
+func loadBookActionsTx(ctx context.Context, tx pgx.Tx, bookID string) ([]*ReflectionAction, error) {
+	rows, err := tx.Query(ctx,
+		`SELECT id::text, user_book_id::text, reflection_id::text, text,
+		        is_completed, completed_at, is_user_edited, sort_order,
+		        updated_at, deleted_at, sync_seq
+		 FROM reflection_actions
+		 WHERE user_book_id = $1 AND deleted_at IS NULL
+		 ORDER BY sort_order ASC, created_at ASC, id ASC`,
+		bookID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list book actions: %w", err)
+	}
+	defer rows.Close()
+	return scanActions(rows)
 }
 
 // CreateBookAction creates a user-authored action item preserved across reflection refreshes.

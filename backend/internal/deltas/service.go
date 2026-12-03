@@ -52,6 +52,7 @@ type ServiceConfig struct {
 	Pool          *pgxpool.Pool
 	Media         MediaSigner
 	CatalogCovers library.CatalogCoverURLer
+	QuotaLimits   auth.QuotaLimits
 	Now           func() time.Time
 	Logger        *slog.Logger
 }
@@ -61,6 +62,7 @@ type Service struct {
 	pool          *pgxpool.Pool
 	media         MediaSigner
 	catalogCovers library.CatalogCoverURLer
+	quotaLimits   auth.QuotaLimits
 	now           func() time.Time
 	logger        *slog.Logger
 }
@@ -83,6 +85,7 @@ func NewService(cfg *ServiceConfig) *Service {
 		pool:          cfg.Pool,
 		media:         cfg.Media,
 		catalogCovers: cfg.CatalogCovers,
+		quotaLimits:   cfg.QuotaLimits.Normalize(),
 		now:           nowFn,
 		logger:        logger,
 	}
@@ -108,7 +111,7 @@ func (s *Service) PullDelta(ctx context.Context, userID uuid.UUID, cursor int64,
 	}
 
 	err := db.WithTenantSnapshotTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
-		profile, err := auth.LoadProfileTx(ctx, tx, userID, now)
+		profile, err := auth.LoadProfileTx(ctx, tx, userID, now, s.quotaLimits)
 		if err != nil {
 			return err
 		}

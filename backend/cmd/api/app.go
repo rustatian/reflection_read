@@ -36,6 +36,8 @@ type apiApp struct {
 	syncSvc          *deltas.Service
 	taskOIDCVerifier tasks.OIDCVerifier
 	transcribeWorker *tasks.TranscribeWorker
+	reflectWorker    *tasks.ReflectWorker
+	insightWorker    *tasks.InsightWorker
 	logger           *slog.Logger
 	closers          []io.Closer
 }
@@ -50,32 +52,42 @@ type appDeps struct {
 	mediaStore *media.GCSStore
 }
 
-func newAppDeps(pool *pgxpool.Pool, logger *slog.Logger) *appDeps {
+func newAppDeps(pool *pgxpool.Pool, logger *slog.Logger, limits apiLimits) *appDeps {
 	return &appDeps{
 		auth: auth.ServiceConfig{
-			Pool:       pool,
-			RefreshTTL: auth.DefaultRefreshTTL,
-			Logger:     logger,
+			Pool:        pool,
+			QuotaLimits: limits.quota,
+			RefreshTTL:  auth.DefaultRefreshTTL,
+			Logger:      logger,
 		},
 		me: me.ServiceConfig{
-			Pool:   pool,
-			Logger: logger,
+			Pool:        pool,
+			QuotaLimits: limits.quota,
+			Logger:      logger,
 		},
 		books: books.ServiceConfig{
-			Pool:   pool,
-			Logger: logger,
+			Pool:                   pool,
+			DailyAICostLimitMicros: limits.dailyAICostLimitMicros,
+			Logger:                 logger,
 		},
 		lib: library.ServiceConfig{
-			Pool:   pool,
-			Logger: logger,
+			Pool:                   pool,
+			FreeVoiceMinutesLimit:  limits.quota.FreeVoiceMinutes,
+			ProVoiceMinutesLimit:   limits.quota.ProVoiceMinutes,
+			FreeReflectionsLimit:   limits.quota.FreeReflections,
+			ProReflectionsLimit:    limits.quota.ProReflections,
+			DailyAICostLimitMicros: limits.dailyAICostLimitMicros,
+			Logger:                 logger,
 		},
 		insights: insights.ServiceConfig{
-			Pool:   pool,
-			Logger: logger,
+			Pool:                   pool,
+			DailyAICostLimitMicros: limits.dailyAICostLimitMicros,
+			Logger:                 logger,
 		},
 		sync: deltas.ServiceConfig{
-			Pool:   pool,
-			Logger: logger,
+			Pool:        pool,
+			QuotaLimits: limits.quota,
+			Logger:      logger,
 		},
 	}
 }
@@ -88,6 +100,11 @@ func newAPIApp(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, logger *
 		return &apiApp{logger: logger}, nil
 	}
 
+	limits, err := cfg.parseLimits()
+	if err != nil {
+		return nil, err
+	}
+
 	app := &apiApp{logger: logger}
 	ok := false
 	defer func() {
@@ -98,7 +115,7 @@ func newAPIApp(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, logger *
 		}
 	}()
 
-	deps := newAppDeps(pool, logger)
+	deps := newAppDeps(pool, logger, limits)
 	if err := app.initAuth(cfg, deps); err != nil {
 		return nil, err
 	}
@@ -108,7 +125,7 @@ func newAPIApp(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, logger *
 	if err := app.initBooks(ctx, cfg, deps); err != nil {
 		return nil, err
 	}
-	if err := app.initTasks(ctx, cfg, pool, deps); err != nil {
+	if err := app.initTasks(ctx, cfg, pool, limits, deps); err != nil {
 		return nil, err
 	}
 
@@ -137,8 +154,16 @@ func (a *apiApp) Handler(pinger func(context.Context) error) http.Handler {
 		library.RegisterConnectRoutes(mux, a.libSvc, a.signer, a.meSvc, a.logger)
 		insights.RegisterConnectRoutes(mux, a.insightSvc, a.signer, a.meSvc, a.logger)
 		deltas.RegisterConnectRoutes(mux, a.syncSvc, a.signer)
-		if a.taskOIDCVerifier != nil && a.transcribeWorker != nil {
-			tasks.RegisterTranscribeRoute(mux, a.taskOIDCVerifier, a.logger, a.transcribeWorker.Handle)
+		if a.taskOIDCVerifier != nil {
+			if a.transcribeWorker != nil {
+				tasks.RegisterTranscribeRoute(mux, a.taskOIDCVerifier, a.logger, a.transcribeWorker.Handle)
+			}
+			if a.reflectWorker != nil {
+				tasks.RegisterReflectRoute(mux, a.taskOIDCVerifier, a.logger, a.reflectWorker.Handle)
+			}
+			if a.insightWorker != nil {
+				tasks.RegisterInsightRoute(mux, a.taskOIDCVerifier, a.logger, a.insightWorker.Handle)
+			}
 		}
 	})
 }
@@ -270,7 +295,7 @@ func (a *apiApp) initBooks(ctx context.Context, cfg *apiConfig, deps *appDeps) e
 	return nil
 }
 
-func (a *apiApp) initTasks(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, deps *appDeps) error {
+func (a *apiApp) initTasks(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, limits apiLimits, deps *appDeps) error {
 	if !cfg.hasCloudTasksConfig() {
 		return nil
 	}
@@ -290,6 +315,8 @@ func (a *apiApp) initTasks(ctx context.Context, cfg *apiConfig, pool *pgxpool.Po
 	}
 	a.closers = append(a.closers, taskEnqueuer)
 	deps.lib.TranscribeEnqueuer = taskEnqueuer
+	deps.lib.ReflectEnqueuer = taskEnqueuer
+	deps.insights.InsightEnqueuer = taskEnqueuer
 
 	// Use context.Background so SIGTERM does not cancel in-flight JWKS refreshes during srv.Shutdown drain.
 	a.taskOIDCVerifier = tasks.NewGoogleOIDCVerifier(context.Background(), &tasks.OIDCVerifierConfig{
@@ -298,21 +325,34 @@ func (a *apiApp) initTasks(ctx context.Context, cfg *apiConfig, pool *pgxpool.Po
 	})
 
 	openCtx, cancel = context.WithTimeout(ctx, startupTimeout)
-	transcriber, err := tasks.NewGeminiTranscriber(openCtx, &tasks.GeminiTranscribeConfig{
+	geminiClient, err := tasks.NewGeminiClient(openCtx, &tasks.GeminiConfig{
 		Project:  cfg.GCPProject,
 		Location: cfg.GCPLocation,
 		Model:    cfg.GeminiAIModel,
 	})
 	cancel()
 	if err != nil {
-		return fmt.Errorf("configure gemini transcriber: %w", err)
+		return fmt.Errorf("configure gemini ai client: %w", err)
 	}
 
 	a.transcribeWorker = tasks.NewTranscribeWorker(&tasks.TranscribeWorkerConfig{
-		Pool:        pool,
-		Objects:     deps.mediaStore,
-		Transcriber: transcriber,
-		Logger:      a.logger,
+		Pool:                   pool,
+		Objects:                deps.mediaStore,
+		Transcriber:            geminiClient,
+		DailyAICostLimitMicros: limits.dailyAICostLimitMicros,
+		Logger:                 a.logger,
+	})
+	a.reflectWorker = tasks.NewReflectWorker(&tasks.ReflectWorkerConfig{
+		Pool:                   pool,
+		Reflector:              geminiClient,
+		DailyAICostLimitMicros: limits.dailyAICostLimitMicros,
+		Logger:                 a.logger,
+	})
+	a.insightWorker = tasks.NewInsightWorker(&tasks.InsightWorkerConfig{
+		Pool:                   pool,
+		Generator:              geminiClient,
+		DailyAICostLimitMicros: limits.dailyAICostLimitMicros,
+		Logger:                 a.logger,
 	})
 	return nil
 }

@@ -14,6 +14,7 @@ import (
 	reflectionreadv1 "github.com/rustatian/reflection_read/backend/gen/reflectionread/v1"
 	"github.com/rustatian/reflection_read/backend/gen/reflectionread/v1/reflectionreadv1connect"
 	"github.com/rustatian/reflection_read/backend/internal/auth"
+	"github.com/rustatian/reflection_read/backend/internal/db"
 	"github.com/rustatian/reflection_read/backend/internal/library"
 	"github.com/rustatian/reflection_read/backend/internal/me"
 )
@@ -103,9 +104,41 @@ func (h *connectHandler) GetInsights(
 	}), nil
 }
 
+func (h *connectHandler) RefreshInsights(
+	ctx context.Context,
+	req *connect.Request[reflectionreadv1.RefreshInsightsRequest],
+) (*connect.Response[reflectionreadv1.RefreshInsightsResponse], error) {
+	userID, ok := auth.UserIDFromContext(ctx)
+	if !ok {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
+	}
+
+	period, err := parseInsightsPeriod(req.Msg.GetPeriod())
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+
+	out, err := h.svc.RefreshInsights(ctx, userID, period)
+	if err != nil {
+		return nil, h.mapError(ctx, "refresh insights failed", err)
+	}
+
+	return connect.NewResponse(&reflectionreadv1.RefreshInsightsResponse{
+		Snapshot: ToProtoSnapshot(out.Snapshot),
+		Queued:   out.Queued,
+	}), nil
+}
+
 func (h *connectHandler) mapError(ctx context.Context, msg string, err error) error {
 	if errors.Is(err, ErrInvalidInput) {
 		return connect.NewError(connect.CodeInvalidArgument, err)
+	}
+	if errors.Is(err, ErrCooldownActive) {
+		return connect.NewError(connect.CodeResourceExhausted, err)
+	}
+	if errors.Is(err, db.ErrDailyAICostLimitExceeded) {
+		h.svc.logger.WarnContext(ctx, "daily global ai cost limit tripped", slog.String("context", msg))
+		return connect.NewError(connect.CodeUnavailable, errors.New("ai service is temporarily unavailable"))
 	}
 
 	h.svc.logger.ErrorContext(ctx, msg, slog.String("error", err.Error()))

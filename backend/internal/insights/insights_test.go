@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -94,49 +95,104 @@ func (fakeCatalogCoverURLer) PublicURL(objectKey string) string {
 	return "https://storage.googleapis.com/catalog-bucket/" + objectKey
 }
 
+type enqueuedInsight struct {
+	userID         uuid.UUID
+	snapshotID     uuid.UUID
+	period         string
+	idempotencyKey string
+}
+
+type fakeInsightEnqueuer struct {
+	mu    sync.Mutex
+	calls []enqueuedInsight
+	err   error
+}
+
+func (f *fakeInsightEnqueuer) EnqueueInsight(_ context.Context, userID, snapshotID uuid.UUID, period, idempotencyKey string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	f.calls = append(f.calls, enqueuedInsight{
+		userID:         userID,
+		snapshotID:     snapshotID,
+		period:         period,
+		idempotencyKey: idempotencyKey,
+	})
+	return nil
+}
+
+func (f *fakeInsightEnqueuer) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
+}
+
 type testHarness struct {
-	pool   *pgxpool.Pool
-	signer *auth.TokenSigner
-	client reflectionreadv1connect.InsightServiceClient
-	now    time.Time
+	pool     *pgxpool.Pool
+	enqueuer *fakeInsightEnqueuer
+	signer   *auth.TokenSigner
+	client   reflectionreadv1connect.InsightServiceClient
+	nowMu    sync.RWMutex
+	now      time.Time
+}
+
+func (h *testHarness) currentNow() time.Time {
+	h.nowMu.RLock()
+	defer h.nowMu.RUnlock()
+	return h.now
+}
+
+func (h *testHarness) advanceNow(d time.Duration) {
+	h.nowMu.Lock()
+	defer h.nowMu.Unlock()
+	h.now = h.now.Add(d)
 }
 
 func newHarness(t *testing.T) *testHarness {
+	return newHarnessWithConfig(t, time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC), 0)
+}
+
+func newHarnessWithConfig(t *testing.T, initialNow time.Time, dailyLimitMicros int64) *testHarness {
 	t.Helper()
 
 	pool := openAppPool(t)
-	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	h := &testHarness{
+		pool:     pool,
+		enqueuer: new(fakeInsightEnqueuer),
+		now:      initialNow,
+	}
 
-	signer, err := auth.NewTokenSigner(generateEd25519PEM(t), "reflection-read", "reflection-read-ios", time.Hour, func() time.Time { return now })
+	signer, err := auth.NewTokenSigner(generateEd25519PEM(t), "reflection-read", "reflection-read-ios", time.Hour, h.currentNow)
 	if err != nil {
 		t.Fatalf("new token signer: %v", err)
 	}
+	h.signer = signer
 
 	meSvc := me.NewService(&me.ServiceConfig{
 		Pool: pool,
-		Now:  func() time.Time { return now },
+		Now:  h.currentNow,
 	})
 	insightSvc := insights.NewService(&insights.ServiceConfig{
-		Pool:          pool,
-		Media:         fakeMediaSigner{},
-		CatalogCovers: fakeCatalogCoverURLer{},
-		Now:           func() time.Time { return now },
+		Pool:                   pool,
+		Media:                  fakeMediaSigner{},
+		CatalogCovers:          fakeCatalogCoverURLer{},
+		InsightEnqueuer:        h.enqueuer,
+		DailyAICostLimitMicros: dailyLimitMicros,
+		Now:                    h.currentNow,
 	})
 
-	h := server.NewHandler(pool.Ping, func(mux *http.ServeMux) {
+	handler := server.NewHandler(pool.Ping, func(mux *http.ServeMux) {
 		insights.RegisterConnectRoutes(mux, insightSvc, signer, meSvc, nil)
 	})
-	ts := httptest.NewUnstartedServer(h)
+	ts := httptest.NewUnstartedServer(handler)
 	ts.Config.Protocols = server.NewProtocols()
 	ts.Start()
 	t.Cleanup(ts.Close)
 
-	return &testHarness{
-		pool:   pool,
-		signer: signer,
-		client: reflectionreadv1connect.NewInsightServiceClient(newH2CClient(), ts.URL, connect.WithGRPC()),
-		now:    now,
-	}
+	h.client = reflectionreadv1connect.NewInsightServiceClient(newH2CClient(), ts.URL, connect.WithGRPC())
+	return h
 }
 
 func (h *testHarness) createUser(t *testing.T, consented bool) (uuid.UUID, string) {
@@ -581,14 +637,14 @@ func TestInsightsValidationAndConsentGating(t *testing.T) {
 			wantCode: connect.CodeFailedPrecondition,
 		},
 		{
-			name: "returns Unimplemented for consented RefreshInsights",
+			name: "rejects unknown InsightsPeriod enum on RefreshInsights",
 			call: func() error {
 				_, err := h.client.RefreshInsights(ctx, authReq(tokenConsented, &reflectionreadv1.RefreshInsightsRequest{
-					Period: reflectionreadv1.InsightsPeriod_INSIGHTS_PERIOD_YEAR,
+					Period: reflectionreadv1.InsightsPeriod(99),
 				}))
 				return err
 			},
-			wantCode: connect.CodeUnimplemented,
+			wantCode: connect.CodeInvalidArgument,
 		},
 	}
 
@@ -712,6 +768,193 @@ func TestGetInsightsEdgeCases(t *testing.T) {
 		}
 		if resp.Msg.GetTotals().GetBooks() != 1 || resp.Msg.GetTotals().GetPages() != 180 || resp.Msg.GetTotals().GetActionsCompleted() != 1 {
 			t.Fatalf("totals = %+v, want {books:1 pages:180 actions:1}", resp.Msg.GetTotals())
+		}
+	})
+}
+
+func TestRefreshInsightsGuardsWatermarkCooldownAndCircuitBreaker(t *testing.T) {
+	t.Run("handles insufficient data, queueing, in-flight dedup, watermark dedup, 60s cooldown, and enqueue compensation", func(t *testing.T) {
+		startTime := time.Date(2098, time.May, 10, 12, 0, 0, 0, time.UTC)
+		h := newHarnessWithConfig(t, startTime, 0)
+		ctx := t.Context()
+		userID, token := h.createUser(t, true)
+
+		// Empty library -> insufficient_data without enqueueing Cloud Tasks.
+		emptyResp, err := h.client.RefreshInsights(ctx, authReq(token, &reflectionreadv1.RefreshInsightsRequest{
+			Period: reflectionreadv1.InsightsPeriod_INSIGHTS_PERIOD_YEAR,
+		}))
+		if err != nil {
+			t.Fatalf("RefreshInsights empty: %v", err)
+		}
+		if emptyResp.Msg.GetQueued() ||
+			emptyResp.Msg.GetSnapshot().GetStatus() != reflectionreadv1.InsightSnapshotStatus_INSIGHT_SNAPSHOT_STATUS_INSUFFICIENT_DATA {
+			t.Fatalf("unexpected empty refresh response: %+v", emptyResp.Msg)
+		}
+		if h.enqueuer.count() != 0 {
+			t.Fatalf("enqueuer calls = %d, want 0", h.enqueuer.count())
+		}
+
+		// Seed a finished book in the period -> RefreshInsights queues a Cloud Task.
+		bookID := uuid.NewV7()
+		var bookSeq int64
+		err = db.WithTenantWriteTx(ctx, h.pool, userID, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx,
+				`INSERT INTO user_books (id, user_id, title, author, page_count, status, finished_at)
+				 VALUES ($1, $2, 'Thinking in Systems', 'Donella Meadows', 240, 'read', $3)
+				 RETURNING sync_seq`,
+				bookID.String(), userID.String(), startTime.Add(-24*time.Hour),
+			).Scan(&bookSeq)
+		})
+		if err != nil {
+			t.Fatalf("seed book: %v", err)
+		}
+
+		queuedResp, err := h.client.RefreshInsights(ctx, authReq(token, &reflectionreadv1.RefreshInsightsRequest{
+			Period: reflectionreadv1.InsightsPeriod_INSIGHTS_PERIOD_YEAR,
+		}))
+		if err != nil {
+			t.Fatalf("RefreshInsights queued: %v", err)
+		}
+		if !queuedResp.Msg.GetQueued() ||
+			queuedResp.Msg.GetSnapshot().GetStatus() != reflectionreadv1.InsightSnapshotStatus_INSIGHT_SNAPSHOT_STATUS_QUEUED {
+			t.Fatalf("unexpected queued response: %+v", queuedResp.Msg)
+		}
+		if h.enqueuer.count() != 1 {
+			t.Fatalf("enqueuer calls = %d, want 1", h.enqueuer.count())
+		}
+
+		// In-flight dedup: calling again while queued returns queued=false and skips Cloud Tasks.
+		inFlightResp, err := h.client.RefreshInsights(ctx, authReq(token, &reflectionreadv1.RefreshInsightsRequest{
+			Period: reflectionreadv1.InsightsPeriod_INSIGHTS_PERIOD_YEAR,
+		}))
+		if err != nil {
+			t.Fatalf("RefreshInsights in-flight: %v", err)
+		}
+		if inFlightResp.Msg.GetQueued() || h.enqueuer.count() != 1 {
+			t.Fatalf("expected in-flight dedup, resp=%+v calls=%d", inFlightResp.Msg, h.enqueuer.count())
+		}
+
+		// Simulate worker completing the snapshot at current watermark.
+		snapID := queuedResp.Msg.GetSnapshot().GetId()
+		err = db.WithTenantWriteTx(ctx, h.pool, userID, func(tx pgx.Tx) error {
+			_, execErr := tx.Exec(ctx,
+				`UPDATE insight_snapshots
+				 SET status = 'ready',
+				     key_insight = 'Previous cached insight.',
+				     source_watermark = $2,
+				     generated_at = $3
+				 WHERE id = $1`,
+				snapID, bookSeq, h.currentNow(),
+			)
+			return execErr
+		})
+		if err != nil {
+			t.Fatalf("mark snapshot ready: %v", err)
+		}
+
+		// Watermark dedup: unchanged reading data returns cached snapshot with queued=false even within 60s.
+		cachedResp, err := h.client.RefreshInsights(ctx, authReq(token, &reflectionreadv1.RefreshInsightsRequest{
+			Period: reflectionreadv1.InsightsPeriod_INSIGHTS_PERIOD_YEAR,
+		}))
+		if err != nil {
+			t.Fatalf("RefreshInsights cached: %v", err)
+		}
+		if cachedResp.Msg.GetQueued() || cachedResp.Msg.GetSnapshot().GetKeyInsight() != "Previous cached insight." {
+			t.Fatalf("expected cached ready snapshot: %+v", cachedResp.Msg)
+		}
+		if h.enqueuer.count() != 1 {
+			t.Fatalf("watermark dedup enqueued extra task: calls=%d", h.enqueuer.count())
+		}
+
+		// Add a second book so watermark advances. Within 60s cooldown -> ResourceExhausted.
+		err = db.WithTenantWriteTx(ctx, h.pool, userID, func(tx pgx.Tx) error {
+			_, execErr := tx.Exec(ctx,
+				`INSERT INTO user_books (id, user_id, title, author, page_count, status, finished_at)
+				 VALUES ($1, $2, 'Deep Work', 'Cal Newport', 300, 'read', $3)`,
+				uuid.NewV7().String(), userID.String(), startTime.Add(-2*time.Hour),
+			)
+			return execErr
+		})
+		if err != nil {
+			t.Fatalf("seed second book: %v", err)
+		}
+
+		h.advanceNow(30 * time.Second)
+		_, err = h.client.RefreshInsights(ctx, authReq(token, &reflectionreadv1.RefreshInsightsRequest{
+			Period: reflectionreadv1.InsightsPeriod_INSIGHTS_PERIOD_YEAR,
+		}))
+		if got := connect.CodeOf(err); got != connect.CodeResourceExhausted {
+			t.Fatalf("cooldown error code = %v (err=%v), want CodeResourceExhausted", got, err)
+		}
+
+		// Advance past 60s cooldown. Enqueue failure reverts status to previous ready state.
+		h.advanceNow(31 * time.Second)
+		h.enqueuer.err = errors.New("cloud tasks error")
+		_, err = h.client.RefreshInsights(ctx, authReq(token, &reflectionreadv1.RefreshInsightsRequest{
+			Period: reflectionreadv1.InsightsPeriod_INSIGHTS_PERIOD_YEAR,
+		}))
+		if got := connect.CodeOf(err); got != connect.CodeUnavailable {
+			t.Fatalf("enqueue failure code = %v (err=%v), want CodeUnavailable", got, err)
+		}
+		h.enqueuer.err = nil
+
+		// Retry succeeds, keeps previous key_insight visible while queued, and enqueues task #2.
+		refresh2, err := h.client.RefreshInsights(ctx, authReq(token, &reflectionreadv1.RefreshInsightsRequest{
+			Period: reflectionreadv1.InsightsPeriod_INSIGHTS_PERIOD_YEAR,
+		}))
+		if err != nil {
+			t.Fatalf("RefreshInsights retry: %v", err)
+		}
+		if !refresh2.Msg.GetQueued() ||
+			refresh2.Msg.GetSnapshot().GetStatus() != reflectionreadv1.InsightSnapshotStatus_INSIGHT_SNAPSHOT_STATUS_QUEUED ||
+			refresh2.Msg.GetSnapshot().GetKeyInsight() != "Previous cached insight." {
+			t.Fatalf("unexpected refresh2 response: %+v", refresh2.Msg)
+		}
+		if h.enqueuer.count() != 2 {
+			t.Fatalf("enqueuer calls = %d, want 2", h.enqueuer.count())
+		}
+	})
+
+	t.Run("daily global cost circuit breaker blocks RefreshInsights with Unavailable", func(t *testing.T) {
+		breakerDay := time.Date(2098, time.May, 11, 12, 0, 0, 0, time.UTC)
+		h := newHarnessWithConfig(t, breakerDay, 40_000)
+		ctx := t.Context()
+
+		spenderID, _ := h.createUser(t, true)
+		userID, token := h.createUser(t, true)
+
+		err := db.WithTenantWriteTx(ctx, h.pool, spenderID, func(tx pgx.Tx) error {
+			_, execErr := tx.Exec(ctx,
+				`INSERT INTO usage_ledger (id, user_id, idempotency_key, operation, model, cost_micros, created_at)
+				 VALUES ($1, $2, 'insights-breaker-1', 'insight', 'gemini-4-hydrogen', 40000, $3)`,
+				uuid.NewV7().String(), spenderID.String(), breakerDay,
+			)
+			return execErr
+		})
+		if err != nil {
+			t.Fatalf("seed spend: %v", err)
+		}
+
+		err = db.WithTenantWriteTx(ctx, h.pool, userID, func(tx pgx.Tx) error {
+			_, execErr := tx.Exec(ctx,
+				`INSERT INTO user_books (id, user_id, title, author, status, finished_at)
+				 VALUES ($1, $2, 'Book', 'Author', 'read', $3)`,
+				uuid.NewV7().String(), userID.String(), breakerDay.Add(-time.Hour),
+			)
+			return execErr
+		})
+		if err != nil {
+			t.Fatalf("seed book: %v", err)
+		}
+
+		_, err = h.client.RefreshInsights(ctx, authReq(token, &reflectionreadv1.RefreshInsightsRequest{
+			Period: reflectionreadv1.InsightsPeriod_INSIGHTS_PERIOD_ALL,
+		}))
+		if got := connect.CodeOf(err); got != connect.CodeUnavailable {
+			t.Fatalf("breaker code = %v (err=%v), want CodeUnavailable", got, err)
+		}
+		if h.enqueuer.count() != 0 {
+			t.Fatalf("enqueuer calls = %d, want 0", h.enqueuer.count())
 		}
 	})
 }

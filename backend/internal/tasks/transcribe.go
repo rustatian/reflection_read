@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"strings"
 	"time"
 	"uuid"
@@ -21,17 +20,6 @@ import (
 )
 
 const (
-	// DefaultTranscribeModel is the Vertex AI Gemini model for zero-copy voice note transcription.
-	DefaultTranscribeModel = "gemini-4-hydrogen"
-	// DefaultGeminiLocation routes Vertex AI requests through Google's global endpoint.
-	DefaultGeminiLocation = "global"
-	// DefaultMaxTaskRetries matches Cloud Tasks max_attempts=5 (retry counts 0..4).
-	DefaultMaxTaskRetries = 4
-
-	// Conservative default microdollar rates per 1M tokens for usage_ledger cost tracking.
-	defaultInputMicrosPerMillionTokens  int64 = 300_000
-	defaultOutputMicrosPerMillionTokens int64 = 2_500_000
-
 	audioMIMEType          = "audio/mp4"
 	maxTranscriptRunes     = 20000
 	failedUploadErrMessage = "audio upload missing or exceeds 2 MB limit"
@@ -72,72 +60,8 @@ type ObjectInspector interface {
 	ObjectSize(ctx context.Context, objectKey string) (int64, error)
 }
 
-// GeminiTranscribeConfig configures the Vertex AI Gemini zero-copy voice transcriber.
-type GeminiTranscribeConfig struct {
-	Project                      string
-	Location                     string
-	Model                        string
-	BaseURL                      string
-	HTTPClient                   *http.Client
-	InputMicrosPerMillionTokens  int64
-	OutputMicrosPerMillionTokens int64
-}
-
-// GeminiTranscriber invokes Vertex AI Gemini using zero-copy gs:// audio parts.
-type GeminiTranscriber struct {
-	client                       *genai.Client
-	model                        string
-	inputMicrosPerMillionTokens  int64
-	outputMicrosPerMillionTokens int64
-}
-
-// NewGeminiTranscriber constructs a Vertex AI Gemini transcriber targeting GOOGLE_CLOUD_LOCATION=global.
-func NewGeminiTranscriber(ctx context.Context, cfg *GeminiTranscribeConfig) (*GeminiTranscriber, error) {
-	if cfg == nil {
-		return nil, errors.New("gemini transcribe config is required")
-	}
-
-	project := strings.TrimSpace(cfg.Project)
-	if project == "" {
-		return nil, errors.New("gcp project is required for gemini transcriber")
-	}
-	location := cmp.Or(strings.TrimSpace(cfg.Location), DefaultGeminiLocation)
-	model := cmp.Or(strings.TrimSpace(cfg.Model), DefaultTranscribeModel)
-
-	clientCfg := &genai.ClientConfig{
-		Backend:    genai.BackendVertexAI,
-		Project:    project,
-		Location:   location,
-		HTTPClient: cfg.HTTPClient,
-	}
-	if baseURL := strings.TrimSpace(cfg.BaseURL); baseURL != "" {
-		clientCfg.HTTPOptions = genai.HTTPOptions{BaseURL: baseURL}
-	}
-
-	client, err := genai.NewClient(ctx, clientCfg)
-	if err != nil {
-		return nil, fmt.Errorf("create genai transcribe client: %w", err)
-	}
-
-	inRate := cfg.InputMicrosPerMillionTokens
-	if inRate <= 0 {
-		inRate = defaultInputMicrosPerMillionTokens
-	}
-	outRate := cfg.OutputMicrosPerMillionTokens
-	if outRate <= 0 {
-		outRate = defaultOutputMicrosPerMillionTokens
-	}
-
-	return &GeminiTranscriber{
-		client:                       client,
-		model:                        model,
-		inputMicrosPerMillionTokens:  inRate,
-		outputMicrosPerMillionTokens: outRate,
-	}, nil
-}
-
 // Transcribe passes a zero-copy gs:// URI and book title/author context to Gemini and returns transcript and usage.
-func (g *GeminiTranscriber) Transcribe(ctx context.Context, input *TranscribeInput) (*TranscribeResult, error) {
+func (g *GeminiClient) Transcribe(ctx context.Context, input *TranscribeInput) (*TranscribeResult, error) {
 	if input == nil || !strings.HasPrefix(input.AudioGCSURI, "gs://") {
 		return nil, errors.New("valid gs:// audio uri is required")
 	}
@@ -181,39 +105,36 @@ func (g *GeminiTranscriber) Transcribe(ctx context.Context, input *TranscribeInp
 		return nil, errors.New("gemini returned empty transcript")
 	}
 
-	var inputTokens, outputTokens int32
-	if resp.UsageMetadata != nil {
-		inputTokens = max(0, resp.UsageMetadata.PromptTokenCount)
-		outputTokens = max(0, resp.UsageMetadata.CandidatesTokenCount)
-	}
-
+	usage := g.usageFromResponse(resp)
 	return &TranscribeResult{
 		Transcript:   transcript,
 		Model:        g.model,
-		InputTokens:  inputTokens,
-		OutputTokens: outputTokens,
-		CostMicros:   estimateCostMicros(inputTokens, outputTokens, g.inputMicrosPerMillionTokens, g.outputMicrosPerMillionTokens),
+		InputTokens:  usage.inputTokens,
+		OutputTokens: usage.outputTokens,
+		CostMicros:   usage.costMicros,
 	}, nil
 }
 
 // TranscribeWorkerConfig wires dependencies for executing voice note transcription Cloud Tasks.
 type TranscribeWorkerConfig struct {
-	Pool        *pgxpool.Pool
-	Objects     ObjectInspector
-	Transcriber Transcriber
-	MaxRetries  int
-	Now         func() time.Time
-	Logger      *slog.Logger
+	Pool                   *pgxpool.Pool
+	Objects                ObjectInspector
+	Transcriber            Transcriber
+	MaxRetries             int
+	DailyAICostLimitMicros int64
+	Now                    func() time.Time
+	Logger                 *slog.Logger
 }
 
 // TranscribeWorker executes zero-copy voice note transcription jobs with idempotent DB and usage_ledger updates.
 type TranscribeWorker struct {
-	pool        *pgxpool.Pool
-	objects     ObjectInspector
-	transcriber Transcriber
-	maxRetries  int
-	now         func() time.Time
-	logger      *slog.Logger
+	pool                 *pgxpool.Pool
+	objects              ObjectInspector
+	transcriber          Transcriber
+	maxRetries           int
+	dailyCostLimitMicros int64
+	now                  func() time.Time
+	logger               *slog.Logger
 }
 
 // NewTranscribeWorker constructs a TranscribeWorker with safe defaults.
@@ -225,6 +146,10 @@ func NewTranscribeWorker(cfg *TranscribeWorkerConfig) *TranscribeWorker {
 	if maxRetries <= 0 {
 		maxRetries = DefaultMaxTaskRetries
 	}
+	dailyLimit := cfg.DailyAICostLimitMicros
+	if dailyLimit <= 0 {
+		dailyLimit = db.DefaultDailyAICostLimitMicros
+	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -235,12 +160,13 @@ func NewTranscribeWorker(cfg *TranscribeWorkerConfig) *TranscribeWorker {
 	}
 
 	return &TranscribeWorker{
-		pool:        cfg.Pool,
-		objects:     cfg.Objects,
-		transcriber: cfg.Transcriber,
-		maxRetries:  maxRetries,
-		now:         nowFn,
-		logger:      logger,
+		pool:                 cfg.Pool,
+		objects:              cfg.Objects,
+		transcriber:          cfg.Transcriber,
+		maxRetries:           maxRetries,
+		dailyCostLimitMicros: dailyLimit,
+		now:                  nowFn,
+		logger:               logger,
 	}
 }
 
@@ -322,6 +248,10 @@ func (w *TranscribeWorker) processTranscribe(ctx context.Context, ids transcribe
 	bucket := strings.TrimSpace(w.objects.Bucket())
 	if bucket == "" {
 		return errors.New("user media bucket name is empty")
+	}
+
+	if err := db.CheckDailyAICostLimit(ctx, w.pool, w.now().UTC(), w.dailyCostLimitMicros); err != nil {
+		return err
 	}
 
 	res, err := w.transcriber.Transcribe(ctx, &TranscribeInput{
@@ -499,26 +429,4 @@ func parseTranscribePayload(p *TranscribeTaskPayload) (transcribeTaskIDs, error)
 		userID: userID,
 		noteID: noteID,
 	}, nil
-}
-
-func estimateCostMicros(inputTokens, outputTokens int32, inRatePerMillion, outRatePerMillion int64) int64 {
-	var total int64
-	if inputTokens > 0 {
-		total += (int64(inputTokens)*inRatePerMillion + 999_999) / 1_000_000
-	}
-	if outputTokens > 0 {
-		total += (int64(outputTokens)*outRatePerMillion + 999_999) / 1_000_000
-	}
-	return total
-}
-
-func truncateRunes(s string, maxRunes int) string {
-	count := 0
-	for i := range s {
-		if count == maxRunes {
-			return s[:i]
-		}
-		count++
-	}
-	return s
 }

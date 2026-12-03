@@ -20,16 +20,34 @@ import (
 )
 
 const (
+	// DefaultRefreshCooldown is the minimum delay between insight refresh triggers for one user.
+	DefaultRefreshCooldown = 60 * time.Second
+
 	minTimelineYear = 2000
 	maxTimelineYear = 2100
 )
 
-// ErrInvalidInput marks client validation failures mapped to CodeInvalidArgument.
-var ErrInvalidInput = errors.New("invalid input")
+var (
+	// ErrInvalidInput marks client validation failures mapped to CodeInvalidArgument.
+	ErrInvalidInput = errors.New("invalid input")
+	// ErrCooldownActive marks a per-user insight refresh cooldown rejection mapped to CodeResourceExhausted.
+	ErrCooldownActive = errors.New("please wait before refreshing insights")
+)
 
 // MediaSigner signs private user media download URLs for custom covers.
 type MediaSigner interface {
 	SignGetURL(ctx context.Context, objectKey string, expiresAt time.Time) (string, error)
+}
+
+// InsightEnqueuer enqueues asynchronous period insight jobs in Cloud Tasks.
+type InsightEnqueuer interface {
+	EnqueueInsight(ctx context.Context, userID, snapshotID uuid.UUID, period, idempotencyKey string) error
+}
+
+// RefreshOutput holds the snapshot returned by RefreshInsights and whether a Cloud Task was enqueued.
+type RefreshOutput struct {
+	Snapshot *Snapshot
+	Queued   bool
 }
 
 // Totals holds aggregated reading counts for a selected period.
@@ -87,26 +105,40 @@ type Response struct {
 
 // ServiceConfig wires dependencies for InsightService.
 type ServiceConfig struct {
-	Pool          *pgxpool.Pool
-	Media         MediaSigner
-	CatalogCovers library.CatalogCoverURLer
-	Now           func() time.Time
-	Logger        *slog.Logger
+	Pool                   *pgxpool.Pool
+	Media                  MediaSigner
+	CatalogCovers          library.CatalogCoverURLer
+	InsightEnqueuer        InsightEnqueuer
+	RefreshCooldown        time.Duration
+	DailyAICostLimitMicros int64
+	Now                    func() time.Time
+	Logger                 *slog.Logger
 }
 
-// Service implements InsightService reading analytics queries.
+// Service implements InsightService reading analytics queries and AI key insight refreshes.
 type Service struct {
-	pool          *pgxpool.Pool
-	media         MediaSigner
-	catalogCovers library.CatalogCoverURLer
-	now           func() time.Time
-	logger        *slog.Logger
+	pool                 *pgxpool.Pool
+	media                MediaSigner
+	catalogCovers        library.CatalogCoverURLer
+	insightEnqueuer      InsightEnqueuer
+	refreshCooldown      time.Duration
+	dailyCostLimitMicros int64
+	now                  func() time.Time
+	logger               *slog.Logger
 }
 
 // NewService constructs an InsightService with safe defaults.
 func NewService(cfg *ServiceConfig) *Service {
 	if cfg == nil {
 		cfg = &ServiceConfig{}
+	}
+	cooldown := cfg.RefreshCooldown
+	if cooldown <= 0 {
+		cooldown = DefaultRefreshCooldown
+	}
+	dailyLimit := cfg.DailyAICostLimitMicros
+	if dailyLimit <= 0 {
+		dailyLimit = db.DefaultDailyAICostLimitMicros
 	}
 	nowFn := cfg.Now
 	if nowFn == nil {
@@ -118,11 +150,14 @@ func NewService(cfg *ServiceConfig) *Service {
 	}
 
 	return &Service{
-		pool:          cfg.Pool,
-		media:         cfg.Media,
-		catalogCovers: cfg.CatalogCovers,
-		now:           nowFn,
-		logger:        logger,
+		pool:                 cfg.Pool,
+		media:                cfg.Media,
+		catalogCovers:        cfg.CatalogCovers,
+		insightEnqueuer:      cfg.InsightEnqueuer,
+		refreshCooldown:      cooldown,
+		dailyCostLimitMicros: dailyLimit,
+		now:                  nowFn,
+		logger:               logger,
 	}
 }
 
@@ -201,6 +236,313 @@ func (s *Service) GetInsights(ctx context.Context, userID uuid.UUID, period stri
 	}
 
 	return out, nil
+}
+
+type insightRefreshPlan struct {
+	output        *RefreshOutput
+	shouldSend    bool
+	snapshotID    uuid.UUID
+	prevStatus    *string
+	prevCreatedAt *time.Time
+}
+
+// RefreshInsights deduplicates unchanged reading data and in-flight jobs, handles insufficient-data
+// periods without calling Gemini, enforces the 60-second cooldown and daily global cost breaker,
+// and enqueues a Cloud Tasks job for the selected period.
+func (s *Service) RefreshInsights(ctx context.Context, userID uuid.UUID, period string) (*RefreshOutput, error) {
+	if s.pool == nil || s.insightEnqueuer == nil {
+		return nil, errors.New("insights refresh dependencies are not configured")
+	}
+
+	normalizedPeriod := cmp.Or(period, "year")
+	if !isValidPeriod(normalizedPeriod) {
+		return nil, fmt.Errorf("%w: period must be 3m, year, or all", ErrInvalidInput)
+	}
+
+	now := s.now().UTC()
+	plan, err := s.planInsightRefreshTx(ctx, userID, normalizedPeriod, now)
+	if err != nil {
+		return nil, err
+	}
+	if !plan.shouldSend {
+		return plan.output, nil
+	}
+
+	taskKey := fmt.Sprintf("insight:%s:%d", plan.snapshotID.String(), plan.output.Snapshot.SyncSeq)
+	if err := s.insightEnqueuer.EnqueueInsight(ctx, userID, plan.snapshotID, normalizedPeriod, taskKey); err != nil {
+		s.revertInsightStatusBestEffort(ctx, userID, plan.snapshotID, plan.output.Snapshot.SyncSeq, plan.prevStatus, plan.prevCreatedAt)
+		return nil, fmt.Errorf("enqueue insight refresh task: %w", err)
+	}
+	return plan.output, nil
+}
+
+func (s *Service) planInsightRefreshTx(
+	ctx context.Context,
+	userID uuid.UUID,
+	period string,
+	now time.Time,
+) (insightRefreshPlan, error) {
+	winStart, winEnd := periodWindow(period, int32(now.Year()), now)
+	var plan insightRefreshPlan
+
+	err := db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+		activity, err := loadInsightActivityStateTx(ctx, tx, winStart, winEnd)
+		if err != nil {
+			return err
+		}
+
+		stored, err := loadSnapshotWithWatermarkTx(ctx, tx, period)
+		if err != nil {
+			return err
+		}
+
+		if !activity.hasActivity {
+			if stored.snapshot != nil && stored.snapshot.Status == "insufficient_data" && activity.watermark <= stored.watermark {
+				plan.output = &RefreshOutput{Snapshot: stored.snapshot, Queued: false}
+				return nil
+			}
+			snap, upsertErr := upsertInsufficientSnapshotTx(ctx, tx, userID, period, activity.watermark, now)
+			if upsertErr != nil {
+				return upsertErr
+			}
+			plan.output = &RefreshOutput{Snapshot: snap, Queued: false}
+			return nil
+		}
+
+		if stored.snapshot != nil && (stored.snapshot.Status == "queued" || stored.snapshot.Status == "processing") {
+			plan.output = &RefreshOutput{Snapshot: stored.snapshot, Queued: false}
+			return nil
+		}
+		if stored.snapshot != nil && stored.snapshot.Status == "ready" && activity.watermark <= stored.watermark {
+			plan.output = &RefreshOutput{Snapshot: stored.snapshot, Queued: false}
+			return nil
+		}
+
+		if err := s.checkInsightCooldownTx(ctx, tx, now); err != nil {
+			return err
+		}
+		if err := db.CheckDailyAICostLimit(ctx, tx, now, s.dailyCostLimitMicros); err != nil {
+			return err
+		}
+
+		if stored.snapshot != nil {
+			plan.prevStatus = new(stored.snapshot.Status)
+			plan.prevCreatedAt = new(stored.createdAt)
+		}
+
+		row := tx.QueryRow(ctx,
+			`INSERT INTO insight_snapshots (id, user_id, period, status, source_watermark, created_at)
+			 VALUES ($1, $2, $3, 'queued', 0, $4)
+			 ON CONFLICT (user_id, period) DO UPDATE
+			 SET status = 'queued',
+			     created_at = EXCLUDED.created_at,
+			     deleted_at = NULL
+			 RETURNING id::text, period, status, key_insight, generated_at, updated_at, deleted_at, sync_seq`,
+			uuid.NewV7().String(), userID.String(), period, now,
+		)
+		snap, scanErr := scanSnapshotRow(row)
+		if scanErr != nil {
+			return fmt.Errorf("upsert queued insight snapshot: %w", scanErr)
+		}
+		snapID, parseErr := uuid.Parse(snap.ID)
+		if parseErr != nil {
+			return fmt.Errorf("parse insight snapshot id: %w", parseErr)
+		}
+
+		plan.snapshotID = snapID
+		plan.shouldSend = true
+		plan.output = &RefreshOutput{Snapshot: snap, Queued: true}
+		return nil
+	})
+	if err != nil {
+		return insightRefreshPlan{}, err
+	}
+	return plan, nil
+}
+
+func (s *Service) checkInsightCooldownTx(ctx context.Context, tx pgx.Tx, now time.Time) error {
+	var lastAt *time.Time
+	if err := tx.QueryRow(ctx,
+		`SELECT MAX(GREATEST(created_at, COALESCE(generated_at, created_at)))
+		 FROM insight_snapshots
+		 WHERE deleted_at IS NULL AND status IN ('queued', 'processing', 'ready')`,
+	).Scan(&lastAt); err != nil {
+		return fmt.Errorf("check insight refresh cooldown: %w", err)
+	}
+	if lastAt != nil && now.Sub(lastAt.UTC()) < s.refreshCooldown {
+		return ErrCooldownActive
+	}
+	return nil
+}
+
+func (s *Service) revertInsightStatusBestEffort(
+	ctx context.Context,
+	userID, snapshotID uuid.UUID,
+	expectedSyncSeq int64,
+	prevStatus *string,
+	prevCreatedAt *time.Time,
+) {
+	revertCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
+	targetStatus := "failed"
+	if prevStatus != nil && *prevStatus != "" {
+		targetStatus = *prevStatus
+	}
+
+	err := db.WithTenantWriteTx(revertCtx, s.pool, userID, func(tx pgx.Tx) error {
+		_, execErr := tx.Exec(revertCtx,
+			`UPDATE insight_snapshots
+			 SET status = $2,
+			     created_at = COALESCE($3, created_at)
+			 WHERE id = $1 AND sync_seq = $4 AND status = 'queued'`,
+			snapshotID.String(), targetStatus, prevCreatedAt, expectedSyncSeq,
+		)
+		return execErr
+	})
+	if err != nil {
+		s.logger.WarnContext(ctx, "failed to revert insight snapshot status after enqueue error",
+			slog.String("snapshot_id", snapshotID.String()),
+			slog.String("error", err.Error()),
+		)
+	}
+}
+
+type insightActivityState struct {
+	watermark   int64
+	hasActivity bool
+}
+
+func loadInsightActivityStateTx(ctx context.Context, tx pgx.Tx, winStart, winEnd *time.Time) (insightActivityState, error) {
+	var (
+		state      insightActivityState
+		booksCount int
+		refsCount  int
+	)
+	if err := tx.QueryRow(ctx,
+		`SELECT GREATEST(
+		     COALESCE((SELECT MAX(sync_seq) FROM user_books), 0),
+		     COALESCE((SELECT MAX(sync_seq) FROM reflections), 0),
+		     COALESCE((SELECT MAX(sync_seq) FROM reflection_actions), 0)
+		 )`,
+	).Scan(&state.watermark); err != nil {
+		return insightActivityState{}, fmt.Errorf("load insight source watermark: %w", err)
+	}
+
+	if err := tx.QueryRow(ctx,
+		`SELECT count(*)::integer
+		 FROM user_books
+		 WHERE deleted_at IS NULL
+		   AND status IN ('read', 'reading')
+		   AND (
+		       $1::timestamptz IS NULL OR
+		       CASE WHEN status = 'read'
+		            THEN COALESCE(finished_at, updated_at)
+		            ELSE COALESCE(started_at, created_at)
+		       END >= $1
+		   )
+		   AND (
+		       $2::timestamptz IS NULL OR
+		       CASE WHEN status = 'read'
+		            THEN COALESCE(finished_at, updated_at)
+		            ELSE COALESCE(started_at, created_at)
+		       END < $2
+		   )`,
+		winStart, winEnd,
+	).Scan(&booksCount); err != nil {
+		return insightActivityState{}, fmt.Errorf("count period active books: %w", err)
+	}
+	if booksCount > 0 {
+		state.hasActivity = true
+		return state, nil
+	}
+
+	if err := tx.QueryRow(ctx,
+		`SELECT count(*)::integer
+		 FROM reflections r
+		 JOIN user_books ub ON ub.id = r.user_book_id AND ub.deleted_at IS NULL
+		 WHERE r.deleted_at IS NULL
+		   AND r.status = 'ready'
+		   AND r.summary_short IS NOT NULL
+		   AND char_length(trim(r.summary_short)) > 0
+		   AND ($1::timestamptz IS NULL OR COALESCE(r.generated_at, r.updated_at) >= $1)
+		   AND ($2::timestamptz IS NULL OR COALESCE(r.generated_at, r.updated_at) < $2)`,
+		winStart, winEnd,
+	).Scan(&refsCount); err != nil {
+		return insightActivityState{}, fmt.Errorf("count period ready reflections: %w", err)
+	}
+	state.hasActivity = refsCount > 0
+	return state, nil
+}
+
+func upsertInsufficientSnapshotTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	userID uuid.UUID,
+	period string,
+	watermark int64,
+	now time.Time,
+) (*Snapshot, error) {
+	row := tx.QueryRow(ctx,
+		`INSERT INTO insight_snapshots (id, user_id, period, status, key_insight, source_watermark, generated_at, created_at)
+		 VALUES ($1, $2, $3, 'insufficient_data', NULL, $4, NULL, $5)
+		 ON CONFLICT (user_id, period) DO UPDATE
+		 SET status = 'insufficient_data',
+		     key_insight = NULL,
+		     source_watermark = EXCLUDED.source_watermark,
+		     generated_at = NULL,
+		     deleted_at = NULL
+		 RETURNING id::text, period, status, key_insight, generated_at, updated_at, deleted_at, sync_seq`,
+		uuid.NewV7().String(), userID.String(), period, watermark, now,
+	)
+	snap, err := scanSnapshotRow(row)
+	if err != nil {
+		return nil, fmt.Errorf("upsert insufficient_data insight snapshot: %w", err)
+	}
+	return snap, nil
+}
+
+type storedInsightSnapshot struct {
+	snapshot  *Snapshot
+	watermark int64
+	createdAt time.Time
+}
+
+func loadSnapshotWithWatermarkTx(ctx context.Context, tx pgx.Tx, period string) (storedInsightSnapshot, error) {
+	sn := new(Snapshot)
+	var (
+		watermark int64
+		createdAt time.Time
+	)
+	err := tx.QueryRow(ctx,
+		`SELECT id::text, period, status, key_insight, generated_at, updated_at, deleted_at, sync_seq, source_watermark, created_at
+		 FROM insight_snapshots
+		 WHERE period = $1 AND deleted_at IS NULL
+		 LIMIT 1`,
+		period,
+	).Scan(
+		&sn.ID,
+		&sn.Period,
+		&sn.Status,
+		&sn.KeyInsight,
+		&sn.GeneratedAt,
+		&sn.UpdatedAt,
+		&sn.DeletedAt,
+		&sn.SyncSeq,
+		&watermark,
+		&createdAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storedInsightSnapshot{}, nil
+	}
+	if err != nil {
+		return storedInsightSnapshot{}, fmt.Errorf("load insight snapshot with watermark: %w", err)
+	}
+	return storedInsightSnapshot{
+		snapshot:  sn,
+		watermark: watermark,
+		createdAt: createdAt.UTC(),
+	}, nil
 }
 
 // LoadSnapshotsByIDsTx loads tenant insight_snapshots (including tombstones) in the exact order of ids.

@@ -43,6 +43,12 @@ const (
 	DefaultFreeVoiceMinutesLimit = 10
 	// DefaultProVoiceMinutesLimit is the monthly transcription cap in minutes for active pro-tier readers.
 	DefaultProVoiceMinutesLimit = 300
+	// DefaultFreeReflectionsLimit is the monthly book reflection cap for free-tier readers.
+	DefaultFreeReflectionsLimit = 2
+	// DefaultProReflectionsLimit is the monthly book reflection cap for active pro-tier readers.
+	DefaultProReflectionsLimit = 150
+	// DefaultReflectionCooldown is the minimum delay between reflection generations for one user.
+	DefaultReflectionCooldown = 60 * time.Second
 
 	defaultPageLimit     = 50
 	maxPageLimit         = 100
@@ -74,7 +80,9 @@ var (
 	// ErrIdempotencyConflict marks an idempotency-key reused for a different procedure or payload.
 	ErrIdempotencyConflict = errors.New("idempotency key conflict")
 	// ErrQuotaExceeded marks a monthly AI usage cap breach mapped to CodeResourceExhausted.
-	ErrQuotaExceeded = errors.New("monthly voice transcription quota exceeded")
+	ErrQuotaExceeded = errors.New("monthly ai quota exceeded")
+	// ErrCooldownActive marks a per-user reflection cooldown rejection mapped to CodeResourceExhausted.
+	ErrCooldownActive = errors.New("please wait before generating another reflection")
 )
 
 // MediaStore signs private user media upload and download URLs.
@@ -106,6 +114,11 @@ type AudioObjectInspector interface {
 // TranscriptionEnqueuer enqueues asynchronous voice transcription jobs in Cloud Tasks.
 type TranscriptionEnqueuer interface {
 	EnqueueTranscribe(ctx context.Context, userID, noteID uuid.UUID, idempotencyKey string) error
+}
+
+// ReflectionEnqueuer enqueues asynchronous structured book reflection jobs in Cloud Tasks.
+type ReflectionEnqueuer interface {
+	EnqueueReflect(ctx context.Context, userID, userBookID, reflectionID uuid.UUID, idempotencyKey string) error
 }
 
 // IdempotencyMeta carries validated request metadata for mutating RPC idempotency.
@@ -177,21 +190,21 @@ type Note struct {
 
 // Reflection represents a versioned AI reflection with computed staleness.
 type Reflection struct {
-	ID                   string
-	UserBookID           string
-	Version              int32
-	Status               string
-	WhatStayed           *string
-	WhereStuck           *string
-	AhaMoments           *string
-	PersonalConnections  *string
-	SummaryShort         *string
-	SourceNotesWatermark int64
-	GeneratedAt          *time.Time
-	Stale                bool
-	UpdatedAt            time.Time
-	DeletedAt            *time.Time
-	SyncSeq              int64
+	ID                   string     `json:"id"`
+	UserBookID           string     `json:"user_book_id"`
+	Version              int32      `json:"version"`
+	Status               string     `json:"status"`
+	WhatStayed           *string    `json:"what_stayed,omitzero"`
+	WhereStuck           *string    `json:"where_stuck,omitzero"`
+	AhaMoments           *string    `json:"aha_moments,omitzero"`
+	PersonalConnections  *string    `json:"personal_connections,omitzero"`
+	SummaryShort         *string    `json:"summary_short,omitzero"`
+	SourceNotesWatermark int64      `json:"source_notes_watermark"`
+	GeneratedAt          *time.Time `json:"generated_at,omitzero"`
+	Stale                bool       `json:"stale"`
+	UpdatedAt            time.Time  `json:"updated_at"`
+	DeletedAt            *time.Time `json:"deleted_at,omitzero"`
+	SyncSeq              int64      `json:"sync_seq"`
 }
 
 // ReflectionAction represents an action item attached to a library book.
@@ -211,17 +224,22 @@ type ReflectionAction struct {
 
 // ServiceConfig wires dependencies for LibraryService.
 type ServiceConfig struct {
-	Pool                  *pgxpool.Pool
-	Media                 MediaStore
-	AudioObjects          AudioObjectInspector
-	TranscribeEnqueuer    TranscriptionEnqueuer
-	CatalogCovers         CatalogCoverURLer
-	CoverEnsurer          CatalogCoverEnsurer
-	IdempotencyTTL        time.Duration
-	FreeVoiceMinutesLimit int
-	ProVoiceMinutesLimit  int
-	Now                   func() time.Time
-	Logger                *slog.Logger
+	Pool                   *pgxpool.Pool
+	Media                  MediaStore
+	AudioObjects           AudioObjectInspector
+	TranscribeEnqueuer     TranscriptionEnqueuer
+	ReflectEnqueuer        ReflectionEnqueuer
+	CatalogCovers          CatalogCoverURLer
+	CoverEnsurer           CatalogCoverEnsurer
+	IdempotencyTTL         time.Duration
+	FreeVoiceMinutesLimit  int
+	ProVoiceMinutesLimit   int
+	FreeReflectionsLimit   int
+	ProReflectionsLimit    int
+	ReflectionCooldown     time.Duration
+	DailyAICostLimitMicros int64
+	Now                    func() time.Time
+	Logger                 *slog.Logger
 }
 
 // Service implements tenant library books, notes, reflection reads, and actions.
@@ -230,11 +248,16 @@ type Service struct {
 	media                 MediaStore
 	audioObjects          AudioObjectInspector
 	transcribeEnqueuer    TranscriptionEnqueuer
+	reflectEnqueuer       ReflectionEnqueuer
 	catalogCovers         CatalogCoverURLer
 	coverEnsurer          CatalogCoverEnsurer
 	idempotencyTTL        time.Duration
 	freeVoiceMinutesLimit int
 	proVoiceMinutesLimit  int
+	freeReflectionsLimit  int
+	proReflectionsLimit   int
+	reflectionCooldown    time.Duration
+	dailyCostLimitMicros  int64
 	now                   func() time.Time
 	logger                *slog.Logger
 }
@@ -256,6 +279,22 @@ func NewService(cfg *ServiceConfig) *Service {
 	if proVoiceLimit <= 0 {
 		proVoiceLimit = DefaultProVoiceMinutesLimit
 	}
+	freeReflectLimit := cfg.FreeReflectionsLimit
+	if freeReflectLimit <= 0 {
+		freeReflectLimit = DefaultFreeReflectionsLimit
+	}
+	proReflectLimit := cfg.ProReflectionsLimit
+	if proReflectLimit <= 0 {
+		proReflectLimit = DefaultProReflectionsLimit
+	}
+	cooldown := cfg.ReflectionCooldown
+	if cooldown <= 0 {
+		cooldown = DefaultReflectionCooldown
+	}
+	dailyLimit := cfg.DailyAICostLimitMicros
+	if dailyLimit <= 0 {
+		dailyLimit = db.DefaultDailyAICostLimitMicros
+	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -270,11 +309,16 @@ func NewService(cfg *ServiceConfig) *Service {
 		media:                 cfg.Media,
 		audioObjects:          cfg.AudioObjects,
 		transcribeEnqueuer:    cfg.TranscribeEnqueuer,
+		reflectEnqueuer:       cfg.ReflectEnqueuer,
 		catalogCovers:         cfg.CatalogCovers,
 		coverEnsurer:          cfg.CoverEnsurer,
 		idempotencyTTL:        idemTTL,
 		freeVoiceMinutesLimit: freeVoiceLimit,
 		proVoiceMinutesLimit:  proVoiceLimit,
+		freeReflectionsLimit:  freeReflectLimit,
+		proReflectionsLimit:   proReflectLimit,
+		reflectionCooldown:    cooldown,
+		dailyCostLimitMicros:  dailyLimit,
 		now:                   nowFn,
 		logger:                logger,
 	}
@@ -558,6 +602,18 @@ func saveIdempotencyTx[T any](
 		return fmt.Errorf("save idempotency key: %w", err)
 	}
 	return nil
+}
+
+func (s *Service) saveIdempotencyBestEffort[T any](ctx context.Context, userID uuid.UUID, idem *IdempotencyMeta, resp *T, now time.Time) {
+	if idem == nil || idem.Key == "" {
+		return
+	}
+	err := db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+		return saveIdempotencyTx(ctx, tx, userID, idem, resp, now.Add(s.idempotencyTTL))
+	})
+	if err != nil {
+		s.logger.WarnContext(ctx, "failed to save idempotency record", slog.String("error", err.Error()))
+	}
 }
 
 func isPGCode(err error, code string) bool {
