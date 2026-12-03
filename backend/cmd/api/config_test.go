@@ -119,3 +119,47 @@ func TestAPIConfigValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadAPIConfig(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		env         map[string]string
+		wantHasDB   bool
+		wantErrPart string
+	}{
+		{
+			name:      "loads discrete DB variables into DatabaseURL",
+			env:       map[string]string{"DB_HOST": "10.20.0.3", "DB_NAME": "reflection_read", "DB_USER": "app_user", "DB_PASSWORD": "secret"},
+			wantHasDB: true,
+		},
+		{
+			name:        "returns error on incomplete discrete DB variables",
+			env:         map[string]string{"DB_HOST": "10.20.0.3", "DB_USER": "app_user"},
+			wantErrPart: "DB_NAME",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg, err := loadAPIConfig(func(key string) string {
+				return tc.env[key]
+			})
+			if tc.wantErrPart != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErrPart) {
+					t.Fatalf("loadAPIConfig() error = %v, want error containing %q", err, tc.wantErrPart)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("loadAPIConfig() unexpected error: %v", err)
+			}
+			if (cfg.DatabaseURL != "") != tc.wantHasDB {
+				t.Fatalf("DatabaseURL populated = %v, want %v", cfg.DatabaseURL != "", tc.wantHasDB)
+			}
+		})
+	}
+}

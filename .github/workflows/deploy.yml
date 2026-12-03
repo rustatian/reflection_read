@@ -21,10 +21,25 @@ env:
   DEPLOYER_SERVICE_ACCOUNT: reflection-read-deployer@reflection-read.iam.gserviceaccount.com
   API_SERVICE_NAME: reflection-read-api
   API_SERVICE_ACCOUNT: reflection-read-api@reflection-read.iam.gserviceaccount.com
+  API_SERVICE_URL: https://reflection-read-api-isx25dxi2a-ez.a.run.app
   MIGRATE_JOB_NAME: reflection-read-migrate
   MIGRATOR_SERVICE_ACCOUNT: reflection-read-migrator@reflection-read.iam.gserviceaccount.com
+  TASKS_INVOKER_SERVICE_ACCOUNT: reflection-read-tasks-invoker@reflection-read.iam.gserviceaccount.com
   VPC_NETWORK: reflection-read-vpc
   VPC_SUBNET: reflection-read-cloud-run
+  DB_PRIVATE_IP: 10.20.0.3
+  DB_NAME: reflection_read
+  USER_MEDIA_BUCKET: reflection-read-user-media
+  CATALOG_COVERS_BUCKET: reflection-read-catalog-covers
+  CLOUD_TASKS_LOCATION: europe-west1
+  CLOUD_TASKS_QUEUE: reflection-jobs
+  APPLE_CLIENT_ID: com.rustatian.reflectionread
+  APPLE_TEAM_ID: TBPK9C57CU
+  APPLE_KEY_ID: SR8SAPCZLL
+  GOOGLE_CLIENT_ID: 475346654586-98qk7nccrqjug637l24gfoaiaeno9ak9.apps.googleusercontent.com
+  REVENUECAT_PROJECT_ID: proj48524acb
+  REVENUECAT_ENTITLEMENT_ID: entl89c69535b2
+  REVENUECAT_ENTITLEMENT_LOOKUP_KEY: reflection_read_pro
 
 jobs:
   deploy:
@@ -55,6 +70,7 @@ jobs:
       - name: Deploy and run migration Cloud Run Job
         run: |
           IMAGE="${ARTIFACT_REGISTRY}/api:${GITHUB_SHA}"
+          MIGRATE_ENV_VARS="DB_HOST=${DB_PRIVATE_IP},DB_PORT=5432,DB_NAME=${DB_NAME},DB_USER=migrator,DB_SSLMODE=require"
           gcloud run jobs deploy "${MIGRATE_JOB_NAME}" \
             --project="${PROJECT_ID}" \
             --region="${REGION}" \
@@ -64,6 +80,8 @@ jobs:
             --network="${VPC_NETWORK}" \
             --subnet="${VPC_SUBNET}" \
             --vpc-egress="private-ranges-only" \
+            --set-env-vars="${MIGRATE_ENV_VARS}" \
+            --set-secrets="DB_PASSWORD=db-migrator-password:latest" \
             --max-retries=0 \
             --execute-now \
             --wait \
@@ -72,6 +90,36 @@ jobs:
       - name: Deploy Cloud Run API service
         run: |
           IMAGE="${ARTIFACT_REGISTRY}/api:${GITHUB_SHA}"
+          API_ENV_VARS="DB_HOST=${DB_PRIVATE_IP}"
+          API_ENV_VARS="${API_ENV_VARS},DB_PORT=5432"
+          API_ENV_VARS="${API_ENV_VARS},DB_NAME=${DB_NAME}"
+          API_ENV_VARS="${API_ENV_VARS},DB_USER=app_user"
+          API_ENV_VARS="${API_ENV_VARS},DB_SSLMODE=require"
+          API_ENV_VARS="${API_ENV_VARS},APPLE_CLIENT_ID=${APPLE_CLIENT_ID}"
+          API_ENV_VARS="${API_ENV_VARS},APPLE_TEAM_ID=${APPLE_TEAM_ID}"
+          API_ENV_VARS="${API_ENV_VARS},APPLE_KEY_ID=${APPLE_KEY_ID}"
+          API_ENV_VARS="${API_ENV_VARS},GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}"
+          API_ENV_VARS="${API_ENV_VARS},USER_MEDIA_BUCKET=${USER_MEDIA_BUCKET}"
+          API_ENV_VARS="${API_ENV_VARS},GCS_SIGNING_SERVICE_ACCOUNT=${API_SERVICE_ACCOUNT}"
+          API_ENV_VARS="${API_ENV_VARS},CATALOG_COVERS_BUCKET=${CATALOG_COVERS_BUCKET}"
+          API_ENV_VARS="${API_ENV_VARS},GOOGLE_CLOUD_PROJECT=${PROJECT_ID}"
+          API_ENV_VARS="${API_ENV_VARS},GOOGLE_CLOUD_LOCATION=global"
+          API_ENV_VARS="${API_ENV_VARS},CLOUD_TASKS_LOCATION=${CLOUD_TASKS_LOCATION}"
+          API_ENV_VARS="${API_ENV_VARS},CLOUD_TASKS_QUEUE=${CLOUD_TASKS_QUEUE}"
+          API_ENV_VARS="${API_ENV_VARS},CLOUD_TASKS_TARGET_URL=${API_SERVICE_URL}"
+          API_ENV_VARS="${API_ENV_VARS},CLOUD_TASKS_INVOKER_EMAIL=${TASKS_INVOKER_SERVICE_ACCOUNT}"
+          API_ENV_VARS="${API_ENV_VARS},REVENUECAT_PROJECT_ID=${REVENUECAT_PROJECT_ID}"
+          API_ENV_VARS="${API_ENV_VARS},REVENUECAT_ENTITLEMENT_ID=${REVENUECAT_ENTITLEMENT_ID}"
+          API_ENV_VARS="${API_ENV_VARS},REVENUECAT_ENTITLEMENT_LOOKUP_KEY=${REVENUECAT_ENTITLEMENT_LOOKUP_KEY}"
+
+          API_SECRETS="DB_PASSWORD=db-app-password:latest"
+          API_SECRETS="${API_SECRETS},JWT_SIGNING_KEY_PEM=jwt-signing-key:latest"
+          API_SECRETS="${API_SECRETS},TOKEN_ENCRYPTION_KEY_BASE64=token-encryption-key:latest"
+          API_SECRETS="${API_SECRETS},APPLE_PRIVATE_KEY_PEM=apple-private-key:latest"
+          API_SECRETS="${API_SECRETS},ISBNDB_API_KEY=isbndb-api-key:latest"
+          API_SECRETS="${API_SECRETS},REVENUECAT_API_KEY=revenuecat-api-key:latest"
+          API_SECRETS="${API_SECRETS},REVENUECAT_WEBHOOK_SECRET=revenuecat-webhook-secret:latest"
+
           gcloud run deploy "${API_SERVICE_NAME}" \
             --project="${PROJECT_ID}" \
             --region="${REGION}" \
@@ -82,12 +130,15 @@ jobs:
             --network="${VPC_NETWORK}" \
             --subnet="${VPC_SUBNET}" \
             --vpc-egress="private-ranges-only" \
+            --set-env-vars="${API_ENV_VARS}" \
+            --set-secrets="${API_SECRETS}" \
             --min-instances=0 \
             --max-instances=5 \
             --allow-unauthenticated \
             --quiet
 
-      - name: Verify deployed health endpoint
+      - name: Verify deployed health and readiness endpoints
         run: |
           SERVICE_URL="$(gcloud run services describe "${API_SERVICE_NAME}" --project="${PROJECT_ID}" --region="${REGION}" --format="value(status.url)" --quiet)"
           curl --fail --silent --show-error "${SERVICE_URL}/health"
+          curl --fail --silent --show-error "${SERVICE_URL}/ready"
