@@ -1,0 +1,4 @@
+#include "Base.xcconfig"
+
+API_BASE_URL = https:/$()/reflection-read-api-isx25dxi2a-ez.a.run.app
+APS_ENVIRONMENT = production

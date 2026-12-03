@@ -1,0 +1,15 @@
+version: v2
+clean: true
+plugins:
+  - remote: buf.build/apple/swift:v1.41.0
+    out: ios/Packages/ReflectionReadCore/Sources/ReflectionReadProto
+    opt:
+      - Visibility=Public
+      - FileNaming=PathToUnderscores
+  - remote: buf.build/grpc/swift-protobuf:v2.5.0
+    out: ios/Packages/ReflectionReadCore/Sources/ReflectionReadProto
+    opt:
+      - Client=true
+      - Server=false
+      - Visibility=Public
+      - FileNaming=PathToUnderscores
