@@ -1,3 +1,4 @@
+import ReflectionReadCore
 import SwiftUI
 
 enum InsightsPeriodSelection: String, CaseIterable, Identifiable, Sendable {
@@ -12,6 +13,14 @@ enum InsightsPeriodSelection: String, CaseIterable, Identifiable, Sendable {
         case .threeMonths: "3 months"
         case .year: "Year"
         case .allTime: "All time"
+        }
+    }
+
+    var apiPeriod: InsightsPeriodValue {
+        switch self {
+        case .threeMonths: .threeMonths
+        case .year: .year
+        case .allTime: .all
         }
     }
 }

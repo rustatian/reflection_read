@@ -1,11 +1,95 @@
+import PhotosUI
 import ReflectionReadCore
+import StoreKit
+import SwiftData
 import SwiftUI
+import UIKit
 
 struct MeShellView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.modelContext) private var modelContext
+
+    @Query private var storedProfiles: [LocalReaderProfile]
+    @Query private var storedEntitlements: [LocalEntitlement]
+
     let profile: ReaderProfile
     let sessionStore: AuthSessionStore
+    let syncCoordinator: AppSyncCoordinator?
     @Binding var themeMode: AppThemeMode
+
+    @State private var selectedAvatarPhoto: PhotosPickerItem?
+    @State private var avatarImage: UIImage?
+    @State private var isUploadingAvatar = false
+    @State private var showEditProfileSheet = false
+    @State private var showAddFocusSkill = false
+    @State private var newFocusSkillText = ""
+    @State private var showDeleteAccountSheet = false
+    @State private var errorMessage: String?
+
+    private var localProfile: LocalReaderProfile? {
+        storedProfiles.first
+    }
+
+    private var displayName: String {
+        localProfile?.displayName ?? profile.displayName
+    }
+
+    private var roleHeadline: String? {
+        if let localProfile {
+            return localProfile.roleHeadline
+        }
+        return profile.roleHeadline
+    }
+
+    private var bio: String? {
+        if let localProfile {
+            return localProfile.bio
+        }
+        return profile.bio
+    }
+
+    private var focusSkills: [String] {
+        if let localProfile {
+            return localProfile.focusSkillNames
+        }
+        return profile.focusSkills.filter { $0.deletedAt == nil }.map(\.name)
+    }
+
+    private var avatarURL: URL? {
+        if let urlString = localProfile?.avatarURLString, let url = URL(string: urlString) {
+            return url
+        }
+        return profile.avatarURL
+    }
+
+    private var activeEntitlement: EntitlementInfo {
+        if let local = storedEntitlements.first {
+            return EntitlementInfo(
+                tier: local.tier,
+                status: local.status,
+                expiresAt: local.expiresAt,
+                willRenew: local.willRenew,
+                updatedAt: local.updatedAt
+            )
+        }
+        return profile.entitlement
+    }
+
+    private var voiceMinutesUsed: Double {
+        localProfile?.voiceMinutesUsed ?? profile.quota.voiceMinutesUsed
+    }
+
+    private var voiceMinutesLimit: Int {
+        localProfile?.voiceMinutesLimit ?? profile.quota.voiceMinutesLimit
+    }
+
+    private var reflectionsUsed: Int {
+        localProfile?.reflectionsUsed ?? profile.quota.reflectionsUsed
+    }
+
+    private var reflectionsLimit: Int {
+        localProfile?.reflectionsLimit ?? profile.quota.reflectionsLimit
+    }
 
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
@@ -13,137 +97,499 @@ struct MeShellView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    Text("My Reader Profile")
-                        .font(AppTypography.screenTitle)
-                        .foregroundStyle(palette.textPrimary)
-                        .padding(.top, 12)
+                    headerBar(palette: palette)
+                    avatarAndIdentitySection(palette: palette)
 
-                    VStack(spacing: 12) {
-                        Circle()
-                            .fill(palette.surfaceSecondary)
-                            .stroke(palette.accent, lineWidth: 2)
-                            .frame(width: 84, height: 84)
-                            .overlay {
-                                Text(initials(for: profile.displayName))
-                                    .font(AppTypography.sectionTitle)
-                                    .foregroundStyle(palette.accent)
-                            }
-                            .accessibilityHidden(true)
-
-                        Text(profile.displayName)
-                            .font(AppTypography.sectionTitle)
-                            .foregroundStyle(palette.textPrimary)
-
-                        if let headline = profile.roleHeadline, !headline.isEmpty {
-                            Text(headline)
-                                .font(AppTypography.footnote)
-                                .foregroundStyle(palette.textSecondary)
-                                .multilineTextAlignment(.center)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-
-                    if let bio = profile.bio, !bio.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("About me")
-                                .font(AppTypography.cardTitle)
-                                .foregroundStyle(palette.textPrimary)
-
-                            Text(bio)
-                                .font(AppTypography.subheadline)
-                                .foregroundStyle(palette.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(18)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .editorialCard(cornerRadius: 20)
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(AppTypography.footnote)
+                            .foregroundStyle(palette.destructive)
                     }
 
-                    if !profile.focusSkills.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("My reading focus")
-                                .font(AppTypography.cardTitle)
-                                .foregroundStyle(palette.textPrimary)
-
-                            ScrollView(.horizontal) {
-                                HStack(spacing: 8) {
-                                    ForEach(profile.focusSkills) { skill in
-                                        SkillChipView(title: skill.name)
-                                    }
-                                }
-                            }
-                            .scrollIndicators(.hidden)
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Appearance")
-                            .font(AppTypography.cardTitle)
-                            .foregroundStyle(palette.textPrimary)
-
-                        Picker("Appearance", selection: $themeMode) {
-                            ForEach(AppThemeMode.allCases) { mode in
-                                Text(mode.title).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                    }
-                    .padding(18)
-                    .editorialCard(cornerRadius: 20)
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Privacy & GDPR")
-                            .font(AppTypography.cardTitle)
-                            .foregroundStyle(palette.textPrimary)
-
-                        HStack {
-                            Text("AI processing consent")
-                                .font(AppTypography.subheadline)
-                                .foregroundStyle(palette.textPrimary)
-                            Spacer()
-                            Text(profile.hasAIConsent ? "Allowed" : "Not granted")
-                                .font(.system(.footnote, design: .default, weight: .semibold))
-                                .foregroundStyle(profile.hasAIConsent ? palette.accent : palette.textSecondary)
-                        }
-
-                        if !profile.hasAIConsent {
-                            Button("Review AI consent") {
-                                sessionStore.presentAIConsent()
-                            }
-                            .buttonStyle(PrimaryButtonStyle())
-                        }
-
-                        Link("Privacy Policy", destination: GDPRConsentPolicy.privacyPolicyURL)
-                            .font(.system(.subheadline, design: .default, weight: .semibold))
-                            .foregroundStyle(palette.accent)
-                    }
-                    .padding(18)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .editorialCard(cornerRadius: 20)
-
-                    Button {
-                        Task {
-                            await sessionStore.signOut()
-                        }
-                    } label: {
-                        if sessionStore.isSigningOut {
-                            ProgressView()
-                                .tint(palette.textPrimary)
-                        } else {
-                            Text("Sign out")
-                        }
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
-                    .disabled(sessionStore.isSigningOut)
+                    aboutMeCard(palette: palette)
+                    readingFocusSection(palette: palette)
+                    subscriptionCard(palette: palette)
+                    appearanceCard(palette: palette)
+                    privacyAndAccountCard(palette: palette)
+                    signOutButton(palette: palette)
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 28)
             }
             .scrollIndicators(.hidden)
+            .refreshable {
+                await syncCoordinator?.syncNow(ignoreBackoff: true)
+            }
             .background(palette.canvas.ignoresSafeArea())
             .toolbarVisibility(.hidden, for: .navigationBar)
+            .task(id: avatarURL?.absoluteString ?? "") {
+                guard let avatarURL else { return }
+                avatarImage = await BookCoverFileStore.shared.loadOrFetchCoverImage(
+                    localPath: nil,
+                    remoteURL: avatarURL
+                )
+            }
+            .task(id: selectedAvatarPhoto) {
+                guard let selectedAvatarPhoto else { return }
+                await handlePickedAvatar(selectedAvatarPhoto)
+            }
+            .sheet(isPresented: $showEditProfileSheet) {
+                EditProfileSheetView(
+                    displayName: displayName,
+                    roleHeadline: roleHeadline,
+                    bio: bio,
+                    focusSkills: focusSkills
+                ) { validated in
+                    await saveProfileEdits(validated)
+                }
+            }
+            .sheet(isPresented: $showDeleteAccountSheet) {
+                DeleteAccountSheetView(
+                    isActivePro: activeEntitlement.isActivePro(at: Date()),
+                    isDeleting: sessionStore.isDeletingAccount
+                ) {
+                    await sessionStore.deleteAccount { () async throws(APIError) in
+                        guard let syncCoordinator else { return }
+                        try await syncCoordinator.deleteAccount()
+                    }
+                }
+                .interactiveDismissDisabled(sessionStore.isDeletingAccount)
+            }
         }
+    }
+
+    private func headerBar(palette: AppPalette) -> some View {
+        HStack {
+            Text("My Reader Profile")
+                .font(AppTypography.screenTitle)
+                .foregroundStyle(palette.textPrimary)
+
+            Spacer()
+
+            Button("Edit profile", systemImage: "square.and.pencil") {
+                showEditProfileSheet = true
+            }
+            .labelStyle(.iconOnly)
+            .font(.title3)
+            .foregroundStyle(palette.textPrimary)
+            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+            .contentShape(.rect)
+        }
+        .padding(.top, 12)
+    }
+
+    private func avatarAndIdentitySection(palette: AppPalette) -> some View {
+        let currentInitials = initials(for: displayName)
+        let currentAvatarImage = avatarImage
+        let uploading = isUploadingAvatar
+
+        return VStack(spacing: 10) {
+            PhotosPicker(selection: $selectedAvatarPhoto, matching: .images, photoLibrary: .shared()) {
+                ZStack(alignment: .bottomTrailing) {
+                    Group {
+                        if let currentAvatarImage {
+                            Image(uiImage: currentAvatarImage)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            Circle()
+                                .fill(palette.surfaceSecondary)
+                                .overlay {
+                                    Text(currentInitials)
+                                        .font(AppTypography.sectionTitle)
+                                        .foregroundStyle(palette.accent)
+                                }
+                        }
+                    }
+                    .frame(width: 96, height: 96)
+                    .clipShape(Circle())
+                    .overlay {
+                        Circle()
+                            .stroke(palette.accent, lineWidth: 2)
+                    }
+
+                    Group {
+                        if uploading {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(palette.onAccent)
+                        } else {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(palette.onAccent)
+                        }
+                    }
+                    .frame(width: 28, height: 28)
+                    .background(palette.accent, in: Circle())
+                    .overlay {
+                        Circle().stroke(palette.canvas, lineWidth: 2)
+                    }
+                }
+            }
+            .disabled(isUploadingAvatar)
+            .accessibilityLabel("Change profile photo")
+
+            Text(displayName)
+                .font(AppTypography.sectionTitle)
+                .foregroundStyle(palette.textPrimary)
+
+            if let roleHeadline, !roleHeadline.isEmpty {
+                Text(roleHeadline)
+                    .font(AppTypography.footnote)
+                    .foregroundStyle(palette.textSecondary)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+    }
+
+    private func aboutMeCard(palette: AppPalette) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("About me")
+                    .font(AppTypography.cardTitle)
+                    .foregroundStyle(palette.textPrimary)
+
+                Spacer()
+
+                Button("Edit") {
+                    showEditProfileSheet = true
+                }
+                .font(AppTypography.footnote)
+                .foregroundStyle(palette.accent)
+                .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                .contentShape(.rect)
+                .buttonStyle(.plain)
+            }
+
+            if let bio, !bio.isEmpty {
+                Text(bio)
+                    .font(AppTypography.subheadline)
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Add a short note about what you read and reflect on so AI reflections feel more personal.")
+                    .font(AppTypography.subheadline)
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 10)
+        .padding(.bottom, 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .editorialCard(cornerRadius: 20)
+    }
+
+    private func readingFocusSection(palette: AppPalette) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("My reading focus")
+                .font(AppTypography.cardTitle)
+                .foregroundStyle(palette.textPrimary)
+
+            FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                ForEach(focusSkills, id: \.self) { skill in
+                    RemovableSkillChipView(title: skill) {
+                        Task {
+                            await removeFocusSkill(skill)
+                        }
+                    }
+                }
+
+                Button {
+                    showAddFocusSkill.toggle()
+                } label: {
+                    Label("Add", systemImage: "plus")
+                        .font(AppTypography.chip)
+                        .foregroundStyle(palette.textPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .frame(minHeight: 36)
+                        .background {
+                            Capsule()
+                                .fill(palette.surface)
+                                .stroke(palette.border, lineWidth: 1)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if showAddFocusSkill {
+                HStack(spacing: 8) {
+                    TextField("Leadership, Psychology, Habits...", text: $newFocusSkillText)
+                        .font(AppTypography.subheadline)
+                        .foregroundStyle(palette.textPrimary)
+                        .accessibilityLabel("New reading focus skill")
+                        .submitLabel(.done)
+                        .onSubmit {
+                            Task {
+                                await addInlineFocusSkill()
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .editorialCard(cornerRadius: 12)
+
+                    Button("Add") {
+                        Task {
+                            await addInlineFocusSkill()
+                        }
+                    }
+                    .font(.system(.subheadline, design: .default, weight: .semibold))
+                    .foregroundStyle(palette.onAccent)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .background(palette.accentGradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func subscriptionCard(palette: AppPalette) -> some View {
+        let isPro = activeEntitlement.isActivePro(at: Date())
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Subscription & Usage")
+                    .font(AppTypography.cardTitle)
+                    .foregroundStyle(palette.textPrimary)
+
+                Spacer()
+
+                Text(isPro ? "Pro" : "Free")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(isPro ? palette.onAccent : palette.textPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background {
+                        Capsule()
+                            .fill(isPro ? AnyShapeStyle(palette.accentGradient) : AnyShapeStyle(palette.surfaceSecondary))
+                    }
+            }
+
+            HStack {
+                Text("Voice transcription")
+                    .font(AppTypography.subheadline)
+                    .foregroundStyle(palette.textSecondary)
+                Spacer()
+                Text("\(String(format: "%.1f", voiceMinutesUsed)) / \(voiceMinutesLimit) min")
+                    .font(.subheadline.weight(.medium).monospacedDigit())
+                    .foregroundStyle(palette.textPrimary)
+            }
+
+            HStack {
+                Text("Book reflections")
+                    .font(AppTypography.subheadline)
+                    .foregroundStyle(palette.textSecondary)
+                Spacer()
+                Text("\(reflectionsUsed) / \(reflectionsLimit)")
+                    .font(.subheadline.weight(.medium).monospacedDigit())
+                    .foregroundStyle(palette.textPrimary)
+            }
+
+            if isPro {
+                Button("Manage subscription") {
+                    Task {
+                        await openSubscriptionManagement()
+                    }
+                }
+                .buttonStyle(SecondaryButtonStyle())
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .editorialCard(cornerRadius: 20)
+    }
+
+    private func appearanceCard(palette: AppPalette) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Appearance")
+                .font(AppTypography.cardTitle)
+                .foregroundStyle(palette.textPrimary)
+
+            Picker("Appearance", selection: $themeMode) {
+                ForEach(AppThemeMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+        .padding(18)
+        .editorialCard(cornerRadius: 20)
+    }
+
+    private func privacyAndAccountCard(palette: AppPalette) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Privacy & GDPR")
+                .font(AppTypography.cardTitle)
+                .foregroundStyle(palette.textPrimary)
+
+            HStack {
+                Text("AI processing consent")
+                    .font(AppTypography.subheadline)
+                    .foregroundStyle(palette.textPrimary)
+                Spacer()
+                Text(profile.hasAIConsent ? "Allowed" : "Not granted")
+                    .font(.system(.footnote, design: .default, weight: .semibold))
+                    .foregroundStyle(profile.hasAIConsent ? palette.accent : palette.textSecondary)
+            }
+
+            if !profile.hasAIConsent {
+                Button("Review AI consent") {
+                    sessionStore.presentAIConsent()
+                }
+                .buttonStyle(PrimaryButtonStyle())
+            }
+
+            Link("Privacy Policy", destination: GDPRConsentPolicy.privacyPolicyURL)
+                .font(.system(.subheadline, design: .default, weight: .semibold))
+                .foregroundStyle(palette.accent)
+                .frame(minHeight: 44, alignment: .leading)
+
+            Divider()
+                .overlay(palette.border)
+
+            Button("Delete account", role: .destructive) {
+                showDeleteAccountSheet = true
+            }
+            .font(.system(.subheadline, design: .default, weight: .semibold))
+            .foregroundStyle(palette.destructive)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(.rect)
+            .buttonStyle(.plain)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .editorialCard(cornerRadius: 20)
+    }
+
+    private func signOutButton(palette: AppPalette) -> some View {
+        Button {
+            Task {
+                await sessionStore.signOut()
+            }
+        } label: {
+            if sessionStore.isSigningOut {
+                ProgressView()
+                    .tint(palette.textPrimary)
+            } else {
+                Text("Sign out")
+            }
+        }
+        .buttonStyle(SecondaryButtonStyle())
+        .disabled(sessionStore.isSigningOut)
+    }
+
+    private func handlePickedAvatar(_ item: PhotosPickerItem) async {
+        errorMessage = nil
+        isUploadingAvatar = true
+        defer { isUploadingAvatar = false }
+
+        do {
+            guard let rawData = try await item.loadTransferable(type: Data.self) else {
+                if !Task.isCancelled {
+                    errorMessage = "Could not load selected photo."
+                }
+                return
+            }
+            guard !Task.isCancelled else { return }
+
+            let normalized = await Task.detached(priority: .userInitiated) {
+                BookCoverFileStore.normalizeCoverJPEG(from: rawData, maxDimension: 512, compressionQuality: 0.85)
+            }.value
+            guard !Task.isCancelled else { return }
+            guard let jpegData = normalized else {
+                errorMessage = "Selected image could not be processed."
+                return
+            }
+
+            let previewImage = UIImage(data: jpegData)
+            if let syncCoordinator {
+                let updatedProfile = try await syncCoordinator.uploadAvatar(jpegData: jpegData)
+                if let previewImage {
+                    avatarImage = previewImage
+                }
+                sessionStore.applyProfileUpdate(updatedProfile)
+            } else if let previewImage {
+                avatarImage = previewImage
+            }
+        } catch {
+            if !Task.isCancelled {
+                errorMessage = error.localizedDescription
+            }
+        }
+        selectedAvatarPhoto = nil
+    }
+
+    private func saveProfileEdits(_ validated: ValidatedProfileForm) async -> String? {
+        errorMessage = nil
+        let mutation = UpdateMeMutation(
+            displayName: validated.displayName,
+            roleHeadline: validated.roleHeadline.map(PatchValue.set) ?? .clear,
+            bio: validated.bio.map(PatchValue.set) ?? .clear,
+            focusSkills: validated.focusSkills
+        )
+        return await applyProfileMutation(mutation)
+    }
+
+    private func addInlineFocusSkill() async {
+        switch ProfileFormValidator.appendFocusSkill(newFocusSkillText, to: focusSkills) {
+        case let .success(updated):
+            newFocusSkillText = ""
+            showAddFocusSkill = false
+            errorMessage = await applyProfileMutation(UpdateMeMutation(focusSkills: updated))
+        case let .failure(error):
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func removeFocusSkill(_ skill: String) async {
+        let updated = focusSkills.filter { $0 != skill }
+        errorMessage = await applyProfileMutation(UpdateMeMutation(focusSkills: updated))
+    }
+
+    private func applyProfileMutation(_ mutation: UpdateMeMutation) async -> String? {
+        if let syncCoordinator {
+            do {
+                try await syncCoordinator.updateProfile(mutation, fallbackProfile: profile)
+                return nil
+            } catch {
+                return error.localizedDescription
+            }
+        }
+
+        let target = localProfile ?? {
+            let created = LocalReaderProfile(id: profile.id, displayName: profile.displayName)
+            modelContext.insert(created)
+            return created
+        }()
+        if let name = mutation.displayName { target.displayName = name }
+        switch mutation.roleHeadline {
+        case .unchanged: break
+        case let .set(headline): target.roleHeadline = headline
+        case .clear: target.roleHeadline = nil
+        }
+        switch mutation.bio {
+        case .unchanged: break
+        case let .set(bio): target.bio = bio
+        case .clear: target.bio = nil
+        }
+        if let skills = mutation.focusSkills { target.focusSkillNames = skills }
+        target.updatedAt = Date()
+        try? modelContext.save()
+        return nil
+    }
+
+    private func openSubscriptionManagement() async {
+        guard let scene = UIApplication.shared.connectedScenes
+            .first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene else {
+            return
+        }
+        try? await AppStore.showManageSubscriptions(in: scene)
     }
 
     private func initials(for name: String) -> String {

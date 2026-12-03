@@ -11,7 +11,9 @@ enum LaunchPreviewMode: String, Sendable {
     case library = "library"
     case addBook = "addbook"
     case bookNotes = "booknotes"
+    case bookReflection = "bookreflection"
     case insights = "insights"
+    case timeline = "timeline"
     case me = "me"
 
     var initialAuthState: AuthState {
@@ -20,7 +22,7 @@ enum LaunchPreviewMode: String, Sendable {
             .signedOut
         case .consent:
             .signedIn(Self.sampleProfile(hasConsent: false))
-        case .library, .addBook, .bookNotes, .insights, .me:
+        case .library, .addBook, .bookNotes, .bookReflection, .insights, .timeline, .me:
             .signedIn(Self.sampleProfile(hasConsent: true))
         }
     }
@@ -34,26 +36,39 @@ enum LaunchPreviewMode: String, Sendable {
         case .addBook:
             .addBook
         case .bookNotes:
-            .bookDetail(Self.sampleGiveAndTakeBookID)
+            .bookDetail(Self.sampleGiveAndTakeBookID, .notes)
+        case .bookReflection:
+            .bookDetail(Self.sampleGiveAndTakeBookID, .reflection)
         default:
             nil
         }
     }
 
+    var opensTimeline: Bool {
+        self == .timeline
+    }
+
     var initialTab: AppTab {
         switch self {
-        case .insights: .insights
+        case .insights, .timeline: .insights
         case .me: .me
-        case .signIn, .consent, .library, .addBook, .bookNotes: .library
+        case .signIn, .consent, .library, .addBook, .bookNotes, .bookReflection: .library
         }
     }
 
     @MainActor
     func seedPreviewData(into container: ModelContainer) {
-        guard self == .library || self == .addBook || self == .bookNotes else { return }
+        guard self != .signIn && self != .consent else { return }
 
         let context = container.mainContext
-        let baseDate = Date()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let currentYear = calendar.component(.year, from: Date())
+        let janDate = calendar.date(from: DateComponents(year: currentYear, month: 1, day: 18)) ?? Date()
+        let marDate = calendar.date(from: DateComponents(year: currentYear, month: 3, day: 12)) ?? Date()
+        let junDate = calendar.date(from: DateComponents(year: currentYear, month: 6, day: 20)) ?? Date()
+        let sepDate = calendar.date(from: DateComponents(year: currentYear, month: 9, day: 10)) ?? Date()
+
         let books = [
             LocalBook(
                 id: Self.sampleGiveAndTakeBookID,
@@ -66,8 +81,9 @@ enum LaunchPreviewMode: String, Sendable {
                 status: .reading,
                 skillNames: ["Leadership", "Collaboration"],
                 notesCount: 3,
-                createdAt: baseDate.addingTimeInterval(-86_400 * 14),
-                updatedAt: baseDate
+                startedAt: marDate,
+                createdAt: marDate,
+                updatedAt: Date()
             ),
             LocalBook(
                 id: "01950000-0000-7000-8000-000000000102",
@@ -80,8 +96,9 @@ enum LaunchPreviewMode: String, Sendable {
                 status: .reading,
                 skillNames: ["Habits", "Productivity"],
                 notesCount: 8,
-                createdAt: baseDate.addingTimeInterval(-86_400 * 21),
-                updatedAt: baseDate.addingTimeInterval(-3600)
+                startedAt: sepDate,
+                createdAt: sepDate,
+                updatedAt: Date().addingTimeInterval(-3600)
             ),
             LocalBook(
                 id: "01950000-0000-7000-8000-000000000103",
@@ -92,10 +109,12 @@ enum LaunchPreviewMode: String, Sendable {
                 currentPage: 256,
                 progressPercent: 100,
                 status: .read,
-                skillNames: ["Mindset", "Finance"],
+                skillNames: ["Psychology", "Wellbeing"],
                 notesCount: 6,
-                createdAt: baseDate.addingTimeInterval(-86_400 * 45),
-                updatedAt: baseDate.addingTimeInterval(-86_400 * 5)
+                startedAt: junDate,
+                finishedAt: junDate,
+                createdAt: junDate,
+                updatedAt: junDate
             ),
             LocalBook(
                 id: "01950000-0000-7000-8000-000000000104",
@@ -106,10 +125,12 @@ enum LaunchPreviewMode: String, Sendable {
                 currentPage: 304,
                 progressPercent: 100,
                 status: .read,
-                skillNames: ["Focus", "Productivity"],
+                skillNames: ["Leadership", "Productivity"],
                 notesCount: 9,
-                createdAt: baseDate.addingTimeInterval(-86_400 * 60),
-                updatedAt: baseDate.addingTimeInterval(-86_400 * 12)
+                startedAt: janDate,
+                finishedAt: janDate,
+                createdAt: janDate,
+                updatedAt: janDate
             ),
         ]
 
@@ -117,6 +138,7 @@ enum LaunchPreviewMode: String, Sendable {
             context.insert(book)
         }
 
+        let baseDate = Date()
         let sampleNotes = [
             LocalNote(
                 id: "01950000-0000-7000-8000-000000000201",
@@ -132,7 +154,8 @@ enum LaunchPreviewMode: String, Sendable {
                 audioSizeBytes: 152_000,
                 transcriptionStatus: .ready,
                 createdAt: baseDate.addingTimeInterval(-86_400 * 1),
-                updatedAt: baseDate.addingTimeInterval(-86_400 * 1)
+                updatedAt: baseDate.addingTimeInterval(-86_400 * 1),
+                syncSeq: 10
             ),
             LocalNote(
                 id: "01950000-0000-7000-8000-000000000202",
@@ -141,7 +164,8 @@ enum LaunchPreviewMode: String, Sendable {
                 content: "Interesting thought: givers are not \"nice people\", but often the most strategic in the long term. I want to think about how this applies to my team.",
                 transcriptionStatus: .ready,
                 createdAt: baseDate.addingTimeInterval(-86_400 * 3),
-                updatedAt: baseDate.addingTimeInterval(-86_400 * 3)
+                updatedAt: baseDate.addingTimeInterval(-86_400 * 3),
+                syncSeq: 9
             ),
             LocalNote(
                 id: "01950000-0000-7000-8000-000000000203",
@@ -157,13 +181,82 @@ enum LaunchPreviewMode: String, Sendable {
                 audioSizeBytes: 116_000,
                 transcriptionStatus: .ready,
                 createdAt: baseDate.addingTimeInterval(-86_400 * 5),
-                updatedAt: baseDate.addingTimeInterval(-86_400 * 5)
+                updatedAt: baseDate.addingTimeInterval(-86_400 * 5),
+                syncSeq: 8
             ),
         ]
-
         for note in sampleNotes {
             context.insert(note)
         }
+
+        let reflectionID = "01950000-0000-7000-8000-000000000301"
+        context.insert(
+            LocalReflection(
+                id: reflectionID,
+                userBookID: Self.sampleGiveAndTakeBookID,
+                version: 1,
+                status: .ready,
+                whatStayed: "You returned to the idea of giving without seeing the immediate impact. It feels both challenging and deeply meaningful for you.",
+                whereStuck: "You are unsure how to stay generous and open while keeping healthy boundaries, especially in a leadership context.",
+                ahaMoments: "Givers are not just \"nice people\" - they can be strategic and create long-term value. This reframes giving for you.",
+                personalConnections: "This book triggers your ongoing question about how to build a culture of trust and collaboration in your team, and reminds you of past experiences where generosity paid off over time.",
+                summaryShort: "Balanced, boundary-aware generosity in leadership.",
+                sourceNotesWatermark: 10,
+                generatedAt: baseDate,
+                stale: false,
+                updatedAt: baseDate,
+                syncSeq: 12
+            )
+        )
+
+        let sampleActions = [
+            LocalReflectionAction(
+                id: "01950000-0000-7000-8000-000000000311",
+                userBookID: Self.sampleGiveAndTakeBookID,
+                reflectionID: reflectionID,
+                text: "Try a \"give first\" approach in one current project.",
+                isCompleted: true,
+                completedAt: baseDate,
+                sortOrder: 0,
+                updatedAt: baseDate,
+                syncSeq: 13
+            ),
+            LocalReflectionAction(
+                id: "01950000-0000-7000-8000-000000000312",
+                userBookID: Self.sampleGiveAndTakeBookID,
+                reflectionID: reflectionID,
+                text: "Revisit and set clearer boundaries for myself and the team.",
+                isCompleted: false,
+                sortOrder: 1,
+                updatedAt: baseDate,
+                syncSeq: 14
+            ),
+            LocalReflectionAction(
+                id: "01950000-0000-7000-8000-000000000313",
+                userBookID: Self.sampleGiveAndTakeBookID,
+                reflectionID: reflectionID,
+                text: "Share the key idea with my team at the next 1:1.",
+                isCompleted: false,
+                sortOrder: 2,
+                updatedAt: baseDate,
+                syncSeq: 15
+            ),
+        ]
+        for action in sampleActions {
+            context.insert(action)
+        }
+
+        context.insert(
+            LocalInsightSnapshot(
+                id: "01950000-0000-7000-8000-000000000401",
+                period: .year,
+                status: .ready,
+                keyInsight: "Lately you are deeply exploring leadership, trust, and healthy boundaries - a sign of an important personal and professional shift.",
+                generatedAt: baseDate,
+                updatedAt: baseDate,
+                syncSeq: 20
+            )
+        )
 
         try? context.save()
     }

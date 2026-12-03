@@ -15,6 +15,7 @@ final class AuthSessionStore {
     private(set) var isAuthenticating = false
     private(set) var isSavingConsent = false
     private(set) var isSigningOut = false
+    private(set) var isDeletingAccount = false
     var showAIConsentSheet = false
     var errorMessage: String?
 
@@ -149,7 +150,45 @@ final class AuthSessionStore {
         state = .signedOut
     }
 
+    func applyProfileUpdate(_ profile: ReaderProfile) {
+        guard case .signedIn = state else { return }
+        state = .signedIn(profile)
+    }
+
+    func deleteAccount(
+        remoteDelete: @MainActor () async throws(APIError) -> Void
+    ) async -> String? {
+        guard !isDeletingAccount else { return nil }
+        isDeletingAccount = true
+        errorMessage = nil
+        defer { isDeletingAccount = false }
+
+        do {
+            try await remoteDelete()
+        } catch .cancelled {
+            return nil
+        } catch .unauthenticated {
+            await resetUnauthenticatedSession()
+            return nil
+        } catch {
+            Self.logger.error("Account deletion failed: \(error.localizedDescription, privacy: .private)")
+            return error.localizedDescription
+        }
+
+        showAIConsentSheet = false
+        hasDeferredConsentThisSession = false
+        try? await tokenCoordinator.clearSession()
+        await onClearLocalData?()
+        state = .signedOut
+        return nil
+    }
+
     func handleUnauthenticatedSession() async {
+        guard !isDeletingAccount, !isSigningOut else { return }
+        await resetUnauthenticatedSession()
+    }
+
+    private func resetUnauthenticatedSession() async {
         try? await tokenCoordinator.clearSession()
         await onClearLocalData?()
         showAIConsentSheet = false

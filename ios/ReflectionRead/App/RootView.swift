@@ -8,6 +8,7 @@ struct RootView: View {
     let syncCoordinator: AppSyncCoordinator?
     let googleClientID: String
     var previewLibraryRoute: LibraryRoute?
+    var previewOpensTimeline: Bool = false
     @Binding var selectedTab: AppTab
     @Binding var themeMode: AppThemeMode
 
@@ -37,6 +38,7 @@ struct RootView: View {
                     sessionStore: sessionStore,
                     syncCoordinator: syncCoordinator,
                     previewLibraryRoute: previewLibraryRoute,
+                    previewOpensTimeline: previewOpensTimeline,
                     selectedTab: $selectedTab,
                     themeMode: $themeMode
                 )

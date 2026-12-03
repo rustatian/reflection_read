@@ -4,7 +4,7 @@ import SwiftUI
 
 enum LibraryRoute: Hashable {
     case addBook
-    case bookDetail(String)
+    case bookDetail(String, BookDetailTab = .notes)
 }
 
 struct LibraryShellView: View {
@@ -47,8 +47,8 @@ struct LibraryShellView: View {
         switch previewInitialRoute {
         case .addBook:
             self.launchPreviewMode = .addBook
-        case .bookDetail:
-            self.launchPreviewMode = .bookNotes
+        case let .bookDetail(_, tab):
+            self.launchPreviewMode = tab == .reflection ? .bookReflection : .bookNotes
         case nil:
             self.launchPreviewMode = nil
         }
@@ -138,12 +138,13 @@ struct LibraryShellView: View {
                     } else {
                         AddBookView(viewModel: makeAddBookViewModel())
                     }
-                case let .bookDetail(bookID):
+                case let .bookDetail(bookID, initialTab):
                     if let book = activeBooks.first(where: { $0.id == bookID }) {
                         BookDetailView(
                             book: book,
                             syncCoordinator: syncCoordinator,
                             hasAIConsent: hasAIConsent,
+                            initialTab: initialTab,
                             onRequestAIConsent: onRequestAIConsent,
                             onUpdateProgress: {
                                 progressSheetBook = book

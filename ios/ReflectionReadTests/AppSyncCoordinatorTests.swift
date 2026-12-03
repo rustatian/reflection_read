@@ -79,6 +79,42 @@ struct AppSyncCoordinatorTests {
         #expect(try tokenStore.loadTokens() == nil)
         #expect(sessionStore.state == .signedOut)
     }
+
+    @Test
+    func generateBookReflectionFlushesPendingOutboxBeforeCallingRPC() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000911"
+        let noteID = "01950000-0000-7000-8000-000000000912"
+        let recorder = RecordingReflectionAPIClient()
+
+        let seedEngine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: recorder,
+            mediaClient: NoopStubMediaClient()
+        )
+        try await seedEngine.addBookLocally(AddBookMutation(id: bookID, title: "Deep Work", author: "Cal Newport"))
+        try await seedEngine.createTextNoteLocally(
+            CreateTextNoteMutation(id: noteID, userBookID: bookID, content: "Deep focus creates value.", createdAt: Date())
+        )
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-reflect-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            mediaClient: NoopStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        _ = try await coordinator.generateBookReflection(userBookID: bookID)
+
+        let recordedCalls = await recorder.calls
+        let noteIndex = try #require(recordedCalls.firstIndex(of: "CreateTextNote"))
+        let reflectIndex = try #require(recordedCalls.firstIndex(of: "GenerateBookReflection"))
+        #expect(noteIndex < reflectIndex)
+    }
 }
 
 private struct UnauthenticatedStubAPIClient: APIClientProtocol {
@@ -93,16 +129,83 @@ private struct UnauthenticatedStubAPIClient: APIClientProtocol {
     func deleteNote(id: String, idempotencyKey: String) async throws(APIError) { throw .unauthenticated }
     func enqueueNoteTranscription(noteID: String, idempotencyKey: String) async throws(APIError) -> NoteDTO { throw .unauthenticated }
     func getNoteAudioURL(noteID: String) async throws(APIError) -> SignedAudioURL { throw .unauthenticated }
-    func generateBookReflection(userBookID: String, idempotencyKey: String) async throws(APIError) -> ReflectionDTO { throw .unauthenticated }
+    func generateBookReflection(userBookID: String, idempotencyKey: String) async throws(APIError) -> GenerateReflectionResult { throw .unauthenticated }
     func createBookAction(_ mutation: CreateBookActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO { throw .unauthenticated }
     func updateAction(_ mutation: UpdateActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO { throw .unauthenticated }
     func deleteAction(id: String, idempotencyKey: String) async throws(APIError) { throw .unauthenticated }
     func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { throw .unauthenticated }
     func suggestSkills(catalogBookID: String?, title: String, author: String, subjects: [String]) async throws(APIError) -> [String] { throw .unauthenticated }
+    func getInsights(period: InsightsPeriodValue, year: Int?) async throws(APIError) -> InsightsOverviewDTO { throw .unauthenticated }
+    func refreshInsights(period: InsightsPeriodValue) async throws(APIError) -> RefreshInsightsResult { throw .unauthenticated }
     func updateMe(_ mutation: UpdateMeMutation) async throws(APIError) -> ReaderProfile { throw .unauthenticated }
     func initAvatarUpload(contentType: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unauthenticated }
     func deleteMe() async throws(APIError) { throw .unauthenticated }
     func syncBilling() async throws(APIError) -> BillingSyncResult { throw .unauthenticated }
+}
+
+private actor RecordingReflectionAPIClient: APIClientProtocol {
+    private(set) var calls: [String] = []
+
+    func pullDelta(cursor: Int64, limit: Int) async throws(APIError) -> DeltaPageDTO {
+        calls.append("PullDelta")
+        return DeltaPageDTO(nextCursor: max(cursor, 1), hasMore: false, serverTime: Date())
+    }
+
+    func addBook(_ mutation: AddBookMutation, idempotencyKey: String) async throws(APIError) -> UserBookDTO {
+        calls.append("AddBook")
+        return UserBookDTO(id: mutation.id, title: mutation.title, author: mutation.author, syncSeq: 1)
+    }
+
+    func updateBook(_ mutation: UpdateBookMutation, idempotencyKey: String) async throws(APIError) -> UserBookDTO { throw .unavailable("unused") }
+    func deleteBook(id: String, idempotencyKey: String) async throws(APIError) {}
+    func initBookCoverUpload(userBookID: String, contentType: String, sizeBytes: Int64, idempotencyKey: String) async throws(APIError) -> SignedUploadInfo { throw .unavailable("unused") }
+
+    func createTextNote(_ mutation: CreateTextNoteMutation, idempotencyKey: String) async throws(APIError) -> NoteDTO {
+        calls.append("CreateTextNote")
+        return NoteDTO(
+            id: mutation.id,
+            userBookID: mutation.userBookID,
+            kind: .text,
+            content: mutation.content,
+            transcriptionStatus: .ready,
+            createdAt: mutation.createdAt,
+            updatedAt: mutation.createdAt,
+            syncSeq: 2
+        )
+    }
+
+    func initVoiceNote(_ mutation: VoiceNoteUploadMutation, idempotencyKey: String) async throws(APIError) -> VoiceNoteInitResult { throw .unavailable("unused") }
+    func updateNote(id: String, content: String, idempotencyKey: String) async throws(APIError) -> NoteDTO { throw .unavailable("unused") }
+    func deleteNote(id: String, idempotencyKey: String) async throws(APIError) {}
+    func enqueueNoteTranscription(noteID: String, idempotencyKey: String) async throws(APIError) -> NoteDTO { throw .unavailable("unused") }
+    func getNoteAudioURL(noteID: String) async throws(APIError) -> SignedAudioURL { throw .unavailable("unused") }
+
+    func generateBookReflection(userBookID: String, idempotencyKey: String) async throws(APIError) -> GenerateReflectionResult {
+        calls.append("GenerateBookReflection")
+        return GenerateReflectionResult(
+            reflection: ReflectionDTO(
+                id: "01950000-0000-7000-8000-000000000999",
+                userBookID: userBookID,
+                version: 1,
+                status: .queued,
+                syncSeq: 3
+            ),
+            actions: [],
+            queued: true
+        )
+    }
+
+    func createBookAction(_ mutation: CreateBookActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO { throw .unavailable("unused") }
+    func updateAction(_ mutation: UpdateActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO { throw .unavailable("unused") }
+    func deleteAction(id: String, idempotencyKey: String) async throws(APIError) {}
+    func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { [] }
+    func suggestSkills(catalogBookID: String?, title: String, author: String, subjects: [String]) async throws(APIError) -> [String] { [] }
+    func getInsights(period: InsightsPeriodValue, year: Int?) async throws(APIError) -> InsightsOverviewDTO { throw .unavailable("unused") }
+    func refreshInsights(period: InsightsPeriodValue) async throws(APIError) -> RefreshInsightsResult { throw .unavailable("unused") }
+    func updateMe(_ mutation: UpdateMeMutation) async throws(APIError) -> ReaderProfile { throw .unavailable("unused") }
+    func initAvatarUpload(contentType: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unavailable("unused") }
+    func deleteMe() async throws(APIError) {}
+    func syncBilling() async throws(APIError) -> BillingSyncResult { throw .unavailable("unused") }
 }
 
 private struct NoopStubMediaClient: MediaTransferClientProtocol {

@@ -220,6 +220,162 @@ final class AppSyncCoordinator {
         return destinationURL
     }
 
+    func generateBookReflection(userBookID: String) async throws(APIError) -> GenerateReflectionResult {
+        let syncEngine = await resolveEngine()
+        if (try? await syncEngine.pendingOutboxCount()) ?? 0 > 0 {
+            do {
+                let report = try await syncEngine.syncNow(ignoreBackoff: true)
+                pendingOutboxCount = report.pendingOutboxCount
+                lastSyncedAt = Date()
+            } catch .unauthenticated {
+                await handleUnauthenticatedError()
+                throw .unauthenticated
+            }
+        }
+
+        let result: GenerateReflectionResult
+        do {
+            result = try await apiClient.generateBookReflection(
+                userBookID: userBookID,
+                idempotencyKey: UUIDv7.generate()
+            )
+        } catch .unauthenticated {
+            await handleUnauthenticatedError()
+            throw .unauthenticated
+        }
+
+        try await syncEngine.applyGeneratedReflection(result)
+        return result
+    }
+
+    @discardableResult
+    func createBookAction(_ mutation: CreateBookActionMutation) async throws(APIError) -> String {
+        let syncEngine = await resolveEngine()
+        let actionID = try await syncEngine.createBookActionLocally(mutation)
+        if let count = try? await syncEngine.pendingOutboxCount() {
+            pendingOutboxCount = count
+        }
+        triggerBackgroundSync()
+        return actionID
+    }
+
+    func updateAction(_ mutation: UpdateActionMutation) async throws(APIError) {
+        let syncEngine = await resolveEngine()
+        try await syncEngine.updateActionLocally(mutation)
+        if let count = try? await syncEngine.pendingOutboxCount() {
+            pendingOutboxCount = count
+        }
+        triggerBackgroundSync()
+    }
+
+    func deleteAction(actionID: String) async throws(APIError) {
+        let syncEngine = await resolveEngine()
+        try await syncEngine.deleteActionLocally(actionID: actionID)
+        if let count = try? await syncEngine.pendingOutboxCount() {
+            pendingOutboxCount = count
+        }
+        triggerBackgroundSync()
+    }
+
+    func fetchInsights(period: InsightsPeriodValue, year: Int?) async throws(APIError) -> InsightsOverviewDTO {
+        let overview: InsightsOverviewDTO
+        do {
+            overview = try await apiClient.getInsights(period: period, year: year)
+        } catch .unauthenticated {
+            await handleUnauthenticatedError()
+            throw .unauthenticated
+        }
+
+        if let snapshot = overview.snapshot {
+            let syncEngine = await resolveEngine()
+            try? await syncEngine.applyInsightSnapshot(snapshot)
+        }
+        return overview
+    }
+
+    func refreshInsights(period: InsightsPeriodValue) async throws(APIError) -> RefreshInsightsResult {
+        let syncEngine = await resolveEngine()
+        if (try? await syncEngine.pendingOutboxCount()) ?? 0 > 0 {
+            do {
+                let report = try await syncEngine.syncNow(ignoreBackoff: true)
+                pendingOutboxCount = report.pendingOutboxCount
+                lastSyncedAt = Date()
+            } catch .unauthenticated {
+                await handleUnauthenticatedError()
+                throw .unauthenticated
+            }
+        }
+
+        let result: RefreshInsightsResult
+        do {
+            result = try await apiClient.refreshInsights(period: period)
+        } catch .unauthenticated {
+            await handleUnauthenticatedError()
+            throw .unauthenticated
+        }
+
+        if let snapshot = result.snapshot {
+            try? await syncEngine.applyInsightSnapshot(snapshot)
+        }
+        return result
+    }
+
+    func updateProfile(_ mutation: UpdateMeMutation, fallbackProfile: ReaderProfile? = nil) async throws(APIError) {
+        let syncEngine = await resolveEngine()
+        try await syncEngine.updateProfileLocally(mutation, fallbackProfile: fallbackProfile)
+        if let count = try? await syncEngine.pendingOutboxCount() {
+            pendingOutboxCount = count
+        }
+        triggerBackgroundSync()
+    }
+
+    func uploadAvatar(jpegData: Data) async throws(APIError) -> ReaderProfile {
+        let uploadInfo: SignedUploadInfo
+        do {
+            uploadInfo = try await apiClient.initAvatarUpload(
+                contentType: "image/jpeg",
+                sizeBytes: Int64(jpegData.count)
+            )
+        } catch .unauthenticated {
+            await handleUnauthenticatedError()
+            throw .unauthenticated
+        }
+
+        let tempURL = FileManager.default.temporaryDirectory.appending(path: "avatar-\(UUIDv7.generate()).jpg")
+        do {
+            try jpegData.write(to: tempURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } catch {
+            throw .localStorageFailed("Could not prepare avatar image for upload.")
+        }
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        try await mediaClient.uploadFile(from: tempURL, to: uploadInfo)
+
+        let updatedProfile: ReaderProfile
+        do {
+            updatedProfile = try await apiClient.updateMe(
+                UpdateMeMutation(avatarGCSKey: .set(uploadInfo.objectKey))
+            )
+        } catch .unauthenticated {
+            await handleUnauthenticatedError()
+            throw .unauthenticated
+        }
+
+        let syncEngine = await resolveEngine()
+        try? await syncEngine.applyUpdatedProfile(updatedProfile)
+        return updatedProfile
+    }
+
+    func deleteAccount() async throws(APIError) {
+        stopMonitoring()
+        do {
+            try await apiClient.deleteMe()
+        } catch {
+            startMonitoring()
+            throw error
+        }
+    }
+
     func syncNow(ignoreBackoff: Bool = false) async {
         let syncEngine = await resolveEngine()
         activeSyncCount += 1

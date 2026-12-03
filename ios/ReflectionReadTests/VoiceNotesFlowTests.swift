@@ -278,12 +278,14 @@ private struct NotesStubAPIClient: APIClientProtocol {
     func deleteNote(id: String, idempotencyKey: String) async throws(APIError) { throw .unavailable("offline") }
     func enqueueNoteTranscription(noteID: String, idempotencyKey: String) async throws(APIError) -> NoteDTO { throw .unavailable("offline") }
     func getNoteAudioURL(noteID: String) async throws(APIError) -> SignedAudioURL { try await audioURLHandler(noteID) }
-    func generateBookReflection(userBookID: String, idempotencyKey: String) async throws(APIError) -> ReflectionDTO { throw .unavailable("offline") }
+    func generateBookReflection(userBookID: String, idempotencyKey: String) async throws(APIError) -> GenerateReflectionResult { throw .unavailable("offline") }
     func createBookAction(_ mutation: CreateBookActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO { throw .unavailable("offline") }
     func updateAction(_ mutation: UpdateActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO { throw .unavailable("offline") }
     func deleteAction(id: String, idempotencyKey: String) async throws(APIError) { throw .unavailable("offline") }
     func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { throw .unavailable("offline") }
     func suggestSkills(catalogBookID: String?, title: String, author: String, subjects: [String]) async throws(APIError) -> [String] { throw .unavailable("offline") }
+    func getInsights(period: InsightsPeriodValue, year: Int?) async throws(APIError) -> InsightsOverviewDTO { throw .unavailable("offline") }
+    func refreshInsights(period: InsightsPeriodValue) async throws(APIError) -> RefreshInsightsResult { throw .unavailable("offline") }
     func updateMe(_ mutation: UpdateMeMutation) async throws(APIError) -> ReaderProfile { throw .unavailable("offline") }
     func initAvatarUpload(contentType: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unavailable("offline") }
     func deleteMe() async throws(APIError) { throw .unavailable("offline") }
