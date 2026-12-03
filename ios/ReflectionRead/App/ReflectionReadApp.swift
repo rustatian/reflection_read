@@ -1,11 +1,20 @@
+import OSLog
 import ReflectionReadCore
+import SwiftData
 import SwiftUI
 
 @main
 struct ReflectionReadApp: App {
+    private static let logger = Logger(
+        subsystem: "com.rustatian.reflectionread",
+        category: "ReflectionReadApp"
+    )
+
     @AppStorage("appThemeMode") private var themeMode: AppThemeMode = .system
 
     private let configuration: AppConfiguration
+    private let modelContainer: ModelContainer
+    private let syncCoordinator: AppSyncCoordinator?
     @State private var sessionStore: AuthSessionStore
     @State private var selectedTab: AppTab
 
@@ -15,14 +24,22 @@ struct ReflectionReadApp: App {
 
         let authClient = GRPCAuthClient(endpoint: configuration.endpoint)
         let tokenStore = KeychainTokenStore()
-        let coordinator = SessionTokenCoordinator(tokenStore: tokenStore, authClient: authClient)
+        let tokenCoordinator = SessionTokenCoordinator(tokenStore: tokenStore, authClient: authClient)
 
         #if DEBUG
         if let previewMode = configuration.launchPreviewMode {
+            let previewContainer: ModelContainer
+            do {
+                previewContainer = try ModelContainerFactory.makeInMemoryContainer()
+            } catch {
+                fatalError("Could not initialize preview ModelContainer: \(error)")
+            }
+            self.modelContainer = previewContainer
+            self.syncCoordinator = nil
             _sessionStore = State(
                 initialValue: AuthSessionStore(
                     authClient: authClient,
-                    tokenCoordinator: coordinator,
+                    tokenCoordinator: tokenCoordinator,
                     initialState: previewMode.initialAuthState,
                     showAIConsentSheet: previewMode.showsConsentSheet
                 )
@@ -32,12 +49,35 @@ struct ReflectionReadApp: App {
         }
         #endif
 
-        _sessionStore = State(
-            initialValue: AuthSessionStore(
-                authClient: authClient,
-                tokenCoordinator: coordinator
-            )
+        let container: ModelContainer
+        do {
+            container = try ModelContainerFactory.makePersistentContainer()
+        } catch {
+            Self.logger.fault("Persistent SwiftData store failed to open: \(error.localizedDescription, privacy: .private)")
+            fatalError("Could not initialize persistent ModelContainer: \(error)")
+        }
+        self.modelContainer = container
+
+        let apiClient = GRPCAPIClient(endpoint: configuration.endpoint, tokenCoordinator: tokenCoordinator)
+        let mediaClient = URLSessionMediaClient()
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: mediaClient
         )
+        self.syncCoordinator = coordinator
+
+        let sessionStore = AuthSessionStore(
+            authClient: authClient,
+            tokenCoordinator: tokenCoordinator,
+            onClearLocalData: {
+                await coordinator.wipeLocalData()
+            }
+        )
+        coordinator.onUnauthenticated = { [weak sessionStore] in
+            await sessionStore?.handleUnauthenticatedSession()
+        }
+        _sessionStore = State(initialValue: sessionStore)
         _selectedTab = State(initialValue: .library)
     }
 
@@ -45,10 +85,12 @@ struct ReflectionReadApp: App {
         WindowGroup {
             RootView(
                 sessionStore: sessionStore,
+                syncCoordinator: syncCoordinator,
                 googleClientID: configuration.googleClientID,
                 selectedTab: $selectedTab,
                 themeMode: $themeMode
             )
+            .modelContainer(modelContainer)
             .preferredColorScheme(resolvedThemeMode.preferredColorScheme)
         }
     }

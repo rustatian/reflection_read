@@ -3,7 +3,9 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable var sessionStore: AuthSessionStore
+    let syncCoordinator: AppSyncCoordinator?
     let googleClientID: String
     @Binding var selectedTab: AppTab
     @Binding var themeMode: AppThemeMode
@@ -47,6 +49,28 @@ struct RootView: View {
         }
         .task {
             await sessionStore.restoreSession()
+        }
+        .onChange(of: sessionStore.state) { oldState, newState in
+            guard let syncCoordinator else { return }
+            if case let .signedIn(newProfile) = newState {
+                syncCoordinator.startMonitoring()
+                let grantedConsentNow: Bool = if case let .signedIn(oldProfile) = oldState {
+                    !oldProfile.hasAIConsent && newProfile.hasAIConsent
+                } else {
+                    false
+                }
+                Task {
+                    await syncCoordinator.syncNow(ignoreBackoff: grantedConsentNow)
+                }
+            } else {
+                syncCoordinator.stopMonitoring()
+            }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            guard newPhase == .active, case .signedIn = sessionStore.state, let syncCoordinator else { return }
+            Task {
+                await syncCoordinator.syncNow(ignoreBackoff: false)
+            }
         }
         .onOpenURL { url in
             GIDSignIn.sharedInstance.handle(url)
