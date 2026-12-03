@@ -5,6 +5,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -156,7 +158,7 @@ func (s *Service) CreateBookAction(ctx context.Context, userID uuid.UUID, input 
 	}
 
 	now := s.now().UTC()
-	action, _, err := runIdempotentTx(ctx, s, userID, idem, now, func(tx pgx.Tx) (*ReflectionAction, error) {
+	action, _, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*ReflectionAction, error) {
 		if err := requireActiveBookTx(ctx, tx, bookID.String()); err != nil {
 			return nil, err
 		}
@@ -212,7 +214,7 @@ func (s *Service) UpdateAction(ctx context.Context, userID uuid.UUID, input *Upd
 	}
 
 	now := s.now().UTC()
-	action, _, err := runIdempotentTx(ctx, s, userID, idem, now, func(tx pgx.Tx) (*ReflectionAction, error) {
+	action, _, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*ReflectionAction, error) {
 		setClauses := make([]string, 0, 5)
 		args := []any{validated.id.String()}
 
@@ -278,7 +280,7 @@ func (s *Service) DeleteAction(ctx context.Context, userID uuid.UUID, rawActionI
 	}
 
 	now := s.now().UTC()
-	_, _, err = runIdempotentTx(ctx, s, userID, idem, now, func(tx pgx.Tx) (*struct{}, error) {
+	_, _, err = s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*struct{}, error) {
 		tag, err := tx.Exec(ctx,
 			`UPDATE reflection_actions
 			 SET deleted_at = $2
@@ -355,10 +357,7 @@ func LoadReflectionsByIDsTx(ctx context.Context, tx pgx.Tx, ids []string) ([]*Re
 		return nil, nil
 	}
 
-	bookIDs := make([]string, 0, len(bookSet))
-	for id := range bookSet {
-		bookIDs = append(bookIDs, id)
-	}
+	bookIDs := slices.Collect(maps.Keys(bookSet))
 	watermarks, err := loadNoteWatermarksBatchTx(ctx, tx, bookIDs)
 	if err != nil {
 		return nil, err

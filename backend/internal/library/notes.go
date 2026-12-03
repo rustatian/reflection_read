@@ -188,7 +188,7 @@ func (s *Service) CreateTextNote(ctx context.Context, userID uuid.UUID, input *C
 		createdAt = input.CreatedAt.UTC()
 	}
 
-	note, _, err := runIdempotentTx(ctx, s, userID, idem, now, func(tx pgx.Tx) (*Note, error) {
+	note, _, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*Note, error) {
 		if err := requireActiveBookTx(ctx, tx, bookID.String()); err != nil {
 			return nil, err
 		}
@@ -248,7 +248,7 @@ func (s *Service) InitVoiceNote(ctx context.Context, userID uuid.UUID, input *In
 	}
 
 	now := s.now().UTC()
-	cached, hit, err := peekIdempotency[InitVoiceNoteOutput](ctx, s, userID, idem, now)
+	cached, hit, err := s.peekIdempotency[InitVoiceNoteOutput](ctx, userID, idem, now)
 	if err != nil {
 		return nil, err
 	}
@@ -284,7 +284,7 @@ func (s *Service) InitVoiceNote(ctx context.Context, userID uuid.UUID, input *In
 		MaxBytes:      MaxVoiceSizeBytes,
 	}
 
-	out, _, err := runIdempotentTx(ctx, s, userID, idem, now, func(tx pgx.Tx) (*InitVoiceNoteOutput, error) {
+	out, _, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*InitVoiceNoteOutput, error) {
 		if err := requireActiveBookTx(ctx, tx, bookID.String()); err != nil {
 			return nil, err
 		}
@@ -344,7 +344,7 @@ func (s *Service) UpdateNote(ctx context.Context, userID uuid.UUID, rawNoteID, c
 	}
 
 	now := s.now().UTC()
-	note, _, err := runIdempotentTx(ctx, s, userID, idem, now, func(tx pgx.Tx) (*Note, error) {
+	note, _, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*Note, error) {
 		row := tx.QueryRow(ctx,
 			`UPDATE notes
 			 SET content = $2
@@ -384,7 +384,7 @@ func (s *Service) DeleteNote(ctx context.Context, userID uuid.UUID, rawNoteID st
 	}
 
 	now := s.now().UTC()
-	_, _, err = runIdempotentTx(ctx, s, userID, idem, now, func(tx pgx.Tx) (*struct{}, error) {
+	_, _, err = s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*struct{}, error) {
 		tag, err := tx.Exec(ctx,
 			`UPDATE notes
 			 SET deleted_at = $2

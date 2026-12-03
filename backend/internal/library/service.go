@@ -119,25 +119,25 @@ type Counts struct {
 // UserBook represents a tenant library book with computed progress, skills, cover URL, and note count.
 type UserBook struct {
 	ID                 string           `json:"id"`
-	CatalogBookID      *string          `json:"catalog_book_id,omitempty"`
+	CatalogBookID      *string          `json:"catalog_book_id,omitzero"`
 	Title              string           `json:"title"`
 	Author             string           `json:"author"`
-	PublishedYear      *int32           `json:"published_year,omitempty"`
-	PageCount          *int32           `json:"page_count,omitempty"`
+	PublishedYear      *int32           `json:"published_year,omitzero"`
+	PageCount          *int32           `json:"page_count,omitzero"`
 	CurrentPage        int32            `json:"current_page"`
 	ProgressPercent    int32            `json:"progress_percent"`
 	Status             string           `json:"status"`
-	CustomCoverGCSKey  *string          `json:"custom_cover_gcs_key,omitempty"`
-	CatalogCoverGCSKey *string          `json:"catalog_cover_gcs_key,omitempty"`
-	SourceCoverURL     *string          `json:"source_cover_url,omitempty"`
-	CoverURL           *string          `json:"cover_url,omitempty"`
+	CustomCoverGCSKey  *string          `json:"custom_cover_gcs_key,omitzero"`
+	CatalogCoverGCSKey *string          `json:"catalog_cover_gcs_key,omitzero"`
+	SourceCoverURL     *string          `json:"source_cover_url,omitzero"`
+	CoverURL           *string          `json:"cover_url,omitzero"`
 	Skills             []auth.UserSkill `json:"skills"`
 	NotesCount         int32            `json:"notes_count"`
-	StartedAt          *time.Time       `json:"started_at,omitempty"`
-	FinishedAt         *time.Time       `json:"finished_at,omitempty"`
+	StartedAt          *time.Time       `json:"started_at,omitzero"`
+	FinishedAt         *time.Time       `json:"finished_at,omitzero"`
 	CreatedAt          time.Time        `json:"created_at"`
 	UpdatedAt          time.Time        `json:"updated_at"`
-	DeletedAt          *time.Time       `json:"deleted_at,omitempty"`
+	DeletedAt          *time.Time       `json:"deleted_at,omitzero"`
 	SyncSeq            int64            `json:"sync_seq"`
 }
 
@@ -147,49 +147,49 @@ type Note struct {
 	UserBookID          string     `json:"user_book_id"`
 	Kind                string     `json:"kind"`
 	Content             string     `json:"content"`
-	AudioGCSKey         *string    `json:"audio_gcs_key,omitempty"`
+	AudioGCSKey         *string    `json:"audio_gcs_key,omitzero"`
 	WaveformPeaks       []float32  `json:"waveform_peaks,omitempty"`
-	AudioDurationSec    *int32     `json:"audio_duration_sec,omitempty"`
-	AudioSizeBytes      *int32     `json:"audio_size_bytes,omitempty"`
-	TranscriptionStatus *string    `json:"transcription_status,omitempty"`
-	TranscriptionError  *string    `json:"transcription_error,omitempty"`
+	AudioDurationSec    *int32     `json:"audio_duration_sec,omitzero"`
+	AudioSizeBytes      *int32     `json:"audio_size_bytes,omitzero"`
+	TranscriptionStatus *string    `json:"transcription_status,omitzero"`
+	TranscriptionError  *string    `json:"transcription_error,omitzero"`
 	CreatedAt           time.Time  `json:"created_at"`
 	UpdatedAt           time.Time  `json:"updated_at"`
-	DeletedAt           *time.Time `json:"deleted_at,omitempty"`
+	DeletedAt           *time.Time `json:"deleted_at,omitzero"`
 	SyncSeq             int64      `json:"sync_seq"`
 }
 
 // Reflection represents a versioned AI reflection with computed staleness.
 type Reflection struct {
-	ID                   string     `json:"id"`
-	UserBookID           string     `json:"user_book_id"`
-	Version              int32      `json:"version"`
-	Status               string     `json:"status"`
-	WhatStayed           *string    `json:"what_stayed,omitempty"`
-	WhereStuck           *string    `json:"where_stuck,omitempty"`
-	AhaMoments           *string    `json:"aha_moments,omitempty"`
-	PersonalConnections  *string    `json:"personal_connections,omitempty"`
-	SummaryShort         *string    `json:"summary_short,omitempty"`
-	SourceNotesWatermark int64      `json:"source_notes_watermark"`
-	GeneratedAt          *time.Time `json:"generated_at,omitempty"`
-	Stale                bool       `json:"stale"`
-	UpdatedAt            time.Time  `json:"updated_at"`
-	DeletedAt            *time.Time `json:"deleted_at,omitempty"`
-	SyncSeq              int64      `json:"sync_seq"`
+	ID                   string
+	UserBookID           string
+	Version              int32
+	Status               string
+	WhatStayed           *string
+	WhereStuck           *string
+	AhaMoments           *string
+	PersonalConnections  *string
+	SummaryShort         *string
+	SourceNotesWatermark int64
+	GeneratedAt          *time.Time
+	Stale                bool
+	UpdatedAt            time.Time
+	DeletedAt            *time.Time
+	SyncSeq              int64
 }
 
 // ReflectionAction represents an action item attached to a library book.
 type ReflectionAction struct {
 	ID           string     `json:"id"`
 	UserBookID   string     `json:"user_book_id"`
-	ReflectionID *string    `json:"reflection_id,omitempty"`
+	ReflectionID *string    `json:"reflection_id,omitzero"`
 	Text         string     `json:"text"`
 	IsCompleted  bool       `json:"is_completed"`
-	CompletedAt  *time.Time `json:"completed_at,omitempty"`
+	CompletedAt  *time.Time `json:"completed_at,omitzero"`
 	IsUserEdited bool       `json:"is_user_edited"`
 	SortOrder    int32      `json:"sort_order"`
 	UpdatedAt    time.Time  `json:"updated_at"`
-	DeletedAt    *time.Time `json:"deleted_at,omitempty"`
+	DeletedAt    *time.Time `json:"deleted_at,omitzero"`
 	SyncSeq      int64      `json:"sync_seq"`
 }
 
@@ -317,8 +317,7 @@ func parseUUIDv7(field, raw string) (uuid.UUID, error) {
 }
 
 func encodeTimeIDCursor(ts time.Time, id string) string {
-	raw := fmt.Sprintf("%d:%s", ts.UTC().UnixMicro(), id)
-	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+	return base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, "%d:%s", ts.UTC().UnixMicro(), id))
 }
 
 func decodeTimeIDCursor(encoded string) (time.Time, string, error) {
@@ -370,9 +369,8 @@ func hashProtoRequest(msg proto.Message) ([]byte, error) {
 	return sum[:], nil
 }
 
-func peekIdempotency[T any](
+func (s *Service) peekIdempotency[T any](
 	ctx context.Context,
-	s *Service,
 	userID uuid.UUID,
 	idem *IdempotencyMeta,
 	now time.Time,
@@ -395,9 +393,8 @@ func peekIdempotency[T any](
 	return cached, hit, nil
 }
 
-func runIdempotentTx[T any](
+func (s *Service) runIdempotentTx[T any](
 	ctx context.Context,
-	s *Service,
 	userID uuid.UUID,
 	idem *IdempotencyMeta,
 	now time.Time,

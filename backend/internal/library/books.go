@@ -205,7 +205,7 @@ func (s *Service) AddBook(ctx context.Context, userID uuid.UUID, input *AddBookI
 	}
 
 	now := s.now().UTC()
-	cached, hit, err := peekIdempotency[UserBook](ctx, s, userID, idem, now)
+	cached, hit, err := s.peekIdempotency[UserBook](ctx, userID, idem, now)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +229,7 @@ func (s *Service) AddBook(ctx context.Context, userID uuid.UUID, input *AddBookI
 		catalogIDStr = new(validated.catalogBookID.String())
 	}
 
-	book, _, err := runIdempotentTx(ctx, s, userID, idem, now, func(tx pgx.Tx) (*UserBook, error) {
+	book, _, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*UserBook, error) {
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO user_books (
 			     id, user_id, catalog_book_id, title, author,
@@ -326,7 +326,7 @@ func (s *Service) UpdateBook(ctx context.Context, userID uuid.UUID, input *Updat
 	}
 
 	now := s.now().UTC()
-	book, _, err := runIdempotentTx(ctx, s, userID, idem, now, func(tx pgx.Tx) (*UserBook, error) {
+	book, _, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*UserBook, error) {
 		if err := applyBookColumnUpdatesTx(ctx, tx, validated); err != nil {
 			return nil, err
 		}
@@ -367,7 +367,7 @@ func (s *Service) DeleteBook(ctx context.Context, userID uuid.UUID, rawBookID st
 	}
 
 	now := s.now().UTC()
-	_, _, err = runIdempotentTx(ctx, s, userID, idem, now, func(tx pgx.Tx) (*struct{}, error) {
+	_, _, err = s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*struct{}, error) {
 		tag, err := tx.Exec(ctx,
 			`UPDATE user_books
 			 SET deleted_at = $2
@@ -425,7 +425,7 @@ func (s *Service) InitBookCoverUpload(
 	}
 
 	now := s.now().UTC()
-	cached, hit, err := peekIdempotency[SignedUpload](ctx, s, userID, idem, now)
+	cached, hit, err := s.peekIdempotency[SignedUpload](ctx, userID, idem, now)
 	if err != nil {
 		return nil, err
 	}
@@ -458,7 +458,7 @@ func (s *Service) InitBookCoverUpload(
 	if idem == nil || idem.Key == "" {
 		return signed, nil
 	}
-	stored, _, err := runIdempotentTx(ctx, s, userID, idem, now, func(tx pgx.Tx) (*SignedUpload, error) {
+	stored, _, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*SignedUpload, error) {
 		if err := requireActiveBookTx(ctx, tx, bookID.String()); err != nil {
 			return nil, err
 		}
