@@ -1,6 +1,4 @@
 #include "Base.xcconfig"
 
 API_BASE_URL = https:/$()/reflection-read-api-isx25dxi2a-ez.a.run.app
-GOOGLE_IOS_CLIENT_ID =
-GOOGLE_REVERSED_CLIENT_ID = com.googleusercontent.apps.placeholder
 APS_ENVIRONMENT = production
