@@ -84,6 +84,10 @@ extension SyncEngine {
             book.updatedAt = remote.updatedAt
             book.syncSeq = remote.syncSeq
             book.coverURLString = nil
+            if inFlightOutboxEntityKey != key, let localCover = book.customCoverLocalPath, !localCover.isEmpty {
+                try? FileManager.default.removeItem(atPath: localCover)
+                book.customCoverLocalPath = nil
+            }
             try prunePendingOutbox(entityType: .book, entityID: remote.id)
 
             for note in try fetchNotes(forBookID: remote.id) where note.deletedAt == nil {

@@ -41,8 +41,14 @@ public actor SyncEngine {
     }
 
     @discardableResult
-    public func addBookLocally(_ mutation: AddBookMutation) throws(APIError) -> String {
+    public func addBookLocally(
+        _ mutation: AddBookMutation,
+        coverURLString: String? = nil,
+        customCoverLocalPath: String? = nil,
+        coverUpload: BookCoverUploadMutation? = nil
+    ) throws(APIError) -> String {
         let timestamp = now()
+        let resolvedLocalCoverPath = coverUpload?.localFilePath ?? customCoverLocalPath
         let book = try fetchBook(id: mutation.id) ?? {
             let created = LocalBook(
                 id: mutation.id,
@@ -58,6 +64,8 @@ public actor SyncEngine {
                     status: mutation.status
                 ),
                 status: mutation.status,
+                coverURLString: coverURLString,
+                customCoverLocalPath: resolvedLocalCoverPath,
                 skillNames: mutation.skills,
                 startedAt: mutation.startedAt,
                 finishedAt: mutation.finishedAt,
@@ -80,6 +88,12 @@ public actor SyncEngine {
             pageCount: mutation.pageCount,
             status: mutation.status
         )
+        if let coverURLString {
+            book.coverURLString = coverURLString
+        }
+        if let resolvedLocalCoverPath {
+            book.customCoverLocalPath = resolvedLocalCoverPath
+        }
         book.skillNames = mutation.skills
         book.startedAt = mutation.startedAt
         book.finishedAt = mutation.finishedAt
@@ -92,8 +106,31 @@ public actor SyncEngine {
             operation: .addBook(mutation),
             timestamp: timestamp
         )
+        if let coverUpload {
+            try enqueueOutbox(
+                entityType: .book,
+                entityID: coverUpload.userBookID,
+                operation: .uploadBookCover(coverUpload),
+                timestamp: timestamp
+            )
+        }
         try saveContext()
         return mutation.id
+    }
+
+    public func enqueueBookCoverUploadLocally(_ mutation: BookCoverUploadMutation) throws(APIError) {
+        let timestamp = now()
+        if let book = try fetchBook(id: mutation.userBookID) {
+            book.customCoverLocalPath = mutation.localFilePath
+            book.updatedAt = timestamp
+        }
+        try enqueueOutbox(
+            entityType: .book,
+            entityID: mutation.userBookID,
+            operation: .uploadBookCover(mutation),
+            timestamp: timestamp
+        )
+        try saveContext()
     }
 
     public func updateBookLocally(_ mutation: UpdateBookMutation) throws(APIError) {
@@ -147,12 +184,18 @@ public actor SyncEngine {
     public func deleteBookLocally(bookID: String) throws(APIError) {
         let timestamp = now()
         let existingBook = try fetchBook(id: bookID)
-        let hasSyncedOrInFlight = (existingBook?.syncSeq ?? 0) > 0
-            || inFlightOutboxEntityKey == entityKey(.book, id: bookID)
+        let bookKey = entityKey(.book, id: bookID)
+        let isInFlightForBook = inFlightOutboxEntityKey == bookKey
+        let hasSyncedOrInFlight = (existingBook?.syncSeq ?? 0) > 0 || isInFlightForBook
+        var coverPathToRemove: String?
 
         if let existingBook {
             existingBook.deletedAt = timestamp
             existingBook.updatedAt = timestamp
+            if !isInFlightForBook, let localCover = existingBook.customCoverLocalPath, !localCover.isEmpty {
+                coverPathToRemove = localCover
+                existingBook.customCoverLocalPath = nil
+            }
         }
 
         let notes = try fetchNotes(forBookID: bookID)
@@ -187,6 +230,9 @@ public actor SyncEngine {
             )
         }
         try saveContext()
+        if let coverPathToRemove {
+            try? FileManager.default.removeItem(atPath: coverPathToRemove)
+        }
     }
 
     @discardableResult

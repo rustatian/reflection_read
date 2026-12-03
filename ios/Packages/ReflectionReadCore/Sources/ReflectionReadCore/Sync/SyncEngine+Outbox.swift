@@ -179,6 +179,15 @@ extension SyncEngine {
         case let .deleteBook(bookID):
             try await apiClient.deleteBook(id: bookID, idempotencyKey: entry.idempotencyKey)
 
+        case var .uploadBookCover(payload):
+            try await executeBookCoverUpload(
+                entry: entry,
+                payload: &payload,
+                apiClient: apiClient,
+                mediaClient: mediaClient,
+                generation: generation
+            )
+
         case let .createTextNote(mutation):
             let note = try await apiClient.createTextNote(mutation, idempotencyKey: entry.idempotencyKey)
             try ensureActiveGeneration(generation)
@@ -224,6 +233,81 @@ extension SyncEngine {
             try ensureActiveGeneration(generation)
             let pending = try activePendingEntityKeys(excludingEntryID: entry.id)
             try upsertProfile(profile, pendingEntityKeys: pending, isOutboxResponse: true)
+        }
+    }
+
+    private func executeBookCoverUpload(
+        entry: LocalOutboxEntry,
+        payload: inout BookCoverUploadMutation,
+        apiClient: any APIClientProtocol,
+        mediaClient: any MediaTransferClientProtocol,
+        generation: UInt64
+    ) async throws(APIError) {
+        if !payload.coverUploaded {
+            let uploadInfo: SignedUploadInfo
+            if let existing = payload.signedUpload, existing.expiresAt > now().addingTimeInterval(15) {
+                uploadInfo = existing
+            } else {
+                let initKey = payload.signedURLRefreshCount == 0
+                    ? entry.idempotencyKey
+                    : UUIDv7.generate(now: now())
+                let minted = try await apiClient.initBookCoverUpload(
+                    userBookID: payload.userBookID,
+                    contentType: payload.contentType,
+                    sizeBytes: payload.sizeBytes,
+                    idempotencyKey: initKey
+                )
+                try ensureActiveGeneration(generation)
+                payload.signedUpload = minted
+                try persistCoverPayload(payload, into: entry)
+                try saveContext()
+                uploadInfo = minted
+            }
+
+            let localURL = URL(fileURLWithPath: payload.localFilePath)
+            do {
+                try await mediaClient.uploadFile(from: localURL, to: uploadInfo)
+            } catch .mediaTransferFailed(403) where payload.signedURLRefreshCount < 2 {
+                // Signed GCS PUT URL may have expired mid-transfer; clear cached URL and re-mint up to twice.
+                try ensureActiveGeneration(generation)
+                payload.signedUpload = nil
+                payload.signedURLRefreshCount += 1
+                try persistCoverPayload(payload, into: entry)
+                try saveContext()
+                throw .unavailable("Book cover upload URL expired; retrying.")
+            }
+
+            try ensureActiveGeneration(generation)
+            payload.coverUploaded = true
+            try persistCoverPayload(payload, into: entry)
+            try saveContext()
+        }
+
+        guard let objectKey = payload.signedUpload?.objectKey else {
+            throw .invalidArgument("Missing uploaded book cover object key.")
+        }
+
+        let updatedBook = try await apiClient.updateBook(
+            UpdateBookMutation(
+                id: payload.userBookID,
+                customCoverGCSKey: .set(objectKey)
+            ),
+            idempotencyKey: payload.updateBookIdempotencyKey
+        )
+        try ensureActiveGeneration(generation)
+        let pending = try activePendingEntityKeys(excludingEntryID: entry.id)
+        try applyRemoteBook(updatedBook, pendingEntityKeys: pending, isOutboxResponse: true)
+    }
+
+    private func persistCoverPayload(
+        _ payload: BookCoverUploadMutation,
+        into entry: LocalOutboxEntry
+    ) throws(APIError) {
+        do {
+            entry.operationData = try JSONEncoder().encode(OutboxOperation.uploadBookCover(payload))
+            entry.updatedAt = now()
+        } catch {
+            throw .localStorageFailed("Could not update book cover upload progress in outbox.")
         }
     }
 
@@ -298,7 +382,7 @@ extension SyncEngine {
             [entityKey(.book, id: mutation.userBookID)]
         case let .createBookAction(mutation):
             [entityKey(.book, id: mutation.userBookID)]
-        case .addBook, .updateBook, .deleteBook, .updateNote, .deleteNote, .updateAction, .deleteAction, .updateMe:
+        case .addBook, .updateBook, .deleteBook, .uploadBookCover, .updateNote, .deleteNote, .updateAction, .deleteAction, .updateMe:
             []
         }
     }
