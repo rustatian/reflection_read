@@ -92,7 +92,20 @@
 
           ],
           "codeOffers" : [
-
+            {
+              "displayPrice" : "0",
+              "eligibility" : [
+                "new",
+                "existing",
+                "expired"
+              ],
+              "internalID" : "6740000301",
+              "isStackable" : false,
+              "numberOfPeriods" : 1,
+              "paymentMode" : "free",
+              "referenceName" : "FriendsFreeMonth",
+              "subscriptionPeriod" : "P1M"
+            }
           ],
           "displayPrice" : "6.99",
           "familyShareable" : false,

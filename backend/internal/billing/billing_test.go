@@ -322,6 +322,29 @@ func TestRevenueCatHTTPClient(t *testing.T) {
 			wantSubsCalled:     true,
 		},
 		{
+			name:           "expired promotional active entitlement without subscription drops back to free expired",
+			customerStatus: http.StatusOK,
+			customerBody: fmt.Sprintf(`{
+				"object": "customer",
+				"id": "cust-promo-expired",
+				"project_id": %q,
+				"active_entitlements": {
+					"object": "list",
+					"items": [
+						{"object": "customer.active_entitlement", "entitlement_id": %q, "expires_at": %d}
+					]
+				}
+			}`, testProjectID, testEntitlementID, past.UnixMilli()),
+			subsStatus:         http.StatusOK,
+			subsBody:           `{"object": "list", "items": []}`,
+			wantTier:           "free",
+			wantStatus:         "expired",
+			wantWillRenew:      false,
+			wantExpiresAt:      new(past),
+			wantOriginalUserID: "cust-promo-expired",
+			wantSubsCalled:     true,
+		},
+		{
 			name:           "paginated subscriptions list finds active pro subscription on page 2",
 			customerStatus: http.StatusOK,
 			customerBody: fmt.Sprintf(`{
@@ -1450,5 +1473,93 @@ func TestReadTimeExpirationDropsUserToFreeLimits(t *testing.T) {
 		t.Fatalf("after expiry quota = (%d, %d), want (10, 2)",
 			afterResp.Msg.GetProfile().GetQuota().GetVoiceMinutesLimit(),
 			afterResp.Msg.GetProfile().GetQuota().GetReflectionsLimit())
+	}
+}
+
+func TestPromotionalGrantWebhookUnlocksOneMonthProAndExpiresToFree(t *testing.T) {
+	baseNow := time.Date(2098, time.July, 1, 12, 0, 0, 0, time.UTC)
+	h := newBillingHarness(t, baseNow)
+	ctx := t.Context()
+	userID, token := h.createUser(t)
+	promoExpiry := baseNow.Add(30 * 24 * time.Hour)
+
+	cases := []struct {
+		name             string
+		payload          string
+		wantTier         reflectionreadv1.SubscriptionTier
+		wantStatus       reflectionreadv1.EntitlementStatus
+		wantWillRenew    bool
+		wantVoiceLimit   int32
+		wantReflectLimit int32
+	}{
+		{
+			name: "1-month RevenueCat promotional grant unlocks pro non-renewing",
+			payload: fmt.Sprintf(`{
+				"api_version": "1.0",
+				"event": {
+					"id": "evt-promo-grant-1",
+					"type": "NON_RENEWING_PURCHASE",
+					"store": "PROMOTIONAL",
+					"period_type": "PROMOTIONAL",
+					"app_user_id": %q,
+					"original_app_user_id": %q,
+					"entitlement_ids": ["pro"],
+					"event_timestamp_ms": %d,
+					"expiration_at_ms": %d
+				}
+			}`, userID.String(), userID.String(), baseNow.UnixMilli(), promoExpiry.UnixMilli()),
+			wantTier:         reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_PRO,
+			wantStatus:       reflectionreadv1.EntitlementStatus_ENTITLEMENT_STATUS_ACTIVE,
+			wantWillRenew:    false,
+			wantVoiceLimit:   300,
+			wantReflectLimit: 150,
+		},
+		{
+			name: "promotional grant expiration returns user to free limits",
+			payload: fmt.Sprintf(`{
+				"api_version": "1.0",
+				"event": {
+					"id": "evt-promo-exp-1",
+					"type": "EXPIRATION",
+					"store": "PROMOTIONAL",
+					"period_type": "PROMOTIONAL",
+					"app_user_id": %q,
+					"original_app_user_id": %q,
+					"entitlement_ids": ["pro"],
+					"event_timestamp_ms": %d,
+					"expiration_at_ms": %d,
+					"expiration_reason": "UNSUBSCRIBE"
+				}
+			}`, userID.String(), userID.String(), promoExpiry.Add(time.Minute).UnixMilli(), promoExpiry.UnixMilli()),
+			wantTier:         reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_FREE,
+			wantStatus:       reflectionreadv1.EntitlementStatus_ENTITLEMENT_STATUS_EXPIRED,
+			wantWillRenew:    false,
+			wantVoiceLimit:   10,
+			wantReflectLimit: 2,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			status, raw := h.postWebhook(t, http.MethodPost, "Bearer "+testWebhookSecret, tc.payload)
+			if status != http.StatusOK {
+				t.Fatalf("webhook status = %d, want 200 (body: %s)", status, raw)
+			}
+
+			meResp, err := h.meClient.GetMe(ctx, authReq(token, &reflectionreadv1.GetMeRequest{}))
+			if err != nil {
+				t.Fatalf("GetMe: %v", err)
+			}
+			ent := meResp.Msg.GetProfile().GetEntitlement()
+			quota := meResp.Msg.GetProfile().GetQuota()
+			if ent.GetTier() != tc.wantTier || ent.GetStatus() != tc.wantStatus || ent.GetWillRenew() != tc.wantWillRenew {
+				t.Fatalf("entitlement = (%v, %v, willRenew=%v), want (%v, %v, willRenew=%v)",
+					ent.GetTier(), ent.GetStatus(), ent.GetWillRenew(), tc.wantTier, tc.wantStatus, tc.wantWillRenew)
+			}
+			if quota.GetVoiceMinutesLimit() != tc.wantVoiceLimit || quota.GetReflectionsLimit() != tc.wantReflectLimit {
+				t.Fatalf("quota = (%d, %d), want (%d, %d)",
+					quota.GetVoiceMinutesLimit(), quota.GetReflectionsLimit(), tc.wantVoiceLimit, tc.wantReflectLimit)
+			}
+		})
 	}
 }

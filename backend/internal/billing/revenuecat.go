@@ -391,6 +391,7 @@ func resolveV2SubscriberEntitlement(
 		bestActivePastExp = exp
 	}
 
+	var activeEntPastExp *time.Time
 	if activeEnt != nil {
 		activeExp := millisToTimePtr(activeEnt.ExpiresAt)
 		if activeExp == nil || activeExp.After(now) {
@@ -403,6 +404,7 @@ func resolveV2SubscriberEntitlement(
 				SyncedAt:          now,
 			}
 		}
+		activeEntPastExp = activeExp
 	}
 
 	if bestActivePastExp != nil {
@@ -417,12 +419,26 @@ func resolveV2SubscriberEntitlement(
 	}
 
 	if latestInactive != nil {
+		inactiveExp := subscriptionEffectiveExpiry(latestInactive)
+		if activeEntPastExp == nil || (inactiveExp != nil && inactiveExp.After(*activeEntPastExp)) {
+			return &SubscriberEntitlement{
+				Tier:              "free",
+				Status:            "expired",
+				ExpiresAt:         inactiveExp,
+				WillRenew:         false,
+				OriginalAppUserID: cmp.Or(strings.TrimSpace(latestInactive.OriginalCustomerID), fallbackOrigID),
+				SyncedAt:          now,
+			}
+		}
+	}
+
+	if activeEntPastExp != nil {
 		return &SubscriberEntitlement{
 			Tier:              "free",
 			Status:            "expired",
-			ExpiresAt:         subscriptionEffectiveExpiry(latestInactive),
+			ExpiresAt:         activeEntPastExp,
 			WillRenew:         false,
-			OriginalAppUserID: cmp.Or(strings.TrimSpace(latestInactive.OriginalCustomerID), fallbackOrigID),
+			OriginalAppUserID: fallbackOrigID,
 			SyncedAt:          now,
 		}
 	}

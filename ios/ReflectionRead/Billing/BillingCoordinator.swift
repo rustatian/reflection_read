@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import OSLog
 import ReflectionReadCore
+import StoreKit
 
 @MainActor
 @Observable
@@ -16,6 +17,7 @@ final class BillingCoordinator {
     private(set) var isLoadingPlans = false
     private(set) var isPurchasing = false
     private(set) var isRestoring = false
+    private(set) var isRedeemingOfferCode = false
     var isPaywallPresented: Bool
     private(set) var paywallTriggerMessage: String?
     private(set) var errorMessage: String?
@@ -127,7 +129,7 @@ final class BillingCoordinator {
 
     func purchaseSelectedPlan() async {
         await pendingIdentityTask?.value
-        guard !isPurchasing, !isRestoring else { return }
+        guard !isPurchasing, !isRestoring, !isRedeemingOfferCode else { return }
         guard let plan = selectedPlan else {
             errorMessage = BillingError.productUnavailable.localizedDescription
             return
@@ -173,7 +175,7 @@ final class BillingCoordinator {
 
     func restorePurchases() async {
         await pendingIdentityTask?.value
-        guard !isPurchasing, !isRestoring else { return }
+        guard !isPurchasing, !isRestoring, !isRedeemingOfferCode else { return }
 
         errorMessage = nil
         statusMessage = nil
@@ -208,6 +210,61 @@ final class BillingCoordinator {
         } catch {
             Self.logger.error("Billing sync after restore failed: \(error.localizedDescription, privacy: .private)")
             errorMessage = error.localizedDescription
+        }
+    }
+
+    func handleOfferCodeRedemption(_ result: Result<VerificationResult<Transaction>, any Error>) async {
+        await pendingIdentityTask?.value
+        guard !isPurchasing, !isRestoring, !isRedeemingOfferCode else { return }
+
+        errorMessage = nil
+        statusMessage = nil
+        isRedeemingOfferCode = true
+        defer { isRedeemingOfferCode = false }
+
+        switch result {
+        case let .failure(error):
+            if case StoreKitError.userCancelled = error {
+                return
+            }
+            if error is CancellationError {
+                return
+            }
+            Self.logger.error("Offer code redemption failed: \(error.localizedDescription, privacy: .private)")
+            errorMessage = error.localizedDescription
+
+        case .success(.unverified):
+            errorMessage = BillingError.verificationFailed.localizedDescription
+
+        case let .success(.verified(transaction)):
+            let foundLocal: Bool
+            do {
+                foundLocal = try await storeClient.syncAfterOfferCodeRedemption()
+            } catch {
+                Self.logger.error("Store sync after offer code failed: \(error.localizedDescription, privacy: .private)")
+                errorMessage = "Offer code redeemed with Apple. Could not sync your Pro status right now; tap Restore purchases in a moment."
+                return
+            }
+
+            do {
+                let synced = try await syncBillingHandler()
+                onBillingSynced(synced)
+                await transaction.finish()
+                if synced.entitlement.isActivePro(at: Date()) {
+                    isPaywallPresented = false
+                    paywallTriggerMessage = nil
+                    statusMessage = "Offer code applied. Reflection Read Pro is now active."
+                } else if foundLocal {
+                    statusMessage = "Offer code redeemed with Apple. Pro limits update once server sync completes."
+                } else {
+                    statusMessage = "Offer code processed."
+                }
+            } catch .cancelled {
+                return
+            } catch {
+                Self.logger.error("Billing sync after offer code failed: \(error.localizedDescription, privacy: .private)")
+                errorMessage = "Offer code redeemed with Apple. Could not sync your Pro status right now; tap Restore purchases in a moment."
+            }
         }
     }
 
