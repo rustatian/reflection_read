@@ -20,6 +20,9 @@ import (
 	"github.com/rustatian/reflection_read/backend/internal/auth"
 	"github.com/rustatian/reflection_read/backend/internal/books"
 	"github.com/rustatian/reflection_read/backend/internal/db"
+	"github.com/rustatian/reflection_read/backend/internal/deltas"
+	"github.com/rustatian/reflection_read/backend/internal/insights"
+	"github.com/rustatian/reflection_read/backend/internal/library"
 	"github.com/rustatian/reflection_read/backend/internal/me"
 	"github.com/rustatian/reflection_read/backend/internal/media"
 	"github.com/rustatian/reflection_read/backend/internal/server"
@@ -143,6 +146,18 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 		Pool:   pool,
 		Logger: logger,
 	}
+	libCfg := library.ServiceConfig{
+		Pool:   pool,
+		Logger: logger,
+	}
+	insightCfg := insights.ServiceConfig{
+		Pool:   pool,
+		Logger: logger,
+	}
+	syncCfg := deltas.ServiceConfig{
+		Pool:   pool,
+		Logger: logger,
+	}
 
 	if rawEncKey != "" {
 		encKey, err := base64.StdEncoding.DecodeString(rawEncKey)
@@ -200,6 +215,9 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 			return nil, nil, fmt.Errorf("configure user media store: %w", err)
 		}
 		meCfg.Media = mediaStore
+		libCfg.Media = mediaStore
+		insightCfg.Media = mediaStore
+		syncCfg.Media = mediaStore
 		authCfg.SignAvatarURL = func(signCtx context.Context, objectKey string) (string, error) {
 			return mediaStore.SignGetURL(signCtx, objectKey, time.Now().UTC().Add(me.DefaultAvatarDownloadTTL))
 		}
@@ -233,6 +251,9 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 			return nil, nil, fmt.Errorf("configure catalog cover store: %w", err)
 		}
 		bookCfg.Covers = catalogStore
+		libCfg.CatalogCovers = catalogStore
+		insightCfg.CatalogCovers = catalogStore
+		syncCfg.CatalogCovers = catalogStore
 		cleanups = append(cleanups, func() {
 			if closeErr := catalogStore.Close(); closeErr != nil {
 				logger.Warn("failed to close catalog cover store", slog.Any("error", closeErr))
@@ -257,10 +278,19 @@ func buildAPIRoutes(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger
 	authSvc := auth.NewService(authCfg)
 	meSvc := me.NewService(&meCfg)
 	bookSvc := books.NewService(&bookCfg)
+	if bookCfg.Covers != nil {
+		libCfg.CoverEnsurer = bookSvc
+	}
+	libSvc := library.NewService(&libCfg)
+	insightSvc := insights.NewService(&insightCfg)
+	syncSvc := deltas.NewService(&syncCfg)
 	return func(mux *http.ServeMux) {
 		auth.RegisterConnectRoutes(mux, authSvc, signer)
 		me.RegisterConnectRoutes(mux, meSvc, signer)
 		books.RegisterConnectRoutes(mux, bookSvc, signer, meSvc, logger)
+		library.RegisterConnectRoutes(mux, libSvc, signer, meSvc, logger)
+		insights.RegisterConnectRoutes(mux, insightSvc, signer, meSvc, logger)
+		deltas.RegisterConnectRoutes(mux, syncSvc, signer)
 	}, closeAll, nil
 }
 
