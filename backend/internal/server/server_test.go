@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"connectrpc.com/grpchealth"
@@ -218,6 +219,91 @@ func TestGRPCHealthOverH2C(t *testing.T) {
 			}
 			if got := grpchealth.Status(val); got != tc.wantStatus {
 				t.Fatalf("health status = %v, want %v", got, tc.wantStatus)
+			}
+		})
+	}
+}
+
+func TestLegalHTMLEndpoints(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name             string
+		method           string
+		target           string
+		wantStatus       int
+		wantBodySnippets []string
+	}{
+		{
+			name:       "privacy returns HTML privacy policy with consent version and deletion details",
+			method:     http.MethodGet,
+			target:     "/privacy",
+			wantStatus: http.StatusOK,
+			wantBodySnippets: []string{
+				"Privacy Policy",
+				"2026-12-v1",
+				"Vertex AI",
+				"RevenueCat",
+				"Delete Account",
+				"piashchynski.valery@gmail.com",
+			},
+		},
+		{
+			name:       "support returns HTML support page with contact and privacy link",
+			method:     http.MethodGet,
+			target:     "/support",
+			wantStatus: http.StatusOK,
+			wantBodySnippets: []string{
+				"Reflection Read Support",
+				"piashchynski.valery@gmail.com",
+				"/privacy",
+			},
+		},
+		{
+			name:       "privacy rejects POST",
+			method:     http.MethodPost,
+			target:     "/privacy",
+			wantStatus: http.StatusMethodNotAllowed,
+		},
+		{
+			name:       "support rejects POST",
+			method:     http.MethodPost,
+			target:     "/support",
+			wantStatus: http.StatusMethodNotAllowed,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, nil)
+			rec := httptest.NewRecorder()
+
+			server.NewHandler(nil).ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.wantStatus)
+			}
+			if tc.wantStatus != http.StatusOK {
+				return
+			}
+
+			if ct := rec.Header().Get("Content-Type"); ct != "text/html; charset=utf-8" {
+				t.Fatalf("Content-Type = %q, want %q", ct, "text/html; charset=utf-8")
+			}
+			if nosniff := rec.Header().Get("X-Content-Type-Options"); nosniff != "nosniff" {
+				t.Fatalf("X-Content-Type-Options = %q, want %q", nosniff, "nosniff")
+			}
+			if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") {
+				t.Fatalf("Content-Security-Policy = %q, want default-src 'none'", csp)
+			}
+
+			body := rec.Body.String()
+			for _, snippet := range tc.wantBodySnippets {
+				if !strings.Contains(body, snippet) {
+					t.Fatalf("body for %s missing %q", tc.target, snippet)
+				}
 			}
 		})
 	}

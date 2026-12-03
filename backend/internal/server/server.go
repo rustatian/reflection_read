@@ -52,6 +52,7 @@ func NewHandler(ping func(context.Context) error, registerRoutes ...func(*http.S
 		}
 		writeStatus(w, http.StatusOK, "ok")
 	})
+	registerLegalRoutes(mux)
 
 	// Expose standard grpc.health.v1.Health/Check for Cloud Run gRPC probes and gRPC clients.
 	mux.Handle(grpchealth.NewHandler(healthChecker{ping: ping}))
