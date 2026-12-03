@@ -457,25 +457,49 @@ public actor SyncEngine {
         try saveContext()
     }
 
-    public func updateProfileLocally(_ mutation: UpdateMeMutation) throws(APIError) {
+    public func updateProfileLocally(
+        _ mutation: UpdateMeMutation,
+        fallbackProfile: ReaderProfile? = nil
+    ) throws(APIError) {
         let timestamp = now()
-        if let profile = try fetchFirstProfile() {
-            if let displayName = mutation.displayName { profile.displayName = displayName }
-            switch mutation.roleHeadline {
-            case .unchanged: break
-            case let .set(headline): profile.roleHeadline = headline
-            case .clear: profile.roleHeadline = nil
-            }
-            switch mutation.bio {
-            case .unchanged: break
-            case let .set(bio): profile.bio = bio
-            case .clear: profile.bio = nil
-            }
-            if let focusSkills = mutation.focusSkills {
-                profile.focusSkillNames = focusSkills
-            }
-            profile.updatedAt = timestamp
+        let profile: LocalReaderProfile
+        if let existing = try fetchFirstProfile() {
+            profile = existing
+        } else if let fallbackProfile {
+            let inserted = LocalReaderProfile(id: fallbackProfile.id, displayName: fallbackProfile.displayName)
+            inserted.roleHeadline = fallbackProfile.roleHeadline
+            inserted.bio = fallbackProfile.bio
+            inserted.avatarURLString = fallbackProfile.avatarURL?.absoluteString
+            inserted.focusSkillNames = fallbackProfile.focusSkills.filter { $0.deletedAt == nil }.map(\.name)
+            inserted.aiConsentAt = fallbackProfile.aiConsentAt
+            inserted.voiceMinutesUsed = fallbackProfile.quota.voiceMinutesUsed
+            inserted.voiceMinutesLimit = fallbackProfile.quota.voiceMinutesLimit
+            inserted.reflectionsUsed = fallbackProfile.quota.reflectionsUsed
+            inserted.reflectionsLimit = fallbackProfile.quota.reflectionsLimit
+            inserted.periodResetsAt = fallbackProfile.quota.periodResetsAt
+            modelContext.insert(inserted)
+            profile = inserted
+        } else {
+            let inserted = LocalReaderProfile(id: "me", displayName: mutation.displayName ?? "")
+            modelContext.insert(inserted)
+            profile = inserted
         }
+
+        if let displayName = mutation.displayName { profile.displayName = displayName }
+        switch mutation.roleHeadline {
+        case .unchanged: break
+        case let .set(headline): profile.roleHeadline = headline
+        case .clear: profile.roleHeadline = nil
+        }
+        switch mutation.bio {
+        case .unchanged: break
+        case let .set(bio): profile.bio = bio
+        case .clear: profile.bio = nil
+        }
+        if let focusSkills = mutation.focusSkills {
+            profile.focusSkillNames = focusSkills
+        }
+        profile.updatedAt = timestamp
 
         try enqueueOutbox(
             entityType: .profile,
@@ -483,6 +507,26 @@ public actor SyncEngine {
             operation: .updateMe(mutation),
             timestamp: timestamp
         )
+        try saveContext()
+    }
+
+    public func applyGeneratedReflection(_ result: GenerateReflectionResult) throws(APIError) {
+        let pendingKeys = try activePendingEntityKeys(excludingEntryID: nil)
+        try applyRemoteReflection(result.reflection)
+        for action in result.actions {
+            try applyRemoteAction(action, pendingEntityKeys: pendingKeys)
+        }
+        try saveContext()
+    }
+
+    public func applyInsightSnapshot(_ snapshot: InsightSnapshotDTO) throws(APIError) {
+        try applyRemoteInsightSnapshot(snapshot)
+        try saveContext()
+    }
+
+    public func applyUpdatedProfile(_ profile: ReaderProfile) throws(APIError) {
+        let pendingKeys = try activePendingEntityKeys(excludingEntryID: nil)
+        try upsertProfile(profile, pendingEntityKeys: pendingKeys)
         try saveContext()
     }
 

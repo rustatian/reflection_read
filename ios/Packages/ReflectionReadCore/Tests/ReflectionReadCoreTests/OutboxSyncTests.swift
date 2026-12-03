@@ -650,6 +650,121 @@ struct OutboxSyncTests {
     }
 
     @Test
+    func applyGeneratedReflectionPersistsReflectionAndPreservesPendingLocalActionToggle() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000451"
+        let reflectionID = "01950000-0000-7000-8000-000000000452"
+        let checkedActionID = "01950000-0000-7000-8000-000000000453"
+        let newActionID = "01950000-0000-7000-8000-000000000454"
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Give and Take", author: "Adam Grant", syncSeq: 10))
+        seedContext.insert(
+            LocalReflectionAction(
+                id: checkedActionID,
+                userBookID: bookID,
+                text: "Try give-first approach",
+                isCompleted: false,
+                updatedAt: Self.fixedNow.addingTimeInterval(-30),
+                syncSeq: 20
+            )
+        )
+        try seedContext.save()
+
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: FakeAPIClient(),
+            mediaClient: FakeMediaTransferClient(),
+            now: { Self.fixedNow.addingTimeInterval(60) }
+        )
+
+        // User checks off action offline before a slightly older reflection payload arrives.
+        try await engine.updateActionLocally(UpdateActionMutation(id: checkedActionID, isCompleted: true))
+
+        let generated = GenerateReflectionResult(
+            reflection: ReflectionDTO(
+                id: reflectionID,
+                userBookID: bookID,
+                version: 2,
+                status: .ready,
+                whatStayed: "Strategic giving creates lasting trust.",
+                whereStuck: "Boundaries for givers.",
+                ahaMoments: "Givers are strategic, not passive.",
+                personalConnections: "Applies to my current team.",
+                summaryShort: "Balanced generosity.",
+                sourceNotesWatermark: 50,
+                generatedAt: Self.fixedNow,
+                stale: false,
+                updatedAt: Self.fixedNow,
+                syncSeq: 60
+            ),
+            actions: [
+                ReflectionActionDTO(
+                    id: checkedActionID,
+                    userBookID: bookID,
+                    reflectionID: reflectionID,
+                    text: "Try give-first approach",
+                    isCompleted: false,
+                    sortOrder: 0,
+                    updatedAt: Self.fixedNow,
+                    syncSeq: 61
+                ),
+                ReflectionActionDTO(
+                    id: newActionID,
+                    userBookID: bookID,
+                    reflectionID: reflectionID,
+                    text: "Review team boundaries",
+                    isCompleted: false,
+                    sortOrder: 1,
+                    updatedAt: Self.fixedNow,
+                    syncSeq: 62
+                ),
+            ],
+            queued: false
+        )
+
+        try await engine.applyGeneratedReflection(generated)
+
+        let readContext = ModelContext(container)
+        let reflection = try #require(try readContext.fetch(FetchDescriptor<LocalReflection>()).first)
+        #expect(reflection.whatStayed == "Strategic giving creates lasting trust.")
+        #expect(reflection.version == 2)
+
+        let actions = try readContext.fetch(FetchDescriptor<LocalReflectionAction>(sortBy: [SortDescriptor(\.sortOrder)]))
+        #expect(actions.count == 2)
+        #expect(actions[0].isCompleted == true)
+        #expect(actions[1].text == "Review team boundaries")
+    }
+
+    @Test
+    func updateProfileLocallyCreatesLocalProfileWhenStoreHasNoProfileYet() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: FakeAPIClient(),
+            mediaClient: FakeMediaTransferClient(),
+            now: { Self.fixedNow }
+        )
+
+        try await engine.updateProfileLocally(
+            UpdateMeMutation(
+                displayName: "Olga Updated",
+                roleHeadline: .set("HR leader"),
+                bio: .set("Reflecting on books."),
+                focusSkills: ["Leadership", "Habits"]
+            )
+        )
+
+        let readContext = ModelContext(container)
+        let saved = try #require(try readContext.fetch(FetchDescriptor<LocalReaderProfile>()).first)
+        #expect(saved.displayName == "Olga Updated")
+        #expect(saved.roleHeadline == "HR leader")
+        #expect(saved.bio == "Reflecting on books.")
+        #expect(saved.focusSkillNames == ["Leadership", "Habits"])
+        #expect(try await engine.pendingOutboxCount() == 1)
+    }
+
+    @Test
     func wipeAllLocalDataRemovesPersistedRecordsAndLocalAudioFilesForGDPR() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let tempAudioURL = FileManager.default.temporaryDirectory.appending(path: "gdpr-wipe-\(UUID().uuidString).m4a")
