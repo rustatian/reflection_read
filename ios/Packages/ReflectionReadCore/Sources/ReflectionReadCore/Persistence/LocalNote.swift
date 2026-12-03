@@ -1,0 +1,65 @@
+import Foundation
+import SwiftData
+
+@Model
+public final class LocalNote {
+    #Unique<LocalNote>([\.id])
+    #Index<LocalNote>([\.userBookID, \.createdAt], [\.deletedAt])
+
+    public var id: String
+    public var userBookID: String
+    public var kindRaw: String
+    public var content: String
+    public var waveformPeaks: [Float]
+    public var audioDurationSec: Int?
+    public var audioSizeBytes: Int?
+    public var localAudioPath: String?
+    public var transcriptionStatusRaw: String
+    public var transcriptionError: String?
+    public var createdAt: Date
+    public var updatedAt: Date
+    public var deletedAt: Date?
+    public var syncSeq: Int64
+
+    public init(
+        id: String,
+        userBookID: String,
+        kind: NoteKindValue,
+        content: String = "",
+        waveformPeaks: [Float] = [],
+        audioDurationSec: Int? = nil,
+        audioSizeBytes: Int? = nil,
+        localAudioPath: String? = nil,
+        transcriptionStatus: TranscriptionStatusValue = .unspecified,
+        transcriptionError: String? = nil,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        deletedAt: Date? = nil,
+        syncSeq: Int64 = 0
+    ) {
+        self.id = id
+        self.userBookID = userBookID
+        self.kindRaw = kind.rawValue
+        self.content = content
+        self.waveformPeaks = waveformPeaks
+        self.audioDurationSec = audioDurationSec
+        self.audioSizeBytes = audioSizeBytes
+        self.localAudioPath = localAudioPath
+        self.transcriptionStatusRaw = transcriptionStatus.rawValue
+        self.transcriptionError = transcriptionError
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+        self.syncSeq = syncSeq
+    }
+
+    public var kind: NoteKindValue {
+        get { NoteKindValue(rawValue: kindRaw) ?? .unspecified }
+        set { kindRaw = newValue.rawValue }
+    }
+
+    public var transcriptionStatus: TranscriptionStatusValue {
+        get { TranscriptionStatusValue(rawValue: transcriptionStatusRaw) ?? .unspecified }
+        set { transcriptionStatusRaw = newValue.rawValue }
+    }
+}

@@ -1,0 +1,68 @@
+import Foundation
+
+public enum APIError: Error, Sendable, Equatable, LocalizedError {
+    case unauthenticated
+    case consentRequired
+    case invalidArgument(String)
+    case notFound(String)
+    case alreadyExists(String)
+    case resourceExhausted(String)
+    case cancelled
+    case unavailable(String)
+    case mediaTransferFailed(Int)
+    case localStorageFailed(String)
+
+    public init(_ authError: AuthError) {
+        switch authError {
+        case .unauthenticated:
+            self = .unauthenticated
+        case .consentRequired:
+            self = .consentRequired
+        case .invalidEndpoint:
+            self = .invalidArgument(authError.localizedDescription)
+        case let .invalidRequest(message):
+            self = .invalidArgument(message)
+        case .invalidNonce:
+            self = .invalidArgument(authError.localizedDescription)
+        case .missingGoogleClientID:
+            self = .invalidArgument(authError.localizedDescription)
+        case .cancelled:
+            self = .cancelled
+        case let .unavailable(message):
+            self = .unavailable(message)
+        case let .keychainFailure(status):
+            self = .localStorageFailed("Keychain storage failed with status \(status).")
+        }
+    }
+
+    public var isRetryable: Bool {
+        switch self {
+        case .unavailable, .resourceExhausted:
+            true
+        case let .mediaTransferFailed(statusCode):
+            statusCode == 408 || statusCode == 429 || statusCode >= 500
+        case .unauthenticated, .consentRequired, .invalidArgument, .notFound, .alreadyExists, .cancelled, .localStorageFailed:
+            false
+        }
+    }
+
+    public var errorDescription: String? {
+        switch self {
+        case .unauthenticated:
+            "Your session expired. Sign in again to continue."
+        case .consentRequired:
+            "AI consent is required before using cloud transcription or reflections."
+        case let .invalidArgument(message),
+             let .notFound(message),
+             let .alreadyExists(message),
+             let .resourceExhausted(message),
+             let .unavailable(message),
+             let .localStorageFailed(message):
+            message
+        case .cancelled:
+            "The request was cancelled."
+        case let .mediaTransferFailed(statusCode):
+            "Media transfer failed with HTTP status \(statusCode)."
+        }
+    }
+}
