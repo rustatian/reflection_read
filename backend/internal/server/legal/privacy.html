@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reflection Read - Privacy Policy</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #FAF7F0;
+      --surface: #FFFEFC;
+      --border: #E4DDCE;
+      --text: #1C261F;
+      --muted: #5A645C;
+      --accent: #2A4E36;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111615;
+        --surface: #19211F;
+        --border: #2C3834;
+        --text: #F4EFE4;
+        --muted: #A8B2AC;
+        --accent: #DFAD6B;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px 48px;
+      background: var(--bg);
+      color: var(--text);
+      font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+    main {
+      max-width: 720px;
+      margin: 0 auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 24px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: 28px;
+      line-height: 1.25;
+    }
+    h2 {
+      margin: 26px 0 8px;
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: 20px;
+      line-height: 1.3;
+    }
+    p, li { margin: 0 0 10px; }
+    ul { margin: 0 0 12px; padding-left: 20px; }
+    .meta {
+      margin-bottom: 20px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    a { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Reflection Read Privacy Policy</h1>
+    <p class="meta">Effective date: December 3, 2026 | Consent version: 2026-12-v1</p>
+
+    <p>Reflection Read is an iPhone application for recording text and voice notes about books, creating structured AI reflections, tracking reading actions, and viewing reading insights. This policy explains what data Reflection Read collects, how it is processed, and how you can delete it.</p>
+
+    <h2>1. Data We Collect</h2>
+    <ul>
+      <li><strong>Account information:</strong> Your account identifier, email address, and display name provided when you sign in with Apple or Google.</li>
+      <li><strong>Reading library and notes:</strong> Books in your library, reading progress, skill tags, text notes, structured reflections, action items, and reading insights.</li>
+      <li><strong>Voice recordings:</strong> Audio recordings (AAC/M4A) that you record and upload for cloud transcription and playback across your devices.</li>
+      <li><strong>Photos:</strong> Optional profile avatars and custom book covers that you select from your photo library.</li>
+      <li><strong>Subscription history:</strong> Subscription entitlement status and renewal dates managed through Apple StoreKit 2 and RevenueCat. We do not collect or store payment card numbers.</li>
+    </ul>
+
+    <h2>2. Optional Cloud AI Processing (GDPR Consent)</h2>
+    <p>Reflection Read uses Google Cloud Vertex AI (Gemini) only when you explicitly grant AI consent in the app and request a voice transcription, a book reflection, reading insights, or book skill tag suggestions. Only the voice audio, book notes, book metadata, and reading profile context needed for that request are sent to Vertex AI. Vertex AI inference uses Google Cloud's global endpoint when you trigger an AI feature, and your data is not used to train public AI models. You can use Reflection Read for your library and text notes without enabling cloud AI.</p>
+
+    <h2>3. Storage, Isolation, and Security</h2>
+    <p>Cloud data at rest is stored in Google Cloud Platform in the European Union (Cloud SQL and Cloud Storage in europe-west4, Netherlands; asynchronous job queues in Cloud Tasks in europe-west1, Belgium). Database tables enforce per-user isolation with PostgreSQL Row-Level Security. Audio files, custom covers, and avatars are stored in private Google Cloud Storage buckets accessed through short-lived signed URLs. Traffic uses HTTPS/TLS in transit, and local iOS credentials are stored in the iOS Keychain with Apple Data Protection enabled.</p>
+
+    <h2>4. Service Providers</h2>
+    <ul>
+      <li><strong>Apple:</strong> Sign in with Apple authentication and StoreKit 2 subscription billing.</li>
+      <li><strong>Google Cloud Platform:</strong> Cloud Run hosting, Cloud SQL database, Cloud Storage media storage, Cloud Tasks job delivery, Vertex AI Gemini processing, and Google Sign-In.</li>
+      <li><strong>RevenueCat:</strong> Subscription receipt verification and entitlement synchronization.</li>
+      <li><strong>ISBNdb:</strong> Book catalog search and metadata lookup (book search queries and ISBNs only; no personal account data is sent).</li>
+    </ul>
+
+    <h2>5. No Tracking or Advertising</h2>
+    <p>Reflection Read does not track you across other apps or websites, does not include third-party advertising SDKs, and does not sell personal data.</p>
+
+    <h2>6. Data Retention and Account Deletion</h2>
+    <p>We keep your account data while your account is active. You can permanently delete your account at any time inside the app by opening <strong>Me -&gt; Delete Account</strong>. Account deletion permanently removes your database records, deletes all uploaded audio and image files from Cloud Storage immediately with zero soft-delete retention, wipes local data and Keychain tokens on your device, and revokes Sign in with Apple tokens when applicable.</p>
+
+    <h2>7. Your Rights and Contact</h2>
+    <p>Under GDPR and applicable privacy laws, you may request access to, correction of, or deletion of your personal data, or withdraw AI consent. For privacy questions or support requests, email <a href="mailto:piashchynski.valery@gmail.com">piashchynski.valery@gmail.com</a> or visit <a href="/support">Reflection Read Support</a>.</p>
+  </main>
+</body>
+</html>
