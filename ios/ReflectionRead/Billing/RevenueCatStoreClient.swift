@@ -135,6 +135,15 @@ actor RevenueCatStoreClient: BillingStoreClientProtocol {
         }
     }
 
+    func syncAfterOfferCodeRedemption() async throws -> Bool {
+        try await ensureIdentifiedForTransaction()
+        let info = try await Purchases.shared.syncPurchases()
+        if info.entitlements[entitlementLookupKey]?.isActive == true {
+            return true
+        }
+        return !info.entitlements.active.isEmpty
+    }
+
     nonisolated func observeEntitlementUpdates(onUpdate: @escaping @Sendable () async -> Bool) -> Task<Void, Never> {
         Task { [self] in
             guard Purchases.isConfigured else { return }

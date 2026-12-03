@@ -339,6 +339,75 @@ struct BillingCoordinatorTests {
 
         await coordinator.resetUser()
     }
+
+    @Test
+    @MainActor
+    func handleOfferCodeRedemptionIgnoresCancellationAndReportsError() async {
+        let syncCount = Mutex(0)
+        let coordinator = BillingCoordinator(
+            storeClient: MockBillingStoreClient(),
+            syncBillingHandler: {
+                syncCount.withLock { $0 += 1 }
+                return BillingSyncResult(entitlement: EntitlementInfo(tier: .pro, status: .active), quota: QuotaInfo())
+            },
+            onBillingSynced: { _ in }
+        )
+
+        await coordinator.handleOfferCodeRedemption(.failure(StoreKitError.userCancelled))
+        #expect(syncCount.withLock { $0 } == 0)
+        #expect(coordinator.errorMessage == nil)
+
+        await coordinator.handleOfferCodeRedemption(.failure(BillingError.purchaseFailed("Invalid offer code.")))
+        #expect(syncCount.withLock { $0 } == 0)
+        #expect(coordinator.errorMessage == "Invalid offer code.")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor
+    func localStoreKitOfferCodeRedemptionAppliesFreeMonthAndTriggersSyncBilling() async throws {
+        let testSession = try SKTestSession(configurationFileNamed: "ReflectionRead")
+        defer { testSession.clearTransactions() }
+        testSession.resetToDefaultState()
+        testSession.disableDialogs = true
+        testSession.clearTransactions()
+
+        let syncCount = Mutex(0)
+        let syncedEntitlement = Mutex<EntitlementInfo?>(nil)
+        let storeClient = StoreKit2StoreClient()
+        let coordinator = BillingCoordinator(
+            storeClient: storeClient,
+            syncBillingHandler: {
+                syncCount.withLock { $0 += 1 }
+                return BillingSyncResult(
+                    entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true),
+                    quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 300, reflectionsUsed: 0, reflectionsLimit: 150)
+                )
+            },
+            onBillingSynced: { result in
+                syncedEntitlement.withLock { $0 = result.entitlement }
+            },
+            observeEntitlementUpdates: true
+        )
+
+        await coordinator.identifyUser(userID: "01950000-0000-7000-8000-000000000889")
+        let transaction = try await testSession.buyProduct(
+            identifier: SubscriptionProductCatalog.monthlyProductID,
+            options: [.codeOffer(referenceName: "FriendsFreeMonth")]
+        )
+
+        #expect(transaction.offer?.type == .code)
+        #expect(transaction.offer?.paymentMode == .freeTrial)
+
+        for _ in 0..<40 where syncCount.withLock({ $0 }) == 0 {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        #expect(syncCount.withLock { $0 } >= 1)
+        #expect(syncedEntitlement.withLock { $0 }?.isActivePro(at: Date()) == true)
+        #expect(await storeClient.hasActiveLocalProEntitlement() == true)
+
+        await coordinator.resetUser()
+    }
 }
 
 private actor OrderedIdentityStoreClient: BillingStoreClientProtocol {

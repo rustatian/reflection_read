@@ -1,4 +1,5 @@
 import ReflectionReadCore
+import StoreKit
 import SwiftUI
 
 struct ProPaywallSheetView: View {
@@ -7,9 +8,12 @@ struct ProPaywallSheetView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @Bindable var billingCoordinator: BillingCoordinator
+    @State private var showOfferCodeRedemption = false
 
     private var isBusy: Bool {
-        billingCoordinator.isPurchasing || billingCoordinator.isRestoring
+        billingCoordinator.isPurchasing
+            || billingCoordinator.isRestoring
+            || billingCoordinator.isRedeemingOfferCode
     }
 
     var body: some View {
@@ -62,6 +66,11 @@ struct ProPaywallSheetView: View {
             }
             .task {
                 await billingCoordinator.loadPlans()
+            }
+            .offerCodeRedemption(options: [], isPresented: $showOfferCodeRedemption) { result in
+                Task {
+                    await billingCoordinator.handleOfferCodeRedemption(result)
+                }
             }
         }
         .interactiveDismissDisabled(isBusy)
@@ -291,8 +300,31 @@ struct ProPaywallSheetView: View {
     }
 
     private func footerDisclosures(palette: AppPalette) -> some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 16) {
+        VStack(spacing: 8) {
+            HStack(spacing: 14) {
+                Button {
+                    showOfferCodeRedemption = true
+                } label: {
+                    if billingCoordinator.isRedeemingOfferCode {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(palette.accent)
+                    } else {
+                        Text("Redeem offer code")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                    }
+                }
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+                .buttonStyle(.plain)
+                .disabled(isBusy)
+                .accessibilityLabel(billingCoordinator.isRedeemingOfferCode ? "Redeeming offer code" : "Redeem offer code")
+
+                Text("·")
+                    .foregroundStyle(palette.textSecondary)
+                    .accessibilityHidden(true)
+
                 Button {
                     Task {
                         await billingCoordinator.restorePurchases()
@@ -313,11 +345,10 @@ struct ProPaywallSheetView: View {
                 .buttonStyle(.plain)
                 .disabled(isBusy)
                 .accessibilityLabel(billingCoordinator.isRestoring ? "Restoring purchases" : "Restore purchases")
+            }
+            .frame(maxWidth: .infinity)
 
-                Text("·")
-                    .foregroundStyle(palette.textSecondary)
-                    .accessibilityHidden(true)
-
+            HStack(spacing: 14) {
                 Link("Privacy Policy", destination: GDPRConsentPolicy.privacyPolicyURL)
                     .font(.footnote)
                     .foregroundStyle(palette.textSecondary)

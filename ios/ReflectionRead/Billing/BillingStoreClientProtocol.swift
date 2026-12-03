@@ -32,10 +32,15 @@ protocol BillingStoreClientProtocol: Sendable {
     func loadPlans() async throws -> [SubscriptionPlan]
     func purchase(productID: String) async throws -> BillingPurchaseOutcome
     func restorePurchases() async throws -> Bool
+    func syncAfterOfferCodeRedemption() async throws -> Bool
     func observeEntitlementUpdates(onUpdate: @escaping @Sendable () async -> Bool) -> Task<Void, Never>
 }
 
 extension BillingStoreClientProtocol {
+    func syncAfterOfferCodeRedemption() async throws -> Bool {
+        false
+    }
+
     func observeEntitlementUpdates(onUpdate: @escaping @Sendable () async -> Bool) -> Task<Void, Never> {
         Task {}
     }

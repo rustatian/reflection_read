@@ -74,6 +74,10 @@ actor StoreKit2StoreClient: BillingStoreClientProtocol {
         return await hasActiveLocalProEntitlement()
     }
 
+    func syncAfterOfferCodeRedemption() async throws -> Bool {
+        await hasActiveLocalProEntitlement()
+    }
+
     nonisolated func observeEntitlementUpdates(onUpdate: @escaping @Sendable () async -> Bool) -> Task<Void, Never> {
         Task {
             for await verification in Transaction.updates {

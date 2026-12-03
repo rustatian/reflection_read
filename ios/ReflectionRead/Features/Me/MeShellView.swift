@@ -25,6 +25,7 @@ struct MeShellView: View {
     @State private var showAddFocusSkill = false
     @State private var newFocusSkillText = ""
     @State private var showDeleteAccountSheet = false
+    @State private var showOfferCodeRedemption = false
     @State private var errorMessage: String?
 
     private var localProfile: LocalReaderProfile? {
@@ -155,6 +156,11 @@ struct MeShellView: View {
                     }
                 }
                 .interactiveDismissDisabled(sessionStore.isDeletingAccount)
+            }
+            .offerCodeRedemption(options: [], isPresented: $showOfferCodeRedemption) { result in
+                Task {
+                    await billingCoordinator.handleOfferCodeRedemption(result)
+                }
             }
         }
     }
@@ -420,6 +426,10 @@ struct MeShellView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            let isBillingBusy = billingCoordinator.isRestoring
+                || billingCoordinator.isPurchasing
+                || billingCoordinator.isRedeemingOfferCode
+
             if isPro {
                 Button("Manage subscription") {
                     Task {
@@ -427,33 +437,80 @@ struct MeShellView: View {
                     }
                 }
                 .buttonStyle(SecondaryButtonStyle())
-            } else {
-                Button("Upgrade to Pro") {
-                    billingCoordinator.presentPaywall()
-                }
-                .buttonStyle(PrimaryButtonStyle())
 
                 Button {
-                    Task {
-                        await billingCoordinator.restorePurchases()
-                    }
+                    showOfferCodeRedemption = true
                 } label: {
-                    if billingCoordinator.isRestoring {
+                    if billingCoordinator.isRedeemingOfferCode {
                         ProgressView()
                             .controlSize(.small)
                             .tint(palette.accent)
                             .frame(maxWidth: .infinity, minHeight: 44)
                     } else {
-                        Text("Restore purchases")
-                            .font(.subheadline.weight(.semibold))
+                        Text("Redeem offer code")
+                            .font(.footnote.weight(.semibold))
                             .foregroundStyle(palette.accent)
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
                 }
                 .contentShape(.rect)
                 .buttonStyle(.plain)
-                .disabled(billingCoordinator.isRestoring || billingCoordinator.isPurchasing)
-                .accessibilityLabel(billingCoordinator.isRestoring ? "Restoring purchases" : "Restore purchases")
+                .disabled(isBillingBusy)
+                .accessibilityLabel(billingCoordinator.isRedeemingOfferCode ? "Redeeming offer code" : "Redeem offer code")
+            } else {
+                Button("Upgrade to Pro") {
+                    billingCoordinator.presentPaywall()
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(isBillingBusy)
+
+                HStack(spacing: 12) {
+                    Button {
+                        showOfferCodeRedemption = true
+                    } label: {
+                        if billingCoordinator.isRedeemingOfferCode {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(palette.accent)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        } else {
+                            Text("Redeem offer code")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(palette.accent)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                    }
+                    .contentShape(.rect)
+                    .buttonStyle(.plain)
+                    .disabled(isBillingBusy)
+                    .accessibilityLabel(billingCoordinator.isRedeemingOfferCode ? "Redeeming offer code" : "Redeem offer code")
+
+                    Divider()
+                        .frame(height: 18)
+                        .overlay(palette.border)
+
+                    Button {
+                        Task {
+                            await billingCoordinator.restorePurchases()
+                        }
+                    } label: {
+                        if billingCoordinator.isRestoring {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(palette.accent)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        } else {
+                            Text("Restore purchases")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(palette.accent)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                    }
+                    .contentShape(.rect)
+                    .buttonStyle(.plain)
+                    .disabled(isBillingBusy)
+                    .accessibilityLabel(billingCoordinator.isRestoring ? "Restoring purchases" : "Restore purchases")
+                }
             }
         }
         .padding(18)
