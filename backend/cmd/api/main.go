@@ -7,10 +7,12 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -68,17 +70,19 @@ func run(logger *slog.Logger) error {
 		pinger = pool.Ping
 	}
 
-	apiRoutes, cleanup, err := buildAPIRoutes(ctx, cfg, pool, logger)
+	app, err := newAPIApp(ctx, cfg, pool, logger)
 	if err != nil {
 		return err
 	}
-	if cleanup != nil {
-		defer cleanup()
-	}
+	defer func() {
+		if closeErr := app.Close(); closeErr != nil {
+			logger.Warn("failed to close api resources", slog.Any("error", closeErr))
+		}
+	}()
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           server.NewHandler(pinger, apiRoutes),
+		Handler:           app.Handler(pinger),
 		Protocols:         server.NewProtocols(),
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
@@ -104,13 +108,62 @@ func run(logger *slog.Logger) error {
 	}
 }
 
-func buildAPIRoutes(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, logger *slog.Logger) (func(*http.ServeMux), func(), error) {
+type apiApp struct {
+	signer           *auth.TokenSigner
+	authSvc          *auth.Service
+	meSvc            *me.Service
+	bookSvc          *books.Service
+	libSvc           *library.Service
+	insightSvc       *insights.Service
+	syncSvc          *deltas.Service
+	taskOIDCVerifier tasks.OIDCVerifier
+	transcribeWorker *tasks.TranscribeWorker
+	logger           *slog.Logger
+	closers          []io.Closer
+}
+
+func (a *apiApp) Handler(pinger func(context.Context) error) http.Handler {
+	if a.signer == nil {
+		return server.NewHandler(pinger)
+	}
+	return server.NewHandler(pinger, func(mux *http.ServeMux) {
+		auth.RegisterConnectRoutes(mux, a.authSvc, a.signer)
+		me.RegisterConnectRoutes(mux, a.meSvc, a.signer)
+		books.RegisterConnectRoutes(mux, a.bookSvc, a.signer, a.meSvc, a.logger)
+		library.RegisterConnectRoutes(mux, a.libSvc, a.signer, a.meSvc, a.logger)
+		insights.RegisterConnectRoutes(mux, a.insightSvc, a.signer, a.meSvc, a.logger)
+		deltas.RegisterConnectRoutes(mux, a.syncSvc, a.signer)
+		if a.taskOIDCVerifier != nil && a.transcribeWorker != nil {
+			tasks.RegisterTranscribeRoute(mux, a.taskOIDCVerifier, a.logger, a.transcribeWorker.Handle)
+		}
+	})
+}
+
+func (a *apiApp) Close() error {
+	var errs []error
+	for _, c := range slices.Backward(a.closers) {
+		errs = append(errs, c.Close())
+	}
+	return errors.Join(errs...)
+}
+
+func newAPIApp(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, logger *slog.Logger) (*apiApp, error) {
 	if err := cfg.validate(pool != nil); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if cfg.JWTKeyPEM == "" {
-		return nil, nil, nil
+		return &apiApp{logger: logger}, nil
 	}
+
+	app := &apiApp{logger: logger}
+	ok := false
+	defer func() {
+		if !ok {
+			if closeErr := app.Close(); closeErr != nil {
+				logger.Warn("failed to close api resources after startup error", slog.Any("error", closeErr))
+			}
+		}
+	}()
 
 	signer, err := auth.NewTokenSigner(
 		[]byte(cfg.JWTKeyPEM),
@@ -120,8 +173,9 @@ func buildAPIRoutes(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, log
 		time.Now,
 	)
 	if err != nil {
-		return nil, nil, fmt.Errorf("configure jwt signer: %w", err)
+		return nil, fmt.Errorf("configure jwt signer: %w", err)
 	}
+	app.signer = signer
 
 	authCfg := auth.ServiceConfig{
 		Pool:        pool,
@@ -149,11 +203,11 @@ func buildAPIRoutes(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, log
 	if cfg.TokenEncryptionKeyB64 != "" {
 		encKey, err := base64.StdEncoding.DecodeString(cfg.TokenEncryptionKeyB64)
 		if err != nil {
-			return nil, nil, fmt.Errorf("decode TOKEN_ENCRYPTION_KEY_BASE64: %w", err)
+			return nil, fmt.Errorf("decode TOKEN_ENCRYPTION_KEY_BASE64: %w", err)
 		}
 		cipher, err := auth.NewTokenCipher(encKey)
 		if err != nil {
-			return nil, nil, fmt.Errorf("configure token cipher: %w", err)
+			return nil, fmt.Errorf("configure token cipher: %w", err)
 		}
 		authCfg.TokenCipher = cipher
 		meCfg.TokenCipher = cipher
@@ -170,7 +224,7 @@ func buildAPIRoutes(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, log
 			PrivateKeyPEM: []byte(cfg.ApplePrivateKeyPEM),
 		})
 		if err != nil {
-			return nil, nil, fmt.Errorf("configure apple client: %w", err)
+			return nil, fmt.Errorf("configure apple client: %w", err)
 		}
 		authCfg.AppleClient = appleClient
 		meCfg.AppleRevoker = appleClient
@@ -178,13 +232,6 @@ func buildAPIRoutes(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, log
 
 	if cfg.GoogleClientID != "" {
 		authCfg.GoogleVerifier = auth.NewRemoteOIDCVerifier(context.Background(), auth.DefaultGoogleIssuer, auth.DefaultGoogleJWKSURL, cfg.GoogleClientID, nil)
-	}
-
-	var cleanups []func()
-	closeAll := func() {
-		for _, fn := range cleanups {
-			fn()
-		}
 	}
 
 	var mediaStore *media.GCSStore
@@ -196,10 +243,10 @@ func buildAPIRoutes(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, log
 		})
 		cancel()
 		if err != nil {
-			closeAll()
-			return nil, nil, fmt.Errorf("configure user media store: %w", err)
+			return nil, fmt.Errorf("configure user media store: %w", err)
 		}
 		mediaStore = openedMedia
+		app.closers = append(app.closers, mediaStore)
 		meCfg.Media = mediaStore
 		libCfg.Media = mediaStore
 		libCfg.AudioObjects = mediaStore
@@ -208,11 +255,6 @@ func buildAPIRoutes(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, log
 		authCfg.SignAvatarURL = func(signCtx context.Context, objectKey string) (string, error) {
 			return mediaStore.SignGetURL(signCtx, objectKey, time.Now().UTC().Add(me.DefaultAvatarDownloadTTL))
 		}
-		cleanups = append(cleanups, func() {
-			if closeErr := mediaStore.Close(); closeErr != nil {
-				logger.Warn("failed to close user media store", slog.Any("error", closeErr))
-			}
-		})
 	}
 
 	bookCfg := books.ServiceConfig{
@@ -222,8 +264,7 @@ func buildAPIRoutes(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, log
 	if cfg.ISBNdbAPIKey != "" {
 		provider, err := books.NewISBNdbProvider(&books.ISBNdbConfig{APIKey: cfg.ISBNdbAPIKey})
 		if err != nil {
-			closeAll()
-			return nil, nil, fmt.Errorf("configure isbndb provider: %w", err)
+			return nil, fmt.Errorf("configure isbndb provider: %w", err)
 		}
 		bookCfg.Provider = provider
 	}
@@ -234,18 +275,13 @@ func buildAPIRoutes(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, log
 		})
 		cancel()
 		if err != nil {
-			closeAll()
-			return nil, nil, fmt.Errorf("configure catalog cover store: %w", err)
+			return nil, fmt.Errorf("configure catalog cover store: %w", err)
 		}
+		app.closers = append(app.closers, catalogStore)
 		bookCfg.Covers = catalogStore
 		libCfg.CatalogCovers = catalogStore
 		insightCfg.CatalogCovers = catalogStore
 		syncCfg.CatalogCovers = catalogStore
-		cleanups = append(cleanups, func() {
-			if closeErr := catalogStore.Close(); closeErr != nil {
-				logger.Warn("failed to close catalog cover store", slog.Any("error", closeErr))
-			}
-		})
 	}
 	if cfg.GCPProject != "" {
 		openCtx, cancel := context.WithTimeout(ctx, startupTimeout)
@@ -256,16 +292,11 @@ func buildAPIRoutes(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, log
 		})
 		cancel()
 		if err != nil {
-			closeAll()
-			return nil, nil, fmt.Errorf("configure gemini skill suggester: %w", err)
+			return nil, fmt.Errorf("configure gemini skill suggester: %w", err)
 		}
 		bookCfg.Suggester = suggester
 	}
 
-	var (
-		taskOIDCVerifier tasks.OIDCVerifier
-		transcribeWorker *tasks.TranscribeWorker
-	)
 	if cfg.hasCloudTasksConfig() {
 		openCtx, cancel := context.WithTimeout(ctx, startupTimeout)
 		taskEnqueuer, err := tasks.NewCloudTasksEnqueuer(openCtx, &tasks.CloudTasksConfig{
@@ -278,18 +309,13 @@ func buildAPIRoutes(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, log
 		})
 		cancel()
 		if err != nil {
-			closeAll()
-			return nil, nil, fmt.Errorf("configure cloud tasks enqueuer: %w", err)
+			return nil, fmt.Errorf("configure cloud tasks enqueuer: %w", err)
 		}
+		app.closers = append(app.closers, taskEnqueuer)
 		libCfg.TranscribeEnqueuer = taskEnqueuer
-		cleanups = append(cleanups, func() {
-			if closeErr := taskEnqueuer.Close(); closeErr != nil {
-				logger.Warn("failed to close cloud tasks enqueuer", slog.Any("error", closeErr))
-			}
-		})
 
 		// Use context.Background so SIGTERM does not cancel in-flight JWKS refreshes during srv.Shutdown drain.
-		taskOIDCVerifier = tasks.NewGoogleOIDCVerifier(context.Background(), &tasks.OIDCVerifierConfig{
+		app.taskOIDCVerifier = tasks.NewGoogleOIDCVerifier(context.Background(), &tasks.OIDCVerifierConfig{
 			Audience:      cmp.Or(cfg.CloudTasksAudience, strings.TrimRight(cfg.CloudTasksTargetURL, "/")),
 			ExpectedEmail: cfg.CloudTasksInvokerEmail,
 		})
@@ -302,11 +328,10 @@ func buildAPIRoutes(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, log
 		})
 		cancel()
 		if err != nil {
-			closeAll()
-			return nil, nil, fmt.Errorf("configure gemini transcriber: %w", err)
+			return nil, fmt.Errorf("configure gemini transcriber: %w", err)
 		}
 
-		transcribeWorker = tasks.NewTranscribeWorker(&tasks.TranscribeWorkerConfig{
+		app.transcribeWorker = tasks.NewTranscribeWorker(&tasks.TranscribeWorkerConfig{
 			Pool:        pool,
 			Objects:     mediaStore,
 			Transcriber: transcriber,
@@ -314,24 +339,16 @@ func buildAPIRoutes(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, log
 		})
 	}
 
-	authSvc := auth.NewService(authCfg)
-	meSvc := me.NewService(&meCfg)
-	bookSvc := books.NewService(&bookCfg)
+	app.authSvc = auth.NewService(authCfg)
+	app.meSvc = me.NewService(&meCfg)
+	app.bookSvc = books.NewService(&bookCfg)
 	if bookCfg.Covers != nil {
-		libCfg.CoverEnsurer = bookSvc
+		libCfg.CoverEnsurer = app.bookSvc
 	}
-	libSvc := library.NewService(&libCfg)
-	insightSvc := insights.NewService(&insightCfg)
-	syncSvc := deltas.NewService(&syncCfg)
-	return func(mux *http.ServeMux) {
-		auth.RegisterConnectRoutes(mux, authSvc, signer)
-		me.RegisterConnectRoutes(mux, meSvc, signer)
-		books.RegisterConnectRoutes(mux, bookSvc, signer, meSvc, logger)
-		library.RegisterConnectRoutes(mux, libSvc, signer, meSvc, logger)
-		insights.RegisterConnectRoutes(mux, insightSvc, signer, meSvc, logger)
-		deltas.RegisterConnectRoutes(mux, syncSvc, signer)
-		if taskOIDCVerifier != nil && transcribeWorker != nil {
-			tasks.RegisterTranscribeRoute(mux, taskOIDCVerifier, logger, transcribeWorker.Handle)
-		}
-	}, closeAll, nil
+	app.libSvc = library.NewService(&libCfg)
+	app.insightSvc = insights.NewService(&insightCfg)
+	app.syncSvc = deltas.NewService(&syncCfg)
+
+	ok = true
+	return app, nil
 }
