@@ -63,4 +63,46 @@ struct GRPCErrorMapperTests {
         let rpcError = RPCError(code: testCase.code, message: testCase.message)
         #expect(GRPCErrorMapper.map(rpcError) == testCase.expected)
     }
+
+    struct QuotaErrorCase: Sendable, CustomTestStringConvertible {
+        let name: String
+        let error: APIError
+        let expectedQuota: Bool
+        let expectedRetryable: Bool
+
+        var testDescription: String { name }
+    }
+
+    private static let quotaCases: [QuotaErrorCase] = [
+        QuotaErrorCase(
+            name: "monthly voice quota error is non-retryable quota exceeded",
+            error: .resourceExhausted("monthly ai quota exceeded: monthly voice transcription limit reached"),
+            expectedQuota: true,
+            expectedRetryable: false
+        ),
+        QuotaErrorCase(
+            name: "monthly reflection quota error is non-retryable quota exceeded",
+            error: .resourceExhausted("monthly ai quota exceeded: monthly reflection limit reached"),
+            expectedQuota: true,
+            expectedRetryable: false
+        ),
+        QuotaErrorCase(
+            name: "60s reflection cooldown remains retryable and not monthly quota",
+            error: .resourceExhausted("please wait before generating another reflection"),
+            expectedQuota: false,
+            expectedRetryable: true
+        ),
+        QuotaErrorCase(
+            name: "transient unavailable error is retryable and not quota",
+            error: .unavailable("upstream timeout"),
+            expectedQuota: false,
+            expectedRetryable: true
+        ),
+    ]
+
+    @Test(arguments: quotaCases)
+    func classifiesMonthlyQuotaVsRetryableErrors(_ testCase: QuotaErrorCase) {
+        #expect(testCase.error.isMonthlyQuotaExceeded == testCase.expectedQuota)
+        #expect(testCase.error.isRetryable == testCase.expectedRetryable)
+    }
 }

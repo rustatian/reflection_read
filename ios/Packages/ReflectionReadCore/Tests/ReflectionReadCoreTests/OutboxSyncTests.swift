@@ -765,6 +765,122 @@ struct OutboxSyncTests {
     }
 
     @Test
+    func voiceTranscriptionMonthlyQuotaErrorMarksNoteFailedWithoutRetrying() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000411"
+        let noteID = "01950000-0000-7000-8000-000000000412"
+        let tempAudioURL = FileManager.default.temporaryDirectory.appending(path: "quota-voice-\(UUID().uuidString).m4a")
+        try Data([0x01, 0x02]).write(to: tempAudioURL)
+        defer { try? FileManager.default.removeItem(at: tempAudioURL) }
+
+        let apiClient = FakeAPIClient(
+            enqueueTranscriptionHandler: { _, _ throws(APIError) in
+                throw APIError.resourceExhausted("monthly ai quota exceeded: monthly voice transcription limit reached")
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            now: { Self.fixedNow }
+        )
+
+        try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Deep Work", author: "Cal Newport"))
+        try await engine.createVoiceNoteLocally(
+            VoiceNoteUploadMutation(
+                id: noteID,
+                userBookID: bookID,
+                localAudioPath: tempAudioURL.path,
+                audioDurationSec: 45,
+                audioSizeBytes: 2,
+                waveformPeaks: [0.5],
+                createdAt: Self.fixedNow,
+                transcribeIdempotencyKey: "01950000-0000-7000-8000-000000000413"
+            )
+        )
+
+        let report = try await engine.syncNow(ignoreBackoff: true)
+        #expect(report.pendingOutboxCount == 0)
+
+        let readContext = ModelContext(container)
+        let note = try #require(try readContext.fetch(FetchDescriptor<LocalNote>()).first)
+        #expect(note.transcriptionStatus == .failed)
+        #expect(note.transcriptionError?.contains("monthly voice transcription limit reached") == true)
+    }
+
+    @Test
+    func applyBillingSyncPersistsProEntitlementAndUpdatesProfileQuota() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalReaderProfile(id: "01950000-0000-7000-8000-000000000001", displayName: "Olga"))
+        try seedContext.save()
+
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: FakeAPIClient(),
+            mediaClient: FakeMediaTransferClient(),
+            now: { Self.fixedNow }
+        )
+        let expiry = Self.fixedNow.addingTimeInterval(86_400 * 30)
+        try await engine.applyBillingSync(
+            BillingSyncResult(
+                entitlement: EntitlementInfo(
+                    tier: .pro,
+                    status: .active,
+                    expiresAt: expiry,
+                    willRenew: true,
+                    updatedAt: Self.fixedNow
+                ),
+                quota: QuotaInfo(
+                    voiceMinutesUsed: 12.5,
+                    voiceMinutesLimit: 300,
+                    reflectionsUsed: 3,
+                    reflectionsLimit: 150
+                )
+            )
+        )
+
+        let readContext = ModelContext(container)
+        let entitlement = try #require(try readContext.fetch(FetchDescriptor<LocalEntitlement>()).first)
+        #expect(entitlement.tier == .pro)
+        #expect(entitlement.status == .active)
+        #expect(entitlement.willRenew == true)
+        #expect(entitlement.expiresAt == expiry)
+
+        let profile = try #require(try readContext.fetch(FetchDescriptor<LocalReaderProfile>()).first)
+        #expect(profile.voiceMinutesLimit == 300)
+        #expect(profile.reflectionsLimit == 150)
+        #expect(profile.voiceMinutesUsed == 12.5)
+    }
+
+    @Test
+    func applyBillingSyncRejectsStaleGenerationAfterGDPRWipe() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: FakeAPIClient(),
+            mediaClient: FakeMediaTransferClient(),
+            now: { Self.fixedNow }
+        )
+
+        let generationBeforeWipe = await engine.currentGeneration()
+        try await engine.wipeAllLocalData()
+
+        await #expect(throws: APIError.cancelled) {
+            try await engine.applyBillingSync(
+                BillingSyncResult(
+                    entitlement: EntitlementInfo(tier: .pro, status: .active),
+                    quota: QuotaInfo()
+                ),
+                expectedGeneration: generationBeforeWipe
+            )
+        }
+
+        let readContext = ModelContext(container)
+        #expect(try readContext.fetchCount(FetchDescriptor<LocalEntitlement>()) == 0)
+    }
+
+    @Test
     func wipeAllLocalDataRemovesPersistedRecordsAndLocalAudioFilesForGDPR() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let tempAudioURL = FileManager.default.temporaryDirectory.appending(path: "gdpr-wipe-\(UUID().uuidString).m4a")
