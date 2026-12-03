@@ -85,17 +85,9 @@ func (s *Service) ListBookNotes(ctx context.Context, userID uuid.UUID, input *Li
 		return nil, fmt.Errorf("%w: limit must be between 1 and %d", ErrInvalidInput, maxPageLimit)
 	}
 
-	var (
-		hasCursor bool
-		curTime   time.Time
-		curID     string
-	)
-	if input.Cursor != nil && *input.Cursor != "" {
-		curTime, curID, err = decodeTimeIDCursor(*input.Cursor)
-		if err != nil {
-			return nil, err
-		}
-		hasCursor = true
+	cursor, err := decodeOptionalCursor(input.Cursor)
+	if err != nil {
+		return nil, err
 	}
 
 	var (
@@ -113,8 +105,8 @@ func (s *Service) ListBookNotes(ctx context.Context, userID uuid.UUID, input *Li
 			args = append(args, input.Kind)
 			where = append(where, fmt.Sprintf("kind = $%d", len(args)))
 		}
-		if hasCursor {
-			args = append(args, curTime, curID)
+		if cursor != nil {
+			args = append(args, cursor.ts, cursor.id)
 			where = append(where, fmt.Sprintf("(created_at < $%d OR (created_at = $%d AND id < $%d::uuid))", len(args)-1, len(args)-1, len(args)))
 		}
 		args = append(args, limit+1)
@@ -190,7 +182,7 @@ func (s *Service) CreateTextNote(ctx context.Context, userID uuid.UUID, input *C
 		createdAt = input.CreatedAt.UTC()
 	}
 
-	note, _, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*Note, error) {
+	note, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*Note, error) {
 		if err := requireActiveBookTx(ctx, tx, bookID.String()); err != nil {
 			return nil, err
 		}
@@ -286,7 +278,7 @@ func (s *Service) InitVoiceNote(ctx context.Context, userID uuid.UUID, input *In
 		MaxBytes:      MaxVoiceSizeBytes,
 	}
 
-	out, _, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*InitVoiceNoteOutput, error) {
+	out, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*InitVoiceNoteOutput, error) {
 		if err := requireActiveBookTx(ctx, tx, bookID.String()); err != nil {
 			return nil, err
 		}
@@ -346,7 +338,7 @@ func (s *Service) UpdateNote(ctx context.Context, userID uuid.UUID, rawNoteID, c
 	}
 
 	now := s.now().UTC()
-	note, _, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*Note, error) {
+	note, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*Note, error) {
 		row := tx.QueryRow(ctx,
 			`UPDATE notes
 			 SET content = $2
@@ -386,7 +378,7 @@ func (s *Service) DeleteNote(ctx context.Context, userID uuid.UUID, rawNoteID st
 	}
 
 	now := s.now().UTC()
-	_, _, err = s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*struct{}, error) {
+	return s.runIdempotentVoidTx(ctx, userID, idem, now, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx,
 			`UPDATE notes
 			 SET deleted_at = $2
@@ -394,14 +386,13 @@ func (s *Service) DeleteNote(ctx context.Context, userID uuid.UUID, rawNoteID st
 			noteID.String(), now,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("soft-delete note: %w", err)
+			return fmt.Errorf("soft-delete note: %w", err)
 		}
 		if tag.RowsAffected() == 0 {
-			return nil, ErrNotFound
+			return ErrNotFound
 		}
-		return &struct{}{}, nil
+		return nil
 	})
-	return err
 }
 
 // GetNoteAudioURL mints a 15-minute V4 Signed GET URL for an active voice note.

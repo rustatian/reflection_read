@@ -185,6 +185,17 @@ func (s *Service) SignInWithGoogle(ctx context.Context, idToken, nonce string) (
 	return s.signInOIDC(ctx, providerGoogle, claims, truncateRunes(strings.TrimSpace(claims.Name), maxDisplayNameLength), nil)
 }
 
+type oidcSignInParams struct {
+	provider              string
+	claims                OIDCClaims
+	displayName           string
+	encryptedAppleRefresh []byte
+	familyID              uuid.UUID
+	refreshHash           []byte
+	now                   time.Time
+	expiresAt             time.Time
+}
+
 func (s *Service) signInOIDC(ctx context.Context, provider string, claims OIDCClaims, displayName string, encryptedAppleRefresh []byte) (Response, error) {
 	rawRefresh, refreshHash, err := GenerateRefreshToken()
 	if err != nil {
@@ -192,61 +203,34 @@ func (s *Service) signInOIDC(ctx context.Context, provider string, claims OIDCCl
 	}
 
 	now := s.now().UTC()
-	familyID := uuid.NewV7()
-	expiresAt := now.Add(s.refreshTTL)
+	params := &oidcSignInParams{
+		provider:              provider,
+		claims:                claims,
+		displayName:           displayName,
+		encryptedAppleRefresh: encryptedAppleRefresh,
+		familyID:              uuid.NewV7(),
+		refreshHash:           refreshHash,
+		now:                   now,
+		expiresAt:             now.Add(s.refreshTTL),
+	}
 
 	userID, found, err := db.LookupIdentityUser(ctx, s.pool, provider, claims.Subject)
 	if err != nil {
 		return Response{}, fmt.Errorf("lookup identity: %w", err)
 	}
 
-	var me *MeResponse
 	if !found {
 		candidateID := uuid.NewV7()
-		err = db.WithTenantTx(ctx, s.pool, candidateID, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx,
-				"INSERT INTO users (id, display_name) VALUES ($1, $2)",
-				candidateID.String(), displayName,
-			); err != nil {
-				return fmt.Errorf("insert user: %w", err)
-			}
-
-			if _, err := tx.Exec(ctx,
-				"INSERT INTO entitlements (user_id) VALUES ($1)",
-				candidateID.String(),
-			); err != nil {
-				return fmt.Errorf("insert default entitlement: %w", err)
-			}
-
-			if _, err := tx.Exec(ctx,
-				`INSERT INTO user_identities (user_id, provider, provider_sub, email, encrypted_apple_refresh_token)
-				 VALUES ($1, $2, $3, NULLIF($4, ''), $5)`,
-				candidateID.String(), provider, claims.Subject, claims.Email, encryptedAppleRefresh,
-			); err != nil {
-				return fmt.Errorf("insert user identity: %w", err)
-			}
-
-			if _, err := tx.Exec(ctx,
-				`INSERT INTO user_sessions (user_id, family_id, refresh_token_hash, expires_at)
-				 VALUES ($1, $2, $3, $4)`,
-				candidateID.String(), familyID.String(), refreshHash, expiresAt,
-			); err != nil {
-				return fmt.Errorf("insert user session: %w", err)
-			}
-
-			var loadErr error
-			me, loadErr = LoadProfileTx(ctx, tx, candidateID, now)
-			return loadErr
-		})
-		if err == nil {
+		me, provErr := s.provisionNewUserTx(ctx, candidateID, params)
+		if provErr == nil {
 			s.populateAvatarURL(ctx, me)
 			return s.buildResponse(candidateID, rawRefresh, me)
 		}
 
 		// Handle concurrent first sign-in for the same provider subject by falling through to returning-user path.
-		pgErr, isPgErr := errors.AsType[*pgconn.PgError](err)
+		pgErr, isPgErr := errors.AsType[*pgconn.PgError](provErr)
 		if !isPgErr || pgErr.Code != pgUniqueViolationCode {
-			return Response{}, err
+			return Response{}, provErr
 		}
 
 		userID, found, err = db.LookupIdentityUser(ctx, s.pool, provider, claims.Subject)
@@ -258,21 +242,75 @@ func (s *Service) signInOIDC(ctx context.Context, provider string, claims OIDCCl
 		}
 	}
 
-	err = db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+	me, err := s.signInReturningUserTx(ctx, userID, params)
+	if err != nil {
+		return Response{}, err
+	}
+
+	s.populateAvatarURL(ctx, me)
+	return s.buildResponse(userID, rawRefresh, me)
+}
+
+func (s *Service) provisionNewUserTx(ctx context.Context, userID uuid.UUID, p *oidcSignInParams) (*MeResponse, error) {
+	var me *MeResponse
+	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx,
+			"INSERT INTO users (id, display_name) VALUES ($1, $2)",
+			userID.String(), p.displayName,
+		); err != nil {
+			return fmt.Errorf("insert user: %w", err)
+		}
+
+		if _, err := tx.Exec(ctx,
+			"INSERT INTO entitlements (user_id) VALUES ($1)",
+			userID.String(),
+		); err != nil {
+			return fmt.Errorf("insert default entitlement: %w", err)
+		}
+
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO user_identities (user_id, provider, provider_sub, email, encrypted_apple_refresh_token)
+			 VALUES ($1, $2, $3, NULLIF($4, ''), $5)`,
+			userID.String(), p.provider, p.claims.Subject, p.claims.Email, p.encryptedAppleRefresh,
+		); err != nil {
+			return fmt.Errorf("insert user identity: %w", err)
+		}
+
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO user_sessions (user_id, family_id, refresh_token_hash, expires_at)
+			 VALUES ($1, $2, $3, $4)`,
+			userID.String(), p.familyID.String(), p.refreshHash, p.expiresAt,
+		); err != nil {
+			return fmt.Errorf("insert user session: %w", err)
+		}
+
+		var loadErr error
+		me, loadErr = LoadProfileTx(ctx, tx, userID, p.now)
+		return loadErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	return me, nil
+}
+
+func (s *Service) signInReturningUserTx(ctx context.Context, userID uuid.UUID, p *oidcSignInParams) (*MeResponse, error) {
+	var me *MeResponse
+	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx,
 			`UPDATE user_identities
 			 SET email = COALESCE(NULLIF($3, ''), email),
 			     encrypted_apple_refresh_token = COALESCE($4, encrypted_apple_refresh_token)
 			 WHERE user_id = $1 AND provider = $2 AND provider_sub = $5`,
-			userID.String(), provider, claims.Email, encryptedAppleRefresh, claims.Subject,
+			userID.String(), p.provider, p.claims.Email, p.encryptedAppleRefresh, p.claims.Subject,
 		); err != nil {
 			return fmt.Errorf("update user identity: %w", err)
 		}
 
-		if displayName != "" {
+		if p.displayName != "" {
 			if _, err := tx.Exec(ctx,
 				"UPDATE users SET display_name = $2 WHERE id = $1 AND display_name = ''",
-				userID.String(), displayName,
+				userID.String(), p.displayName,
 			); err != nil {
 				return fmt.Errorf("backfill display name: %w", err)
 			}
@@ -288,21 +326,19 @@ func (s *Service) signInOIDC(ctx context.Context, provider string, claims OIDCCl
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO user_sessions (user_id, family_id, refresh_token_hash, expires_at)
 			 VALUES ($1, $2, $3, $4)`,
-			userID.String(), familyID.String(), refreshHash, expiresAt,
+			userID.String(), p.familyID.String(), p.refreshHash, p.expiresAt,
 		); err != nil {
 			return fmt.Errorf("insert returning session: %w", err)
 		}
 
 		var loadErr error
-		me, loadErr = LoadProfileTx(ctx, tx, userID, now)
+		me, loadErr = LoadProfileTx(ctx, tx, userID, p.now)
 		return loadErr
 	})
 	if err != nil {
-		return Response{}, err
+		return nil, err
 	}
-
-	s.populateAvatarURL(ctx, me)
-	return s.buildResponse(userID, rawRefresh, me)
+	return me, nil
 }
 
 // Refresh atomically rotates a valid refresh token inside its family.

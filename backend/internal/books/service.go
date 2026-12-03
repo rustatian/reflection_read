@@ -221,14 +221,14 @@ func (s *Service) EnsureCatalogCover(ctx context.Context, catalogBookID uuid.UUI
 	}
 
 	idStr := catalogBookID.String()
-	coverKey, sourceURL, err := s.loadCatalogCoverFields(ctx, idStr)
+	fields, err := s.loadCatalogCoverFields(ctx, idStr)
 	if err != nil {
 		return "", err
 	}
-	if coverKey != nil && *coverKey != "" {
-		return s.covers.PublicURL(*coverKey), nil
+	if fields.coverKey != nil && *fields.coverKey != "" {
+		return s.covers.PublicURL(*fields.coverKey), nil
 	}
-	if sourceURL == nil || *sourceURL == "" {
+	if fields.sourceURL == nil || *fields.sourceURL == "" {
 		return "", nil
 	}
 
@@ -236,18 +236,18 @@ func (s *Service) EnsureCatalogCover(ctx context.Context, catalogBookID uuid.UUI
 		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverCacheTimeout)
 		defer cancel()
 
-		existingKey, latestSource, loadErr := s.loadCatalogCoverFields(sfCtx, idStr)
+		latest, loadErr := s.loadCatalogCoverFields(sfCtx, idStr)
 		if loadErr != nil {
 			return "", loadErr
 		}
-		if existingKey != nil && *existingKey != "" {
-			return s.covers.PublicURL(*existingKey), nil
+		if latest.coverKey != nil && *latest.coverKey != "" {
+			return s.covers.PublicURL(*latest.coverKey), nil
 		}
-		if latestSource == nil || *latestSource == "" {
+		if latest.sourceURL == nil || *latest.sourceURL == "" {
 			return "", nil
 		}
 
-		normalizedBytes, fetchErr := fetchAndNormalizeCover(sfCtx, s.coverHTTPClient, *latestSource)
+		normalizedBytes, fetchErr := fetchAndNormalizeCover(sfCtx, s.coverHTTPClient, *latest.sourceURL)
 		if fetchErr != nil {
 			return "", fetchErr
 		}
@@ -684,22 +684,24 @@ func (s *Service) upsertCatalogBook(ctx context.Context, pb *ProviderBook) (*Cat
 	return s.scanCatalogBookRow(row)
 }
 
-func (s *Service) loadCatalogCoverFields(ctx context.Context, catalogBookID string) (*string, *string, error) {
-	var (
-		coverKey  *string
-		sourceURL *string
-	)
+type catalogCoverFields struct {
+	coverKey  *string
+	sourceURL *string
+}
+
+func (s *Service) loadCatalogCoverFields(ctx context.Context, catalogBookID string) (catalogCoverFields, error) {
+	var fields catalogCoverFields
 	err := s.pool.QueryRow(ctx,
 		"SELECT cover_gcs_key, source_cover_url FROM books_catalog WHERE id = $1",
 		catalogBookID,
-	).Scan(&coverKey, &sourceURL)
+	).Scan(&fields.coverKey, &fields.sourceURL)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil, ErrCatalogBookNotFound
+		return catalogCoverFields{}, ErrCatalogBookNotFound
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("load catalog cover fields: %w", err)
+		return catalogCoverFields{}, fmt.Errorf("load catalog cover fields: %w", err)
 	}
-	return coverKey, sourceURL, nil
+	return fields, nil
 }
 
 func (s *Service) loadCatalogSuggestedSkills(ctx context.Context, catalogBookID string) ([]string, error) {

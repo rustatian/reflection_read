@@ -352,28 +352,39 @@ func parseUUIDv7(field, raw string) (uuid.UUID, error) {
 	return uid, nil
 }
 
+type timeIDCursor struct {
+	ts time.Time
+	id string
+}
+
 func encodeTimeIDCursor(ts time.Time, id string) string {
 	return base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, "%d:%s", ts.UTC().UnixMicro(), id))
 }
 
-func decodeTimeIDCursor(encoded string) (time.Time, string, error) {
-	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+func decodeOptionalCursor(encoded *string) (*timeIDCursor, error) {
+	if encoded == nil || *encoded == "" {
+		return nil, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(*encoded)
 	if err != nil {
-		return time.Time{}, "", fmt.Errorf("%w: invalid cursor", ErrInvalidInput)
+		return nil, fmt.Errorf("%w: invalid cursor", ErrInvalidInput)
 	}
 	microsStr, idStr, ok := strings.Cut(string(raw), ":")
 	if !ok {
-		return time.Time{}, "", fmt.Errorf("%w: invalid cursor", ErrInvalidInput)
+		return nil, fmt.Errorf("%w: invalid cursor", ErrInvalidInput)
 	}
 	micros, err := strconv.ParseInt(microsStr, 10, 64)
 	if err != nil {
-		return time.Time{}, "", fmt.Errorf("%w: invalid cursor", ErrInvalidInput)
+		return nil, fmt.Errorf("%w: invalid cursor", ErrInvalidInput)
 	}
 	uid, err := parseUUIDv7("cursor", idStr)
 	if err != nil {
-		return time.Time{}, "", fmt.Errorf("%w: invalid cursor", ErrInvalidInput)
+		return nil, fmt.Errorf("%w: invalid cursor", ErrInvalidInput)
 	}
-	return time.UnixMicro(micros).UTC(), uid.String(), nil
+	return &timeIDCursor{
+		ts: time.UnixMicro(micros).UTC(),
+		id: uid.String(),
+	}, nil
 }
 
 func validateIdempotencyMeta(idem *IdempotencyMeta) error {
@@ -435,11 +446,8 @@ func (s *Service) runIdempotentTx[T any](
 	idem *IdempotencyMeta,
 	now time.Time,
 	mutate func(tx pgx.Tx) (*T, error),
-) (*T, bool, error) {
-	var (
-		out      *T
-		replayed bool
-	)
+) (*T, error) {
+	var out *T
 
 	err := db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		if idem != nil && idem.Key != "" {
@@ -449,7 +457,6 @@ func (s *Service) runIdempotentTx[T any](
 			}
 			if hit {
 				out = cached
-				replayed = true
 				return nil
 			}
 		}
@@ -466,9 +473,25 @@ func (s *Service) runIdempotentTx[T any](
 		return nil
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	return out, replayed, nil
+	return out, nil
+}
+
+func (s *Service) runIdempotentVoidTx(
+	ctx context.Context,
+	userID uuid.UUID,
+	idem *IdempotencyMeta,
+	now time.Time,
+	mutate func(tx pgx.Tx) error,
+) error {
+	_, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*struct{}, error) {
+		if err := mutate(tx); err != nil {
+			return nil, err
+		}
+		return &struct{}{}, nil
+	})
+	return err
 }
 
 func lookupIdempotencyTx[T any](

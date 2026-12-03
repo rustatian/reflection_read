@@ -158,7 +158,7 @@ func (s *Service) CreateBookAction(ctx context.Context, userID uuid.UUID, input 
 	}
 
 	now := s.now().UTC()
-	action, _, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*ReflectionAction, error) {
+	action, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*ReflectionAction, error) {
 		if err := requireActiveBookTx(ctx, tx, bookID.String()); err != nil {
 			return nil, err
 		}
@@ -214,7 +214,7 @@ func (s *Service) UpdateAction(ctx context.Context, userID uuid.UUID, input *Upd
 	}
 
 	now := s.now().UTC()
-	action, _, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*ReflectionAction, error) {
+	action, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*ReflectionAction, error) {
 		setClauses := make([]string, 0, 5)
 		args := []any{validated.id.String()}
 
@@ -280,7 +280,7 @@ func (s *Service) DeleteAction(ctx context.Context, userID uuid.UUID, rawActionI
 	}
 
 	now := s.now().UTC()
-	_, _, err = s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*struct{}, error) {
+	return s.runIdempotentVoidTx(ctx, userID, idem, now, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx,
 			`UPDATE reflection_actions
 			 SET deleted_at = $2
@@ -288,14 +288,13 @@ func (s *Service) DeleteAction(ctx context.Context, userID uuid.UUID, rawActionI
 			actionID.String(), now,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("soft-delete reflection action: %w", err)
+			return fmt.Errorf("soft-delete reflection action: %w", err)
 		}
 		if tag.RowsAffected() == 0 {
-			return nil, ErrNotFound
+			return ErrNotFound
 		}
-		return &struct{}{}, nil
+		return nil
 	})
-	return err
 }
 
 // LoadReflectionsByIDsTx loads tenant reflections (including tombstones) and computes staleness in the exact order of ids.
