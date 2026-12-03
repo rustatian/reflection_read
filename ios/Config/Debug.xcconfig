@@ -1,0 +1,6 @@
+#include "Base.xcconfig"
+
+API_BASE_URL = http:/$()/127.0.0.1:8080
+GOOGLE_IOS_CLIENT_ID =
+GOOGLE_REVERSED_CLIENT_ID = com.googleusercontent.apps.placeholder
+APS_ENVIRONMENT = development
