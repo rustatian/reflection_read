@@ -20,6 +20,7 @@ struct LibraryShellView: View {
     let syncCoordinator: AppSyncCoordinator?
     let hasAIConsent: Bool
     let onRequestAIConsent: () -> Void
+    let onUpgradeToPro: (String?) -> Void
     let onSelectProfile: () -> Void
     #if DEBUG
     let launchPreviewMode: LaunchPreviewMode?
@@ -36,12 +37,14 @@ struct LibraryShellView: View {
         syncCoordinator: AppSyncCoordinator?,
         hasAIConsent: Bool = true,
         onRequestAIConsent: @escaping () -> Void = {},
+        onUpgradeToPro: @escaping (String?) -> Void = { _ in },
         onSelectProfile: @escaping () -> Void,
         previewInitialRoute: LibraryRoute? = nil
     ) {
         self.syncCoordinator = syncCoordinator
         self.hasAIConsent = hasAIConsent
         self.onRequestAIConsent = onRequestAIConsent
+        self.onUpgradeToPro = onUpgradeToPro
         self.onSelectProfile = onSelectProfile
         #if DEBUG
         switch previewInitialRoute {
@@ -146,6 +149,7 @@ struct LibraryShellView: View {
                             hasAIConsent: hasAIConsent,
                             initialTab: initialTab,
                             onRequestAIConsent: onRequestAIConsent,
+                            onUpgradeToPro: onUpgradeToPro,
                             onUpdateProgress: {
                                 progressSheetBook = book
                             }

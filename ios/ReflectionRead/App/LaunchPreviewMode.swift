@@ -15,6 +15,7 @@ enum LaunchPreviewMode: String, Sendable {
     case insights = "insights"
     case timeline = "timeline"
     case me = "me"
+    case paywall = "paywall"
 
     var initialAuthState: AuthState {
         switch self {
@@ -22,13 +23,17 @@ enum LaunchPreviewMode: String, Sendable {
             .signedOut
         case .consent:
             .signedIn(Self.sampleProfile(hasConsent: false))
-        case .library, .addBook, .bookNotes, .bookReflection, .insights, .timeline, .me:
+        case .library, .addBook, .bookNotes, .bookReflection, .insights, .timeline, .me, .paywall:
             .signedIn(Self.sampleProfile(hasConsent: true))
         }
     }
 
     var showsConsentSheet: Bool {
         self == .consent
+    }
+
+    var showsPaywallSheet: Bool {
+        self == .paywall
     }
 
     var initialLibraryRoute: LibraryRoute? {
@@ -51,7 +56,7 @@ enum LaunchPreviewMode: String, Sendable {
     var initialTab: AppTab {
         switch self {
         case .insights, .timeline: .insights
-        case .me: .me
+        case .me, .paywall: .me
         case .signIn, .consent, .library, .addBook, .bookNotes, .bookReflection: .library
         }
     }

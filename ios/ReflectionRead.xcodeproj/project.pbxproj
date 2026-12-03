@@ -12,6 +12,8 @@
 		AA0000070000000000000003 /* GoogleSignIn in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000060000000000000003 /* GoogleSignIn */; };
 		AA0000070000000000000004 /* StoreKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AA0000040000000000000008 /* StoreKit.framework */; };
 		AA0000070000000000000005 /* ReflectionReadCore in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000060000000000000004 /* ReflectionReadCore */; };
+		AA0000070000000000000006 /* RevenueCat in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000060000000000000005 /* RevenueCat */; };
+		AA0000070000000000000007 /* ReflectionRead.storekit in Resources */ = {isa = PBXBuildFile; fileRef = AA0000040000000000000009 /* ReflectionRead.storekit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -33,6 +35,7 @@
 		AA0000040000000000000006 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		AA0000040000000000000007 /* ReflectionRead.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ReflectionRead.entitlements; sourceTree = "<group>"; };
 		AA0000040000000000000008 /* StoreKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = StoreKit.framework; path = System/Library/Frameworks/StoreKit.framework; sourceTree = SDKROOT; };
+		AA0000040000000000000009 /* ReflectionRead.storekit */ = {isa = PBXFileReference; lastKnownFileType = text; path = ReflectionRead.storekit; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -57,6 +60,7 @@
 				AA0000070000000000000002 /* ReflectionReadProto in Frameworks */,
 				AA0000070000000000000003 /* GoogleSignIn in Frameworks */,
 				AA0000070000000000000004 /* StoreKit.framework in Frameworks */,
+				AA0000070000000000000006 /* RevenueCat in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -99,6 +103,7 @@
 				AA0000040000000000000005 /* Release.xcconfig */,
 				AA0000040000000000000006 /* Info.plist */,
 				AA0000040000000000000007 /* ReflectionRead.entitlements */,
+				AA0000040000000000000009 /* ReflectionRead.storekit */,
 			);
 			path = Config;
 			sourceTree = "<group>";
@@ -134,6 +139,7 @@
 				AA0000060000000000000001 /* ReflectionReadCore */,
 				AA0000060000000000000002 /* ReflectionReadProto */,
 				AA0000060000000000000003 /* GoogleSignIn */,
+				AA0000060000000000000005 /* RevenueCat */,
 			);
 			productName = ReflectionRead;
 			productReference = AA0000040000000000000001 /* ReflectionRead.app */;
@@ -205,6 +211,7 @@
 			packageReferences = (
 				AA0000050000000000000001 /* XCLocalSwiftPackageReference "Packages/ReflectionReadCore" */,
 				AA0000050000000000000002 /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */,
+				AA0000050000000000000003 /* XCRemoteSwiftPackageReference "purchases-ios-spm" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = AA0000020000000000000002 /* Products */;
@@ -229,6 +236,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AA0000070000000000000007 /* ReflectionRead.storekit in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -418,6 +426,14 @@
 				minimumVersion = 10.1.0;
 			};
 		};
+		AA0000050000000000000003 /* XCRemoteSwiftPackageReference "purchases-ios-spm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/RevenueCat/purchases-ios-spm.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 5.0.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -440,6 +456,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = AA0000050000000000000001 /* XCLocalSwiftPackageReference "Packages/ReflectionReadCore" */;
 			productName = ReflectionReadCore;
+		};
+		AA0000060000000000000005 /* RevenueCat */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA0000050000000000000003 /* XCRemoteSwiftPackageReference "purchases-ios-spm" */;
+			productName = RevenueCat;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

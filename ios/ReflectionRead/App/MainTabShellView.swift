@@ -5,6 +5,7 @@ struct MainTabShellView: View {
     @Environment(\.colorScheme) private var colorScheme
     let profile: ReaderProfile
     let sessionStore: AuthSessionStore
+    let billingCoordinator: BillingCoordinator
     let syncCoordinator: AppSyncCoordinator?
     var previewLibraryRoute: LibraryRoute?
     var previewOpensTimeline: Bool = false
@@ -21,6 +22,9 @@ struct MainTabShellView: View {
                     hasAIConsent: profile.hasAIConsent,
                     onRequestAIConsent: {
                         sessionStore.presentAIConsent()
+                    },
+                    onUpgradeToPro: { reason in
+                        billingCoordinator.presentPaywall(reason: reason)
                     },
                     onSelectProfile: {
                         selectedTab = .me
@@ -44,6 +48,7 @@ struct MainTabShellView: View {
                 MeShellView(
                     profile: profile,
                     sessionStore: sessionStore,
+                    billingCoordinator: billingCoordinator,
                     syncCoordinator: syncCoordinator,
                     themeMode: $themeMode
                 )

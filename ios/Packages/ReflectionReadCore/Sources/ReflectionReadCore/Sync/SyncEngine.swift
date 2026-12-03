@@ -527,6 +527,29 @@ public actor SyncEngine {
     public func applyUpdatedProfile(_ profile: ReaderProfile) throws(APIError) {
         let pendingKeys = try activePendingEntityKeys(excludingEntryID: nil)
         try upsertProfile(profile, pendingEntityKeys: pendingKeys)
+        try upsertEntitlement(profile.entitlement)
+        try saveContext()
+    }
+
+    public func currentGeneration() -> UInt64 {
+        dataGeneration
+    }
+
+    public func applyBillingSync(
+        _ result: BillingSyncResult,
+        expectedGeneration: UInt64? = nil
+    ) throws(APIError) {
+        if let expectedGeneration {
+            try ensureActiveGeneration(expectedGeneration)
+        }
+        try upsertEntitlement(result.entitlement)
+        if let profile = try fetchFirstProfile() {
+            profile.voiceMinutesUsed = result.quota.voiceMinutesUsed
+            profile.voiceMinutesLimit = result.quota.voiceMinutesLimit
+            profile.reflectionsUsed = result.quota.reflectionsUsed
+            profile.reflectionsLimit = result.quota.reflectionsLimit
+            profile.periodResetsAt = result.quota.periodResetsAt
+        }
         try saveContext()
     }
 

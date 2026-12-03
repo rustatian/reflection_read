@@ -155,6 +155,24 @@ final class AuthSessionStore {
         state = .signedIn(profile)
     }
 
+    func applyBillingSync(_ result: BillingSyncResult) {
+        guard case let .signedIn(current) = state else { return }
+        state = .signedIn(
+            ReaderProfile(
+                id: current.id,
+                displayName: current.displayName,
+                roleHeadline: current.roleHeadline,
+                bio: current.bio,
+                avatarURL: current.avatarURL,
+                focusSkills: current.focusSkills,
+                aiConsentAt: current.aiConsentAt,
+                entitlement: result.entitlement,
+                quota: result.quota,
+                updatedAt: current.updatedAt
+            )
+        )
+    }
+
     func deleteAccount(
         remoteDelete: @MainActor () async throws(APIError) -> Void
     ) async -> String? {

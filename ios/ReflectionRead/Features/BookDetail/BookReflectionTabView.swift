@@ -14,6 +14,7 @@ struct BookReflectionTabView: View {
     let syncCoordinator: AppSyncCoordinator?
     let hasAIConsent: Bool
     let onRequestAIConsent: () -> Void
+    let onUpgradeToPro: (String?) -> Void
 
     @State private var isGenerating = false
     @State private var errorMessage: String?
@@ -27,13 +28,15 @@ struct BookReflectionTabView: View {
         bookNotes: [LocalNote],
         syncCoordinator: AppSyncCoordinator?,
         hasAIConsent: Bool,
-        onRequestAIConsent: @escaping () -> Void
+        onRequestAIConsent: @escaping () -> Void,
+        onUpgradeToPro: @escaping (String?) -> Void = { _ in }
     ) {
         self.book = book
         self.bookNotes = bookNotes
         self.syncCoordinator = syncCoordinator
         self.hasAIConsent = hasAIConsent
         self.onRequestAIConsent = onRequestAIConsent
+        self.onUpgradeToPro = onUpgradeToPro
 
         let targetBookID = book.id
         _reflections = Query(
@@ -424,7 +427,11 @@ struct BookReflectionTabView: View {
         } catch .consentRequired {
             onRequestAIConsent()
         } catch {
-            errorMessage = error.localizedDescription
+            if error.isMonthlyQuotaExceeded {
+                onUpgradeToPro(error.localizedDescription)
+            } else {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 

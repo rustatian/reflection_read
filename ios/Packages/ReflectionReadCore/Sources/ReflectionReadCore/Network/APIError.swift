@@ -35,10 +35,20 @@ public enum APIError: Error, Sendable, Equatable, LocalizedError {
         }
     }
 
+    public var isMonthlyQuotaExceeded: Bool {
+        guard case let .resourceExhausted(message) = self else {
+            return false
+        }
+        return message.localizedCaseInsensitiveContains("quota")
+            || message.localizedCaseInsensitiveContains("limit reached")
+    }
+
     public var isRetryable: Bool {
         switch self {
-        case .unavailable, .resourceExhausted:
+        case .unavailable:
             true
+        case .resourceExhausted:
+            !isMonthlyQuotaExceeded
         case let .mediaTransferFailed(statusCode):
             statusCode == 408 || statusCode == 429 || statusCode >= 500
         case .unauthenticated, .consentRequired, .invalidArgument, .notFound, .alreadyExists, .cancelled, .localStorageFailed:

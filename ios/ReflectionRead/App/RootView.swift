@@ -5,6 +5,7 @@ struct RootView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @Bindable var sessionStore: AuthSessionStore
+    @Bindable var billingCoordinator: BillingCoordinator
     let syncCoordinator: AppSyncCoordinator?
     let googleClientID: String
     var previewLibraryRoute: LibraryRoute?
@@ -36,6 +37,7 @@ struct RootView: View {
                 MainTabShellView(
                     profile: profile,
                     sessionStore: sessionStore,
+                    billingCoordinator: billingCoordinator,
                     syncCoordinator: syncCoordinator,
                     previewLibraryRoute: previewLibraryRoute,
                     previewOpensTimeline: previewOpensTimeline,
@@ -52,12 +54,29 @@ struct RootView: View {
                 .presentationDetents([.large])
                 .interactiveDismissDisabled(sessionStore.isSavingConsent)
         }
+        .sheet(
+            isPresented: $billingCoordinator.isPaywallPresented,
+            onDismiss: { billingCoordinator.handlePaywallDismissed() }
+        ) {
+            ProPaywallSheetView(billingCoordinator: billingCoordinator)
+                .presentationDetents([.large])
+        }
         .task {
             await sessionStore.restoreSession()
         }
         .onChange(of: sessionStore.state) { oldState, newState in
-            guard let syncCoordinator else { return }
             if case let .signedIn(newProfile) = newState {
+                let previousUserID: String? = if case let .signedIn(oldProfile) = oldState {
+                    oldProfile.id
+                } else {
+                    nil
+                }
+                if previousUserID != newProfile.id {
+                    Task {
+                        await billingCoordinator.identifyUser(userID: newProfile.id)
+                    }
+                }
+                guard let syncCoordinator else { return }
                 syncCoordinator.startMonitoring()
                 let grantedConsentNow: Bool = if case let .signedIn(oldProfile) = oldState {
                     !oldProfile.hasAIConsent && newProfile.hasAIConsent
@@ -68,7 +87,12 @@ struct RootView: View {
                     await syncCoordinator.syncNow(ignoreBackoff: grantedConsentNow)
                 }
             } else {
-                syncCoordinator.stopMonitoring()
+                if case .signedIn = oldState {
+                    Task {
+                        await billingCoordinator.resetUser()
+                    }
+                }
+                syncCoordinator?.stopMonitoring()
             }
         }
         .onChange(of: scenePhase) { _, newPhase in

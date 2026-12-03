@@ -4,6 +4,8 @@ import ReflectionReadCore
 struct AppConfiguration: Sendable {
     let endpoint: APIEndpoint
     let googleClientID: String
+    let revenueCatAppleAPIKey: String
+    let revenueCatEntitlementLookupKey: String
 
     #if DEBUG
     let launchPreviewMode: LaunchPreviewMode?
@@ -26,6 +28,13 @@ struct AppConfiguration: Sendable {
             endpoint = APIEndpoint(host: "reflection-read-api-isx25dxi2a-ez.a.run.app", port: 443, usesTLS: true)
         }
         let googleClientID = (bundle.object(forInfoDictionaryKey: "GIDClientID") as? String) ?? ""
+        let revenueCatAppleAPIKey = ((bundle.object(forInfoDictionaryKey: "RevenueCatAppleAPIKey") as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawEntitlementKey = ((bundle.object(forInfoDictionaryKey: "RevenueCatEntitlementLookupKey") as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let revenueCatEntitlementLookupKey = rawEntitlementKey.isEmpty
+            ? SubscriptionProductCatalog.defaultEntitlementLookupKey
+            : rawEntitlementKey
 
         #if DEBUG
         let previewMode = Self.argumentValue(flag: "-ui-preview-mode", in: arguments)
@@ -35,13 +44,17 @@ struct AppConfiguration: Sendable {
         return AppConfiguration(
             endpoint: endpoint,
             googleClientID: googleClientID,
+            revenueCatAppleAPIKey: revenueCatAppleAPIKey,
+            revenueCatEntitlementLookupKey: revenueCatEntitlementLookupKey,
             launchPreviewMode: previewMode,
             launchThemeOverride: themeOverride
         )
         #else
         return AppConfiguration(
             endpoint: endpoint,
-            googleClientID: googleClientID
+            googleClientID: googleClientID,
+            revenueCatAppleAPIKey: revenueCatAppleAPIKey,
+            revenueCatEntitlementLookupKey: revenueCatEntitlementLookupKey
         )
         #endif
     }

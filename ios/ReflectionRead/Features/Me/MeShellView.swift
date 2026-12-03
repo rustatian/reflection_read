@@ -14,6 +14,7 @@ struct MeShellView: View {
 
     let profile: ReaderProfile
     let sessionStore: AuthSessionStore
+    let billingCoordinator: BillingCoordinator
     let syncCoordinator: AppSyncCoordinator?
     @Binding var themeMode: AppThemeMode
 
@@ -371,6 +372,20 @@ struct MeShellView: View {
                     }
             }
 
+            if isPro {
+                if activeEntitlement.status == .gracePeriod {
+                    Text("Billing issue - update your payment method in App Store settings.")
+                        .font(AppTypography.footnote)
+                        .foregroundStyle(palette.destructive)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if let expiresAt = activeEntitlement.expiresAt {
+                    let formattedDate = expiresAt.formatted(.dateTime.month(.abbreviated).day().year())
+                    Text(activeEntitlement.willRenew ? "Renews \(formattedDate)" : "Pro access until \(formattedDate)")
+                        .font(AppTypography.footnote)
+                        .foregroundStyle(palette.textSecondary)
+                }
+            }
+
             HStack {
                 Text("Voice transcription")
                     .font(AppTypography.subheadline)
@@ -391,6 +406,20 @@ struct MeShellView: View {
                     .foregroundStyle(palette.textPrimary)
             }
 
+            if let billingStatus = billingCoordinator.statusMessage {
+                Text(billingStatus)
+                    .font(AppTypography.footnote)
+                    .foregroundStyle(palette.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let billingError = billingCoordinator.errorMessage {
+                Text(billingError)
+                    .font(AppTypography.footnote)
+                    .foregroundStyle(palette.destructive)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             if isPro {
                 Button("Manage subscription") {
                     Task {
@@ -398,6 +427,33 @@ struct MeShellView: View {
                     }
                 }
                 .buttonStyle(SecondaryButtonStyle())
+            } else {
+                Button("Upgrade to Pro") {
+                    billingCoordinator.presentPaywall()
+                }
+                .buttonStyle(PrimaryButtonStyle())
+
+                Button {
+                    Task {
+                        await billingCoordinator.restorePurchases()
+                    }
+                } label: {
+                    if billingCoordinator.isRestoring {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(palette.accent)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    } else {
+                        Text("Restore purchases")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                }
+                .contentShape(.rect)
+                .buttonStyle(.plain)
+                .disabled(billingCoordinator.isRestoring || billingCoordinator.isPurchasing)
+                .accessibilityLabel(billingCoordinator.isRestoring ? "Restoring purchases" : "Restore purchases")
             }
         }
         .padding(18)
