@@ -22,6 +22,8 @@ const (
 	DefaultCloudTasksQueue = "reflection-jobs"
 
 	transcribeTaskPath = "/internal/tasks/transcribe"
+	reflectTaskPath    = "/internal/tasks/reflect"
+	insightTaskPath    = "/internal/tasks/insight"
 )
 
 // CloudTasksConfig configures the Cloud Tasks HTTP task enqueuer.
@@ -101,6 +103,43 @@ func (e *CloudTasksEnqueuer) EnqueueTranscribe(ctx context.Context, userID, note
 	return e.enqueueJSON(ctx, transcribeTaskPath, &TranscribeTaskPayload{
 		UserID:         userID.String(),
 		NoteID:         noteID.String(),
+		IdempotencyKey: idempotencyKey,
+	})
+}
+
+// EnqueueReflect enqueues a structured book reflection job targeting POST /internal/tasks/reflect.
+func (e *CloudTasksEnqueuer) EnqueueReflect(ctx context.Context, userID, userBookID, reflectionID uuid.UUID, idempotencyKey string) error {
+	if userID == uuid.Nil() || userBookID == uuid.Nil() || reflectionID == uuid.Nil() {
+		return errors.New("user_id, user_book_id, and reflection_id are required")
+	}
+	if strings.TrimSpace(idempotencyKey) == "" {
+		return errors.New("idempotency_key is required")
+	}
+
+	return e.enqueueJSON(ctx, reflectTaskPath, &ReflectTaskPayload{
+		UserID:         userID.String(),
+		UserBookID:     userBookID.String(),
+		ReflectionID:   reflectionID.String(),
+		IdempotencyKey: idempotencyKey,
+	})
+}
+
+// EnqueueInsight enqueues a period key insight generation job targeting POST /internal/tasks/insight.
+func (e *CloudTasksEnqueuer) EnqueueInsight(ctx context.Context, userID, snapshotID uuid.UUID, period, idempotencyKey string) error {
+	if userID == uuid.Nil() || snapshotID == uuid.Nil() {
+		return errors.New("user_id and snapshot_id are required")
+	}
+	if !isValidInsightPeriod(period) {
+		return errors.New("period must be 3m, year, or all")
+	}
+	if strings.TrimSpace(idempotencyKey) == "" {
+		return errors.New("idempotency_key is required")
+	}
+
+	return e.enqueueJSON(ctx, insightTaskPath, &InsightTaskPayload{
+		UserID:         userID.String(),
+		SnapshotID:     snapshotID.String(),
+		Period:         period,
 		IdempotencyKey: idempotencyKey,
 	})
 }

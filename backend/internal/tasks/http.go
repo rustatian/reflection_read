@@ -41,6 +41,26 @@ func RegisterTranscribeRoute(
 	registerTaskRoute(mux, transcribeTaskPath, verifier, logger, validateTranscribePayload, handle)
 }
 
+// RegisterReflectRoute mounts the OIDC-authenticated POST /internal/tasks/reflect worker endpoint.
+func RegisterReflectRoute(
+	mux *http.ServeMux,
+	verifier OIDCVerifier,
+	logger *slog.Logger,
+	handle func(ctx context.Context, payload *ReflectTaskPayload, retryCount int) error,
+) {
+	registerTaskRoute(mux, reflectTaskPath, verifier, logger, validateReflectPayload, handle)
+}
+
+// RegisterInsightRoute mounts the OIDC-authenticated POST /internal/tasks/insight worker endpoint.
+func RegisterInsightRoute(
+	mux *http.ServeMux,
+	verifier OIDCVerifier,
+	logger *slog.Logger,
+	handle func(ctx context.Context, payload *InsightTaskPayload, retryCount int) error,
+) {
+	registerTaskRoute(mux, insightTaskPath, verifier, logger, validateInsightPayload, handle)
+}
+
 func registerTaskRoute[T any](
 	mux *http.ServeMux,
 	routePath string,

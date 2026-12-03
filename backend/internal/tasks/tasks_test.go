@@ -497,7 +497,7 @@ func TestGeminiTranscriberZeroCopyURI(t *testing.T) {
 	}))
 	t.Cleanup(fakeVertex.Close)
 
-	transcriber, err := tasks.NewGeminiTranscriber(t.Context(), &tasks.GeminiTranscribeConfig{
+	transcriber, err := tasks.NewGeminiClient(t.Context(), &tasks.GeminiConfig{
 		Project:    "reflection-read",
 		Location:   "global",
 		Model:      tasks.DefaultTranscribeModel,
@@ -505,7 +505,7 @@ func TestGeminiTranscriberZeroCopyURI(t *testing.T) {
 		HTTPClient: fakeVertex.Client(),
 	})
 	if err != nil {
-		t.Fatalf("NewGeminiTranscriber: %v", err)
+		t.Fatalf("NewGeminiClient: %v", err)
 	}
 
 	gcsURI := "gs://reflection-read-user-media/users/" + uuid.NewV7().String() + "/audio/" + uuid.NewV7().String() + ".m4a"
