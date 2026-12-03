@@ -21,7 +21,8 @@ All tenant data lives in Cloud SQL PostgreSQL 18 behind `FORCE ROW LEVEL SECURIT
 ## Repository Layout
 
 - [backend/](backend/) - Go 1.27 modular monolith (`cmd/api`, `cmd/migrate`, and `internal/{auth,me,billing,books,library,insights,deltas,tasks,media,db,server}`).
-- [proto/](proto/) - Protobuf contracts for ConnectRPC (`AuthService`, `MeService`, `BillingService`, `BookService`, `LibraryService`, `InsightService`, `SyncService`).
+- [ios/](ios/) - Native SwiftUI iPhone application (`ReflectionRead.xcodeproj`) and local Swift package (`Packages/ReflectionReadCore` with generated `grpc-swift-2` client stubs, Keychain token storage, OIDC nonce, and single-flight JWT refresh).
+- [proto/](proto/) - Protobuf contracts for ConnectRPC and `grpc-swift-2` (`AuthService`, `MeService`, `BillingService`, `BookService`, `LibraryService`, `InsightService`, `SyncService`).
 - [api/](api/) - OpenAPI 3.1 contract for health probes, `POST /v1/webhooks/revenuecat`, and OIDC-authenticated `/internal/tasks/*` worker endpoints.
 - [infra/](infra/) - Terraform configuration for GCP (Cloud SQL, Direct VPC Egress, GCS buckets, Cloud Tasks, Secret Manager, Workload Identity Federation) and local PostgreSQL role init scripts.
 - [docs/diagrams/](docs/diagrams/) - SVG architecture diagrams kept aligned with every pull request.
@@ -47,4 +48,12 @@ Validate Protobuf and OpenAPI contracts from the repository root:
 ```sh
 buf lint
 buf build --as-file-descriptor-set -o /dev/null
+buf generate --template buf.gen.swift.yaml
+```
+
+Run iOS unit tests on macOS (Xcode 27.2 / iOS 27.2 Simulator):
+
+```sh
+swift test --package-path ios/Packages/ReflectionReadCore
+xcodebuild test -project ios/ReflectionRead.xcodeproj -scheme ReflectionRead -destination 'platform=iOS Simulator,name=iPhone 18 Pro' CODE_SIGNING_ALLOWED=NO
 ```
