@@ -22,7 +22,8 @@ struct AppSyncCoordinatorTests {
             modelContainer: container,
             apiClient: UnauthenticatedStubAPIClient(),
             mediaClient: NoopStubMediaClient(),
-            coverFileStore: coverStore
+            coverFileStore: coverStore,
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
 
         await coordinator.syncNow(ignoreBackoff: true)
@@ -55,7 +56,8 @@ struct AppSyncCoordinatorTests {
             modelContainer: container,
             apiClient: UnauthenticatedStubAPIClient(),
             mediaClient: NoopStubMediaClient(),
-            coverFileStore: BookCoverFileStore(baseDirectory: tempDir)
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
         let profile = ReaderProfile(id: "01950000-0000-7000-8000-000000000001", displayName: "Olga")
         let sessionStore = AuthSessionStore(

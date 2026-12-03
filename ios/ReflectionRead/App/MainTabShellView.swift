@@ -6,7 +6,7 @@ struct MainTabShellView: View {
     let profile: ReaderProfile
     let sessionStore: AuthSessionStore
     let syncCoordinator: AppSyncCoordinator?
-    var previewOpensAddBook: Bool = false
+    var previewLibraryRoute: LibraryRoute?
     @Binding var selectedTab: AppTab
     @Binding var themeMode: AppThemeMode
 
@@ -17,10 +17,14 @@ struct MainTabShellView: View {
             Tab("Library", systemImage: "book", value: AppTab.library) {
                 LibraryShellView(
                     syncCoordinator: syncCoordinator,
+                    hasAIConsent: profile.hasAIConsent,
+                    onRequestAIConsent: {
+                        sessionStore.presentAIConsent()
+                    },
                     onSelectProfile: {
                         selectedTab = .me
                     },
-                    previewOpensAddBook: previewOpensAddBook
+                    previewInitialRoute: previewLibraryRoute
                 )
             }
 

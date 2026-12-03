@@ -7,7 +7,7 @@ struct RootView: View {
     @Bindable var sessionStore: AuthSessionStore
     let syncCoordinator: AppSyncCoordinator?
     let googleClientID: String
-    var previewOpensAddBook: Bool = false
+    var previewLibraryRoute: LibraryRoute?
     @Binding var selectedTab: AppTab
     @Binding var themeMode: AppThemeMode
 
@@ -36,7 +36,7 @@ struct RootView: View {
                     profile: profile,
                     sessionStore: sessionStore,
                     syncCoordinator: syncCoordinator,
-                    previewOpensAddBook: previewOpensAddBook,
+                    previewLibraryRoute: previewLibraryRoute,
                     selectedTab: $selectedTab,
                     themeMode: $themeMode
                 )

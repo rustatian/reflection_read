@@ -167,7 +167,8 @@ struct AddBookViewModelTests {
             modelContainer: container,
             apiClient: OfflineLibraryStubAPIClient(),
             mediaClient: NoopLibraryStubMediaClient(),
-            coverFileStore: coverStore
+            coverFileStore: coverStore,
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
 
         let viewModel = AddBookViewModel(
@@ -226,7 +227,8 @@ struct AddBookViewModelTests {
             modelContainer: container,
             apiClient: OfflineLibraryStubAPIClient(),
             mediaClient: NoopLibraryStubMediaClient(),
-            coverFileStore: BookCoverFileStore(baseDirectory: tempDir)
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
 
         let bookID = try await coordinator.addBook(

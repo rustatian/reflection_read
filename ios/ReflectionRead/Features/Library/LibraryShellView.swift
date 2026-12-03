@@ -18,6 +18,8 @@ struct LibraryShellView: View {
     private var activeBooks: [LocalBook]
 
     let syncCoordinator: AppSyncCoordinator?
+    let hasAIConsent: Bool
+    let onRequestAIConsent: () -> Void
     let onSelectProfile: () -> Void
     #if DEBUG
     let launchPreviewMode: LaunchPreviewMode?
@@ -32,14 +34,25 @@ struct LibraryShellView: View {
 
     init(
         syncCoordinator: AppSyncCoordinator?,
+        hasAIConsent: Bool = true,
+        onRequestAIConsent: @escaping () -> Void = {},
         onSelectProfile: @escaping () -> Void,
-        previewOpensAddBook: Bool = false
+        previewInitialRoute: LibraryRoute? = nil
     ) {
         self.syncCoordinator = syncCoordinator
+        self.hasAIConsent = hasAIConsent
+        self.onRequestAIConsent = onRequestAIConsent
         self.onSelectProfile = onSelectProfile
         #if DEBUG
-        self.launchPreviewMode = previewOpensAddBook ? .addBook : nil
-        _navigationPath = State(initialValue: previewOpensAddBook ? [.addBook] : [])
+        switch previewInitialRoute {
+        case .addBook:
+            self.launchPreviewMode = .addBook
+        case .bookDetail:
+            self.launchPreviewMode = .bookNotes
+        case nil:
+            self.launchPreviewMode = nil
+        }
+        _navigationPath = State(initialValue: previewInitialRoute.map { [$0] } ?? [])
         #else
         _navigationPath = State(initialValue: [])
         #endif
@@ -127,9 +140,15 @@ struct LibraryShellView: View {
                     }
                 case let .bookDetail(bookID):
                     if let book = activeBooks.first(where: { $0.id == bookID }) {
-                        BookDetailPlaceholderView(book: book) {
-                            progressSheetBook = book
-                        }
+                        BookDetailView(
+                            book: book,
+                            syncCoordinator: syncCoordinator,
+                            hasAIConsent: hasAIConsent,
+                            onRequestAIConsent: onRequestAIConsent,
+                            onUpdateProgress: {
+                                progressSheetBook = book
+                            }
+                        )
                     }
                 }
             }

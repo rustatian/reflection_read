@@ -5,6 +5,7 @@ public enum OutboxOperation: Codable, Sendable, Equatable {
     case uploadBookCover(BookCoverUploadMutation)
     case createTextNote(CreateTextNoteMutation)
     case uploadVoiceNote(VoiceNoteUploadMutation)
+    case enqueueVoiceTranscription(noteID: String)
     case updateNote(noteID: String, content: String)
     case deleteNote(noteID: String)
     case createBookAction(CreateBookActionMutation)

@@ -199,10 +199,16 @@ public actor SyncEngine {
         }
 
         let notes = try fetchNotes(forBookID: bookID)
+        var audioPathsToRemove: [String] = []
         for note in notes {
+            let noteKey = entityKey(.note, id: note.id)
             if note.deletedAt == nil {
                 note.deletedAt = timestamp
                 note.updatedAt = timestamp
+            }
+            if inFlightOutboxEntityKey != noteKey, let localAudio = note.localAudioPath, !localAudio.isEmpty {
+                audioPathsToRemove.append(localAudio)
+                note.localAudioPath = nil
             }
             try prunePendingOutbox(entityType: .note, entityID: note.id)
         }
@@ -232,6 +238,9 @@ public actor SyncEngine {
         try saveContext()
         if let coverPathToRemove {
             try? FileManager.default.removeItem(atPath: coverPathToRemove)
+        }
+        for audioPath in audioPathsToRemove {
+            try? FileManager.default.removeItem(atPath: audioPath)
         }
     }
 
@@ -309,12 +318,18 @@ public actor SyncEngine {
     public func deleteNoteLocally(noteID: String) throws(APIError) {
         let timestamp = now()
         let existingNote = try fetchNote(id: noteID)
-        let hasSyncedOrInFlight = (existingNote?.syncSeq ?? 0) > 0
-            || inFlightOutboxEntityKey == entityKey(.note, id: noteID)
+        let noteKey = entityKey(.note, id: noteID)
+        let isInFlightForNote = inFlightOutboxEntityKey == noteKey
+        let hasSyncedOrInFlight = (existingNote?.syncSeq ?? 0) > 0 || isInFlightForNote
+        var audioPathToRemove: String?
 
         if let existingNote {
             existingNote.deletedAt = timestamp
             existingNote.updatedAt = timestamp
+            if !isInFlightForNote, let localAudio = existingNote.localAudioPath, !localAudio.isEmpty {
+                audioPathToRemove = localAudio
+                existingNote.localAudioPath = nil
+            }
             try recomputeBookNotesCount(bookID: existingNote.userBookID)
         }
 
@@ -328,6 +343,38 @@ public actor SyncEngine {
                 timestamp: timestamp
             )
         }
+        try saveContext()
+        if let audioPathToRemove {
+            try? FileManager.default.removeItem(atPath: audioPathToRemove)
+        }
+    }
+
+    public func setNoteLocalAudioPath(noteID: String, localAudioPath: String) throws(APIError) {
+        guard let note = try fetchNote(id: noteID), note.deletedAt == nil else {
+            throw .notFound("Note not found locally.")
+        }
+        note.localAudioPath = localAudioPath
+        try saveContext()
+    }
+
+    public func retryVoiceTranscriptionLocally(noteID: String) throws(APIError) {
+        guard let note = try fetchNote(id: noteID) else {
+            throw .notFound("Note not found locally.")
+        }
+        guard note.kind == .voice else {
+            throw .invalidArgument("Only voice notes can be transcribed.")
+        }
+        let timestamp = now()
+        note.transcriptionStatus = .processing
+        note.transcriptionError = nil
+        note.updatedAt = timestamp
+
+        try enqueueOutbox(
+            entityType: .note,
+            entityID: noteID,
+            operation: .enqueueVoiceTranscription(noteID: noteID),
+            timestamp: timestamp
+        )
         try saveContext()
     }
 

@@ -1,0 +1,235 @@
+import ReflectionReadCore
+import SwiftUI
+
+struct BookNoteCardView: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    let note: LocalNote
+    let isPlaying: Bool
+    let isLoadingAudio: Bool
+    let playbackProgress: Double
+    let currentPlaybackTime: TimeInterval
+    let hasAIConsent: Bool
+    let onTogglePlayback: () -> Void
+    let onSeek: (Double) -> Void
+    let onEdit: () -> Void
+    let onRetryTranscription: () -> Void
+    let onRequestConsent: () -> Void
+    let onDelete: () -> Void
+
+    private var formattedTimestamp: String {
+        let datePart = note.createdAt.formatted(.dateTime.month(.abbreviated).day().year())
+        let timePart = note.createdAt.formatted(.dateTime.hour().minute())
+        return "\(datePart) · \(timePart)"
+    }
+
+    private var displayedPeaks: [Float] {
+        let source = note.waveformPeaks
+        if source.count > 24 {
+            return WaveformPeakSampler.resample(source, to: 24)
+        }
+        return source
+    }
+
+    private var durationLabel: String {
+        if isPlaying, currentPlaybackTime > 0 {
+            return WaveformPeakSampler.formatDuration(Int(currentPlaybackTime.rounded(.down)))
+        }
+        return WaveformPeakSampler.formatDuration(note.audioDurationSec ?? 0)
+    }
+
+    var body: some View {
+        let palette = AppPalette.forColorScheme(colorScheme)
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: note.kind == .voice ? "waveform.badge.mic" : "doc.text")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(palette.textSecondary)
+                    .frame(width: 24, height: 24)
+                    .background(palette.surfaceSecondary, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .accessibilityHidden(true)
+
+                Text(formattedTimestamp)
+                    .font(AppTypography.footnote)
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+
+                Spacer()
+
+                Menu {
+                    if note.kind == .text || !note.content.isEmpty {
+                        Button("Edit note", systemImage: "pencil", action: onEdit)
+                    }
+                    if note.kind == .voice && note.transcriptionStatus == .failed {
+                        Button("Retry transcription", systemImage: "arrow.clockwise", action: onRetryTranscription)
+                    }
+                    Divider()
+                    Button("Delete note", systemImage: "trash", role: .destructive, action: onDelete)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(.rect)
+                }
+                .accessibilityLabel("Note options")
+            }
+
+            if note.kind == .voice {
+                voicePlaybackRow(palette: palette)
+
+                if !hasAIConsent && note.transcriptionStatus != .ready {
+                    Button("Enable AI transcription", systemImage: "sparkles", action: onRequestConsent)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.accent)
+                        .frame(minHeight: 44, alignment: .leading)
+                        .contentShape(.rect)
+                        .buttonStyle(.plain)
+                }
+            }
+
+            if !note.content.isEmpty {
+                Text(note.content)
+                    .font(AppTypography.subheadline)
+                    .foregroundStyle(palette.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if note.kind == .voice {
+                voicePlaceholderCaption(palette: palette)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+        .padding(.bottom, 14)
+        .editorialCard(cornerRadius: 16)
+    }
+
+    private func voicePlaybackRow(palette: AppPalette) -> some View {
+        HStack(spacing: 10) {
+            Button(action: onTogglePlayback) {
+                Group {
+                    if isLoadingAudio {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(palette.accent)
+                    } else {
+                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.onAccent)
+                            .frame(width: 30, height: 30)
+                            .background(palette.accent, in: Circle())
+                    }
+                }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isPlaying ? "Pause voice note" : "Play voice note")
+
+            WaveformBarsView(
+                peaks: displayedPeaks,
+                progress: isPlaying || playbackProgress > 0 ? playbackProgress : 0,
+                activeColor: palette.accent,
+                inactiveColor: palette.textSecondary.opacity(0.45),
+                barWidth: 2.2,
+                barSpacing: 2.0,
+                height: 22,
+                onSeek: isPlaying ? onSeek : nil
+            )
+
+            statusBadge(palette: palette)
+
+            Spacer(minLength: 0)
+
+            Text(durationLabel)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(palette.textSecondary)
+        }
+        .padding(.leading, -6)
+    }
+
+    @ViewBuilder
+    private func statusBadge(palette: AppPalette) -> some View {
+        switch note.transcriptionStatus {
+        case .ready:
+            Text("Voice → transcript")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(palette.textSecondary)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background {
+                    Capsule()
+                        .fill(palette.surfaceSecondary)
+                        .stroke(palette.border.opacity(0.75), lineWidth: 1)
+                }
+
+        case .pendingUpload, .unspecified:
+            HStack(spacing: 5) {
+                if hasAIConsent {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(palette.accent)
+                }
+                Text(hasAIConsent ? "Uploading" : "Saved offline")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(palette.textSecondary)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(palette.surfaceSecondary, in: Capsule())
+
+        case .processing:
+            HStack(spacing: 5) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(palette.accent)
+                Text("Transcribing")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(palette.textSecondary)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(palette.surfaceSecondary, in: Capsule())
+
+        case .failed:
+            Button(action: onRetryTranscription) {
+                Label("Retry", systemImage: "arrow.clockwise")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(palette.destructive)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background {
+                        Capsule()
+                            .fill(palette.surfaceSecondary)
+                            .stroke(palette.destructive.opacity(0.5), lineWidth: 1)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    @ViewBuilder
+    private func voicePlaceholderCaption(palette: AppPalette) -> some View {
+        switch note.transcriptionStatus {
+        case .failed:
+            Text(note.transcriptionError ?? "Transcription failed. Tap Retry to transcribe this recording again.")
+                .font(AppTypography.footnote)
+                .foregroundStyle(palette.destructive)
+                .fixedSize(horizontal: false, vertical: true)
+
+        case .pendingUpload, .processing, .unspecified:
+            Text(hasAIConsent
+                ? "Audio saved on device. Your transcript will appear here once processing completes."
+                : "Audio saved on device. Enable AI consent to transcribe voice notes automatically.")
+                .font(AppTypography.footnote)
+                .foregroundStyle(palette.textSecondary)
+                .italic()
+                .fixedSize(horizontal: false, vertical: true)
+
+        case .ready:
+            EmptyView()
+        }
+    }
+}

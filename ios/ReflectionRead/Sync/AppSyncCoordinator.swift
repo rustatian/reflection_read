@@ -22,6 +22,7 @@ final class AppSyncCoordinator {
     private let apiClient: any APIClientProtocol
     private let mediaClient: any MediaTransferClientProtocol
     private let coverFileStore: BookCoverFileStore
+    private let voiceAudioFileStore: VoiceAudioFileStore
     private var engineTask: Task<SyncEngine, Never>?
     private var monitorTask: Task<Void, Never>?
     private var activeSyncCount = 0
@@ -30,12 +31,14 @@ final class AppSyncCoordinator {
         modelContainer: ModelContainer,
         apiClient: any APIClientProtocol,
         mediaClient: any MediaTransferClientProtocol,
-        coverFileStore: BookCoverFileStore = .shared
+        coverFileStore: BookCoverFileStore = .shared,
+        voiceAudioFileStore: VoiceAudioFileStore = .shared
     ) {
         self.modelContainer = modelContainer
         self.apiClient = apiClient
         self.mediaClient = mediaClient
         self.coverFileStore = coverFileStore
+        self.voiceAudioFileStore = voiceAudioFileStore
     }
 
     func startMonitoring() {
@@ -139,6 +142,84 @@ final class AppSyncCoordinator {
         triggerBackgroundSync()
     }
 
+    @discardableResult
+    func createTextNote(_ mutation: CreateTextNoteMutation) async throws(APIError) -> String {
+        let syncEngine = await resolveEngine()
+        let noteID = try await syncEngine.createTextNoteLocally(mutation)
+        if let count = try? await syncEngine.pendingOutboxCount() {
+            pendingOutboxCount = count
+        }
+        triggerBackgroundSync()
+        return noteID
+    }
+
+    @discardableResult
+    func createVoiceNote(_ mutation: VoiceNoteUploadMutation) async throws(APIError) -> String {
+        let syncEngine = await resolveEngine()
+        let noteID = try await syncEngine.createVoiceNoteLocally(mutation)
+        if let count = try? await syncEngine.pendingOutboxCount() {
+            pendingOutboxCount = count
+        }
+        triggerBackgroundSync()
+        return noteID
+    }
+
+    func updateNote(noteID: String, content: String) async throws(APIError) {
+        let syncEngine = await resolveEngine()
+        try await syncEngine.updateNoteLocally(noteID: noteID, content: content)
+        if let count = try? await syncEngine.pendingOutboxCount() {
+            pendingOutboxCount = count
+        }
+        triggerBackgroundSync()
+    }
+
+    func deleteNote(noteID: String) async throws(APIError) {
+        let syncEngine = await resolveEngine()
+        try await syncEngine.deleteNoteLocally(noteID: noteID)
+        if let count = try? await syncEngine.pendingOutboxCount() {
+            pendingOutboxCount = count
+        }
+        triggerBackgroundSync()
+    }
+
+    func retryVoiceTranscription(noteID: String) async throws(APIError) {
+        let syncEngine = await resolveEngine()
+        try await syncEngine.retryVoiceTranscriptionLocally(noteID: noteID)
+        if let count = try? await syncEngine.pendingOutboxCount() {
+            pendingOutboxCount = count
+        }
+        triggerBackgroundSync()
+    }
+
+    func downloadVoiceNoteAudio(noteID: String) async throws(APIError) -> URL {
+        let signedURL: SignedAudioURL
+        do {
+            signedURL = try await apiClient.getNoteAudioURL(noteID: noteID)
+        } catch .unauthenticated {
+            await handleUnauthenticatedError()
+            throw .unauthenticated
+        }
+
+        let destinationURL: URL
+        do {
+            destinationURL = try voiceAudioFileStore.audioFileURL(noteID: noteID)
+        } catch {
+            throw .localStorageFailed("Could not prepare local audio cache.")
+        }
+
+        try await mediaClient.downloadFile(from: signedURL.audioURL, to: destinationURL)
+        try? voiceAudioFileStore.applyProtection(to: destinationURL)
+
+        let syncEngine = await resolveEngine()
+        do {
+            try await syncEngine.setNoteLocalAudioPath(noteID: noteID, localAudioPath: destinationURL.path)
+        } catch {
+            try? FileManager.default.removeItem(at: destinationURL)
+            throw error
+        }
+        return destinationURL
+    }
+
     func syncNow(ignoreBackoff: Bool = false) async {
         let syncEngine = await resolveEngine()
         activeSyncCount += 1
@@ -175,6 +256,7 @@ final class AppSyncCoordinator {
             Self.logger.error("Local store wipe failed: \(error.localizedDescription, privacy: .private)")
         }
         coverFileStore.wipeAllStoredCovers()
+        voiceAudioFileStore.wipeAllStoredAudio()
     }
 
     private func handleUnauthenticatedError() async {

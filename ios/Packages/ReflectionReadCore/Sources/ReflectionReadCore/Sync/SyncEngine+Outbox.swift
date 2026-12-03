@@ -143,6 +143,7 @@ extension SyncEngine {
                     entry.status = .failedPermanent
                     entry.lastError = error.localizedDescription
                     entry.updatedAt = now()
+                    try markVoiceNoteFailedIfApplicable(operation: operation, error: error)
                     try saveContext()
                     blockedEntityKeys.insert(entryKey)
                 }
@@ -203,6 +204,16 @@ extension SyncEngine {
                 mediaClient: mediaClient,
                 generation: generation
             )
+
+        case let .enqueueVoiceTranscription(noteID):
+            let transcribedNote = try await apiClient.enqueueNoteTranscription(
+                noteID: noteID,
+                idempotencyKey: entry.idempotencyKey
+            )
+            try ensureActiveGeneration(generation)
+            let pending = try activePendingEntityKeys(excludingEntryID: entry.id)
+            try applyRemoteNote(transcribedNote, pendingEntityKeys: pending, isOutboxResponse: true)
+            try recomputeBookNotesCount(bookID: transcribedNote.userBookID)
 
         case let .updateNote(noteID, content):
             let note = try await apiClient.updateNote(id: noteID, content: content, idempotencyKey: entry.idempotencyKey)
@@ -382,9 +393,29 @@ extension SyncEngine {
             [entityKey(.book, id: mutation.userBookID)]
         case let .createBookAction(mutation):
             [entityKey(.book, id: mutation.userBookID)]
-        case .addBook, .updateBook, .deleteBook, .uploadBookCover, .updateNote, .deleteNote, .updateAction, .deleteAction, .updateMe:
+        case .addBook, .updateBook, .deleteBook, .uploadBookCover, .enqueueVoiceTranscription, .updateNote, .deleteNote, .updateAction, .deleteAction, .updateMe:
             []
         }
+    }
+
+    private func markVoiceNoteFailedIfApplicable(
+        operation: OutboxOperation,
+        error: APIError
+    ) throws(APIError) {
+        let targetNoteID: String? = switch operation {
+        case let .uploadVoiceNote(payload):
+            payload.id
+        case let .enqueueVoiceTranscription(noteID):
+            noteID
+        default:
+            nil
+        }
+        guard let targetNoteID, let note = try fetchNote(id: targetNoteID), note.deletedAt == nil else {
+            return
+        }
+        note.transcriptionStatus = .failed
+        note.transcriptionError = error.localizedDescription
+        note.updatedAt = now()
     }
 
     private func isBenignIdempotentError(_ error: APIError, for operation: OutboxOperation) -> Bool {

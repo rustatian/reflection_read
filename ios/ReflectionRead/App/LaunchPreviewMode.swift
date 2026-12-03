@@ -4,10 +4,13 @@ import ReflectionReadCore
 import SwiftData
 
 enum LaunchPreviewMode: String, Sendable {
+    static let sampleGiveAndTakeBookID = "01950000-0000-7000-8000-000000000101"
+
     case signIn = "signin"
     case consent = "consent"
     case library = "library"
     case addBook = "addbook"
+    case bookNotes = "booknotes"
     case insights = "insights"
     case me = "me"
 
@@ -17,7 +20,7 @@ enum LaunchPreviewMode: String, Sendable {
             .signedOut
         case .consent:
             .signedIn(Self.sampleProfile(hasConsent: false))
-        case .library, .addBook, .insights, .me:
+        case .library, .addBook, .bookNotes, .insights, .me:
             .signedIn(Self.sampleProfile(hasConsent: true))
         }
     }
@@ -26,27 +29,34 @@ enum LaunchPreviewMode: String, Sendable {
         self == .consent
     }
 
-    var opensAddBook: Bool {
-        self == .addBook
+    var initialLibraryRoute: LibraryRoute? {
+        switch self {
+        case .addBook:
+            .addBook
+        case .bookNotes:
+            .bookDetail(Self.sampleGiveAndTakeBookID)
+        default:
+            nil
+        }
     }
 
     var initialTab: AppTab {
         switch self {
         case .insights: .insights
         case .me: .me
-        case .signIn, .consent, .library, .addBook: .library
+        case .signIn, .consent, .library, .addBook, .bookNotes: .library
         }
     }
 
     @MainActor
     func seedPreviewData(into container: ModelContainer) {
-        guard self == .library || self == .addBook else { return }
+        guard self == .library || self == .addBook || self == .bookNotes else { return }
 
         let context = container.mainContext
         let baseDate = Date()
         let books = [
             LocalBook(
-                id: "01950000-0000-7000-8000-000000000101",
+                id: Self.sampleGiveAndTakeBookID,
                 title: "Give and Take",
                 author: "Adam Grant",
                 publishedYear: 2013,
@@ -55,7 +65,7 @@ enum LaunchPreviewMode: String, Sendable {
                 progressPercent: 34,
                 status: .reading,
                 skillNames: ["Leadership", "Collaboration"],
-                notesCount: 12,
+                notesCount: 3,
                 createdAt: baseDate.addingTimeInterval(-86_400 * 14),
                 updatedAt: baseDate
             ),
@@ -106,6 +116,55 @@ enum LaunchPreviewMode: String, Sendable {
         for book in books {
             context.insert(book)
         }
+
+        let sampleNotes = [
+            LocalNote(
+                id: "01950000-0000-7000-8000-000000000201",
+                userBookID: Self.sampleGiveAndTakeBookID,
+                kind: .voice,
+                content: "The idea of giving without seeing the immediate impact really resonates. It feels uncomfortable, but also very true in the long run.",
+                waveformPeaks: [
+                    0.24, 0.52, 0.36, 0.80, 0.62, 0.94, 0.45, 0.72, 0.35, 0.88,
+                    0.50, 0.66, 0.30, 0.84, 0.92, 0.58, 0.42, 0.74, 0.38, 0.64,
+                    0.82, 0.48, 0.56, 0.28,
+                ],
+                audioDurationSec: 38,
+                audioSizeBytes: 152_000,
+                transcriptionStatus: .ready,
+                createdAt: baseDate.addingTimeInterval(-86_400 * 1),
+                updatedAt: baseDate.addingTimeInterval(-86_400 * 1)
+            ),
+            LocalNote(
+                id: "01950000-0000-7000-8000-000000000202",
+                userBookID: Self.sampleGiveAndTakeBookID,
+                kind: .text,
+                content: "Interesting thought: givers are not \"nice people\", but often the most strategic in the long term. I want to think about how this applies to my team.",
+                transcriptionStatus: .ready,
+                createdAt: baseDate.addingTimeInterval(-86_400 * 3),
+                updatedAt: baseDate.addingTimeInterval(-86_400 * 3)
+            ),
+            LocalNote(
+                id: "01950000-0000-7000-8000-000000000203",
+                userBookID: Self.sampleGiveAndTakeBookID,
+                kind: .voice,
+                content: "I am a bit stuck on the part about \"boundaries for givers\". How do you stay open and generous without being taken advantage of?",
+                waveformPeaks: [
+                    0.30, 0.62, 0.44, 0.76, 0.88, 0.54, 0.36, 0.90, 0.68, 0.42,
+                    0.74, 0.56, 0.86, 0.38, 0.64, 0.80, 0.50, 0.32, 0.70, 0.46,
+                    0.60, 0.78, 0.40, 0.26,
+                ],
+                audioDurationSec: 29,
+                audioSizeBytes: 116_000,
+                transcriptionStatus: .ready,
+                createdAt: baseDate.addingTimeInterval(-86_400 * 5),
+                updatedAt: baseDate.addingTimeInterval(-86_400 * 5)
+            ),
+        ]
+
+        for note in sampleNotes {
+            context.insert(note)
+        }
+
         try? context.save()
     }
 
