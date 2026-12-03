@@ -1,119 +1,407 @@
+import ReflectionReadCore
+import SwiftData
 import SwiftUI
+
+enum LibraryRoute: Hashable {
+    case addBook
+    case bookDetail(String)
+}
 
 struct LibraryShellView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.modelContext) private var modelContext
+
+    @Query(
+        filter: #Predicate<LocalBook> { $0.deletedAt == nil },
+        sort: [SortDescriptor(\LocalBook.updatedAt, order: .reverse)]
+    )
+    private var activeBooks: [LocalBook]
+
+    let syncCoordinator: AppSyncCoordinator?
     let onSelectProfile: () -> Void
+    #if DEBUG
+    let launchPreviewMode: LaunchPreviewMode?
+    #endif
 
     @State private var selectedFilter: LibraryFilter = .reading
-    @State private var showAddBookNotice = false
+    @State private var navigationPath: [LibraryRoute]
+    @State private var activeAddBookViewModel: AddBookViewModel?
+    @State private var progressSheetBook: LocalBook?
+    @State private var bookPendingDeletion: LocalBook?
+    @State private var actionErrorMessage: String?
+
+    init(
+        syncCoordinator: AppSyncCoordinator?,
+        onSelectProfile: @escaping () -> Void,
+        previewOpensAddBook: Bool = false
+    ) {
+        self.syncCoordinator = syncCoordinator
+        self.onSelectProfile = onSelectProfile
+        #if DEBUG
+        self.launchPreviewMode = previewOpensAddBook ? .addBook : nil
+        _navigationPath = State(initialValue: previewOpensAddBook ? [.addBook] : [])
+        #else
+        _navigationPath = State(initialValue: [])
+        #endif
+    }
+
+    private var readingCount: Int {
+        activeBooks.count { $0.status == .reading }
+    }
+
+    private var readCount: Int {
+        activeBooks.count { $0.status == .read }
+    }
+
+    private var filteredBooks: [LocalBook] {
+        activeBooks.filter { selectedFilter.matches($0.status) }
+    }
+
+    private func count(for filter: LibraryFilter) -> Int {
+        switch filter {
+        case .reading: readingCount
+        case .read: readCount
+        case .all: activeBooks.count
+        }
+    }
 
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
 
-        NavigationStack {
+        NavigationStack(path: $navigationPath) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    HStack {
-                        HStack(spacing: 8) {
-                            BrandBookMarkView(size: 20)
-                            Text("Reflection Read")
-                                .font(AppTypography.brandWordmark)
-                                .foregroundStyle(palette.textPrimary)
-                        }
+                    topBar(palette: palette)
+                    headerRow(palette: palette)
+                    filterBar(palette: palette)
 
-                        Spacer()
-
-                        Button("Open profile", systemImage: "person.circle", action: onSelectProfile)
-                            .labelStyle(.iconOnly)
-                            .font(.title3)
-                            .foregroundStyle(palette.textPrimary)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(.rect)
+                    if let actionErrorMessage {
+                        Text(actionErrorMessage)
+                            .font(AppTypography.footnote)
+                            .foregroundStyle(palette.destructive)
                     }
 
-                    HStack(alignment: .top, spacing: 16) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("My Library")
-                                .font(AppTypography.screenTitle)
-                                .foregroundStyle(palette.textPrimary)
-
-                            Text("Books, notes and reflections that help me grow.")
-                                .font(AppTypography.subheadline)
-                                .foregroundStyle(palette.textSecondary)
-                        }
-
-                        Spacer()
-
-                        Button("Add a book", systemImage: "plus") {
-                            showAddBookNotice = true
-                        }
-                        .labelStyle(.iconOnly)
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(palette.onAccent)
-                        .frame(width: 52, height: 52)
-                        .background {
-                            Circle()
-                                .fill(palette.accentGradient)
-                        }
-                    }
-
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 8) {
-                            ForEach(LibraryFilter.allCases) { filter in
-                                let isSelected = selectedFilter == filter
-                                Button {
-                                    selectedFilter = filter
-                                } label: {
-                                    Text(filter.title)
-                                        .font(.system(.subheadline, design: .default, weight: isSelected ? .semibold : .medium))
-                                        .foregroundStyle(isSelected ? palette.onAccent : palette.textSecondary)
-                                        .padding(.horizontal, 14)
-                                        .frame(minHeight: 44)
-                                        .background {
-                                            Capsule()
-                                                .fill(isSelected ? AnyShapeStyle(palette.accentGradient) : AnyShapeStyle(palette.surfaceSecondary))
+                    if filteredBooks.isEmpty {
+                        emptyStateCard(palette: palette)
+                    } else {
+                        LazyVStack(spacing: 14) {
+                            ForEach(filteredBooks, id: \.id) { book in
+                                BookLibraryCardView(
+                                    book: book,
+                                    onOpenBook: {
+                                        navigationPath.append(.bookDetail(book.id))
+                                    },
+                                    onUpdateProgress: {
+                                        progressSheetBook = book
+                                    },
+                                    onToggleStatus: {
+                                        Task {
+                                            await toggleBookStatus(book)
                                         }
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                                    },
+                                    onDelete: {
+                                        bookPendingDeletion = book
+                                    }
+                                )
                             }
                         }
                     }
-                    .scrollIndicators(.hidden)
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 10) {
-                            Image(systemName: "books.vertical")
-                                .font(.title3)
-                                .foregroundStyle(palette.accent)
-                                .accessibilityHidden(true)
-
-                            Text("Your bookshelf is ready")
-                                .font(AppTypography.cardTitle)
-                                .foregroundStyle(palette.textPrimary)
-                        }
-
-                        Text("Add your current book to record voice or text thoughts offline and build structured reflections as you read.")
-                            .font(AppTypography.subheadline)
-                            .foregroundStyle(palette.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(20)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .editorialCard(cornerRadius: 20)
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
                 .padding(.bottom, 28)
             }
             .scrollIndicators(.hidden)
+            .refreshable {
+                await syncCoordinator?.syncNow(ignoreBackoff: true)
+            }
             .background(palette.canvas.ignoresSafeArea())
             .toolbarVisibility(.hidden, for: .navigationBar)
-            .alert("Add a Book", isPresented: $showAddBookNotice) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text("Book search and library sync are implemented in the next milestone.")
+            .navigationDestination(for: LibraryRoute.self) { route in
+                switch route {
+                case .addBook:
+                    if let viewModel = activeAddBookViewModel {
+                        AddBookView(viewModel: viewModel)
+                    } else {
+                        AddBookView(viewModel: makeAddBookViewModel())
+                    }
+                case let .bookDetail(bookID):
+                    if let book = activeBooks.first(where: { $0.id == bookID }) {
+                        BookDetailPlaceholderView(book: book) {
+                            progressSheetBook = book
+                        }
+                    }
+                }
             }
+            .onChange(of: navigationPath) { _, newPath in
+                if !newPath.contains(.addBook) {
+                    activeAddBookViewModel = nil
+                }
+            }
+            .sheet(item: $progressSheetBook) { book in
+                BookProgressSheetView(book: book) { mutation in
+                    await applyBookUpdate(mutation)
+                }
+                .presentationDetents([.medium])
+            }
+            .confirmationDialog(
+                "Delete Book?",
+                isPresented: Binding(
+                    get: { bookPendingDeletion != nil },
+                    set: { if !$0 { bookPendingDeletion = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Delete book", role: .destructive) {
+                    if let book = bookPendingDeletion {
+                        bookPendingDeletion = nil
+                        Task {
+                            await deleteBook(book)
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) {
+                    bookPendingDeletion = nil
+                }
+            } message: {
+                if let book = bookPendingDeletion {
+                    Text("Remove \"\(book.title)\" and its local notes from your library?")
+                }
+            }
+        }
+    }
+
+    private func topBar(palette: AppPalette) -> some View {
+        HStack {
+            HStack(spacing: 8) {
+                BrandBookMarkView(size: 20)
+                Text("Reflection Read")
+                    .font(AppTypography.brandWordmark)
+                    .foregroundStyle(palette.textPrimary)
+            }
+
+            Spacer()
+
+            Button("Open profile", systemImage: "person.circle", action: onSelectProfile)
+                .labelStyle(.iconOnly)
+                .font(.title3)
+                .foregroundStyle(palette.textPrimary)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
+        }
+    }
+
+    private func headerRow(palette: AppPalette) -> some View {
+        HStack(alignment: .top, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("My Library")
+                    .font(AppTypography.screenTitle)
+                    .foregroundStyle(palette.textPrimary)
+
+                Text("Books, notes and reflections that help me grow.")
+                    .font(AppTypography.subheadline)
+                    .foregroundStyle(palette.textSecondary)
+            }
+
+            Spacer()
+
+            Button("Add a book", systemImage: "plus") {
+                openAddBook()
+            }
+            .labelStyle(.iconOnly)
+            .font(.system(size: 22, weight: .semibold))
+            .foregroundStyle(palette.onAccent)
+            .frame(width: 52, height: 52)
+            .background {
+                Circle()
+                    .fill(palette.accentGradient)
+            }
+        }
+    }
+
+    private func filterBar(palette: AppPalette) -> some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(LibraryFilter.allCases) { filter in
+                    let isSelected = selectedFilter == filter
+                    Button {
+                        selectedFilter = filter
+                    } label: {
+                        Text(filter.title(count: count(for: filter)))
+                            .font(.system(.subheadline, design: .default, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? palette.onAccent : palette.textSecondary)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .background {
+                                Capsule()
+                                    .fill(isSelected ? AnyShapeStyle(palette.accentGradient) : AnyShapeStyle(palette.surfaceSecondary))
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func emptyStateCard(palette: AppPalette) -> some View {
+        let heading: String = switch selectedFilter {
+        case .reading: activeBooks.isEmpty ? "Your bookshelf is ready" : "No books in progress"
+        case .read: "No finished books yet"
+        case .all: "Your bookshelf is ready"
+        }
+
+        let subtitle: String = switch selectedFilter {
+        case .reading:
+            activeBooks.isEmpty
+                ? "Add your current book to record voice or text thoughts offline and build structured reflections as you read."
+                : "Add a new book or mark an existing book as reading to track your progress here."
+        case .read:
+            "Books you finish appear here together with your reflections and key insights."
+        case .all:
+            "Add your current book to record voice or text thoughts offline and build structured reflections as you read."
+        }
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "books.vertical")
+                    .font(.title3)
+                    .foregroundStyle(palette.accent)
+                    .accessibilityHidden(true)
+
+                Text(heading)
+                    .font(AppTypography.cardTitle)
+                    .foregroundStyle(palette.textPrimary)
+            }
+
+            Text(subtitle)
+                .font(AppTypography.subheadline)
+                .foregroundStyle(palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button("Add a book") {
+                openAddBook()
+            }
+            .buttonStyle(PrimaryButtonStyle())
+            .padding(.top, 2)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .editorialCard(cornerRadius: 20)
+    }
+
+    private func openAddBook() {
+        activeAddBookViewModel = makeAddBookViewModel()
+        navigationPath.append(.addBook)
+    }
+
+    private func makeAddBookViewModel() -> AddBookViewModel {
+        let coordinator = syncCoordinator
+        let fallbackContext = modelContext
+        let viewModel = AddBookViewModel(
+            searchBooks: { query, isbn, limit throws(APIError) in
+                guard let coordinator else { return [] }
+                return try await coordinator.searchBooks(query: query, isbn: isbn, limit: limit)
+            },
+            suggestSkills: { catalogBookID, title, author, subjects throws(APIError) in
+                guard let coordinator else { return [] }
+                return try await coordinator.suggestSkills(
+                    catalogBookID: catalogBookID,
+                    title: title,
+                    author: author,
+                    subjects: subjects
+                )
+            },
+            saveBook: { mutation, coverURLString, coverUpload throws(APIError) in
+                if let coordinator {
+                    return try await coordinator.addBook(
+                        mutation,
+                        coverURLString: coverURLString,
+                        coverUpload: coverUpload
+                    )
+                }
+                let localBook = LocalBook(
+                    id: mutation.id,
+                    catalogBookID: mutation.catalogBookID,
+                    title: mutation.title,
+                    author: mutation.author,
+                    publishedYear: mutation.publishedYear,
+                    pageCount: mutation.pageCount,
+                    currentPage: mutation.currentPage,
+                    progressPercent: mutation.status == .read ? 100 : 0,
+                    status: mutation.status,
+                    coverURLString: coverURLString,
+                    customCoverLocalPath: coverUpload?.localFilePath,
+                    skillNames: mutation.skills,
+                    startedAt: mutation.startedAt,
+                    finishedAt: mutation.finishedAt
+                )
+                fallbackContext.insert(localBook)
+                try? fallbackContext.save()
+                return mutation.id
+            }
+        )
+        #if DEBUG
+        if launchPreviewMode == .addBook {
+            viewModel.configurePreviewState()
+        }
+        #endif
+        return viewModel
+    }
+
+    private func applyBookUpdate(_ mutation: UpdateBookMutation) async -> String? {
+        actionErrorMessage = nil
+        guard let syncCoordinator else {
+            if let book = activeBooks.first(where: { $0.id == mutation.id }) {
+                if let currentPage = mutation.currentPage { book.currentPage = currentPage }
+                if let status = mutation.status { book.status = status }
+                if case let .set(pages) = mutation.pageCount { book.pageCount = pages }
+                if case .clear = mutation.pageCount { book.pageCount = nil }
+                book.progressPercent = book.status == .read
+                    ? 100
+                    : (book.pageCount.map { $0 > 0 ? min(100, Int((Double(book.currentPage) * 100.0 / Double($0)).rounded())) : 0 } ?? 0)
+                book.updatedAt = Date()
+                try? modelContext.save()
+            }
+            return nil
+        }
+
+        do {
+            try await syncCoordinator.updateBook(mutation)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    private func toggleBookStatus(_ book: LocalBook) async {
+        let now = Date()
+        let nextStatus: ReadingStatusValue = book.status == .read ? .reading : .read
+        let nextPage: Int = nextStatus == .read ? (book.pageCount ?? book.currentPage) : book.currentPage
+        let mutation = UpdateBookMutation(
+            id: book.id,
+            currentPage: nextPage,
+            status: nextStatus,
+            startedAt: book.startedAt == nil ? .set(now) : .unchanged,
+            finishedAt: nextStatus == .read ? .set(now) : .clear
+        )
+        if let error = await applyBookUpdate(mutation) {
+            actionErrorMessage = error
+        }
+    }
+
+    private func deleteBook(_ book: LocalBook) async {
+        actionErrorMessage = nil
+        if let syncCoordinator {
+            do {
+                try await syncCoordinator.deleteBook(bookID: book.id)
+            } catch {
+                actionErrorMessage = error.localizedDescription
+            }
+        } else {
+            book.deletedAt = Date()
+            try? modelContext.save()
         }
     }
 }

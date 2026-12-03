@@ -5,6 +5,8 @@ struct MainTabShellView: View {
     @Environment(\.colorScheme) private var colorScheme
     let profile: ReaderProfile
     let sessionStore: AuthSessionStore
+    let syncCoordinator: AppSyncCoordinator?
+    var previewOpensAddBook: Bool = false
     @Binding var selectedTab: AppTab
     @Binding var themeMode: AppThemeMode
 
@@ -13,9 +15,13 @@ struct MainTabShellView: View {
 
         TabView(selection: $selectedTab) {
             Tab("Library", systemImage: "book", value: AppTab.library) {
-                LibraryShellView {
-                    selectedTab = .me
-                }
+                LibraryShellView(
+                    syncCoordinator: syncCoordinator,
+                    onSelectProfile: {
+                        selectedTab = .me
+                    },
+                    previewOpensAddBook: previewOpensAddBook
+                )
             }
 
             Tab("Insights", systemImage: "chart.bar", value: AppTab.insights) {

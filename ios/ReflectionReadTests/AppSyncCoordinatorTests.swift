@@ -13,16 +13,23 @@ struct AppSyncCoordinatorTests {
         seedContext.insert(LocalBook(id: "01950000-0000-7000-8000-000000000901", title: "Private Book", author: "Author"))
         try seedContext.save()
 
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-test-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let coverStore = BookCoverFileStore(baseDirectory: tempDir)
+        let savedCover = try coverStore.saveCustomCover(bookID: "01950000-0000-7000-8000-000000000901", jpegData: Data([0xFF, 0xD8]))
+
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
             apiClient: UnauthenticatedStubAPIClient(),
-            mediaClient: NoopStubMediaClient()
+            mediaClient: NoopStubMediaClient(),
+            coverFileStore: coverStore
         )
 
         await coordinator.syncNow(ignoreBackoff: true)
 
         let readContext = ModelContext(container)
         #expect(try readContext.fetchCount(FetchDescriptor<LocalBook>()) == 0)
+        #expect(FileManager.default.fileExists(atPath: savedCover.path) == false)
     }
 
     @Test
@@ -31,6 +38,9 @@ struct AppSyncCoordinatorTests {
         let seedContext = ModelContext(container)
         seedContext.insert(LocalBook(id: "01950000-0000-7000-8000-000000000902", title: "Private Book", author: "Author"))
         try seedContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-reset-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let tokenStore = AppTestTokenStore(
             initialTokens: AuthTokens(
@@ -44,7 +54,8 @@ struct AppSyncCoordinatorTests {
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
             apiClient: UnauthenticatedStubAPIClient(),
-            mediaClient: NoopStubMediaClient()
+            mediaClient: NoopStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir)
         )
         let profile = ReaderProfile(id: "01950000-0000-7000-8000-000000000001", displayName: "Olga")
         let sessionStore = AuthSessionStore(

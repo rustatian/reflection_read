@@ -34,6 +34,7 @@ struct ReflectionReadApp: App {
             } catch {
                 fatalError("Could not initialize preview ModelContainer: \(error)")
             }
+            previewMode.seedPreviewData(into: previewContainer)
             self.modelContainer = previewContainer
             self.syncCoordinator = nil
             _sessionStore = State(
@@ -87,6 +88,7 @@ struct ReflectionReadApp: App {
                 sessionStore: sessionStore,
                 syncCoordinator: syncCoordinator,
                 googleClientID: configuration.googleClientID,
+                previewOpensAddBook: resolvedPreviewOpensAddBook,
                 selectedTab: $selectedTab,
                 themeMode: $themeMode
             )
@@ -102,5 +104,13 @@ struct ReflectionReadApp: App {
         }
         #endif
         return themeMode
+    }
+
+    private var resolvedPreviewOpensAddBook: Bool {
+        #if DEBUG
+        configuration.launchPreviewMode?.opensAddBook ?? false
+        #else
+        false
+        #endif
     }
 }
