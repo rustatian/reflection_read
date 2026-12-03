@@ -1,4 +1,5 @@
-import SwiftUI
+import Foundation
+import ReflectionReadCore
 
 enum LibraryFilter: String, CaseIterable, Identifiable, Sendable {
     case reading
@@ -7,11 +8,19 @@ enum LibraryFilter: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
-    var title: LocalizedStringResource {
+    func title(count: Int) -> String {
         switch self {
-        case .reading: "Reading (0)"
-        case .read: "Read (0)"
-        case .all: "All (0)"
+        case .reading: "Reading (\(count))"
+        case .read: "Read (\(count))"
+        case .all: "All (\(count))"
+        }
+    }
+
+    func matches(_ status: ReadingStatusValue) -> Bool {
+        switch self {
+        case .reading: status == .reading
+        case .read: status == .read
+        case .all: true
         }
     }
 }

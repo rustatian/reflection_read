@@ -232,6 +232,9 @@ struct OutboxSyncTests {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let bookID = "01950000-0000-7000-8000-000000000381"
         let noteID = "01950000-0000-7000-8000-000000000382"
+        let tempCoverURL = FileManager.default.temporaryDirectory.appending(path: "delete-book-cover-\(UUID().uuidString).jpg")
+        try Data([0xFF, 0xD8]).write(to: tempCoverURL)
+        defer { try? FileManager.default.removeItem(at: tempCoverURL) }
         let apiClient = FakeAPIClient()
         let engine = await SyncEngine.create(
             modelContainer: container,
@@ -240,11 +243,15 @@ struct OutboxSyncTests {
             now: { Self.fixedNow }
         )
 
-        try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Draft Book", author: "Author"))
+        try await engine.addBookLocally(
+            AddBookMutation(id: bookID, title: "Draft Book", author: "Author"),
+            customCoverLocalPath: tempCoverURL.path
+        )
         try await engine.createTextNoteLocally(CreateTextNoteMutation(id: noteID, userBookID: bookID, content: "Draft note", createdAt: Self.fixedNow))
         try await engine.deleteBookLocally(bookID: bookID)
 
         #expect(try await engine.pendingOutboxCount() == 0)
+        #expect(FileManager.default.fileExists(atPath: tempCoverURL.path) == false)
 
         let report = try await engine.syncNow(ignoreBackoff: true)
         #expect(report.flushedCount == 0)
@@ -410,6 +417,106 @@ struct OutboxSyncTests {
 
         #expect(finalReport.pendingOutboxCount == 0)
         #expect(await apiClient.calls.filter { $0.procedure == "InitVoiceNote" }.count == 3)
+    }
+
+    @Test
+    func customBookCoverUploadRunsAfterAddBookAndUpdatesCoverKey() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000390"
+        let tempCoverURL = FileManager.default.temporaryDirectory.appending(path: "cover-\(UUID().uuidString).jpg")
+        try Data([0xFF, 0xD8, 0xFF, 0xE0]).write(to: tempCoverURL)
+        defer { try? FileManager.default.removeItem(at: tempCoverURL) }
+
+        let apiClient = FakeAPIClient(
+            updateBookHandler: { mutation, _ in
+                #expect(mutation.customCoverGCSKey == .set("users/u1/covers/\(bookID).jpg"))
+                #expect(mutation.updateMaskPaths == ["custom_cover_gcs_key"])
+                return UserBookDTO(
+                    id: mutation.id,
+                    title: "Manual Book",
+                    author: "Author",
+                    coverURL: URL(string: "https://storage.googleapis.com/reflection-read-user-media/users/u1/covers/\(bookID).jpg?signed=1"),
+                    updatedAt: Self.fixedNow.addingTimeInterval(20),
+                    syncSeq: 22
+                )
+            }
+        )
+        let mediaClient = FakeMediaTransferClient()
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: mediaClient,
+            now: { Self.fixedNow }
+        )
+
+        try await engine.addBookLocally(
+            AddBookMutation(id: bookID, title: "Manual Book", author: "Author"),
+            customCoverLocalPath: tempCoverURL.path
+        )
+        try await engine.enqueueBookCoverUploadLocally(
+            BookCoverUploadMutation(
+                userBookID: bookID,
+                localFilePath: tempCoverURL.path,
+                contentType: "image/jpeg",
+                sizeBytes: 4,
+                updateBookIdempotencyKey: "01950000-0000-7000-8000-000000000391"
+            )
+        )
+
+        let report = try await engine.syncNow(ignoreBackoff: true)
+        #expect(report.flushedCount == 2)
+        #expect(report.pendingOutboxCount == 0)
+        #expect(await apiClient.calls.map(\.procedure) == ["AddBook", "InitBookCoverUpload", "UpdateBook", "PullDelta"])
+        #expect(await mediaClient.uploadedObjectKeys == ["users/u1/covers/\(bookID).jpg"])
+
+        let readContext = ModelContext(container)
+        let book = try #require(try readContext.fetch(FetchDescriptor<LocalBook>()).first)
+        #expect(book.customCoverLocalPath == tempCoverURL.path)
+        #expect(book.coverURLString == "https://storage.googleapis.com/reflection-read-user-media/users/u1/covers/\(bookID).jpg?signed=1")
+    }
+
+    @Test
+    func customBookCoverUpload403RefreshesSignedURLAndCompletes() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000392"
+        let tempCoverURL = FileManager.default.temporaryDirectory.appending(path: "cover-403-\(UUID().uuidString).jpg")
+        try Data([0xFF, 0xD8, 0xFF]).write(to: tempCoverURL)
+        defer { try? FileManager.default.removeItem(at: tempCoverURL) }
+
+        let apiClient = FakeAPIClient()
+        let mediaClient = FakeMediaTransferClient(uploadHandler: { _, _ throws(APIError) in
+            throw .mediaTransferFailed(403)
+        })
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: mediaClient,
+            now: { Self.fixedNow }
+        )
+
+        try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Cover Retry", author: "Author"))
+        try await engine.enqueueBookCoverUploadLocally(
+            BookCoverUploadMutation(
+                userBookID: bookID,
+                localFilePath: tempCoverURL.path,
+                contentType: "image/jpeg",
+                sizeBytes: 3,
+                updateBookIdempotencyKey: "01950000-0000-7000-8000-000000000393"
+            )
+        )
+
+        let firstReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(firstReport.flushedCount == 1)
+        #expect(firstReport.pendingOutboxCount == 1)
+
+        await mediaClient.setUploadHandler { _, _ in }
+        let secondReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(secondReport.flushedCount == 1)
+        #expect(secondReport.pendingOutboxCount == 0)
+
+        let initCalls = await apiClient.calls.filter { $0.procedure == "InitBookCoverUpload" }
+        #expect(initCalls.count == 2)
+        #expect(initCalls[0].idempotencyKey != initCalls[1].idempotencyKey)
     }
 
     @Test

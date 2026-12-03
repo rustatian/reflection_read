@@ -12,6 +12,7 @@ actor FakeAPIClient: APIClientProtocol {
     var addBookHandler: @Sendable (AddBookMutation, String) async throws(APIError) -> UserBookDTO
     var updateBookHandler: @Sendable (UpdateBookMutation, String) async throws(APIError) -> UserBookDTO
     var deleteBookHandler: @Sendable (String, String) async throws(APIError) -> Void
+    var initBookCoverUploadHandler: @Sendable (String, String, Int64, String) async throws(APIError) -> SignedUploadInfo
     var createTextNoteHandler: @Sendable (CreateTextNoteMutation, String) async throws(APIError) -> NoteDTO
     var initVoiceNoteHandler: @Sendable (VoiceNoteUploadMutation, String) async throws(APIError) -> VoiceNoteInitResult
     var updateNoteHandler: @Sendable (String, String, String) async throws(APIError) -> NoteDTO
@@ -55,6 +56,15 @@ actor FakeAPIClient: APIClientProtocol {
             )
         },
         deleteBookHandler: @escaping @Sendable (String, String) async throws(APIError) -> Void = { _, _ in },
+        initBookCoverUploadHandler: @escaping @Sendable (String, String, Int64, String) async throws(APIError) -> SignedUploadInfo = { bookID, contentType, _, _ in
+            SignedUploadInfo(
+                objectKey: "users/u1/covers/\(bookID).jpg",
+                uploadURL: URL(string: "https://storage.googleapis.com/reflection-read-user-media/users/u1/covers/\(bookID).jpg?sig=test")!,
+                uploadHeaders: ["Content-Type": contentType, "x-goog-content-length-range": "1,5242880"],
+                expiresAt: Date(timeIntervalSince1970: 1_800_000_300),
+                maxBytes: 5_242_880
+            )
+        },
         createTextNoteHandler: @escaping @Sendable (CreateTextNoteMutation, String) async throws(APIError) -> NoteDTO = { mutation, _ in
             NoteDTO(
                 id: mutation.id,
@@ -136,6 +146,7 @@ actor FakeAPIClient: APIClientProtocol {
         self.addBookHandler = addBookHandler
         self.updateBookHandler = updateBookHandler
         self.deleteBookHandler = deleteBookHandler
+        self.initBookCoverUploadHandler = initBookCoverUploadHandler
         self.createTextNoteHandler = createTextNoteHandler
         self.initVoiceNoteHandler = initVoiceNoteHandler
         self.updateNoteHandler = updateNoteHandler
@@ -181,7 +192,8 @@ actor FakeAPIClient: APIClientProtocol {
     }
 
     func initBookCoverUpload(userBookID: String, contentType: String, sizeBytes: Int64, idempotencyKey: String) async throws(APIError) -> SignedUploadInfo {
-        throw .unavailable("unused")
+        calls.append(RecordedCall(procedure: "InitBookCoverUpload", entityID: userBookID, idempotencyKey: idempotencyKey))
+        return try await initBookCoverUploadHandler(userBookID, contentType, sizeBytes, idempotencyKey)
     }
 
     func createTextNote(_ mutation: CreateTextNoteMutation, idempotencyKey: String) async throws(APIError) -> NoteDTO {

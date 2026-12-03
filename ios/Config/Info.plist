@@ -42,6 +42,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Reflection Read uses the camera to scan book ISBN barcodes.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Reflection Read uses the microphone to record voice thoughts about your books.</string>
 	<key>UILaunchScreen</key>

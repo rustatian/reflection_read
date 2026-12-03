@@ -21,6 +21,7 @@ final class AppSyncCoordinator {
     private let modelContainer: ModelContainer
     private let apiClient: any APIClientProtocol
     private let mediaClient: any MediaTransferClientProtocol
+    private let coverFileStore: BookCoverFileStore
     private var engineTask: Task<SyncEngine, Never>?
     private var monitorTask: Task<Void, Never>?
     private var activeSyncCount = 0
@@ -28,11 +29,13 @@ final class AppSyncCoordinator {
     init(
         modelContainer: ModelContainer,
         apiClient: any APIClientProtocol,
-        mediaClient: any MediaTransferClientProtocol
+        mediaClient: any MediaTransferClientProtocol,
+        coverFileStore: BookCoverFileStore = .shared
     ) {
         self.modelContainer = modelContainer
         self.apiClient = apiClient
         self.mediaClient = mediaClient
+        self.coverFileStore = coverFileStore
     }
 
     func startMonitoring() {
@@ -71,6 +74,71 @@ final class AppSyncCoordinator {
         monitorTask = nil
     }
 
+    func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] {
+        do {
+            return try await apiClient.searchBooks(query: query, isbn: isbn, limit: limit)
+        } catch .unauthenticated {
+            await handleUnauthenticatedError()
+            throw .unauthenticated
+        }
+    }
+
+    func suggestSkills(
+        catalogBookID: String?,
+        title: String,
+        author: String,
+        subjects: [String]
+    ) async throws(APIError) -> [String] {
+        do {
+            return try await apiClient.suggestSkills(
+                catalogBookID: catalogBookID,
+                title: title,
+                author: author,
+                subjects: subjects
+            )
+        } catch .unauthenticated {
+            await handleUnauthenticatedError()
+            throw .unauthenticated
+        }
+    }
+
+    @discardableResult
+    func addBook(
+        _ mutation: AddBookMutation,
+        coverURLString: String?,
+        coverUpload: BookCoverUploadMutation?
+    ) async throws(APIError) -> String {
+        let syncEngine = await resolveEngine()
+        let bookID = try await syncEngine.addBookLocally(
+            mutation,
+            coverURLString: coverURLString,
+            coverUpload: coverUpload
+        )
+        if let count = try? await syncEngine.pendingOutboxCount() {
+            pendingOutboxCount = count
+        }
+        triggerBackgroundSync()
+        return bookID
+    }
+
+    func updateBook(_ mutation: UpdateBookMutation) async throws(APIError) {
+        let syncEngine = await resolveEngine()
+        try await syncEngine.updateBookLocally(mutation)
+        if let count = try? await syncEngine.pendingOutboxCount() {
+            pendingOutboxCount = count
+        }
+        triggerBackgroundSync()
+    }
+
+    func deleteBook(bookID: String) async throws(APIError) {
+        let syncEngine = await resolveEngine()
+        try await syncEngine.deleteBookLocally(bookID: bookID)
+        if let count = try? await syncEngine.pendingOutboxCount() {
+            pendingOutboxCount = count
+        }
+        triggerBackgroundSync()
+    }
+
     func syncNow(ignoreBackoff: Bool = false) async {
         let syncEngine = await resolveEngine()
         activeSyncCount += 1
@@ -87,11 +155,7 @@ final class AppSyncCoordinator {
         } catch .cancelled {
             return
         } catch .unauthenticated {
-            if let onUnauthenticated {
-                await onUnauthenticated()
-            } else {
-                await wipeLocalData()
-            }
+            await handleUnauthenticatedError()
         } catch {
             Self.logger.error("Sync failed: \(error.localizedDescription, privacy: .private)")
             if let count = try? await syncEngine.pendingOutboxCount() {
@@ -109,6 +173,21 @@ final class AppSyncCoordinator {
             lastSyncedAt = nil
         } catch {
             Self.logger.error("Local store wipe failed: \(error.localizedDescription, privacy: .private)")
+        }
+        coverFileStore.wipeAllStoredCovers()
+    }
+
+    private func handleUnauthenticatedError() async {
+        if let onUnauthenticated {
+            await onUnauthenticated()
+        } else {
+            await wipeLocalData()
+        }
+    }
+
+    private func triggerBackgroundSync() {
+        Task { [weak self] in
+            await self?.syncNow(ignoreBackoff: true)
         }
     }
 
