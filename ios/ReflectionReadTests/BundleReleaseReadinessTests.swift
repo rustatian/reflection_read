@@ -50,6 +50,20 @@ struct BundleReleaseReadinessTests {
     }
 
     @Test
+    func configuresPublicRevenueCatAppleKeyAndEntitlementKey() throws {
+        let apiKey = try #require(
+            Bundle.main.object(forInfoDictionaryKey: "RevenueCatAppleAPIKey") as? String
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        let entitlementKey = try #require(
+            Bundle.main.object(forInfoDictionaryKey: "RevenueCatEntitlementLookupKey") as? String
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        #expect(apiKey.hasPrefix("appl_"))
+        #expect(apiKey.count > "appl_".count)
+        #expect(entitlementKey == "reflection_read_pro")
+    }
+
+    @Test
     func bundlesPrivacyManifestWithTrackingDisabled() throws {
         let manifest = try loadPrivacyManifest()
         let tracking = try #require(manifest["NSPrivacyTracking"] as? Bool)
