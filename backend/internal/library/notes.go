@@ -454,6 +454,18 @@ func (s *Service) GetNoteAudioURL(ctx context.Context, userID uuid.UUID, rawNote
 	}, nil
 }
 
+type transcribePreflight struct {
+	audioKey string
+	existing *Note
+}
+
+type markProcessingResult struct {
+	note       *Note
+	shouldSend bool
+	prevStatus *string
+	prevErr    *string
+}
+
 // EnqueueNoteTranscription verifies the uploaded GCS object size (<= 2 MiB), enforces the monthly
 // voice-minute quota, marks transcription_status as processing, and enqueues a Cloud Tasks job.
 func (s *Service) EnqueueNoteTranscription(ctx context.Context, userID uuid.UUID, rawNoteID string, idem *IdempotencyMeta) (*Note, error) {
@@ -477,12 +489,45 @@ func (s *Service) EnqueueNoteTranscription(ctx context.Context, userID uuid.UUID
 		return cached, nil
 	}
 
-	// Preflight note lookup so GCS Attrs runs outside any tenant write lock.
-	var (
-		audioKey   string
-		alreadySet *Note
-	)
-	if err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+	preflight, err := s.preflightTranscribeNote(ctx, userID, noteID, idem, now)
+	if err != nil {
+		return nil, err
+	}
+	if preflight.existing != nil {
+		return preflight.existing, nil
+	}
+
+	realSize, err := s.verifyUploadedVoiceSize(ctx, preflight.audioKey)
+	if err != nil {
+		return nil, err
+	}
+
+	marked, err := s.markNoteProcessingTx(ctx, userID, noteID, realSize, idem, now)
+	if err != nil {
+		return nil, err
+	}
+	if !marked.shouldSend {
+		return marked.note, nil
+	}
+
+	taskKey := fmt.Sprintf("transcribe:%s:%d", noteID.String(), marked.note.SyncSeq)
+	if err := s.transcribeEnqueuer.EnqueueTranscribe(ctx, userID, noteID, taskKey); err != nil {
+		s.revertProcessingStatusBestEffort(ctx, userID, noteID, marked.note.SyncSeq, marked.prevStatus, marked.prevErr)
+		return nil, fmt.Errorf("enqueue transcription task: %w", err)
+	}
+
+	s.saveIdempotencyBestEffort(ctx, userID, idem, marked.note, now)
+	return marked.note, nil
+}
+
+func (s *Service) preflightTranscribeNote(
+	ctx context.Context,
+	userID, noteID uuid.UUID,
+	idem *IdempotencyMeta,
+	now time.Time,
+) (transcribePreflight, error) {
+	var out transcribePreflight
+	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		n, loadErr := loadActiveNoteTx(ctx, tx, noteID.String())
 		if loadErr != nil {
 			return loadErr
@@ -491,48 +536,51 @@ func (s *Service) EnqueueNoteTranscription(ctx context.Context, userID uuid.UUID
 			return fmt.Errorf("%w: only voice notes can be transcribed", ErrInvalidInput)
 		}
 		if n.TranscriptionStatus != nil && (*n.TranscriptionStatus == "ready" || *n.TranscriptionStatus == "processing") {
-			alreadySet = n
+			out.existing = n
 			return nil
 		}
-		audioKey = *n.AudioGCSKey
+		out.audioKey = *n.AudioGCSKey
 		return nil
-	}); err != nil {
-		return nil, err
+	})
+	if err != nil {
+		return transcribePreflight{}, err
 	}
-	if alreadySet != nil {
-		if alreadySet.TranscriptionStatus != nil && *alreadySet.TranscriptionStatus == "ready" {
-			s.saveIdempotencyBestEffort(ctx, userID, idem, alreadySet, now)
-		}
-		return alreadySet, nil
+	if out.existing != nil && out.existing.TranscriptionStatus != nil && *out.existing.TranscriptionStatus == "ready" {
+		s.saveIdempotencyBestEffort(ctx, userID, idem, out.existing, now)
 	}
+	return out, nil
+}
 
+func (s *Service) verifyUploadedVoiceSize(ctx context.Context, audioKey string) (int64, error) {
 	realSize, err := s.audioObjects.ObjectSize(ctx, audioKey)
 	if errors.Is(err, media.ErrObjectNotFound) {
-		return nil, fmt.Errorf("%w: voice audio object is not uploaded yet", ErrInvalidInput)
+		return 0, fmt.Errorf("%w: voice audio object is not uploaded yet", ErrInvalidInput)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("verify uploaded voice object: %w", err)
+		return 0, fmt.Errorf("verify uploaded voice object: %w", err)
 	}
 	if realSize < 1 || realSize > MaxVoiceSizeBytes {
-		return nil, fmt.Errorf("%w: uploaded audio size must be between 1 and %d bytes", ErrInvalidInput, MaxVoiceSizeBytes)
+		return 0, fmt.Errorf("%w: uploaded audio size must be between 1 and %d bytes", ErrInvalidInput, MaxVoiceSizeBytes)
 	}
+	return realSize, nil
+}
 
-	var (
-		updated    *Note
-		replayed   bool
-		shouldSend bool
-		prevStatus *string
-		prevErr    *string
-	)
-	if err := db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+func (s *Service) markNoteProcessingTx(
+	ctx context.Context,
+	userID, noteID uuid.UUID,
+	realSize int64,
+	idem *IdempotencyMeta,
+	now time.Time,
+) (markProcessingResult, error) {
+	var out markProcessingResult
+	err := db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		if idem != nil && idem.Key != "" {
 			stored, found, lookupErr := lookupIdempotencyTx[Note](ctx, tx, idem, now)
 			if lookupErr != nil {
 				return lookupErr
 			}
 			if found {
-				updated = stored
-				replayed = true
+				out.note = stored
 				return nil
 			}
 		}
@@ -545,9 +593,9 @@ func (s *Service) EnqueueNoteTranscription(ctx context.Context, userID uuid.UUID
 			return fmt.Errorf("%w: only voice notes can be transcribed", ErrInvalidInput)
 		}
 		if current.TranscriptionStatus != nil && (*current.TranscriptionStatus == "ready" || *current.TranscriptionStatus == "processing") {
-			updated = current
+			out.note = current
 			if *current.TranscriptionStatus == "ready" && idem != nil && idem.Key != "" {
-				return saveIdempotencyTx(ctx, tx, userID, idem, updated, now.Add(s.idempotencyTTL))
+				return saveIdempotencyTx(ctx, tx, userID, idem, current, now.Add(s.idempotencyTTL))
 			}
 			return nil
 		}
@@ -560,8 +608,8 @@ func (s *Service) EnqueueNoteTranscription(ctx context.Context, userID uuid.UUID
 			return err
 		}
 
-		prevStatus = current.TranscriptionStatus
-		prevErr = current.TranscriptionError
+		out.prevStatus = current.TranscriptionStatus
+		out.prevErr = current.TranscriptionError
 
 		row := tx.QueryRow(ctx,
 			`UPDATE notes
@@ -582,24 +630,14 @@ func (s *Service) EnqueueNoteTranscription(ctx context.Context, userID uuid.UUID
 		if scanErr != nil {
 			return fmt.Errorf("mark voice note processing: %w", scanErr)
 		}
-		updated = scanned
-		shouldSend = true
+		out.note = scanned
+		out.shouldSend = true
 		return nil
-	}); err != nil {
-		return nil, err
+	})
+	if err != nil {
+		return markProcessingResult{}, err
 	}
-	if replayed || !shouldSend {
-		return updated, nil
-	}
-
-	taskKey := fmt.Sprintf("transcribe:%s:%d", noteID.String(), updated.SyncSeq)
-	if err := s.transcribeEnqueuer.EnqueueTranscribe(ctx, userID, noteID, taskKey); err != nil {
-		s.revertProcessingStatusBestEffort(ctx, userID, noteID, updated.SyncSeq, prevStatus, prevErr)
-		return nil, fmt.Errorf("enqueue transcription task: %w", err)
-	}
-
-	s.saveIdempotencyBestEffort(ctx, userID, idem, updated, now)
-	return updated, nil
+	return out, nil
 }
 
 func (s *Service) checkMonthlyVoiceQuotaTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, noteID string, requestedSec int32, now time.Time) error {

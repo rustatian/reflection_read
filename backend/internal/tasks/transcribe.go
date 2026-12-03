@@ -256,21 +256,43 @@ type loadedTranscribeNote struct {
 	missingOrStale bool
 }
 
+type transcribeTaskIDs struct {
+	userID uuid.UUID
+	noteID uuid.UUID
+}
+
+type persistTranscriptInput struct {
+	ids            transcribeTaskIDs
+	idempotencyKey string
+	model          string
+	transcript     string
+	audioDuration  int32
+	realSize       int64
+	inputTokens    int32
+	outputTokens   int32
+	costMicros     int64
+}
+
 // Handle processes one Cloud Tasks voice transcription delivery idempotently.
 func (w *TranscribeWorker) Handle(ctx context.Context, payload *TranscribeTaskPayload, retryCount int) error {
 	if w.pool == nil || w.objects == nil || w.transcriber == nil {
 		return errors.New("transcribe worker dependencies are not configured")
 	}
-	userID, noteID, err := parseTranscribePayload(payload)
+	ids, err := parseTranscribePayload(payload)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidTask, err)
 	}
 
-	loaded, err := w.loadNoteForTranscribe(ctx, userID, noteID, payload.IdempotencyKey)
+	err = w.processTranscribe(ctx, ids, payload.IdempotencyKey, retryCount)
+	if err != nil && !errors.Is(err, ErrInvalidTask) && retryCount >= w.maxRetries {
+		w.markFailedBestEffort(ctx, ids.userID, ids.noteID, failedRetryErrMessage)
+	}
+	return err
+}
+
+func (w *TranscribeWorker) processTranscribe(ctx context.Context, ids transcribeTaskIDs, idempotencyKey string, retryCount int) error {
+	loaded, err := w.loadNoteForTranscribe(ctx, ids.userID, ids.noteID, idempotencyKey)
 	if err != nil {
-		if retryCount >= w.maxRetries {
-			w.markFailedBestEffort(ctx, userID, noteID, failedRetryErrMessage)
-		}
 		return err
 	}
 	if loaded.missingOrStale || loaded.alreadyBilled {
@@ -286,17 +308,14 @@ func (w *TranscribeWorker) Handle(ctx context.Context, payload *TranscribeTaskPa
 	// Verify real uploaded GCS object size via gRPC Attrs before invoking Gemini.
 	realSize, err := w.objects.ObjectSize(ctx, *loaded.audioGCSKey)
 	if errors.Is(err, media.ErrObjectNotFound) {
-		w.markFailedBestEffort(ctx, userID, noteID, failedUploadErrMessage)
+		w.markFailedBestEffort(ctx, ids.userID, ids.noteID, failedUploadErrMessage)
 		return nil
 	}
 	if err != nil {
-		if retryCount >= w.maxRetries {
-			w.markFailedBestEffort(ctx, userID, noteID, failedRetryErrMessage)
-		}
 		return fmt.Errorf("stat voice audio object: %w", err)
 	}
 	if realSize < 1 || realSize > library.MaxVoiceSizeBytes {
-		w.markFailedBestEffort(ctx, userID, noteID, failedUploadErrMessage)
+		w.markFailedBestEffort(ctx, ids.userID, ids.noteID, failedUploadErrMessage)
 		return nil
 	}
 
@@ -311,23 +330,46 @@ func (w *TranscribeWorker) Handle(ctx context.Context, payload *TranscribeTaskPa
 		BookAuthor:  loaded.bookAuthor,
 	})
 	if err != nil {
-		if retryCount >= w.maxRetries {
-			w.markFailedBestEffort(ctx, userID, noteID, failedRetryErrMessage)
-		}
 		return err
 	}
 
 	transcript := truncateRunes(strings.TrimSpace(res.Transcript), maxTranscriptRunes)
 	if transcript == "" {
-		if retryCount >= w.maxRetries {
-			w.markFailedBestEffort(ctx, userID, noteID, failedRetryErrMessage)
-		}
 		return errors.New("transcriber returned empty transcript")
 	}
 
 	model := cmp.Or(strings.TrimSpace(res.Model), DefaultTranscribeModel)
+	if err := w.persistTranscriptTx(ctx, &persistTranscriptInput{
+		ids:            ids,
+		idempotencyKey: idempotencyKey,
+		model:          model,
+		transcript:     transcript,
+		audioDuration:  loaded.audioDuration,
+		realSize:       realSize,
+		inputTokens:    res.InputTokens,
+		outputTokens:   res.OutputTokens,
+		costMicros:     res.CostMicros,
+	}); err != nil {
+		return err
+	}
+
+	// Never log transcript text, book titles, or signed URLs.
+	w.logger.InfoContext(ctx, "voice note transcription completed",
+		slog.String("user_id", ids.userID.String()),
+		slog.String("note_id", ids.noteID.String()),
+		slog.String("model", model),
+		slog.Int("audio_seconds", int(loaded.audioDuration)),
+		slog.Int("input_tokens", int(res.InputTokens)),
+		slog.Int("output_tokens", int(res.OutputTokens)),
+		slog.Int64("cost_micros", res.CostMicros),
+		slog.Int("retry_count", retryCount),
+	)
+	return nil
+}
+
+func (w *TranscribeWorker) persistTranscriptTx(ctx context.Context, in *persistTranscriptInput) error {
 	now := w.now().UTC()
-	if err := db.WithTenantWriteTx(ctx, w.pool, userID, func(tx pgx.Tx) error {
+	return db.WithTenantWriteTx(ctx, w.pool, in.ids.userID, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO usage_ledger (
 			     id, user_id, idempotency_key, operation, model,
@@ -335,13 +377,13 @@ func (w *TranscribeWorker) Handle(ctx context.Context, payload *TranscribeTaskPa
 			 ) VALUES ($1, $2, $3, 'transcribe', $4, $5, $6, $7, $8, $9)
 			 ON CONFLICT (user_id, idempotency_key) DO NOTHING`,
 			uuid.NewV7().String(),
-			userID.String(),
-			payload.IdempotencyKey,
-			model,
-			loaded.audioDuration,
-			max(0, res.InputTokens),
-			max(0, res.OutputTokens),
-			max(int64(0), res.CostMicros),
+			in.ids.userID.String(),
+			in.idempotencyKey,
+			in.model,
+			in.audioDuration,
+			max(0, in.inputTokens),
+			max(0, in.outputTokens),
+			max(int64(0), in.costMicros),
 			now,
 		); err != nil {
 			return fmt.Errorf("insert transcribe usage_ledger: %w", err)
@@ -354,32 +396,14 @@ func (w *TranscribeWorker) Handle(ctx context.Context, payload *TranscribeTaskPa
 			     transcription_error = NULL,
 			     audio_size_bytes = $3
 			 WHERE id = $1 AND deleted_at IS NULL AND transcription_status IS DISTINCT FROM 'ready'`,
-			noteID.String(),
-			transcript,
-			int32(realSize),
+			in.ids.noteID.String(),
+			in.transcript,
+			int32(in.realSize),
 		); err != nil {
 			return fmt.Errorf("persist voice transcript: %w", err)
 		}
 		return nil
-	}); err != nil {
-		if retryCount >= w.maxRetries {
-			w.markFailedBestEffort(ctx, userID, noteID, failedRetryErrMessage)
-		}
-		return err
-	}
-
-	// Never log transcript text, book titles, or signed URLs.
-	w.logger.InfoContext(ctx, "voice note transcription completed",
-		slog.String("user_id", userID.String()),
-		slog.String("note_id", noteID.String()),
-		slog.String("model", model),
-		slog.Int("audio_seconds", int(loaded.audioDuration)),
-		slog.Int("input_tokens", int(res.InputTokens)),
-		slog.Int("output_tokens", int(res.OutputTokens)),
-		slog.Int64("cost_micros", res.CostMicros),
-		slog.Int("retry_count", retryCount),
-	)
-	return nil
+	})
 }
 
 func (w *TranscribeWorker) loadNoteForTranscribe(ctx context.Context, userID, noteID uuid.UUID, idempotencyKey string) (*loadedTranscribeNote, error) {
@@ -452,26 +476,29 @@ func (w *TranscribeWorker) markFailedBestEffort(ctx context.Context, userID, not
 }
 
 func validateTranscribePayload(p *TranscribeTaskPayload) error {
-	_, _, err := parseTranscribePayload(p)
+	_, err := parseTranscribePayload(p)
 	return err
 }
 
-func parseTranscribePayload(p *TranscribeTaskPayload) (uuid.UUID, uuid.UUID, error) {
+func parseTranscribePayload(p *TranscribeTaskPayload) (transcribeTaskIDs, error) {
 	if p == nil {
-		return uuid.Nil(), uuid.Nil(), errors.New("payload is required")
+		return transcribeTaskIDs{}, errors.New("payload is required")
 	}
 	userID, err := parseUUIDv7("user_id", p.UserID)
 	if err != nil {
-		return uuid.Nil(), uuid.Nil(), err
+		return transcribeTaskIDs{}, err
 	}
 	noteID, err := parseUUIDv7("note_id", p.NoteID)
 	if err != nil {
-		return uuid.Nil(), uuid.Nil(), err
+		return transcribeTaskIDs{}, err
 	}
 	if err := validateTaskIdempotencyKey(p.IdempotencyKey); err != nil {
-		return uuid.Nil(), uuid.Nil(), err
+		return transcribeTaskIDs{}, err
 	}
-	return userID, noteID, nil
+	return transcribeTaskIDs{
+		userID: userID,
+		noteID: noteID,
+	}, nil
 }
 
 func estimateCostMicros(inputTokens, outputTokens int32, inRatePerMillion, outRatePerMillion int64) int64 {
