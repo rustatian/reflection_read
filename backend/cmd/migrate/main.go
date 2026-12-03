@@ -26,7 +26,10 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	databaseURL := os.Getenv("DATABASE_URL")
+	databaseURL, err := db.ResolveDatabaseURL(os.Getenv)
+	if err != nil {
+		return err
+	}
 	if databaseURL == "" {
 		logger.Info("database url not configured; no migrations to apply")
 		return nil

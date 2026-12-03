@@ -38,7 +38,10 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	cfg := loadAPIConfig()
+	cfg, err := loadAPIConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
 
 	var (
 		pool   *pgxpool.Pool

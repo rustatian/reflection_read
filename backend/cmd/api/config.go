@@ -54,43 +54,52 @@ type apiLimits struct {
 	dailyAICostLimitMicros int64
 }
 
-func loadAPIConfig() *apiConfig {
-	return &apiConfig{
-		Port:                           cmp.Or(strings.TrimSpace(os.Getenv("PORT")), "8080"),
-		DatabaseURL:                    strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		JWTKeyPEM:                      envPEM("JWT_SIGNING_KEY_PEM"),
-		JWTIssuer:                      cmp.Or(strings.TrimSpace(os.Getenv("JWT_ISSUER")), defaultJWTIssuer),
-		JWTAudience:                    cmp.Or(strings.TrimSpace(os.Getenv("JWT_AUDIENCE")), defaultJWTAudience),
-		TokenEncryptionKeyB64:          strings.TrimSpace(os.Getenv("TOKEN_ENCRYPTION_KEY_BASE64")),
-		AppleClientID:                  strings.TrimSpace(os.Getenv("APPLE_CLIENT_ID")),
-		AppleTeamID:                    strings.TrimSpace(os.Getenv("APPLE_TEAM_ID")),
-		AppleKeyID:                     strings.TrimSpace(os.Getenv("APPLE_KEY_ID")),
-		ApplePrivateKeyPEM:             envPEM("APPLE_PRIVATE_KEY_PEM"),
-		GoogleClientID:                 strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")),
-		UserMediaBucket:                strings.TrimSpace(os.Getenv("USER_MEDIA_BUCKET")),
-		SigningServiceAccount:          strings.TrimSpace(os.Getenv("GCS_SIGNING_SERVICE_ACCOUNT")),
-		CatalogCoversBucket:            strings.TrimSpace(os.Getenv("CATALOG_COVERS_BUCKET")),
-		ISBNdbAPIKey:                   strings.TrimSpace(os.Getenv("ISBNDB_API_KEY")),
-		GCPProject:                     strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT")),
-		GCPLocation:                    strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_LOCATION")),
-		GeminiSkillModel:               strings.TrimSpace(os.Getenv("GEMINI_SKILL_MODEL")),
-		GeminiAIModel:                  strings.TrimSpace(os.Getenv("GEMINI_AI_MODEL")),
-		CloudTasksLocation:             strings.TrimSpace(os.Getenv("CLOUD_TASKS_LOCATION")),
-		CloudTasksQueue:                strings.TrimSpace(os.Getenv("CLOUD_TASKS_QUEUE")),
-		CloudTasksTargetURL:            strings.TrimSpace(os.Getenv("CLOUD_TASKS_TARGET_URL")),
-		CloudTasksInvokerEmail:         strings.TrimSpace(os.Getenv("CLOUD_TASKS_INVOKER_EMAIL")),
-		CloudTasksAudience:             strings.TrimSpace(os.Getenv("CLOUD_TASKS_AUDIENCE")),
-		RevenueCatAPIKey:               strings.TrimSpace(os.Getenv("REVENUECAT_API_KEY")),
-		RevenueCatProjectID:            strings.TrimSpace(os.Getenv("REVENUECAT_PROJECT_ID")),
-		RevenueCatWebhookSecret:        strings.TrimSpace(os.Getenv("REVENUECAT_WEBHOOK_SECRET")),
-		RevenueCatEntitlementID:        strings.TrimSpace(os.Getenv("REVENUECAT_ENTITLEMENT_ID")),
-		RevenueCatEntitlementLookupKey: strings.TrimSpace(os.Getenv("REVENUECAT_ENTITLEMENT_LOOKUP_KEY")),
-		FreeVoiceMinutesLimit:          strings.TrimSpace(os.Getenv("FREE_VOICE_MINUTES_LIMIT")),
-		ProVoiceMinutesLimit:           strings.TrimSpace(os.Getenv("PRO_VOICE_MINUTES_LIMIT")),
-		FreeReflectionsLimit:           strings.TrimSpace(os.Getenv("FREE_REFLECTIONS_LIMIT")),
-		ProReflectionsLimit:            strings.TrimSpace(os.Getenv("PRO_REFLECTIONS_LIMIT")),
-		DailyAICostLimitMicros:         strings.TrimSpace(os.Getenv("DAILY_AI_COST_LIMIT_MICROS")),
+func loadAPIConfig(lookup func(string) string) (*apiConfig, error) {
+	if lookup == nil {
+		lookup = os.Getenv
 	}
+
+	databaseURL, err := db.ResolveDatabaseURL(lookup)
+	if err != nil {
+		return nil, err
+	}
+
+	return &apiConfig{
+		Port:                           cmp.Or(strings.TrimSpace(lookup("PORT")), "8080"),
+		DatabaseURL:                    databaseURL,
+		JWTKeyPEM:                      envPEM(lookup, "JWT_SIGNING_KEY_PEM"),
+		JWTIssuer:                      cmp.Or(strings.TrimSpace(lookup("JWT_ISSUER")), defaultJWTIssuer),
+		JWTAudience:                    cmp.Or(strings.TrimSpace(lookup("JWT_AUDIENCE")), defaultJWTAudience),
+		TokenEncryptionKeyB64:          strings.TrimSpace(lookup("TOKEN_ENCRYPTION_KEY_BASE64")),
+		AppleClientID:                  strings.TrimSpace(lookup("APPLE_CLIENT_ID")),
+		AppleTeamID:                    strings.TrimSpace(lookup("APPLE_TEAM_ID")),
+		AppleKeyID:                     strings.TrimSpace(lookup("APPLE_KEY_ID")),
+		ApplePrivateKeyPEM:             envPEM(lookup, "APPLE_PRIVATE_KEY_PEM"),
+		GoogleClientID:                 strings.TrimSpace(lookup("GOOGLE_CLIENT_ID")),
+		UserMediaBucket:                strings.TrimSpace(lookup("USER_MEDIA_BUCKET")),
+		SigningServiceAccount:          strings.TrimSpace(lookup("GCS_SIGNING_SERVICE_ACCOUNT")),
+		CatalogCoversBucket:            strings.TrimSpace(lookup("CATALOG_COVERS_BUCKET")),
+		ISBNdbAPIKey:                   strings.TrimSpace(lookup("ISBNDB_API_KEY")),
+		GCPProject:                     strings.TrimSpace(lookup("GOOGLE_CLOUD_PROJECT")),
+		GCPLocation:                    strings.TrimSpace(lookup("GOOGLE_CLOUD_LOCATION")),
+		GeminiSkillModel:               strings.TrimSpace(lookup("GEMINI_SKILL_MODEL")),
+		GeminiAIModel:                  strings.TrimSpace(lookup("GEMINI_AI_MODEL")),
+		CloudTasksLocation:             strings.TrimSpace(lookup("CLOUD_TASKS_LOCATION")),
+		CloudTasksQueue:                strings.TrimSpace(lookup("CLOUD_TASKS_QUEUE")),
+		CloudTasksTargetURL:            strings.TrimSpace(lookup("CLOUD_TASKS_TARGET_URL")),
+		CloudTasksInvokerEmail:         strings.TrimSpace(lookup("CLOUD_TASKS_INVOKER_EMAIL")),
+		CloudTasksAudience:             strings.TrimSpace(lookup("CLOUD_TASKS_AUDIENCE")),
+		RevenueCatAPIKey:               strings.TrimSpace(lookup("REVENUECAT_API_KEY")),
+		RevenueCatProjectID:            strings.TrimSpace(lookup("REVENUECAT_PROJECT_ID")),
+		RevenueCatWebhookSecret:        strings.TrimSpace(lookup("REVENUECAT_WEBHOOK_SECRET")),
+		RevenueCatEntitlementID:        strings.TrimSpace(lookup("REVENUECAT_ENTITLEMENT_ID")),
+		RevenueCatEntitlementLookupKey: strings.TrimSpace(lookup("REVENUECAT_ENTITLEMENT_LOOKUP_KEY")),
+		FreeVoiceMinutesLimit:          strings.TrimSpace(lookup("FREE_VOICE_MINUTES_LIMIT")),
+		ProVoiceMinutesLimit:           strings.TrimSpace(lookup("PRO_VOICE_MINUTES_LIMIT")),
+		FreeReflectionsLimit:           strings.TrimSpace(lookup("FREE_REFLECTIONS_LIMIT")),
+		ProReflectionsLimit:            strings.TrimSpace(lookup("PRO_REFLECTIONS_LIMIT")),
+		DailyAICostLimitMicros:         strings.TrimSpace(lookup("DAILY_AI_COST_LIMIT_MICROS")),
+	}, nil
 }
 
 func (c *apiConfig) hasCloudTasksConfig() bool {
@@ -197,8 +206,8 @@ func parseOptionalPositiveInt64(envName, raw string, fallback int64) (int64, err
 	return v, nil
 }
 
-func envPEM(key string) string {
-	raw := strings.TrimSpace(os.Getenv(key))
+func envPEM(lookup func(string) string, key string) string {
+	raw := strings.TrimSpace(lookup(key))
 	if raw == "" {
 		return ""
 	}
