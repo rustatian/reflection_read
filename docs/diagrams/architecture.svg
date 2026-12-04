@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 598" width="1080" height="598" role="img" aria-labelledby="arch-title arch-desc">
   <title id="arch-title">Reflection Read System Architecture</title>
-  <desc id="arch-desc">Three-column architecture diagram showing the iOS SwiftUI client, Direct OIDC authentication, and Cloud Tasks and RevenueCat webhooks communicating with the Go 1.27 Cloud Run monolith, backed by Cloud SQL PostgreSQL 18 with Row-Level Security, Google Cloud Storage buckets, Vertex AI Gemini, RevenueCat REST API, and ISBNdb.</desc>
+  <desc id="arch-desc">Three-column architecture diagram showing the iOS SwiftUI client, Direct OIDC authentication, and Cloud Tasks and RevenueCat webhooks communicating with the Go 1.27 Cloud Run monolith, backed by Cloud SQL PostgreSQL 18 with Row-Level Security and Cloud KMS per-user envelope encryption, Google Cloud Storage buckets, Vertex AI Gemini, RevenueCat REST API, and ISBNdb.</desc>
   <defs>
     <style>
       .sans { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; }
@@ -37,7 +37,7 @@
 
   <!-- Header -->
   <text x="28" y="34" class="sans title">Reflection Read - System Architecture</text>
-  <text x="28" y="53" class="sans subtitle">Offline-first iOS client talks to a Go 1.27 ConnectRPC monolith on Cloud Run, backed by Cloud SQL (RLS), GCS, Cloud Tasks, Vertex AI Gemini, and RevenueCat.</text>
+  <text x="28" y="53" class="sans subtitle">Offline-first iOS client talks to a Go 1.27 ConnectRPC monolith on Cloud Run, backed by Cloud SQL (RLS + KMS DEK), GCS, Cloud Tasks, Vertex AI Gemini, and RevenueCat.</text>
   <line x1="28" y1="66" x2="1052" y2="66" stroke="#d5dcd7" stroke-width="1"/>
 
   <!-- ================= COLUMN 1: CLIENTS, AUTH & PUSH ================= -->
@@ -126,7 +126,7 @@
   <path d="M 392 476 Q 392 466 402 466 L 678 466 Q 688 466 688 476 L 688 492 L 392 492 Z" fill="#e7f0fb"/>
   <text x="406" y="483" class="sans card-title" fill="#1c559c">Migration Job (cmd/migrate)</text>
   <text x="674" y="483" text-anchor="end" class="mono" font-size="9.5" fill="#1c559c">Goose SQL</text>
-  <text x="406" y="508" class="sans muted">Separate migrator role, 00001..00005, advisory lock</text>
+  <text x="406" y="508" class="sans muted">Separate migrator role, 00001..00006, advisory lock</text>
 
   <!-- ================= COLUMN 3: GCP DATA, STORAGE & EXTERNAL ================= -->
   <rect x="756" y="78" width="212" height="20" rx="10" fill="#e7f0fb" stroke="#9bbbe6" stroke-width="1"/>
@@ -139,9 +139,9 @@
   <text x="1038" y="124" text-anchor="end" class="mono" font-size="9.5" fill="#1c559c">Private IP</text>
   <text x="770" y="152" class="mono code">Direct VPC Egress (10.10.0.0/24 -&gt; .3)</text>
   <text x="770" y="170" class="mono code">app_user (NOBYPASSRLS) + FORCE RLS</text>
-  <text x="770" y="188" class="mono code">15 tenant tables + 2 catalog (pg_trgm)</text>
-  <text x="770" y="206" class="mono code">entitlements, iap_events, idempotency</text>
-  <text x="770" y="224" class="mono code">usage_ledger + app_daily_ai_cost_micros</text>
+  <text x="770" y="188" class="mono code">16 tenant tables + 2 catalog (pg_trgm)</text>
+  <text x="770" y="206" class="mono code">user_keys (Cloud KMS DEK, crypto-shred)</text>
+  <text x="770" y="224" class="mono code">entitlements, iap_events, usage_ledger</text>
   <text x="770" y="246" class="sans muted">TLS ENCRYPTED_ONLY; no public database IP</text>
 
   <!-- Card 3B: Google Cloud Storage -->
