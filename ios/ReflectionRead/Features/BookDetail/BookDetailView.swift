@@ -4,7 +4,6 @@ import SwiftUI
 
 struct BookDetailView: View {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
 
     @Query private var bookNotes: [LocalNote]
@@ -74,7 +73,6 @@ struct BookDetailView: View {
 
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                topBar(palette: palette)
                 bookHeader(palette: palette)
                 segmentedToggle(palette: palette)
 
@@ -108,9 +106,31 @@ struct BookDetailView: View {
             await syncCoordinator?.syncNow(ignoreBackoff: true)
         }
         .background(palette.canvas.ignoresSafeArea())
-        .toolbarVisibility(.hidden, for: .navigationBar)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarVisibility(.visible, for: .navigationBar)
         .toolbarVisibility(.hidden, for: .tabBar)
-        .safeAreaInset(edge: .bottom) {
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button("Write text note", systemImage: "square.and.pencil") {
+                        audioPlayer.stop()
+                        showNewTextNoteSheet = true
+                    }
+                    Button("Update progress", systemImage: "slider.horizontal.3", action: onUpdateProgress)
+                    if syncCoordinator != nil {
+                        Button("Sync now", systemImage: "arrow.triangle.2.circlepath") {
+                            Task {
+                                await syncCoordinator?.syncNow(ignoreBackoff: true)
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Book actions", systemImage: "ellipsis")
+                        .labelStyle(.iconOnly)
+                }
+            }
+        }
+        .safeAreaBar(edge: .bottom) {
             if selectedTab == .notes {
                 VoiceRecorderDockView(
                     isRecording: recorder.isRecording,
@@ -139,7 +159,6 @@ struct BookDetailView: View {
                     }
                 )
                 .padding(.top, 6)
-                .background(palette.canvas)
             }
         }
         .onAppear {
@@ -212,43 +231,6 @@ struct BookDetailView: View {
             }
         } message: {
             Text("This removes the note and any local voice recording from your device.")
-        }
-    }
-
-    private func topBar(palette: AppPalette) -> some View {
-        HStack {
-            Button("Back", systemImage: "arrow.left") {
-                dismiss()
-            }
-            .labelStyle(.iconOnly)
-            .font(.system(size: 19, weight: .medium))
-            .foregroundStyle(palette.textPrimary)
-            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-            .contentShape(.rect)
-
-            Spacer()
-
-            Menu {
-                Button("Write text note", systemImage: "square.and.pencil") {
-                    audioPlayer.stop()
-                    showNewTextNoteSheet = true
-                }
-                Button("Update progress", systemImage: "slider.horizontal.3", action: onUpdateProgress)
-                if syncCoordinator != nil {
-                    Button("Sync now", systemImage: "arrow.triangle.2.circlepath") {
-                        Task {
-                            await syncCoordinator?.syncNow(ignoreBackoff: true)
-                        }
-                    }
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(palette.textPrimary)
-                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                    .contentShape(.rect)
-            }
-            .accessibilityLabel("Book actions")
         }
     }
 

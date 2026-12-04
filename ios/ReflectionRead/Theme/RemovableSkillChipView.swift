@@ -16,13 +16,13 @@ struct RemovableSkillChipView: View {
                     .lineLimit(1)
 
                 Image(systemName: "xmark")
-                    .font(.caption2.weight(.semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.textSecondary)
                     .accessibilityHidden(true)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
-            .frame(minHeight: 36)
+            .frame(minHeight: 44)
             .background {
                 Capsule()
                     .fill(palette.chipBackground)

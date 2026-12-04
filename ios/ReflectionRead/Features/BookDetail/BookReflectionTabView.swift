@@ -127,7 +127,7 @@ struct BookReflectionTabView: View {
             ActionEditorSheetView(title: "New action", saveButtonTitle: "Add action") { text in
                 await addAction(text: text)
             }
-            .presentationDetents([.medium])
+            .presentationDetents([.medium, .large])
         }
         .sheet(item: $editingAction) { action in
             ActionEditorSheetView(
@@ -137,7 +137,7 @@ struct BookReflectionTabView: View {
             ) { text in
                 await editAction(action, newText: text)
             }
-            .presentationDetents([.medium])
+            .presentationDetents([.medium, .large])
         }
         .confirmationDialog(
             "Delete Action?",
@@ -174,7 +174,7 @@ struct BookReflectionTabView: View {
                 title: "Where you felt stuck",
                 bodyText: text,
                 systemImage: "questionmark.circle",
-                iconColor: Color(red: 0.80, green: 0.45, blue: 0.24),
+                iconColor: palette.reflectionStuckIcon,
                 cardBackground: palette.reflectionStuck
             )
         }
@@ -184,7 +184,7 @@ struct BookReflectionTabView: View {
                 title: "Aha moments",
                 bodyText: text,
                 systemImage: "lightbulb",
-                iconColor: Color(red: 0.84, green: 0.62, blue: 0.22),
+                iconColor: palette.reflectionAhaIcon,
                 cardBackground: palette.reflectionAha
             )
         }
@@ -194,7 +194,7 @@ struct BookReflectionTabView: View {
                 title: "Personal connections",
                 bodyText: text,
                 systemImage: "link",
-                iconColor: Color(red: 0.45, green: 0.56, blue: 0.68),
+                iconColor: palette.reflectionConnectionIcon,
                 cardBackground: palette.reflectionConnection
             )
         }
@@ -234,7 +234,7 @@ struct BookReflectionTabView: View {
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(actions, id: \.id) { action in
-                        HStack(alignment: .top, spacing: 10) {
+                        HStack(alignment: .center, spacing: 6) {
                             Button {
                                 Task {
                                     await toggleAction(action)
@@ -254,7 +254,7 @@ struct BookReflectionTabView: View {
                                 .foregroundStyle(action.isCompleted ? palette.textSecondary : palette.textPrimary)
                                 .strikethrough(action.isCompleted)
                                 .fixedSize(horizontal: false, vertical: true)
-                                .padding(.top, 11)
+                                .padding(.vertical, 8)
                                 .frame(maxWidth: .infinity, alignment: .leading)
 
                             Menu {
@@ -266,15 +266,14 @@ struct BookReflectionTabView: View {
                                     showDeleteActionDialog = true
                                 }
                             } label: {
-                                Image(systemName: "ellipsis")
+                                Label("Action options", systemImage: "ellipsis")
+                                    .labelStyle(.iconOnly)
                                     .font(.system(size: 14, weight: .semibold))
                                     .foregroundStyle(palette.textSecondary)
                                     .frame(minWidth: 44, minHeight: 44)
                                     .contentShape(.rect)
                             }
-                            .accessibilityLabel("Action options")
                         }
-                        .padding(.leading, -10)
                     }
                 }
             }
@@ -306,6 +305,7 @@ struct BookReflectionTabView: View {
                     ProgressView()
                         .controlSize(.small)
                         .tint(palette.onAccent)
+                        .accessibilityLabel("Refreshing reflection")
                         .padding(.horizontal, 14)
                         .frame(minHeight: 44)
                 } else {
@@ -344,13 +344,18 @@ struct BookReflectionTabView: View {
 
     private func failedCard(palette: AppPalette) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Could not generate reflection")
+            Text(hasAIConsent ? "Could not generate reflection" : "AI reflections are paused")
                 .font(AppTypography.cardTitle)
                 .foregroundStyle(palette.textPrimary)
-            Text("Something went wrong while generating your book reflection. Your notes are safe.")
-                .font(AppTypography.subheadline)
-                .foregroundStyle(palette.textSecondary)
-            Button("Try again") {
+            Text(
+                hasAIConsent
+                    ? "Something went wrong while generating your book reflection. Your notes are safe."
+                    : "Enable AI consent to generate structured reflections from your reading notes."
+            )
+            .font(AppTypography.subheadline)
+            .foregroundStyle(palette.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            Button(hasAIConsent ? "Try again" : "Enable AI reflection") {
                 Task {
                     await triggerReflectionGeneration()
                 }
@@ -397,6 +402,7 @@ struct BookReflectionTabView: View {
                     if isGenerating {
                         ProgressView()
                             .tint(palette.onAccent)
+                            .accessibilityLabel("Generating reflection")
                     } else {
                         Text("Generate reflection")
                     }

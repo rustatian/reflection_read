@@ -8,6 +8,7 @@ enum InsightsRoute: Hashable {
 
 struct InsightsShellView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @Query(filter: #Predicate<LocalBook> { $0.deletedAt == nil })
     private var activeBooks: [LocalBook]
@@ -174,28 +175,55 @@ struct InsightsShellView: View {
     }
 
     private func summaryMetricsCard(totals: InsightsTotalsDTO, palette: AppPalette) -> some View {
-        HStack(spacing: 0) {
-            InsightsMetricCell(
-                systemImage: "book",
-                value: totals.books.formatted(.number),
-                label: "Books"
-            )
-            Divider()
-                .frame(height: 44)
-                .overlay(palette.border)
-            InsightsMetricCell(
-                systemImage: "chart.bar",
-                value: totals.pages.formatted(.number),
-                label: "Pages"
-            )
-            Divider()
-                .frame(height: 44)
-                .overlay(palette.border)
-            InsightsMetricCell(
-                systemImage: "bolt",
-                value: totals.actionsCompleted.formatted(.number),
-                label: "Actions"
-            )
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 14) {
+                    InsightsMetricCell(
+                        systemImage: "book",
+                        value: totals.books.formatted(.number),
+                        label: "Books"
+                    )
+                    Divider()
+                        .overlay(palette.border)
+                    InsightsMetricCell(
+                        systemImage: "chart.bar",
+                        value: totals.pages.formatted(.number),
+                        label: "Pages"
+                    )
+                    Divider()
+                        .overlay(palette.border)
+                    InsightsMetricCell(
+                        systemImage: "bolt",
+                        value: totals.actionsCompleted.formatted(.number),
+                        label: "Actions"
+                    )
+                }
+                .padding(.horizontal, 16)
+            } else {
+                HStack(spacing: 0) {
+                    InsightsMetricCell(
+                        systemImage: "book",
+                        value: totals.books.formatted(.number),
+                        label: "Books"
+                    )
+                    Divider()
+                        .frame(height: 44)
+                        .overlay(palette.border)
+                    InsightsMetricCell(
+                        systemImage: "chart.bar",
+                        value: totals.pages.formatted(.number),
+                        label: "Pages"
+                    )
+                    Divider()
+                        .frame(height: 44)
+                        .overlay(palette.border)
+                    InsightsMetricCell(
+                        systemImage: "bolt",
+                        value: totals.actionsCompleted.formatted(.number),
+                        label: "Actions"
+                    )
+                }
+            }
         }
         .padding(.vertical, 18)
         .editorialCard(cornerRadius: 20)
@@ -264,14 +292,38 @@ struct InsightsShellView: View {
                 }
             }
 
-            if let snapshot {
-                switch snapshot.status {
-                case .ready where !(snapshot.keyInsight ?? "").isEmpty:
-                    Text(snapshot.keyInsight ?? "")
-                        .font(AppTypography.subheadline)
-                        .foregroundStyle(palette.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
+            if let snapshot, snapshot.status == .ready, let insight = snapshot.keyInsight, !insight.isEmpty {
+                Text(insight)
+                    .font(AppTypography.subheadline)
+                    .foregroundStyle(palette.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
 
+                if !hasAIConsent {
+                    Button("Enable AI insights") {
+                        onRequestAIConsent()
+                    }
+                    .font(.system(.footnote, design: .default, weight: .semibold))
+                    .foregroundStyle(palette.accent)
+                    .frame(minHeight: 44, alignment: .leading)
+                    .contentShape(.rect)
+                    .buttonStyle(.plain)
+                }
+            } else if !hasAIConsent {
+                Text("Enable AI consent to generate personalized key reading insights across your books and reflections.")
+                    .font(AppTypography.subheadline)
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button("Enable AI insights") {
+                    onRequestAIConsent()
+                }
+                .font(.system(.footnote, design: .default, weight: .semibold))
+                .foregroundStyle(palette.accent)
+                .frame(minHeight: 44, alignment: .leading)
+                .contentShape(.rect)
+                .buttonStyle(.plain)
+            } else if let snapshot {
+                switch snapshot.status {
                 case .queued, .processing:
                     HStack(spacing: 10) {
                         ProgressView()
@@ -304,17 +356,6 @@ struct InsightsShellView: View {
                     .font(AppTypography.subheadline)
                     .foregroundStyle(palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-
-                if !hasAIConsent {
-                    Button("Enable AI insights") {
-                        onRequestAIConsent()
-                    }
-                    .font(.system(.footnote, design: .default, weight: .semibold))
-                    .foregroundStyle(palette.accent)
-                    .frame(minHeight: 44, alignment: .leading)
-                    .contentShape(.rect)
-                    .buttonStyle(.plain)
-                }
             }
         }
         .padding(18)

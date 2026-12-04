@@ -161,6 +161,7 @@ struct EditProfileSheetView: View {
                         if isSaving {
                             ProgressView()
                                 .tint(palette.onAccent)
+                                .accessibilityLabel("Saving profile")
                         } else {
                             Text("Save profile")
                         }

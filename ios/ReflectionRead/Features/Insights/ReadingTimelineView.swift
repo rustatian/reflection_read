@@ -3,8 +3,8 @@ import SwiftData
 import SwiftUI
 
 struct ReadingTimelineView: View {
+    @Environment(\.calendar) private var calendar
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dismiss) private var dismiss
 
     @Query(
         filter: #Predicate<LocalBook> { $0.deletedAt == nil },
@@ -19,11 +19,6 @@ struct ReadingTimelineView: View {
     @State private var selectedYear: Int
     @State private var remoteEntriesByYear: [Int: [TimelineEntryDTO]] = [:]
     @State private var loadingYear: Int?
-
-    private static let monthSymbols = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ]
 
     init(
         syncCoordinator: AppSyncCoordinator?,
@@ -67,15 +62,6 @@ struct ReadingTimelineView: View {
 
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Button("Back", systemImage: "arrow.left") {
-                    dismiss()
-                }
-                .labelStyle(.iconOnly)
-                .font(.system(size: 19, weight: .medium))
-                .foregroundStyle(palette.textPrimary)
-                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                .contentShape(.rect)
-
                 Text("My Reading Timeline")
                     .font(AppTypography.screenTitle)
                     .foregroundStyle(palette.textPrimary)
@@ -94,7 +80,8 @@ struct ReadingTimelineView: View {
         }
         .scrollIndicators(.hidden)
         .background(palette.canvas.ignoresSafeArea())
-        .toolbarVisibility(.hidden, for: .navigationBar)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarVisibility(.visible, for: .navigationBar)
         .toolbarVisibility(.hidden, for: .tabBar)
         .task(id: selectedYear) {
             await loadRemoteTimeline(for: selectedYear)
@@ -153,17 +140,19 @@ struct ReadingTimelineView: View {
 
     private func timelineRows(palette: AppPalette) -> some View {
         let entries = displayedEntries
+        let monthSymbols = calendar.shortMonthSymbols
         return VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+            ForEach(entries.enumerated(), id: \.element.id) { index, entry in
                 let isLast = index == entries.count - 1
-                let monthLabel = (1...12).contains(entry.month) ? Self.monthSymbols[entry.month - 1] : ""
+                let monthLabel = (1...monthSymbols.count).contains(entry.month) ? monthSymbols[entry.month - 1] : ""
                 let localBook = activeBooks.first(where: { $0.id == entry.userBookID })
 
                 HStack(alignment: .top, spacing: 12) {
                     Text(monthLabel)
                         .font(.system(.subheadline, design: .default, weight: .medium))
                         .foregroundStyle(palette.textSecondary)
-                        .frame(width: 34, alignment: .leading)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minWidth: 36, alignment: .leading)
                         .padding(.top, 4)
 
                     VStack(spacing: 0) {

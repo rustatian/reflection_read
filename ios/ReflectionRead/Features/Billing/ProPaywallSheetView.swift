@@ -118,14 +118,18 @@ struct ProPaywallSheetView: View {
         .editorialCard(cornerRadius: 16, background: palette.reflectionAha)
     }
 
+    private var useStackedComparison: Bool {
+        dynamicTypeSize >= .xxLarge
+    }
+
     private func comparisonCard(palette: AppPalette) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            if dynamicTypeSize.isAccessibilitySize {
+            if useStackedComparison {
                 Text("What is included")
                     .font(AppTypography.cardTitle)
                     .foregroundStyle(palette.textPrimary)
             } else {
-                HStack {
+                HStack(spacing: 8) {
                     Text("What is included")
                         .font(AppTypography.cardTitle)
                         .foregroundStyle(palette.textPrimary)
@@ -133,11 +137,11 @@ struct ProPaywallSheetView: View {
                     Text("Free")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.textSecondary)
-                        .frame(width: 78, alignment: .trailing)
+                        .frame(minWidth: 74, alignment: .trailing)
                     Text("Pro")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.accent)
-                        .frame(width: 82, alignment: .trailing)
+                        .frame(minWidth: 84, alignment: .trailing)
                 }
             }
 
@@ -145,7 +149,7 @@ struct ProPaywallSheetView: View {
                 .overlay(palette.border)
 
             ForEach(SubscriptionProductCatalog.comparisonRows) { row in
-                if dynamicTypeSize.isAccessibilitySize {
+                if useStackedComparison {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(row.feature)
                             .font(AppTypography.subheadline)
@@ -166,12 +170,16 @@ struct ProPaywallSheetView: View {
                         Text(row.freeValue)
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(palette.textSecondary)
-                            .frame(width: 78, alignment: .trailing)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(minWidth: 74, alignment: .trailing)
 
                         Text(row.proValue)
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(palette.accent)
-                            .frame(width: 82, alignment: .trailing)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(minWidth: 84, alignment: .trailing)
                     }
                     .accessibilityElement(children: .combine)
                 }
@@ -225,42 +233,80 @@ struct ProPaywallSheetView: View {
     }
 
     private func planCard(plan: SubscriptionPlan, isSelected: Bool, palette: AppPalette) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                .font(.title3)
-                .foregroundStyle(isSelected ? palette.accent : palette.textSecondary)
-                .accessibilityHidden(true)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .foregroundStyle(isSelected ? palette.accent : palette.textSecondary)
+                            .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text(plan.title)
-                        .font(AppTypography.cardTitle)
-                        .foregroundStyle(palette.textPrimary)
+                        Text(plan.title)
+                            .font(AppTypography.cardTitle)
+                            .foregroundStyle(palette.textPrimary)
+                    }
 
                     if let badge = plan.savingsBadgeText {
                         Text(badge)
-                            .font(.caption.weight(.bold))
+                            .font(.footnote.weight(.bold))
                             .foregroundStyle(palette.onAccent)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
                             .background(palette.accentGradient, in: Capsule())
                     }
+
+                    Text("\(plan.localizedPrice) per \(plan.period.unitSuffix)")
+                        .font(.system(.headline, design: .serif, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(palette.textPrimary)
+
+                    Text(plan.renewalSummary)
+                        .font(AppTypography.footnote)
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(spacing: 12) {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(isSelected ? palette.accent : palette.textSecondary)
+                        .accessibilityHidden(true)
 
-                Text(plan.renewalSummary)
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.textSecondary)
-            }
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(plan.title)
+                                .font(AppTypography.cardTitle)
+                                .foregroundStyle(palette.textPrimary)
 
-            Spacer()
+                            if let badge = plan.savingsBadgeText {
+                                Text(badge)
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(palette.onAccent)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(palette.accentGradient, in: Capsule())
+                            }
+                        }
 
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(plan.localizedPrice)
-                    .font(.system(.headline, design: .serif, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(palette.textPrimary)
-                Text("per \(plan.period.unitSuffix)")
-                    .font(.caption)
-                    .foregroundStyle(palette.textSecondary)
+                        Text(plan.renewalSummary)
+                            .font(AppTypography.footnote)
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(plan.localizedPrice)
+                            .font(.system(.headline, design: .serif, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(palette.textPrimary)
+                        Text("per \(plan.period.unitSuffix)")
+                            .font(AppTypography.footnote)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                }
             }
         }
         .padding(16)
@@ -292,16 +338,21 @@ struct ProPaywallSheetView: View {
 
             if let selected = billingCoordinator.selectedPlan {
                 Text("\(selected.renewalSummary). Cancel anytime in App Store settings.")
-                    .font(.caption)
+                    .font(AppTypography.footnote)
                     .foregroundStyle(palette.textSecondary)
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
     private func footerDisclosures(palette: AppPalette) -> some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 14) {
+        let actionStack = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 14))
+
+        return VStack(spacing: 8) {
+            actionStack {
                 Button {
                     showOfferCodeRedemption = true
                 } label: {
@@ -321,9 +372,11 @@ struct ProPaywallSheetView: View {
                 .disabled(isBusy)
                 .accessibilityLabel(billingCoordinator.isRedeemingOfferCode ? "Redeeming offer code" : "Redeem offer code")
 
-                Text("·")
-                    .foregroundStyle(palette.textSecondary)
-                    .accessibilityHidden(true)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Text("·")
+                        .foregroundStyle(palette.textSecondary)
+                        .accessibilityHidden(true)
+                }
 
                 Button {
                     Task {
@@ -348,15 +401,17 @@ struct ProPaywallSheetView: View {
             }
             .frame(maxWidth: .infinity)
 
-            HStack(spacing: 14) {
+            actionStack {
                 Link("Privacy Policy", destination: GDPRConsentPolicy.privacyPolicyURL)
                     .font(.footnote)
                     .foregroundStyle(palette.textSecondary)
                     .frame(minHeight: 44)
 
-                Text("·")
-                    .foregroundStyle(palette.textSecondary)
-                    .accessibilityHidden(true)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Text("·")
+                        .foregroundStyle(palette.textSecondary)
+                        .accessibilityHidden(true)
+                }
 
                 Link("Terms of Use", destination: GDPRConsentPolicy.termsOfUseURL)
                     .font(.footnote)

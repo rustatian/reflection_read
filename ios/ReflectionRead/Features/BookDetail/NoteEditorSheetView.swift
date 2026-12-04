@@ -12,6 +12,7 @@ struct NoteEditorSheetView: View {
     @State private var content: String
     @State private var errorMessage: String?
     @State private var isSaving = false
+    @FocusState private var isEditorFocused: Bool
 
     init(
         title: String,
@@ -30,46 +31,52 @@ struct NoteEditorSheetView: View {
         let palette = AppPalette.forColorScheme(colorScheme)
 
         NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                TextField("Write your thought...", text: $content, axis: .vertical)
-                    .font(AppTypography.body)
-                    .foregroundStyle(palette.textPrimary)
-                    .lineLimit(6...14)
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .editorialCard(cornerRadius: 16)
-                    .accessibilityLabel("Thought content")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    TextField("Write your thought...", text: $content, axis: .vertical)
+                        .font(AppTypography.body)
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(6...14)
+                        .focused($isEditorFocused)
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .editorialCard(cornerRadius: 16)
+                        .accessibilityLabel("Thought content")
 
-                if content.count > 15_000 {
-                    Text("\(content.count) / \(WaveformPeakSampler.maxNoteContentLength) characters")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(content.count > WaveformPeakSampler.maxNoteContentLength ? palette.destructive : palette.textSecondary)
-                }
-
-                if let errorMessage {
-                    Text(errorMessage)
-                        .font(AppTypography.footnote)
-                        .foregroundStyle(palette.destructive)
-                }
-
-                Button {
-                    Task {
-                        await submit()
+                    if content.count > 15_000 {
+                        Text("\(content.count) / \(WaveformPeakSampler.maxNoteContentLength) characters")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(content.count > WaveformPeakSampler.maxNoteContentLength ? palette.destructive : palette.textSecondary)
                     }
-                } label: {
-                    if isSaving {
-                        ProgressView()
-                            .tint(palette.onAccent)
-                    } else {
-                        Text(saveButtonTitle)
-                    }
-                }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(isSaving)
 
-                Spacer(minLength: 0)
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(AppTypography.footnote)
+                            .foregroundStyle(palette.destructive)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Button {
+                        isEditorFocused = false
+                        Task {
+                            await submit()
+                        }
+                    } label: {
+                        if isSaving {
+                            ProgressView()
+                                .tint(palette.onAccent)
+                                .accessibilityLabel("Saving thought")
+                        } else {
+                            Text(saveButtonTitle)
+                        }
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(isSaving)
+                }
+                .padding(20)
             }
-            .padding(20)
+            .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
             .background(palette.canvas.ignoresSafeArea())
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
@@ -77,6 +84,13 @@ struct NoteEditorSheetView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
                         dismiss()
+                    }
+                    .disabled(isSaving)
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") {
+                        isEditorFocused = false
                     }
                 }
             }

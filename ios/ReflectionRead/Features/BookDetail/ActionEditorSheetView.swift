@@ -12,6 +12,7 @@ struct ActionEditorSheetView: View {
     @State private var text: String
     @State private var errorMessage: String?
     @State private var isSaving = false
+    @FocusState private var isEditorFocused: Bool
 
     init(
         title: String,
@@ -30,40 +31,46 @@ struct ActionEditorSheetView: View {
         let palette = AppPalette.forColorScheme(colorScheme)
 
         NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                TextField("Turn an insight into one concrete step...", text: $text, axis: .vertical)
-                    .font(AppTypography.body)
-                    .foregroundStyle(palette.textPrimary)
-                    .lineLimit(3...8)
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .editorialCard(cornerRadius: 16)
-                    .accessibilityLabel("Action text")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    TextField("Turn an insight into one concrete step...", text: $text, axis: .vertical)
+                        .font(AppTypography.body)
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(3...8)
+                        .focused($isEditorFocused)
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .editorialCard(cornerRadius: 16)
+                        .accessibilityLabel("Action text")
 
-                if let errorMessage {
-                    Text(errorMessage)
-                        .font(AppTypography.footnote)
-                        .foregroundStyle(palette.destructive)
-                }
-
-                Button {
-                    Task {
-                        await submit()
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(AppTypography.footnote)
+                            .foregroundStyle(palette.destructive)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                } label: {
-                    if isSaving {
-                        ProgressView()
-                            .tint(palette.onAccent)
-                    } else {
-                        Text(saveButtonTitle)
-                    }
-                }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(isSaving)
 
-                Spacer(minLength: 0)
+                    Button {
+                        isEditorFocused = false
+                        Task {
+                            await submit()
+                        }
+                    } label: {
+                        if isSaving {
+                            ProgressView()
+                                .tint(palette.onAccent)
+                                .accessibilityLabel("Saving action")
+                        } else {
+                            Text(saveButtonTitle)
+                        }
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(isSaving)
+                }
+                .padding(20)
             }
-            .padding(20)
+            .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
             .background(palette.canvas.ignoresSafeArea())
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
@@ -71,6 +78,13 @@ struct ActionEditorSheetView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
                         dismiss()
+                    }
+                    .disabled(isSaving)
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") {
+                        isEditorFocused = false
                     }
                 }
             }

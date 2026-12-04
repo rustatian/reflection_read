@@ -68,13 +68,13 @@ struct BookNoteCardView: View {
                     Divider()
                     Button("Delete note", systemImage: "trash", role: .destructive, action: onDelete)
                 } label: {
-                    Image(systemName: "ellipsis")
+                    Label("Note options", systemImage: "ellipsis")
+                        .labelStyle(.iconOnly)
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(palette.textSecondary)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(.rect)
                 }
-                .accessibilityLabel("Note options")
             }
 
             if note.kind == .voice {
@@ -131,7 +131,7 @@ struct BookNoteCardView: View {
                 peaks: displayedPeaks,
                 progress: isPlaying || playbackProgress > 0 ? playbackProgress : 0,
                 activeColor: palette.accent,
-                inactiveColor: palette.textSecondary.opacity(0.45),
+                inactiveColor: palette.textSecondary.opacity(0.68),
                 barWidth: 2.2,
                 barSpacing: 2.0,
                 height: 22,
@@ -154,7 +154,7 @@ struct BookNoteCardView: View {
         switch note.transcriptionStatus {
         case .ready:
             Text("Voice → transcript")
-                .font(.caption2.weight(.medium))
+                .font(.caption.weight(.medium))
                 .foregroundStyle(palette.textSecondary)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
@@ -172,7 +172,7 @@ struct BookNoteCardView: View {
                         .tint(palette.accent)
                 }
                 Text(hasAIConsent ? "Uploading" : "Saved offline")
-                    .font(.caption2.weight(.medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(palette.textSecondary)
             }
             .padding(.horizontal, 9)
@@ -185,7 +185,7 @@ struct BookNoteCardView: View {
                     .controlSize(.mini)
                     .tint(palette.accent)
                 Text("Transcribing")
-                    .font(.caption2.weight(.medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(palette.textSecondary)
             }
             .padding(.horizontal, 9)
@@ -195,7 +195,7 @@ struct BookNoteCardView: View {
         case .failed:
             Button(action: onRetryTranscription) {
                 Label("Retry", systemImage: "arrow.clockwise")
-                    .font(.caption2.weight(.semibold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.destructive)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)

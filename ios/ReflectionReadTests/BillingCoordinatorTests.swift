@@ -26,6 +26,14 @@ struct BillingCoordinatorTests {
         var testDescription: String { name }
     }
 
+    private struct MissingProductsCase: Sendable, CustomTestStringConvertible {
+        let name: String
+        let loadedProductIDs: Set<String>
+        let expectedMissing: [String]
+
+        var testDescription: String { name }
+    }
+
     private static let savingsCases: [SavingsCase] = [
         SavingsCase(
             name: "standard 6.99 monthly vs 49.99 annual saves 40 percent",
@@ -66,6 +74,29 @@ struct BillingCoordinatorTests {
         TrialTextCase(name: "two months formats as plural 2-month free trial", unit: .month, value: 2, expected: "2-month free trial"),
     ]
 
+    private static let missingProductsCases: [MissingProductsCase] = [
+        MissingProductsCase(
+            name: "empty loaded set returns both annual and monthly",
+            loadedProductIDs: [],
+            expectedMissing: [SubscriptionProductCatalog.annualProductID, SubscriptionProductCatalog.monthlyProductID]
+        ),
+        MissingProductsCase(
+            name: "monthly only returns missing annual",
+            loadedProductIDs: [SubscriptionProductCatalog.monthlyProductID],
+            expectedMissing: [SubscriptionProductCatalog.annualProductID]
+        ),
+        MissingProductsCase(
+            name: "annual only returns missing monthly",
+            loadedProductIDs: [SubscriptionProductCatalog.annualProductID],
+            expectedMissing: [SubscriptionProductCatalog.monthlyProductID]
+        ),
+        MissingProductsCase(
+            name: "both products loaded returns empty",
+            loadedProductIDs: [SubscriptionProductCatalog.annualProductID, SubscriptionProductCatalog.monthlyProductID],
+            expectedMissing: []
+        ),
+    ]
+
     @Test(arguments: savingsCases)
     private func calculatesAnnualSavingsPercent(_ testCase: SavingsCase) {
         let actual = SubscriptionProductCatalog.annualSavingsPercent(
@@ -82,6 +113,12 @@ struct BillingCoordinatorTests {
             value: testCase.value
         )
         #expect(actual == testCase.expected)
+    }
+
+    @Test(arguments: missingProductsCases)
+    private func identifiesMissingCatalogProductIDs(_ testCase: MissingProductsCase) {
+        let actual = SubscriptionProductCatalog.missingProductIDs(from: testCase.loadedProductIDs)
+        #expect(actual == testCase.expectedMissing)
     }
 
     @Test
@@ -217,6 +254,38 @@ struct BillingCoordinatorTests {
         #expect(syncCount.withLock { $0 } == 1)
         #expect(coordinator.isPaywallPresented == true)
         #expect(coordinator.statusMessage?.contains("No active Pro subscription") == true)
+
+        coordinator.handlePaywallDismissed()
+        #expect(coordinator.statusMessage == nil)
+        #expect(coordinator.errorMessage == nil)
+        #expect(coordinator.paywallTriggerMessage == nil)
+    }
+
+    @Test
+    @MainActor
+    func successfulPurchasePreservesActivationStatusAcrossPaywallDismiss() async {
+        let storeClient = MockBillingStoreClient(purchaseOutcome: .purchased)
+        let coordinator = BillingCoordinator(
+            storeClient: storeClient,
+            syncBillingHandler: {
+                BillingSyncResult(
+                    entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true),
+                    quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 300, reflectionsUsed: 0, reflectionsLimit: 150)
+                )
+            },
+            onBillingSynced: { _ in }
+        )
+
+        coordinator.presentPaywall(reason: "Monthly limit reached.")
+        await coordinator.loadPlans()
+        await coordinator.purchaseSelectedPlan()
+
+        #expect(coordinator.isPaywallPresented == false)
+        #expect(coordinator.statusMessage == "Reflection Read Pro is now active.")
+
+        coordinator.handlePaywallDismissed()
+        #expect(coordinator.statusMessage == "Reflection Read Pro is now active.")
+        #expect(coordinator.paywallTriggerMessage == nil)
     }
 
     @Test

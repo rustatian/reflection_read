@@ -166,7 +166,7 @@ struct LibraryShellView: View {
                 BookProgressSheetView(book: book) { mutation in
                     await applyBookUpdate(mutation)
                 }
-                .presentationDetents([.medium])
+                .presentationDetents([.medium, .large])
             }
             .confirmationDialog(
                 "Delete Book?",
