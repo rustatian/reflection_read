@@ -884,18 +884,81 @@ struct OutboxSyncTests {
     func wipeAllLocalDataRemovesPersistedRecordsAndLocalAudioFilesForGDPR() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let tempAudioURL = FileManager.default.temporaryDirectory.appending(path: "gdpr-wipe-\(UUID().uuidString).m4a")
+        let tempCoverURL = FileManager.default.temporaryDirectory.appending(path: "gdpr-wipe-cover-\(UUID().uuidString).jpg")
         try Data([0xAA, 0xBB]).write(to: tempAudioURL)
-        defer { try? FileManager.default.removeItem(at: tempAudioURL) }
+        try Data([0xFF, 0xD8]).write(to: tempCoverURL)
+        defer {
+            try? FileManager.default.removeItem(at: tempAudioURL)
+            try? FileManager.default.removeItem(at: tempCoverURL)
+        }
 
+        let bookID = "01950000-0000-7000-8000-000000000401"
+        let reflectionID = "01950000-0000-7000-8000-000000000404"
+        let actionID = "01950000-0000-7000-8000-000000000405"
+        let skillID = "01950000-0000-7000-8000-000000000406"
+        let snapshotID = "01950000-0000-7000-8000-000000000407"
+        let apiClient = FakeAPIClient(
+            pullDeltaHandler: { _, _ in
+                DeltaPageDTO(
+                    nextCursor: 50,
+                    hasMore: false,
+                    serverTime: Self.fixedNow,
+                    skills: [UserSkillInfo(id: skillID, name: "Systems Thinking", updatedAt: Self.fixedNow, syncSeq: 41)],
+                    reflections: [
+                        ReflectionDTO(
+                            id: reflectionID,
+                            userBookID: bookID,
+                            version: 1,
+                            status: .ready,
+                            whatStayed: "Mental models",
+                            summaryShort: "Summary",
+                            updatedAt: Self.fixedNow,
+                            syncSeq: 42
+                        ),
+                    ],
+                    actions: [
+                        ReflectionActionDTO(
+                            id: actionID,
+                            userBookID: bookID,
+                            reflectionID: reflectionID,
+                            text: "Apply leverage points",
+                            updatedAt: Self.fixedNow,
+                            syncSeq: 43
+                        ),
+                    ],
+                    insightSnapshots: [
+                        InsightSnapshotDTO(
+                            id: snapshotID,
+                            period: .year,
+                            status: .ready,
+                            keyInsight: "Consistent deep reading",
+                            updatedAt: Self.fixedNow,
+                            syncSeq: 44
+                        ),
+                    ],
+                    profile: ReaderProfile(
+                        id: "01950000-0000-7000-8000-000000000499",
+                        displayName: "Ada",
+                        aiConsentAt: Self.fixedNow,
+                        entitlement: EntitlementInfo(tier: .pro, status: .active)
+                    ),
+                    entitlement: EntitlementInfo(tier: .pro, status: .active)
+                )
+            }
+        )
         let engine = await SyncEngine.create(
             modelContainer: container,
-            apiClient: FakeAPIClient(),
+            apiClient: apiClient,
             mediaClient: FakeMediaTransferClient(),
             now: { Self.fixedNow }
         )
 
-        let bookID = "01950000-0000-7000-8000-000000000401"
-        try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Atomic Habits", author: "James Clear"))
+        // Populate all 10 SwiftData models plus local cover and audio files on disk.
+        _ = try await engine.syncNow(ignoreBackoff: true)
+        try await engine.addBookLocally(
+            AddBookMutation(id: bookID, title: "Atomic Habits", author: "James Clear"),
+            customCoverLocalPath: tempCoverURL.path
+        )
         try await engine.createVoiceNoteLocally(
             VoiceNoteUploadMutation(
                 id: "01950000-0000-7000-8000-000000000402",
@@ -909,14 +972,99 @@ struct OutboxSyncTests {
             )
         )
 
+        let preWipeContext = ModelContext(container)
+        try #require(try preWipeContext.fetchCount(FetchDescriptor<LocalBook>()) == 1)
+        try #require(try preWipeContext.fetchCount(FetchDescriptor<LocalSkill>()) == 1)
+        try #require(try preWipeContext.fetchCount(FetchDescriptor<LocalNote>()) == 1)
+        try #require(try preWipeContext.fetchCount(FetchDescriptor<LocalReflection>()) == 1)
+        try #require(try preWipeContext.fetchCount(FetchDescriptor<LocalReflectionAction>()) == 1)
+        try #require(try preWipeContext.fetchCount(FetchDescriptor<LocalInsightSnapshot>()) == 1)
+        try #require(try preWipeContext.fetchCount(FetchDescriptor<LocalEntitlement>()) == 1)
+        try #require(try preWipeContext.fetchCount(FetchDescriptor<LocalReaderProfile>()) == 1)
+        try #require(try preWipeContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) == 2)
+        try #require(try preWipeContext.fetchCount(FetchDescriptor<LocalSyncState>()) == 1)
+        try #require(FileManager.default.fileExists(atPath: tempAudioURL.path) == true)
+        try #require(FileManager.default.fileExists(atPath: tempCoverURL.path) == true)
+
         try await engine.wipeAllLocalData()
 
         let verificationContext = ModelContext(container)
         #expect(try verificationContext.fetchCount(FetchDescriptor<LocalBook>()) == 0)
+        #expect(try verificationContext.fetchCount(FetchDescriptor<LocalSkill>()) == 0)
         #expect(try verificationContext.fetchCount(FetchDescriptor<LocalNote>()) == 0)
+        #expect(try verificationContext.fetchCount(FetchDescriptor<LocalReflection>()) == 0)
+        #expect(try verificationContext.fetchCount(FetchDescriptor<LocalReflectionAction>()) == 0)
+        #expect(try verificationContext.fetchCount(FetchDescriptor<LocalInsightSnapshot>()) == 0)
+        #expect(try verificationContext.fetchCount(FetchDescriptor<LocalEntitlement>()) == 0)
+        #expect(try verificationContext.fetchCount(FetchDescriptor<LocalReaderProfile>()) == 0)
         #expect(try verificationContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) == 0)
         #expect(try verificationContext.fetchCount(FetchDescriptor<LocalSyncState>()) == 0)
         #expect(FileManager.default.fileExists(atPath: tempAudioURL.path) == false)
+        #expect(FileManager.default.fileExists(atPath: tempCoverURL.path) == false)
+    }
+
+    @Test
+    func awaitingConsentOutboxPausesDuringNormalSyncAndResumesWhenConsentGranted() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000501"
+        let voiceNoteID = "01950000-0000-7000-8000-000000000502"
+        let transcribeIdemKey = "01950000-0000-7000-8000-000000000503"
+        let tempAudioURL = FileManager.default.temporaryDirectory.appending(path: "consent-pause-\(UUID().uuidString).m4a")
+        try Data([0x10, 0x20, 0x30]).write(to: tempAudioURL)
+        defer { try? FileManager.default.removeItem(at: tempAudioURL) }
+
+        let apiClient = FakeAPIClient(
+            enqueueTranscriptionHandler: { _, _ throws(APIError) in
+                throw .consentRequired
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            now: { Self.fixedNow }
+        )
+
+        try await engine.createVoiceNoteLocally(
+            VoiceNoteUploadMutation(
+                id: voiceNoteID,
+                userBookID: bookID,
+                localAudioPath: tempAudioURL.path,
+                audioDurationSec: 20,
+                audioSizeBytes: 3,
+                waveformPeaks: [0.3, 0.7],
+                createdAt: Self.fixedNow,
+                transcribeIdempotencyKey: transcribeIdemKey
+            )
+        )
+
+        // First sync hits .consentRequired and parks the entry in .awaitingConsent.
+        let parkedReport = try await engine.syncNow(ignoreBackoff: true)
+        try #require(parkedReport.flushedCount == 0)
+        try #require(parkedReport.pendingOutboxCount == 1)
+        let readContext = ModelContext(container)
+        let parkedEntry = try #require(try readContext.fetch(FetchDescriptor<LocalOutboxEntry>()).first)
+        #expect(parkedEntry.status == .awaitingConsent)
+        #expect(await apiClient.calls.filter { $0.procedure == "EnqueueNoteTranscription" }.count == 1)
+
+        // Normal background sync (ignoreBackoff: false) must skip parked .awaitingConsent entries.
+        let pausedReport = try await engine.syncNow(ignoreBackoff: false)
+        #expect(pausedReport.flushedCount == 0)
+        #expect(pausedReport.pendingOutboxCount == 1)
+        #expect(await apiClient.calls.filter { $0.procedure == "EnqueueNoteTranscription" }.count == 1)
+
+        // Once AI consent is granted, syncNow(ignoreBackoff: true) resumes with the same idempotency key.
+        await apiClient.setEnqueueTranscriptionHandler { noteID, _ in
+            NoteDTO(id: noteID, userBookID: bookID, kind: .voice, transcriptionStatus: .processing, updatedAt: Self.fixedNow, syncSeq: 60)
+        }
+        let resumedReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(resumedReport.flushedCount == 1)
+        #expect(resumedReport.pendingOutboxCount == 0)
+
+        let enqueueCalls = await apiClient.calls.filter { $0.procedure == "EnqueueNoteTranscription" }
+        #expect(enqueueCalls.count == 2)
+        #expect(enqueueCalls[0].idempotencyKey == transcribeIdemKey)
+        #expect(enqueueCalls[1].idempotencyKey == transcribeIdemKey)
     }
 }
 
