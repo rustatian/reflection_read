@@ -85,13 +85,41 @@ public enum Reflectionread_V1_MeService: Sendable {
                 type: .unary
             )
         }
+        /// Namespace for "RevokeAiConsent" metadata.
+        public enum RevokeAiConsent: Sendable {
+            /// Request type for "RevokeAiConsent".
+            public typealias Input = Reflectionread_V1_RevokeAiConsentRequest
+            /// Response type for "RevokeAiConsent".
+            public typealias Output = Reflectionread_V1_RevokeAiConsentResponse
+            /// Descriptor for "RevokeAiConsent".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "reflectionread.v1.MeService"),
+                method: "RevokeAiConsent",
+                type: .unary
+            )
+        }
+        /// Namespace for "ExportMyData" metadata.
+        public enum ExportMyData: Sendable {
+            /// Request type for "ExportMyData".
+            public typealias Input = Reflectionread_V1_ExportMyDataRequest
+            /// Response type for "ExportMyData".
+            public typealias Output = Reflectionread_V1_ExportMyDataResponse
+            /// Descriptor for "ExportMyData".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "reflectionread.v1.MeService"),
+                method: "ExportMyData",
+                type: .unary
+            )
+        }
         /// Descriptors for all methods in the "reflectionread.v1.MeService" service.
         public static let descriptors: [GRPCCore.MethodDescriptor] = [
             GetMe.descriptor,
             UpdateMe.descriptor,
             DeleteMe.descriptor,
             InitAvatarUpload.descriptor,
-            RecordAiConsent.descriptor
+            RecordAiConsent.descriptor,
+            RevokeAiConsent.descriptor,
+            ExportMyData.descriptor
         ]
     }
 }
@@ -113,7 +141,7 @@ extension Reflectionread_V1_MeService {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > MeService manages reader profile, avatar uploads, AI consent, and account deletion.
+    /// > MeService manages reader profile, avatar uploads, AI consent, GDPR data export, and account deletion.
     /// > Mutating RPCs accept an optional idempotency-key RPC metadata header.
     public protocol ClientProtocol: Sendable {
         /// Call the "GetMe" method.
@@ -210,6 +238,44 @@ extension Reflectionread_V1_MeService {
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_RecordAiConsentResponse>) async throws -> Result
         ) async throws -> Result where Result: Sendable
+
+        /// Call the "RevokeAiConsent" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_RevokeAiConsentRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_RevokeAiConsentRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_RevokeAiConsentResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func revokeAiConsent<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_RevokeAiConsentRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_RevokeAiConsentRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_RevokeAiConsentResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_RevokeAiConsentResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "ExportMyData" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_ExportMyDataRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_ExportMyDataRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_ExportMyDataResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func exportMyData<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_ExportMyDataRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_ExportMyDataRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_ExportMyDataResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_ExportMyDataResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
     }
 
     /// Generated client for the "reflectionread.v1.MeService" service.
@@ -220,7 +286,7 @@ extension Reflectionread_V1_MeService {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > MeService manages reader profile, avatar uploads, AI consent, and account deletion.
+    /// > MeService manages reader profile, avatar uploads, AI consent, GDPR data export, and account deletion.
     /// > Mutating RPCs accept an optional idempotency-key RPC metadata header.
     public struct Client<Transport>: ClientProtocol where Transport: GRPCCore.ClientTransport {
         private let client: GRPCCore.GRPCClient<Transport>
@@ -382,6 +448,66 @@ extension Reflectionread_V1_MeService {
                 onResponse: handleResponse
             )
         }
+
+        /// Call the "RevokeAiConsent" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_RevokeAiConsentRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_RevokeAiConsentRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_RevokeAiConsentResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func revokeAiConsent<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_RevokeAiConsentRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_RevokeAiConsentRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_RevokeAiConsentResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_RevokeAiConsentResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Reflectionread_V1_MeService.Method.RevokeAiConsent.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "ExportMyData" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_ExportMyDataRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_ExportMyDataRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_ExportMyDataResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func exportMyData<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_ExportMyDataRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_ExportMyDataRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_ExportMyDataResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_ExportMyDataResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Reflectionread_V1_MeService.Method.ExportMyData.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
     }
 }
 
@@ -508,6 +634,56 @@ extension Reflectionread_V1_MeService.ClientProtocol {
             request: request,
             serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_RecordAiConsentRequest>(),
             deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_RecordAiConsentResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "RevokeAiConsent" method.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Reflectionread_V1_RevokeAiConsentRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func revokeAiConsent<Result>(
+        request: GRPCCore.ClientRequest<Reflectionread_V1_RevokeAiConsentRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_RevokeAiConsentResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.revokeAiConsent(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_RevokeAiConsentRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_RevokeAiConsentResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "ExportMyData" method.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Reflectionread_V1_ExportMyDataRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func exportMyData<Result>(
+        request: GRPCCore.ClientRequest<Reflectionread_V1_ExportMyDataRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_ExportMyDataResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.exportMyData(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_ExportMyDataRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_ExportMyDataResponse>(),
             options: options,
             onResponse: handleResponse
         )
@@ -656,6 +832,64 @@ extension Reflectionread_V1_MeService.ClientProtocol {
             metadata: metadata
         )
         return try await self.recordAiConsent(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "RevokeAiConsent" method.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func revokeAiConsent<Result>(
+        _ message: Reflectionread_V1_RevokeAiConsentRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_RevokeAiConsentResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Reflectionread_V1_RevokeAiConsentRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.revokeAiConsent(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "ExportMyData" method.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func exportMyData<Result>(
+        _ message: Reflectionread_V1_ExportMyDataRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_ExportMyDataResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Reflectionread_V1_ExportMyDataRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.exportMyData(
             request: request,
             options: options,
             onResponse: handleResponse
