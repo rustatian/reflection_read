@@ -13,6 +13,10 @@ enum SubscriptionProductCatalog {
     static let defaultEntitlementLookupKey = "reflection_read_pro"
     static let allProductIDs = [annualProductID, monthlyProductID]
 
+    static func missingProductIDs(from loadedProductIDs: Set<String>) -> [String] {
+        allProductIDs.filter { !loadedProductIDs.contains($0) }
+    }
+
     // Mirrors Free and Pro tier limits in backend/internal/auth/service.go.
     static let comparisonRows: [SubscriptionComparisonRow] = [
         SubscriptionComparisonRow(

@@ -1,7 +1,9 @@
 import Foundation
 import ReflectionReadCore
+import SwiftUI
 import Testing
 import UIKit
+@testable import ReflectionRead
 
 struct BundleReleaseReadinessTests {
     private struct PrivacyAPICase: Sendable, CustomTestStringConvertible {
@@ -133,5 +135,51 @@ struct BundleReleaseReadinessTests {
         let data = try Data(contentsOf: url)
         let plist = try PropertyListSerialization.propertyList(from: data, format: nil)
         return try #require(plist as? [String: Any], sourceLocation: sourceLocation)
+    }
+}
+
+struct AppPaletteContrastTests {
+    private struct ContrastCase: Sendable, CustomTestStringConvertible {
+        let name: String
+        let foreground: Color
+        let background: Color
+        let minimumRatio: Double
+
+        var testDescription: String { name }
+    }
+
+    private static let contrastCases: [ContrastCase] = [
+        ContrastCase(name: "Light destructive button text meets WCAG AA", foreground: AppPalette.light.onDestructive, background: AppPalette.light.destructive, minimumRatio: 4.5),
+        ContrastCase(name: "Dark destructive button text meets WCAG AA", foreground: AppPalette.dark.onDestructive, background: AppPalette.dark.destructive, minimumRatio: 4.5),
+        ContrastCase(name: "Light voice waveform over dock meets WCAG AA", foreground: AppPalette.light.voiceWaveform, background: AppPalette.light.reflectionStay, minimumRatio: 4.5),
+        ContrastCase(name: "Dark voice waveform over dock meets WCAG AA", foreground: AppPalette.dark.voiceWaveform, background: AppPalette.dark.reflectionStay, minimumRatio: 4.5),
+        ContrastCase(name: "Light stuck icon over card meets WCAG AA", foreground: AppPalette.light.reflectionStuckIcon, background: AppPalette.light.reflectionStuck, minimumRatio: 4.5),
+        ContrastCase(name: "Dark stuck icon over card meets WCAG AA", foreground: AppPalette.dark.reflectionStuckIcon, background: AppPalette.dark.reflectionStuck, minimumRatio: 4.5),
+        ContrastCase(name: "Light aha icon over card meets WCAG AA", foreground: AppPalette.light.reflectionAhaIcon, background: AppPalette.light.reflectionAha, minimumRatio: 4.5),
+        ContrastCase(name: "Dark aha icon over card meets WCAG AA", foreground: AppPalette.dark.reflectionAhaIcon, background: AppPalette.dark.reflectionAha, minimumRatio: 4.5),
+        ContrastCase(name: "Light connection icon over card meets WCAG AA", foreground: AppPalette.light.reflectionConnectionIcon, background: AppPalette.light.reflectionConnection, minimumRatio: 4.5),
+        ContrastCase(name: "Dark connection icon over card meets WCAG AA", foreground: AppPalette.dark.reflectionConnectionIcon, background: AppPalette.dark.reflectionConnection, minimumRatio: 4.5),
+    ]
+
+    @Test(arguments: Self.contrastCases)
+    private func paletteColorPairMeetsWCAGContrast(_ testCase: ContrastCase) {
+        let ratio = Self.wcagContrastRatio(foreground: testCase.foreground, background: testCase.background)
+        #expect(ratio >= testCase.minimumRatio)
+    }
+
+    // WCAG 2.1 relative luminance and contrast ratio: https://www.w3.org/TR/WCAG21/#dfn-contrast-ratio
+    private static func wcagContrastRatio(foreground: Color, background: Color) -> Double {
+        let l1 = relativeLuminance(of: foreground)
+        let l2 = relativeLuminance(of: background)
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+    }
+
+    private static func relativeLuminance(of color: Color) -> Double {
+        let resolved = color.resolve(in: EnvironmentValues())
+        func linearize(_ channel: Float) -> Double {
+            let value = Double(channel)
+            return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linearize(resolved.red) + 0.7152 * linearize(resolved.green) + 0.0722 * linearize(resolved.blue)
     }
 }

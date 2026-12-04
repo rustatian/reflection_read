@@ -7,6 +7,7 @@ import UIKit
 
 struct MeShellView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.modelContext) private var modelContext
 
     @Query private var storedProfiles: [LocalReaderProfile]
@@ -26,6 +27,7 @@ struct MeShellView: View {
     @State private var newFocusSkillText = ""
     @State private var showDeleteAccountSheet = false
     @State private var showOfferCodeRedemption = false
+    @State private var showManageSubscriptions = false
     @State private var aiConsentEnabled = false
     @State private var showRevokeConsentDialog = false
     @State private var isConfirmingConsentRevoke = false
@@ -170,6 +172,7 @@ struct MeShellView: View {
                     await billingCoordinator.handleOfferCodeRedemption(result)
                 }
             }
+            .manageSubscriptionsSheet(isPresented: $showManageSubscriptions)
             .onAppear {
                 aiConsentEnabled = profile.hasAIConsent
             }
@@ -451,21 +454,29 @@ struct MeShellView: View {
                 }
             }
 
-            HStack {
+            let usageRowLayout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                : AnyLayout(HStackLayout())
+
+            usageRowLayout {
                 Text("Voice transcription")
                     .font(AppTypography.subheadline)
                     .foregroundStyle(palette.textSecondary)
-                Spacer()
-                Text("\(String(format: "%.1f", voiceMinutesUsed)) / \(voiceMinutesLimit) min")
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Spacer()
+                }
+                Text("\(voiceMinutesUsed.formatted(.number.precision(.fractionLength(1)))) / \(voiceMinutesLimit) min")
                     .font(.subheadline.weight(.medium).monospacedDigit())
                     .foregroundStyle(palette.textPrimary)
             }
 
-            HStack {
+            usageRowLayout {
                 Text("Book reflections")
                     .font(AppTypography.subheadline)
                     .foregroundStyle(palette.textSecondary)
-                Spacer()
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Spacer()
+                }
                 Text("\(reflectionsUsed) / \(reflectionsLimit)")
                     .font(.subheadline.weight(.medium).monospacedDigit())
                     .foregroundStyle(palette.textPrimary)
@@ -491,9 +502,7 @@ struct MeShellView: View {
 
             if isPro {
                 Button("Manage subscription") {
-                    Task {
-                        await openSubscriptionManagement()
-                    }
+                    showManageSubscriptions = true
                 }
                 .buttonStyle(SecondaryButtonStyle())
 
@@ -523,7 +532,10 @@ struct MeShellView: View {
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(isBillingBusy)
 
-                HStack(spacing: 12) {
+                let billingActionsLayout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(spacing: 4))
+                    : AnyLayout(HStackLayout(spacing: 12))
+                billingActionsLayout {
                     Button {
                         showOfferCodeRedemption = true
                     } label: {
@@ -544,9 +556,11 @@ struct MeShellView: View {
                     .disabled(isBillingBusy)
                     .accessibilityLabel(billingCoordinator.isRedeemingOfferCode ? "Redeeming offer code" : "Redeem offer code")
 
-                    Divider()
-                        .frame(height: 18)
-                        .overlay(palette.border)
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        Divider()
+                            .frame(height: 18)
+                            .overlay(palette.border)
+                    }
 
                     Button {
                         Task {
@@ -668,6 +682,11 @@ struct MeShellView: View {
                 .foregroundStyle(palette.accent)
                 .frame(minHeight: 44, alignment: .leading)
 
+            Link("Terms of Use", destination: GDPRConsentPolicy.termsOfUseURL)
+                .font(.system(.subheadline, design: .default, weight: .semibold))
+                .foregroundStyle(palette.accent)
+                .frame(minHeight: 44, alignment: .leading)
+
             Divider()
                 .overlay(palette.border)
 
@@ -694,6 +713,7 @@ struct MeShellView: View {
             if sessionStore.isSigningOut {
                 ProgressView()
                     .tint(palette.textPrimary)
+                    .accessibilityLabel("Signing out")
             } else {
                 Text("Sign out")
             }
@@ -800,14 +820,6 @@ struct MeShellView: View {
         target.updatedAt = Date()
         try? modelContext.save()
         return nil
-    }
-
-    private func openSubscriptionManagement() async {
-        guard let scene = UIApplication.shared.connectedScenes
-            .first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene else {
-            return
-        }
-        try? await AppStore.showManageSubscriptions(in: scene)
     }
 
     private func handleRevokeAIConsent() async {

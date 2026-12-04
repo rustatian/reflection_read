@@ -4,6 +4,7 @@ import SwiftUI
 
 struct SignInView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let sessionStore: AuthSessionStore
     let googleClientID: String
 
@@ -97,18 +98,19 @@ struct SignInView: View {
                 }
 
                 VStack(spacing: 12) {
-                    ZStack {
+                    if activeProvider == .apple {
+                        ProgressView()
+                            .tint(colorScheme == .dark ? .black : .white)
+                            .accessibilityLabel("Signing in with Apple")
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: 52)
+                            .background(colorScheme == .dark ? Color.white : Color.black, in: Capsule())
+                    } else {
                         SignInWithAppleButton(.continue, onRequest: configureAppleRequest, onCompletion: handleAppleCompletion)
                             .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
                             .frame(height: 52)
                             .clipShape(.capsule)
                             .disabled(isBusy)
-                            .opacity(activeProvider == .apple ? 0.6 : 1.0)
-
-                        if activeProvider == .apple {
-                            ProgressView()
-                                .tint(colorScheme == .dark ? .black : .white)
-                        }
                     }
 
                     Button {
@@ -120,6 +122,7 @@ struct SignInView: View {
                             if activeProvider == .google {
                                 ProgressView()
                                     .tint(palette.textPrimary)
+                                    .accessibilityLabel("Signing in with Google")
                             } else {
                                 Image(systemName: "globe")
                                     .accessibilityHidden(true)
@@ -137,9 +140,26 @@ struct SignInView: View {
                         .foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    Link("Read Privacy Policy", destination: GDPRConsentPolicy.privacyPolicyURL)
-                        .font(.system(.footnote, design: .default, weight: .semibold))
-                        .foregroundStyle(palette.accent)
+                    let linksLayout = dynamicTypeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                        : AnyLayout(HStackLayout(spacing: 14))
+                    linksLayout {
+                        Link("Privacy Policy", destination: GDPRConsentPolicy.privacyPolicyURL)
+                            .font(.system(.footnote, design: .default, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                            .frame(minHeight: 44, alignment: .leading)
+
+                        if !dynamicTypeSize.isAccessibilitySize {
+                            Text("·")
+                                .foregroundStyle(palette.textSecondary)
+                                .accessibilityHidden(true)
+                        }
+
+                        Link("Terms of Use", destination: GDPRConsentPolicy.termsOfUseURL)
+                            .font(.system(.footnote, design: .default, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                            .frame(minHeight: 44, alignment: .leading)
+                    }
                 }
                 .padding(.top, 2)
             }

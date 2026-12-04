@@ -2,8 +2,14 @@ import ReflectionReadCore
 import SwiftUI
 
 struct BookProgressSheetView: View {
+    private enum ProgressField: Hashable {
+        case currentPage
+        case totalPages
+    }
+
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let book: LocalBook
     let onSave: (UpdateBookMutation) async -> String?
@@ -13,6 +19,7 @@ struct BookProgressSheetView: View {
     @State private var totalPagesText: String
     @State private var errorMessage: String?
     @State private var isSaving = false
+    @FocusState private var focusedField: ProgressField?
 
     init(
         book: LocalBook,
@@ -42,8 +49,26 @@ struct BookProgressSheetView: View {
         return min(100, max(0, Int((Double(parsedCurrentPage) * 100.0 / Double(total)).rounded())))
     }
 
+    private func sliderBinding(total: Int) -> Binding<Double> {
+        Binding(
+            get: { Double(min(parsedCurrentPage, total)) },
+            set: { newValue in
+                let page = Int(newValue.rounded())
+                currentPageText = String(page)
+                if page >= total {
+                    status = .read
+                } else if status == .read {
+                    status = .reading
+                }
+            }
+        )
+    }
+
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
+        let statusLayout = dynamicTypeSize >= .xxLarge
+            ? AnyLayout(VStackLayout(spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
 
         NavigationStack {
             ScrollView {
@@ -61,7 +86,7 @@ struct BookProgressSheetView: View {
 
                     BookProgressBarView(percent: previewPercent, isCompleted: status == .read)
 
-                    HStack(spacing: 8) {
+                    statusLayout {
                         ForEach([ReadingStatusValue.reading, ReadingStatusValue.read, ReadingStatusValue.wantToRead], id: \.rawValue) { option in
                             let isSelected = status == option
                             Button {
@@ -70,8 +95,11 @@ struct BookProgressSheetView: View {
                                 Text(statusLabel(option))
                                     .font(.system(.footnote, design: .default, weight: isSelected ? .semibold : .medium))
                                     .foregroundStyle(isSelected ? palette.onAccent : palette.textSecondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .padding(.horizontal, 10)
                                     .frame(maxWidth: .infinity)
-                                    .frame(minHeight: 40)
+                                    .frame(minHeight: 44)
                                     .background {
                                         Capsule()
                                             .fill(isSelected ? AnyShapeStyle(palette.accentGradient) : AnyShapeStyle(palette.surfaceSecondary))
@@ -92,6 +120,7 @@ struct BookProgressSheetView: View {
                                 .font(.system(.title3, design: .default, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(palette.textPrimary)
                                 .keyboardType(.numberPad)
+                                .focused($focusedField, equals: .currentPage)
                                 .accessibilityLabel("Current page")
                         }
                         .padding(12)
@@ -107,6 +136,7 @@ struct BookProgressSheetView: View {
                                 .font(.system(.title3, design: .default, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(palette.textPrimary)
                                 .keyboardType(.numberPad)
+                                .focused($focusedField, equals: .totalPages)
                                 .accessibilityLabel("Total pages")
                         }
                         .padding(12)
@@ -116,18 +146,7 @@ struct BookProgressSheetView: View {
 
                     if let total = parsedTotalPages, total > 1 {
                         Slider(
-                            value: Binding(
-                                get: { Double(min(parsedCurrentPage, total)) },
-                                set: { newValue in
-                                    let page = Int(newValue.rounded())
-                                    currentPageText = String(page)
-                                    if page >= total {
-                                        status = .read
-                                    } else if status == .read {
-                                        status = .reading
-                                    }
-                                }
-                            ),
+                            value: sliderBinding(total: total),
                             in: 0...Double(total),
                             step: 1
                         )
@@ -143,6 +162,7 @@ struct BookProgressSheetView: View {
                     }
 
                     Button {
+                        focusedField = nil
                         Task {
                             await saveChanges()
                         }
@@ -150,6 +170,7 @@ struct BookProgressSheetView: View {
                         if isSaving {
                             ProgressView()
                                 .tint(palette.onAccent)
+                                .accessibilityLabel("Saving progress")
                         } else {
                             Text("Save progress")
                         }
@@ -160,6 +181,7 @@ struct BookProgressSheetView: View {
                 .padding(20)
             }
             .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
             .background(palette.canvas.ignoresSafeArea())
             .navigationTitle("Update progress")
             .navigationBarTitleDisplayMode(.inline)
@@ -167,6 +189,13 @@ struct BookProgressSheetView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
                         dismiss()
+                    }
+                    .disabled(isSaving)
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") {
+                        focusedField = nil
                     }
                 }
             }

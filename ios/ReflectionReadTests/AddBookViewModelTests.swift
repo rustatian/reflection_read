@@ -124,6 +124,33 @@ struct AddBookViewModelTests {
     }
 
     @Test
+    func selectingSearchResultCollapsesSearchResultsList() async throws {
+        let item = BookSearchItemDTO(
+            catalogBookID: "01950000-0000-7000-8000-000000000812",
+            title: "Deep Work",
+            author: "Cal Newport",
+            publishedYear: 2016,
+            pageCount: 304,
+            suggestedSkills: ["Focus"]
+        )
+        let viewModel = AddBookViewModel(
+            searchBooks: { _, _, _ in [item] },
+            suggestSkills: { _, _, _, _ in [] },
+            saveBook: { _, _, _ in "unused" },
+            debounceDuration: .milliseconds(10)
+        )
+
+        viewModel.searchQuery = "Deep"
+        viewModel.onSearchQueryChanged()
+        await viewModel.searchTask?.value
+        #expect(viewModel.searchResults == [item])
+
+        viewModel.selectSearchResult(item)
+        #expect(viewModel.searchResults.isEmpty)
+        #expect(viewModel.title == "Deep Work")
+    }
+
+    @Test
     func manualSkillEditPreventsLateSuggestedSkillsFromOverwriting() async throws {
         let gate = TestAsyncGate()
         let item = BookSearchItemDTO(

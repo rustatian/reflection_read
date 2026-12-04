@@ -40,7 +40,7 @@ struct VoiceRecorderDockView: View {
         HStack(spacing: 12) {
             WaveformBarsView(
                 peaks: Self.idleSidePeaks,
-                inactiveColor: palette.voiceAccent.opacity(0.45),
+                inactiveColor: palette.voiceWaveform.opacity(0.65),
                 barWidth: 2.5,
                 barSpacing: 2.5,
                 height: 24
@@ -53,9 +53,14 @@ struct VoiceRecorderDockView: View {
                         .font(.system(size: 16, weight: .semibold))
                         .accessibilityHidden(true)
 
-                    Text("Record a thought")
-                        .font(.system(.subheadline, design: .default, weight: .semibold))
-                        .lineLimit(1)
+                    ViewThatFits(in: .horizontal) {
+                        Text("Record a thought")
+                            .font(.system(.subheadline, design: .default, weight: .semibold))
+                            .lineLimit(1)
+                        Text("Record")
+                            .font(.system(.subheadline, design: .default, weight: .semibold))
+                            .lineLimit(1)
+                    }
                 }
                 .foregroundStyle(Self.voiceButtonForeground)
                 .padding(.horizontal, 20)
@@ -67,6 +72,7 @@ struct VoiceRecorderDockView: View {
                 }
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Record a thought")
 
             Button("Write text note", systemImage: "square.and.pencil", action: onWriteTextNote)
                 .labelStyle(.iconOnly)
@@ -107,13 +113,14 @@ struct VoiceRecorderDockView: View {
                     Text("\(WaveformPeakSampler.formatDuration(elapsedSeconds)) / \(WaveformPeakSampler.formatDuration(WaveformPeakSampler.maxRecordingDurationSec))")
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(isNearLimit ? palette.destructive : palette.textPrimary)
+                        .accessibilityLabel("Recording time \(elapsedSeconds) seconds of \(WaveformPeakSampler.maxRecordingDurationSec) seconds")
                 }
 
                 WaveformBarsView(
                     peaks: Array(liveWaveform.suffix(22)),
                     progress: 1.0,
-                    activeColor: palette.voiceAccent,
-                    inactiveColor: palette.voiceAccent.opacity(0.35),
+                    activeColor: palette.voiceWaveform,
+                    inactiveColor: palette.voiceWaveform.opacity(0.55),
                     barWidth: 2.5,
                     barSpacing: 2.0,
                     height: 20

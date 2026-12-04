@@ -23,25 +23,21 @@ struct BookLibraryCardView: View {
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
 
-        HStack(alignment: .top, spacing: 14) {
-            Button(action: onOpenBook) {
-                BookCoverView(
-                    title: book.title,
-                    author: book.author,
-                    localPath: book.customCoverLocalPath,
-                    remoteURL: book.coverURL,
-                    width: 78,
-                    height: 114,
-                    cornerRadius: 10
-                )
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open \(book.title)")
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
+                Button(action: onOpenBook) {
+                    HStack(alignment: .top, spacing: 14) {
+                        BookCoverView(
+                            title: book.title,
+                            author: book.author,
+                            localPath: book.customCoverLocalPath,
+                            remoteURL: book.coverURL,
+                            width: 78,
+                            height: 114,
+                            cornerRadius: 10
+                        )
 
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .top, spacing: 8) {
-                    Button(action: onOpenBook) {
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 4) {
                             Text(book.title)
                                 .font(AppTypography.cardTitle)
                                 .foregroundStyle(palette.textPrimary)
@@ -52,57 +48,59 @@ struct BookLibraryCardView: View {
                                 .font(AppTypography.subheadline)
                                 .foregroundStyle(palette.textSecondary)
                                 .lineLimit(1)
+
+                            if let metadataLine {
+                                Text(metadataLine)
+                                    .font(AppTypography.footnote)
+                                    .foregroundStyle(palette.textSecondary)
+                                    .lineLimit(1)
+                                    .padding(.top, 2)
+                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .buttonStyle(.plain)
-
-                    Menu {
-                        Button("Update progress", systemImage: "slider.horizontal.3", action: onUpdateProgress)
-
-                        if book.status == .read {
-                            Button("Mark as reading", systemImage: "book", action: onToggleStatus)
-                        } else {
-                            Button("Mark as read", systemImage: "checkmark.circle", action: onToggleStatus)
-                        }
-
-                        Divider()
-
-                        Button("Delete book", systemImage: "trash", role: .destructive, action: onDelete)
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(palette.textSecondary)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(.rect)
-                    }
-                    .accessibilityLabel("Book options for \(book.title)")
-                }
-
-                Button(action: onUpdateProgress) {
-                    BookProgressBarView(percent: book.progressPercent, isCompleted: book.status == .read)
-                        .padding(.vertical, 4)
-                        .contentShape(.rect)
+                    .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Reading progress \(book.progressPercent) percent. Tap to update.")
+                .accessibilityLabel("Open \(book.title) by \(book.author)")
 
-                if let metadataLine {
-                    Text(metadataLine)
-                        .font(AppTypography.footnote)
+                Menu {
+                    Button("Update progress", systemImage: "slider.horizontal.3", action: onUpdateProgress)
+
+                    if book.status == .read {
+                        Button("Mark as reading", systemImage: "book", action: onToggleStatus)
+                    } else {
+                        Button("Mark as read", systemImage: "checkmark.circle", action: onToggleStatus)
+                    }
+
+                    Divider()
+
+                    Button("Delete book", systemImage: "trash", role: .destructive, action: onDelete)
+                } label: {
+                    Label("Book options for \(book.title)", systemImage: "ellipsis")
+                        .labelStyle(.iconOnly)
+                        .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(.rect)
                 }
+            }
 
-                if !book.skillNames.isEmpty {
-                    FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-                        ForEach(book.skillNames, id: \.self) { skill in
-                            SkillChipView(title: skill)
-                        }
+            Button(action: onUpdateProgress) {
+                BookProgressBarView(percent: book.progressPercent, isCompleted: book.status == .read)
+                    .padding(.vertical, 4)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Reading progress \(book.progressPercent) percent. Tap to update.")
+
+            if !book.skillNames.isEmpty {
+                FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+                    ForEach(book.skillNames, id: \.self) { skill in
+                        SkillChipView(title: skill)
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(14)
         .editorialCard(cornerRadius: 20)
@@ -132,7 +130,7 @@ struct BookProgressBarView: View {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.caption)
                     .foregroundStyle(palette.accent)
-                    .accessibilityHidden(true)
+                    .accessibilityLabel("Completed, 100 percent")
             } else {
                 Text("\(clamped)%")
                     .font(.system(.caption, design: .default, weight: .medium).monospacedDigit())

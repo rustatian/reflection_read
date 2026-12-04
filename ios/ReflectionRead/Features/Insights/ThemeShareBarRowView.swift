@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ThemeShareBarRowView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let theme: ThemeShareDTO
     let maxPercentage: Int
 
@@ -16,26 +17,51 @@ struct ThemeShareBarRowView: View {
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
 
-        HStack(spacing: 12) {
-            Text(theme.name)
-                .font(AppTypography.subheadline)
-                .foregroundStyle(palette.textPrimary)
-                .lineLimit(1)
-                .frame(width: 112, alignment: .leading)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(theme.name)
+                            .font(AppTypography.subheadline)
+                            .foregroundStyle(palette.textPrimary)
+                        Spacer()
+                        Text("\(theme.percentage)%")
+                            .font(.system(.footnote, design: .default, weight: .medium).monospacedDigit())
+                            .foregroundStyle(palette.textSecondary)
+                    }
 
-            ThemeBarFillLayout(fraction: fillFraction) {
-                Capsule()
-                    .fill(palette.surfaceSecondary)
+                    ThemeBarFillLayout(fraction: fillFraction) {
+                        Capsule()
+                            .fill(palette.surfaceSecondary)
 
-                Capsule()
-                    .fill(palette.accentGradient)
+                        Capsule()
+                            .fill(palette.accentGradient)
+                    }
+                    .frame(height: 8)
+                }
+            } else {
+                HStack(spacing: 12) {
+                    Text(theme.name)
+                        .font(AppTypography.subheadline)
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                        .frame(minWidth: 96, maxWidth: 132, alignment: .leading)
+
+                    ThemeBarFillLayout(fraction: fillFraction) {
+                        Capsule()
+                            .fill(palette.surfaceSecondary)
+
+                        Capsule()
+                            .fill(palette.accentGradient)
+                    }
+                    .frame(height: 8)
+
+                    Text("\(theme.percentage)%")
+                        .font(.system(.footnote, design: .default, weight: .medium).monospacedDigit())
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
             }
-            .frame(height: 8)
-
-            Text("\(theme.percentage)%")
-                .font(.system(.footnote, design: .default, weight: .medium).monospacedDigit())
-                .foregroundStyle(palette.textSecondary)
-                .frame(width: 36, alignment: .trailing)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(theme.name), \(theme.percentage) percent")

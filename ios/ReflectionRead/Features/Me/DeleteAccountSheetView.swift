@@ -1,6 +1,5 @@
 import StoreKit
 import SwiftUI
-import UIKit
 
 struct DeleteAccountSheetView: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -11,6 +10,7 @@ struct DeleteAccountSheetView: View {
     let onConfirmDelete: () async -> String?
 
     @State private var hasConfirmedDeletion = false
+    @State private var showManageSubscriptions = false
     @State private var errorMessage: String?
 
     var body: some View {
@@ -47,9 +47,7 @@ struct DeleteAccountSheetView: View {
                                 .fixedSize(horizontal: false, vertical: true)
 
                             Button("Manage subscription in App Store") {
-                                Task {
-                                    await openSubscriptionManagement()
-                                }
+                                showManageSubscriptions = true
                             }
                             .buttonStyle(SecondaryButtonStyle())
                         }
@@ -85,13 +83,14 @@ struct DeleteAccountSheetView: View {
                     } label: {
                         if isDeleting {
                             ProgressView()
-                                .tint(.white)
+                                .tint(palette.onDestructive)
+                                .accessibilityLabel("Deleting account")
                                 .frame(maxWidth: .infinity)
                                 .frame(minHeight: 52)
                         } else {
                             Text("Delete account permanently")
                                 .font(.system(.headline, design: .default, weight: .semibold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(palette.onDestructive)
                                 .frame(maxWidth: .infinity)
                                 .frame(minHeight: 52)
                         }
@@ -115,14 +114,7 @@ struct DeleteAccountSheetView: View {
                     .disabled(isDeleting)
                 }
             }
+            .manageSubscriptionsSheet(isPresented: $showManageSubscriptions)
         }
-    }
-
-    private func openSubscriptionManagement() async {
-        guard let scene = UIApplication.shared.connectedScenes
-            .first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene else {
-            return
-        }
-        try? await AppStore.showManageSubscriptions(in: scene)
     }
 }

@@ -177,6 +177,7 @@ final class AddBookViewModel {
 
     func selectSearchResult(_ item: BookSearchItemDTO) {
         selectedCatalogBookID = item.catalogBookID
+        searchResults = []
         title = item.title
         author = item.author
         yearText = item.publishedYear.map(String.init) ?? ""

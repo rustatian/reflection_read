@@ -41,9 +41,7 @@ struct ISBNScannerSheetView: View {
                         }
                     )
                     .ignoresSafeArea()
-
-                    VStack {
-                        Spacer()
+                    .safeAreaInset(edge: .bottom) {
                         Text("Point the camera at the ISBN barcode on the back cover.")
                             .font(AppTypography.subheadline)
                             .foregroundStyle(.white)
@@ -51,7 +49,8 @@ struct ISBNScannerSheetView: View {
                             .padding(.horizontal, 20)
                             .padding(.vertical, 12)
                             .background(.black.opacity(0.68), in: Capsule())
-                            .padding(.bottom, 36)
+                            .padding(.horizontal, 20)
+                            .padding(.bottom, 12)
                     }
 
                 case let .unavailable(reason):

@@ -27,6 +27,7 @@ final class BillingCoordinator {
     private let syncBillingHandler: @MainActor () async throws(APIError) -> BillingSyncResult
     private let onBillingSynced: @MainActor (BillingSyncResult) -> Void
     private let observeEntitlementUpdates: Bool
+    private var preserveStatusOnPaywallDismiss = false
     private var pendingIdentityTask: Task<Void, Never>?
     private var entitlementUpdatesTask: Task<Void, Never>?
 
@@ -74,6 +75,7 @@ final class BillingCoordinator {
         entitlementUpdatesTask?.cancel()
         entitlementUpdatesTask = nil
         isPaywallPresented = false
+        preserveStatusOnPaywallDismiss = false
         paywallTriggerMessage = nil
         errorMessage = nil
         statusMessage = nil
@@ -89,6 +91,7 @@ final class BillingCoordinator {
     }
 
     func presentPaywall(reason: String? = nil) {
+        preserveStatusOnPaywallDismiss = false
         errorMessage = nil
         statusMessage = nil
         paywallTriggerMessage = reason
@@ -98,6 +101,10 @@ final class BillingCoordinator {
     func handlePaywallDismissed() {
         paywallTriggerMessage = nil
         errorMessage = nil
+        if !preserveStatusOnPaywallDismiss {
+            statusMessage = nil
+        }
+        preserveStatusOnPaywallDismiss = false
     }
 
     func loadPlans(force: Bool = false) async {
@@ -135,6 +142,7 @@ final class BillingCoordinator {
             return
         }
 
+        preserveStatusOnPaywallDismiss = false
         errorMessage = nil
         statusMessage = nil
         isPurchasing = true
@@ -161,6 +169,7 @@ final class BillingCoordinator {
             do {
                 let synced = try await syncBillingHandler()
                 onBillingSynced(synced)
+                preserveStatusOnPaywallDismiss = isPaywallPresented
                 isPaywallPresented = false
                 paywallTriggerMessage = nil
                 statusMessage = "Reflection Read Pro is now active."
@@ -177,6 +186,7 @@ final class BillingCoordinator {
         await pendingIdentityTask?.value
         guard !isPurchasing, !isRestoring, !isRedeemingOfferCode else { return }
 
+        preserveStatusOnPaywallDismiss = false
         errorMessage = nil
         statusMessage = nil
         isRestoring = true
@@ -197,6 +207,7 @@ final class BillingCoordinator {
             let synced = try await syncBillingHandler()
             onBillingSynced(synced)
             if synced.entitlement.isActivePro(at: Date()) {
+                preserveStatusOnPaywallDismiss = isPaywallPresented
                 isPaywallPresented = false
                 paywallTriggerMessage = nil
                 statusMessage = "Your Reflection Read Pro subscription is active."
@@ -217,6 +228,7 @@ final class BillingCoordinator {
         await pendingIdentityTask?.value
         guard !isPurchasing, !isRestoring, !isRedeemingOfferCode else { return }
 
+        preserveStatusOnPaywallDismiss = false
         errorMessage = nil
         statusMessage = nil
         isRedeemingOfferCode = true
@@ -251,6 +263,7 @@ final class BillingCoordinator {
                 onBillingSynced(synced)
                 await transaction.finish()
                 if synced.entitlement.isActivePro(at: Date()) {
+                    preserveStatusOnPaywallDismiss = isPaywallPresented
                     isPaywallPresented = false
                     paywallTriggerMessage = nil
                     statusMessage = "Offer code applied. Reflection Read Pro is now active."

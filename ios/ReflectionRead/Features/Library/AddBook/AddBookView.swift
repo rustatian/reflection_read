@@ -3,12 +3,23 @@ import ReflectionReadCore
 import SwiftUI
 
 struct AddBookView: View {
+    private enum Field: Hashable {
+        case search
+        case title
+        case author
+        case year
+        case pages
+        case newSkill
+    }
+
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var viewModel: AddBookViewModel
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showISBNScanner = false
+    @FocusState private var focusedField: Field?
 
     init(viewModel: AddBookViewModel) {
         _viewModel = State(initialValue: viewModel)
@@ -33,6 +44,7 @@ struct AddBookView: View {
                 }
 
                 Button {
+                    focusedField = nil
                     Task {
                         if await viewModel.saveBook() {
                             dismiss()
@@ -42,13 +54,13 @@ struct AddBookView: View {
                     if viewModel.isSaving {
                         ProgressView()
                             .tint(palette.onAccent)
+                            .accessibilityLabel("Saving book")
                     } else {
                         Text("Add to my library")
                     }
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(!viewModel.canSubmit)
-                .opacity(viewModel.canSubmit ? 1 : 0.6)
                 .padding(.top, 4)
             }
             .padding(.horizontal, 20)
@@ -58,8 +70,17 @@ struct AddBookView: View {
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .background(palette.canvas.ignoresSafeArea())
-        .toolbarVisibility(.hidden, for: .navigationBar)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarVisibility(.visible, for: .navigationBar)
         .toolbarVisibility(.hidden, for: .tabBar)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") {
+                    focusedField = nil
+                }
+            }
+        }
         .task(id: selectedPhotoItem) {
             guard let selectedPhotoItem else { return }
             do {
@@ -88,25 +109,14 @@ struct AddBookView: View {
     }
 
     private func headerRow(palette: AppPalette) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button("Back", systemImage: "arrow.left") {
-                dismiss()
-            }
-            .labelStyle(.iconOnly)
-            .font(.system(size: 19, weight: .medium))
-            .foregroundStyle(palette.textPrimary)
-            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-            .contentShape(.rect)
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Add a Book")
+                .font(AppTypography.screenTitle)
+                .foregroundStyle(palette.textPrimary)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Add a Book")
-                    .font(AppTypography.screenTitle)
-                    .foregroundStyle(palette.textPrimary)
-
-                Text("Search for a book to auto-fill the details.")
-                    .font(AppTypography.subheadline)
-                    .foregroundStyle(palette.textSecondary)
-            }
+            Text("Search for a book to auto-fill the details.")
+                .font(AppTypography.subheadline)
+                .foregroundStyle(palette.textSecondary)
         }
     }
 
@@ -124,6 +134,7 @@ struct AddBookView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.search)
+                    .focused($focusedField, equals: .search)
                     .onChange(of: viewModel.searchQuery) { _, _ in
                         viewModel.onSearchQueryChanged()
                     }
@@ -222,8 +233,11 @@ struct AddBookView: View {
         let coverAuthor = viewModel.author
         let coverRemoteURL = viewModel.customCoverJPEGData == nil ? viewModel.remoteCoverURL : nil
         let coverJPEGData = viewModel.customCoverJPEGData
+        let containerLayout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 14))
 
-        return HStack(alignment: .top, spacing: 14) {
+        return containerLayout {
             VStack(spacing: 6) {
                 PhotosPicker(selection: $selectedPhotoItem, matching: .images, photoLibrary: .shared()) {
                     ZStack(alignment: .bottomTrailing) {
@@ -255,6 +269,7 @@ struct AddBookView: View {
                     }
                     .font(AppTypography.footnote)
                     .foregroundStyle(palette.textSecondary)
+                    .frame(minHeight: 44)
                 }
             }
 
@@ -264,23 +279,29 @@ struct AddBookView: View {
                     placeholder: "Give and Take",
                     text: $viewModel.title,
                     palette: palette,
-                    boldValue: true
+                    boldValue: true,
+                    field: .title
                 )
 
                 labeledField(
                     label: "Author",
                     placeholder: "Adam Grant",
                     text: $viewModel.author,
-                    palette: palette
+                    palette: palette,
+                    field: .author
                 )
 
-                HStack(spacing: 10) {
+                let numericLayout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(spacing: 10))
+                    : AnyLayout(HStackLayout(spacing: 10))
+                numericLayout {
                     labeledField(
                         label: "Year",
                         placeholder: "2013",
                         text: $viewModel.yearText,
                         palette: palette,
-                        keyboardType: .numberPad
+                        keyboardType: .numberPad,
+                        field: .year
                     )
 
                     labeledField(
@@ -288,7 +309,8 @@ struct AddBookView: View {
                         placeholder: "320",
                         text: $viewModel.pagesText,
                         palette: palette,
-                        keyboardType: .numberPad
+                        keyboardType: .numberPad,
+                        field: .pages
                     )
                 }
             }
@@ -301,7 +323,8 @@ struct AddBookView: View {
         text: Binding<String>,
         palette: AppPalette,
         boldValue: Bool = false,
-        keyboardType: UIKeyboardType = .default
+        keyboardType: UIKeyboardType = .default,
+        field: Field
     ) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label)
@@ -312,6 +335,7 @@ struct AddBookView: View {
                 .font(.system(.subheadline, design: .default, weight: boldValue ? .semibold : .medium))
                 .foregroundStyle(palette.textPrimary)
                 .keyboardType(keyboardType)
+                .focused($focusedField, equals: field)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -320,30 +344,43 @@ struct AddBookView: View {
     }
 
     private func statusSection(palette: AppPalette) -> some View {
-        HStack(spacing: 8) {
+        let pillsLayout = dynamicTypeSize >= .xxLarge
+            ? AnyLayout(VStackLayout(spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
+
+        return VStack(alignment: .leading, spacing: 8) {
             Text("Shelf")
                 .font(.system(.subheadline, design: .default, weight: .medium))
                 .foregroundStyle(palette.textSecondary)
 
-            Spacer()
-
-            ForEach([ReadingStatusValue.reading, ReadingStatusValue.read], id: \.rawValue) { option in
-                let isSelected = viewModel.status == option
-                Button {
-                    viewModel.status = option
-                } label: {
-                    Text(option == .reading ? "Reading" : "Read")
-                        .font(.system(.footnote, design: .default, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? palette.onAccent : palette.textSecondary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background {
-                            Capsule()
-                                .fill(isSelected ? AnyShapeStyle(palette.accentGradient) : AnyShapeStyle(palette.surfaceSecondary))
-                        }
+            pillsLayout {
+                ForEach([ReadingStatusValue.reading, ReadingStatusValue.read, ReadingStatusValue.wantToRead], id: \.rawValue) { option in
+                    let isSelected = viewModel.status == option
+                    let label = switch option {
+                    case .reading: "Reading"
+                    case .read: "Read"
+                    case .wantToRead: "Want to read"
+                    case .unspecified: "Reading"
+                    }
+                    Button {
+                        viewModel.status = option
+                    } label: {
+                        Text(label)
+                            .font(.system(.footnote, design: .default, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? palette.onAccent : palette.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .padding(.horizontal, 12)
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: 44)
+                            .background {
+                                Capsule()
+                                    .fill(isSelected ? AnyShapeStyle(palette.accentGradient) : AnyShapeStyle(palette.surfaceSecondary))
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
     }
@@ -400,12 +437,14 @@ struct AddBookView: View {
                         .font(AppTypography.chip)
                         .foregroundStyle(palette.textPrimary)
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 9)
+                        .frame(minHeight: 44)
                         .background {
                             Capsule()
                                 .fill(palette.surface)
                                 .stroke(palette.border, lineWidth: 1)
                         }
+                        .contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
             }
@@ -416,6 +455,7 @@ struct AddBookView: View {
                         .font(AppTypography.subheadline)
                         .foregroundStyle(palette.textPrimary)
                         .submitLabel(.done)
+                        .focused($focusedField, equals: .newSkill)
                         .onSubmit {
                             viewModel.commitNewSkill()
                         }
@@ -429,7 +469,7 @@ struct AddBookView: View {
                     .font(.system(.subheadline, design: .default, weight: .semibold))
                     .foregroundStyle(palette.onAccent)
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
                     .background(palette.accentGradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .buttonStyle(.plain)
                 }

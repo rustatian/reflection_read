@@ -62,9 +62,10 @@ actor RevenueCatStoreClient: BillingStoreClientProtocol {
             }
         }
 
-        if rawItems.isEmpty {
-            let directProducts = await Purchases.shared.products(SubscriptionProductCatalog.allProductIDs)
-            for product in directProducts {
+        let missingIDs = SubscriptionProductCatalog.missingProductIDs(from: Set(productsByID.keys))
+        if !missingIDs.isEmpty {
+            let directProducts = await Purchases.shared.products(missingIDs)
+            for product in directProducts where productsByID[product.productIdentifier] == nil {
                 productsByID[product.productIdentifier] = product
                 rawItems.append((product, nil))
             }
