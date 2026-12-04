@@ -110,3 +110,9 @@ resource "google_secret_manager_secret_iam_member" "migrator_db_password" {
   role      = "roles/secretmanager.secretAccessor"
   member    = google_service_account.migrator.member
 }
+
+resource "google_kms_crypto_key_iam_member" "api_user_dek" {
+  crypto_key_id = google_kms_crypto_key.user_dek.id
+  role          = "roles/cloudkms.cryptoKeyEncrypterDecrypter"
+  member        = google_service_account.api.member
+}

@@ -58,6 +58,16 @@ output "github_workload_identity_provider_name" {
   value       = google_iam_workload_identity_pool_provider.github.name
 }
 
+output "kms_key_ring_id" {
+  description = "Resource ID of the regional Cloud KMS key ring."
+  value       = google_kms_key_ring.main.id
+}
+
+output "kms_user_dek_key_id" {
+  description = "Resource ID of the Cloud KMS key used to wrap per-user data encryption keys."
+  value       = google_kms_crypto_key.user_dek.id
+}
+
 output "migrator_service_account_email" {
   description = "Email address of the database migration Cloud Run Job service account."
   value       = google_service_account.migrator.email
