@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rustatian/reflection_read/backend/internal/db"
+	"github.com/rustatian/reflection_read/backend/internal/envelope"
 	"github.com/rustatian/reflection_read/backend/internal/library"
 )
 
@@ -109,6 +110,7 @@ type ServiceConfig struct {
 	Media                  MediaSigner
 	CatalogCovers          library.CatalogCoverURLer
 	InsightEnqueuer        InsightEnqueuer
+	EnvelopeCipher         *envelope.Cipher
 	RefreshCooldown        time.Duration
 	DailyAICostLimitMicros int64
 	Now                    func() time.Time
@@ -121,6 +123,7 @@ type Service struct {
 	media                MediaSigner
 	catalogCovers        library.CatalogCoverURLer
 	insightEnqueuer      InsightEnqueuer
+	envelopeCipher       *envelope.Cipher
 	refreshCooldown      time.Duration
 	dailyCostLimitMicros int64
 	now                  func() time.Time
@@ -154,6 +157,7 @@ func NewService(cfg *ServiceConfig) *Service {
 		media:                cfg.Media,
 		catalogCovers:        cfg.CatalogCovers,
 		insightEnqueuer:      cfg.InsightEnqueuer,
+		envelopeCipher:       cfg.EnvelopeCipher,
 		refreshCooldown:      cooldown,
 		dailyCostLimitMicros: dailyLimit,
 		now:                  nowFn,
@@ -210,7 +214,7 @@ func (s *Service) GetInsights(ctx context.Context, userID uuid.UUID, period stri
 		}
 		out.Timeline = timeline
 
-		snapshot, err := loadLatestSnapshotTx(ctx, tx, normalizedPeriod)
+		snapshot, err := loadLatestSnapshotTx(ctx, tx, userID, normalizedPeriod, s.envelopeCipher)
 		if err != nil {
 			return err
 		}
@@ -291,7 +295,7 @@ func (s *Service) planInsightRefreshTx(
 			return err
 		}
 
-		stored, err := loadSnapshotWithWatermarkTx(ctx, tx, period)
+		stored, err := loadSnapshotWithWatermarkTx(ctx, tx, userID, period, s.envelopeCipher)
 		if err != nil {
 			return err
 		}
@@ -343,6 +347,9 @@ func (s *Service) planInsightRefreshTx(
 		snap, scanErr := scanSnapshotRow(row)
 		if scanErr != nil {
 			return fmt.Errorf("upsert queued insight snapshot: %w", scanErr)
+		}
+		if err := decryptSnapshotTx(ctx, tx, userID, s.envelopeCipher, snap); err != nil {
+			return err
 		}
 		snapID, parseErr := uuid.Parse(snap.ID)
 		if parseErr != nil {
@@ -508,7 +515,7 @@ type storedInsightSnapshot struct {
 	createdAt time.Time
 }
 
-func loadSnapshotWithWatermarkTx(ctx context.Context, tx pgx.Tx, period string) (storedInsightSnapshot, error) {
+func loadSnapshotWithWatermarkTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, period string, cipher *envelope.Cipher) (storedInsightSnapshot, error) {
 	sn := new(Snapshot)
 	var (
 		watermark int64
@@ -538,6 +545,9 @@ func loadSnapshotWithWatermarkTx(ctx context.Context, tx pgx.Tx, period string) 
 	if err != nil {
 		return storedInsightSnapshot{}, fmt.Errorf("load insight snapshot with watermark: %w", err)
 	}
+	if err := decryptSnapshotTx(ctx, tx, userID, cipher, sn); err != nil {
+		return storedInsightSnapshot{}, err
+	}
 	return storedInsightSnapshot{
 		snapshot:  sn,
 		watermark: watermark,
@@ -546,7 +556,7 @@ func loadSnapshotWithWatermarkTx(ctx context.Context, tx pgx.Tx, period string) 
 }
 
 // LoadSnapshotsByIDsTx loads tenant insight_snapshots (including tombstones) in the exact order of ids.
-func LoadSnapshotsByIDsTx(ctx context.Context, tx pgx.Tx, ids []string) ([]*Snapshot, error) {
+func LoadSnapshotsByIDsTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, ids []string, cipher *envelope.Cipher) ([]*Snapshot, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -570,6 +580,7 @@ func LoadSnapshotsByIDsTx(ctx context.Context, tx pgx.Tx, ids []string) ([]*Snap
 		}
 		byID[sn.ID] = sn
 	}
+	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate insight snapshots: %w", err)
 	}
@@ -577,6 +588,9 @@ func LoadSnapshotsByIDsTx(ctx context.Context, tx pgx.Tx, ids []string) ([]*Snap
 	ordered := make([]*Snapshot, 0, len(byID))
 	for _, id := range ids {
 		if sn, ok := byID[id]; ok {
+			if err := decryptSnapshotTx(ctx, tx, userID, cipher, sn); err != nil {
+				return nil, err
+			}
 			ordered = append(ordered, sn)
 		}
 	}
@@ -830,7 +844,7 @@ func loadTimelineTx(ctx context.Context, tx pgx.Tx, yearStart, yearEnd time.Time
 	return entries, nil
 }
 
-func loadLatestSnapshotTx(ctx context.Context, tx pgx.Tx, period string) (*Snapshot, error) {
+func loadLatestSnapshotTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, period string, cipher *envelope.Cipher) (*Snapshot, error) {
 	row := tx.QueryRow(ctx,
 		`SELECT id::text, period, status, key_insight, generated_at, updated_at, deleted_at, sync_seq
 		 FROM insight_snapshots
@@ -845,7 +859,22 @@ func loadLatestSnapshotTx(ctx context.Context, tx pgx.Tx, period string) (*Snaps
 	if err != nil {
 		return nil, fmt.Errorf("load latest insight snapshot: %w", err)
 	}
+	if err := decryptSnapshotTx(ctx, tx, userID, cipher, sn); err != nil {
+		return nil, err
+	}
 	return sn, nil
+}
+
+func decryptSnapshotTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, cipher *envelope.Cipher, sn *Snapshot) error {
+	if sn == nil || sn.KeyInsight == nil {
+		return nil
+	}
+	plain, err := cipher.DecryptOptionalStringTx(ctx, tx, userID, envelope.FieldAAD(userID, "insight_snapshots", sn.ID, "key_insight"), sn.KeyInsight)
+	if err != nil {
+		return fmt.Errorf("decrypt insight snapshot key_insight: %w", err)
+	}
+	sn.KeyInsight = plain
+	return nil
 }
 
 func scanSnapshotRow(row pgx.Row) (*Snapshot, error) {

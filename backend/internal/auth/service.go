@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rustatian/reflection_read/backend/internal/db"
+	"github.com/rustatian/reflection_read/backend/internal/envelope"
 )
 
 const (
@@ -145,6 +146,7 @@ type ServiceConfig struct {
 	AppleClient    *AppleClient
 	TokenSigner    *TokenSigner
 	TokenCipher    *TokenCipher
+	EnvelopeCipher *envelope.Cipher
 	SignAvatarURL  func(ctx context.Context, objectKey string) (string, error)
 	QuotaLimits    QuotaLimits
 	RefreshTTL     time.Duration
@@ -160,6 +162,7 @@ type Service struct {
 	appleClient    *AppleClient
 	tokenSigner    *TokenSigner
 	tokenCipher    *TokenCipher
+	envelopeCipher *envelope.Cipher
 	signAvatarURL  func(ctx context.Context, objectKey string) (string, error)
 	quotaLimits    QuotaLimits
 	refreshTTL     time.Duration
@@ -189,6 +192,7 @@ func NewService(cfg ServiceConfig) *Service {
 		appleClient:    cfg.AppleClient,
 		tokenSigner:    cfg.TokenSigner,
 		tokenCipher:    cfg.TokenCipher,
+		envelopeCipher: cfg.EnvelopeCipher,
 		signAvatarURL:  cfg.SignAvatarURL,
 		quotaLimits:    cfg.QuotaLimits.Normalize(),
 		refreshTTL:     refreshTTL,
@@ -307,10 +311,40 @@ func (s *Service) provisionNewUserTx(ctx context.Context, userID uuid.UUID, p *o
 	var me *MeResponse
 	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx,
-			"INSERT INTO users (id, display_name) VALUES ($1, $2)",
-			userID.String(), p.displayName,
+			"INSERT INTO users (id, display_name) VALUES ($1, '')",
+			userID.String(),
 		); err != nil {
 			return fmt.Errorf("insert user: %w", err)
+		}
+
+		encDisplayName := p.displayName
+		encEmail := p.claims.Email
+		if s.envelopeCipher != nil {
+			key, err := s.envelopeCipher.WriteKeyTx(ctx, tx, userID)
+			if err != nil {
+				return fmt.Errorf("create user encryption key: %w", err)
+			}
+			if p.displayName != "" {
+				encDisplayName, err = key.EncryptString(envelope.FieldAAD(userID, "users", userID.String(), "display_name"), p.displayName)
+				if err != nil {
+					return fmt.Errorf("encrypt display name: %w", err)
+				}
+			}
+			if p.claims.Email != "" {
+				encEmail, err = key.EncryptString(envelope.FieldAAD(userID, "user_identities", p.provider+":"+p.claims.Subject, "email"), p.claims.Email)
+				if err != nil {
+					return fmt.Errorf("encrypt user email: %w", err)
+				}
+			}
+		}
+
+		if encDisplayName != "" {
+			if _, err := tx.Exec(ctx,
+				"UPDATE users SET display_name = $2 WHERE id = $1",
+				userID.String(), encDisplayName,
+			); err != nil {
+				return fmt.Errorf("update display name: %w", err)
+			}
 		}
 
 		if _, err := tx.Exec(ctx,
@@ -323,7 +357,7 @@ func (s *Service) provisionNewUserTx(ctx context.Context, userID uuid.UUID, p *o
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO user_identities (user_id, provider, provider_sub, email, encrypted_apple_refresh_token)
 			 VALUES ($1, $2, $3, NULLIF($4, ''), $5)`,
-			userID.String(), p.provider, p.claims.Subject, p.claims.Email, p.encryptedAppleRefresh,
+			userID.String(), p.provider, p.claims.Subject, encEmail, p.encryptedAppleRefresh,
 		); err != nil {
 			return fmt.Errorf("insert user identity: %w", err)
 		}
@@ -337,7 +371,7 @@ func (s *Service) provisionNewUserTx(ctx context.Context, userID uuid.UUID, p *o
 		}
 
 		var loadErr error
-		me, loadErr = LoadProfileTx(ctx, tx, userID, p.now, s.quotaLimits)
+		me, loadErr = LoadProfileTx(ctx, tx, userID, p.now, s.quotaLimits, s.envelopeCipher)
 		return loadErr
 	})
 	if err != nil {
@@ -349,20 +383,41 @@ func (s *Service) provisionNewUserTx(ctx context.Context, userID uuid.UUID, p *o
 func (s *Service) signInReturningUserTx(ctx context.Context, userID uuid.UUID, p *oidcSignInParams) (*MeResponse, error) {
 	var me *MeResponse
 	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+		encEmail := p.claims.Email
+		encDisplayName := p.displayName
+		if s.envelopeCipher != nil && (p.claims.Email != "" || p.displayName != "") {
+			key, err := s.envelopeCipher.WriteKeyTx(ctx, tx, userID)
+			if err != nil {
+				return fmt.Errorf("load user encryption key: %w", err)
+			}
+			if p.claims.Email != "" {
+				encEmail, err = key.EncryptString(envelope.FieldAAD(userID, "user_identities", p.provider+":"+p.claims.Subject, "email"), p.claims.Email)
+				if err != nil {
+					return fmt.Errorf("encrypt user email: %w", err)
+				}
+			}
+			if p.displayName != "" {
+				encDisplayName, err = key.EncryptString(envelope.FieldAAD(userID, "users", userID.String(), "display_name"), p.displayName)
+				if err != nil {
+					return fmt.Errorf("encrypt display name: %w", err)
+				}
+			}
+		}
+
 		if _, err := tx.Exec(ctx,
 			`UPDATE user_identities
 			 SET email = COALESCE(NULLIF($3, ''), email),
 			     encrypted_apple_refresh_token = COALESCE($4, encrypted_apple_refresh_token)
 			 WHERE user_id = $1 AND provider = $2 AND provider_sub = $5`,
-			userID.String(), p.provider, p.claims.Email, p.encryptedAppleRefresh, p.claims.Subject,
+			userID.String(), p.provider, encEmail, p.encryptedAppleRefresh, p.claims.Subject,
 		); err != nil {
 			return fmt.Errorf("update user identity: %w", err)
 		}
 
-		if p.displayName != "" {
+		if encDisplayName != "" {
 			if _, err := tx.Exec(ctx,
 				"UPDATE users SET display_name = $2 WHERE id = $1 AND display_name = ''",
-				userID.String(), p.displayName,
+				userID.String(), encDisplayName,
 			); err != nil {
 				return fmt.Errorf("backfill display name: %w", err)
 			}
@@ -384,7 +439,7 @@ func (s *Service) signInReturningUserTx(ctx context.Context, userID uuid.UUID, p
 		}
 
 		var loadErr error
-		me, loadErr = LoadProfileTx(ctx, tx, userID, p.now, s.quotaLimits)
+		me, loadErr = LoadProfileTx(ctx, tx, userID, p.now, s.quotaLimits, s.envelopeCipher)
 		return loadErr
 	})
 	if err != nil {
@@ -492,7 +547,7 @@ func (s *Service) Refresh(ctx context.Context, rawRefreshToken string) (Response
 			return fmt.Errorf("mark old session rotated: %w", err)
 		}
 
-		me, err = LoadProfileTx(ctx, tx, userID, now, s.quotaLimits)
+		me, err = LoadProfileTx(ctx, tx, userID, now, s.quotaLimits, s.envelopeCipher)
 		return err
 	})
 	if err != nil {
@@ -563,7 +618,7 @@ func (s *Service) populateAvatarURL(ctx context.Context, me *MeResponse) {
 }
 
 // LoadProfileTx loads the reader profile, focus skills, entitlement summary, and monthly quota usage.
-func LoadProfileTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time, limits QuotaLimits) (*MeResponse, error) {
+func LoadProfileTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time, limits QuotaLimits, cipher *envelope.Cipher) (*MeResponse, error) {
 	me := new(MeResponse)
 
 	err := tx.QueryRow(ctx,
@@ -577,6 +632,15 @@ func LoadProfileTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Ti
 	}
 	if err != nil {
 		return nil, fmt.Errorf("load user profile: %w", err)
+	}
+	if me.DisplayName, err = cipher.DecryptStringTx(ctx, tx, userID, envelope.FieldAAD(userID, "users", userID.String(), "display_name"), me.DisplayName); err != nil {
+		return nil, fmt.Errorf("decrypt display name: %w", err)
+	}
+	if me.RoleHeadline, err = cipher.DecryptOptionalStringTx(ctx, tx, userID, envelope.FieldAAD(userID, "users", userID.String(), "role_headline"), me.RoleHeadline); err != nil {
+		return nil, fmt.Errorf("decrypt role headline: %w", err)
+	}
+	if me.Bio, err = cipher.DecryptOptionalStringTx(ctx, tx, userID, envelope.FieldAAD(userID, "users", userID.String(), "bio"), me.Bio); err != nil {
+		return nil, fmt.Errorf("decrypt bio: %w", err)
 	}
 	me.UpdatedAt = me.UpdatedAt.UTC()
 	if me.AIConsentAt != nil {

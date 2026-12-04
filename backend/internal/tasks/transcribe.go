@@ -15,6 +15,7 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/rustatian/reflection_read/backend/internal/db"
+	"github.com/rustatian/reflection_read/backend/internal/envelope"
 	"github.com/rustatian/reflection_read/backend/internal/library"
 	"github.com/rustatian/reflection_read/backend/internal/media"
 )
@@ -120,6 +121,7 @@ type TranscribeWorkerConfig struct {
 	Pool                   *pgxpool.Pool
 	Objects                ObjectInspector
 	Transcriber            Transcriber
+	EnvelopeCipher         *envelope.Cipher
 	MaxRetries             int
 	DailyAICostLimitMicros int64
 	Now                    func() time.Time
@@ -131,6 +133,7 @@ type TranscribeWorker struct {
 	pool                 *pgxpool.Pool
 	objects              ObjectInspector
 	transcriber          Transcriber
+	envelopeCipher       *envelope.Cipher
 	maxRetries           int
 	dailyCostLimitMicros int64
 	now                  func() time.Time
@@ -163,6 +166,7 @@ func NewTranscribeWorker(cfg *TranscribeWorkerConfig) *TranscribeWorker {
 		pool:                 cfg.Pool,
 		objects:              cfg.Objects,
 		transcriber:          cfg.Transcriber,
+		envelopeCipher:       cfg.EnvelopeCipher,
 		maxRetries:           maxRetries,
 		dailyCostLimitMicros: dailyLimit,
 		now:                  nowFn,
@@ -319,6 +323,18 @@ func (w *TranscribeWorker) persistTranscriptTx(ctx context.Context, in *persistT
 			return fmt.Errorf("insert transcribe usage_ledger: %w", err)
 		}
 
+		storedTranscript := in.transcript
+		if w.envelopeCipher != nil {
+			key, err := w.envelopeCipher.WriteKeyTx(ctx, tx, in.ids.userID)
+			if err != nil {
+				return fmt.Errorf("load user encryption key for transcript: %w", err)
+			}
+			storedTranscript, err = key.EncryptString(envelope.FieldAAD(in.ids.userID, "notes", in.ids.noteID.String(), "content"), in.transcript)
+			if err != nil {
+				return fmt.Errorf("encrypt voice transcript: %w", err)
+			}
+		}
+
 		if _, err := tx.Exec(ctx,
 			`UPDATE notes
 			 SET content = $2,
@@ -327,7 +343,7 @@ func (w *TranscribeWorker) persistTranscriptTx(ctx context.Context, in *persistT
 			     audio_size_bytes = $3
 			 WHERE id = $1 AND deleted_at IS NULL AND transcription_status IS DISTINCT FROM 'ready'`,
 			in.ids.noteID.String(),
-			in.transcript,
+			storedTranscript,
 			int32(in.realSize),
 		); err != nil {
 			return fmt.Errorf("persist voice transcript: %w", err)

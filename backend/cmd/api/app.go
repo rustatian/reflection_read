@@ -19,6 +19,7 @@ import (
 	"github.com/rustatian/reflection_read/backend/internal/billing"
 	"github.com/rustatian/reflection_read/backend/internal/books"
 	"github.com/rustatian/reflection_read/backend/internal/deltas"
+	"github.com/rustatian/reflection_read/backend/internal/envelope"
 	"github.com/rustatian/reflection_read/backend/internal/insights"
 	"github.com/rustatian/reflection_read/backend/internal/library"
 	"github.com/rustatian/reflection_read/backend/internal/me"
@@ -45,14 +46,15 @@ type apiApp struct {
 }
 
 type appDeps struct {
-	auth       auth.ServiceConfig
-	me         me.ServiceConfig
-	books      books.ServiceConfig
-	lib        library.ServiceConfig
-	insights   insights.ServiceConfig
-	sync       deltas.ServiceConfig
-	billing    billing.ServiceConfig
-	mediaStore *media.GCSStore
+	auth           auth.ServiceConfig
+	me             me.ServiceConfig
+	books          books.ServiceConfig
+	lib            library.ServiceConfig
+	insights       insights.ServiceConfig
+	sync           deltas.ServiceConfig
+	billing        billing.ServiceConfig
+	mediaStore     *media.GCSStore
+	envelopeCipher *envelope.Cipher
 }
 
 func newAppDeps(pool *pgxpool.Pool, logger *slog.Logger, limits apiLimits) *appDeps {
@@ -124,6 +126,9 @@ func newAPIApp(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, logger *
 	}()
 
 	deps := newAppDeps(pool, logger, limits)
+	if err := app.initEncryption(ctx, cfg, deps); err != nil {
+		return nil, err
+	}
 	if err := app.initAuth(cfg, deps); err != nil {
 		return nil, err
 	}
@@ -190,6 +195,33 @@ func (a *apiApp) Close() error {
 		errs = append(errs, c.Close())
 	}
 	return errors.Join(errs...)
+}
+
+func (a *apiApp) initEncryption(ctx context.Context, cfg *apiConfig, deps *appDeps) error {
+	if cfg.CloudKMSKeyName == "" {
+		return nil
+	}
+
+	openCtx, cancel := context.WithTimeout(ctx, startupTimeout)
+	kmsWrapper, err := envelope.NewKMSKeyWrapper(openCtx, cfg.CloudKMSKeyName)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("configure cloud kms wrapper: %w", err)
+	}
+	a.closers = append(a.closers, kmsWrapper)
+
+	cipher, err := envelope.NewCipher(&envelope.Config{Wrapper: kmsWrapper})
+	if err != nil {
+		return fmt.Errorf("configure envelope cipher: %w", err)
+	}
+	deps.envelopeCipher = cipher
+	deps.auth.EnvelopeCipher = cipher
+	deps.me.EnvelopeCipher = cipher
+	deps.lib.EnvelopeCipher = cipher
+	deps.insights.EnvelopeCipher = cipher
+	deps.sync.EnvelopeCipher = cipher
+	deps.billing.EnvelopeCipher = cipher
+	return nil
 }
 
 func (a *apiApp) initAuth(cfg *apiConfig, deps *appDeps) error {
@@ -355,18 +387,21 @@ func (a *apiApp) initTasks(ctx context.Context, cfg *apiConfig, pool *pgxpool.Po
 		Pool:                   pool,
 		Objects:                deps.mediaStore,
 		Transcriber:            geminiClient,
+		EnvelopeCipher:         deps.envelopeCipher,
 		DailyAICostLimitMicros: limits.dailyAICostLimitMicros,
 		Logger:                 a.logger,
 	})
 	a.reflectWorker = tasks.NewReflectWorker(&tasks.ReflectWorkerConfig{
 		Pool:                   pool,
 		Reflector:              geminiClient,
+		EnvelopeCipher:         deps.envelopeCipher,
 		DailyAICostLimitMicros: limits.dailyAICostLimitMicros,
 		Logger:                 a.logger,
 	})
 	a.insightWorker = tasks.NewInsightWorker(&tasks.InsightWorkerConfig{
 		Pool:                   pool,
 		Generator:              geminiClient,
+		EnvelopeCipher:         deps.envelopeCipher,
 		DailyAICostLimitMicros: limits.dailyAICostLimitMicros,
 		Logger:                 a.logger,
 	})

@@ -15,6 +15,7 @@ import (
 
 	"github.com/rustatian/reflection_read/backend/internal/auth"
 	"github.com/rustatian/reflection_read/backend/internal/db"
+	"github.com/rustatian/reflection_read/backend/internal/envelope"
 	"github.com/rustatian/reflection_read/backend/internal/insights"
 	"github.com/rustatian/reflection_read/backend/internal/library"
 	"github.com/rustatian/reflection_read/backend/internal/me"
@@ -49,22 +50,24 @@ type PullResult struct {
 
 // ServiceConfig wires dependencies for SyncService.
 type ServiceConfig struct {
-	Pool          *pgxpool.Pool
-	Media         MediaSigner
-	CatalogCovers library.CatalogCoverURLer
-	QuotaLimits   auth.QuotaLimits
-	Now           func() time.Time
-	Logger        *slog.Logger
+	Pool           *pgxpool.Pool
+	Media          MediaSigner
+	CatalogCovers  library.CatalogCoverURLer
+	EnvelopeCipher *envelope.Cipher
+	QuotaLimits    auth.QuotaLimits
+	Now            func() time.Time
+	Logger         *slog.Logger
 }
 
 // Service serves monotonic cursor-paginated tenant deltas from repeatable-read snapshots.
 type Service struct {
-	pool          *pgxpool.Pool
-	media         MediaSigner
-	catalogCovers library.CatalogCoverURLer
-	quotaLimits   auth.QuotaLimits
-	now           func() time.Time
-	logger        *slog.Logger
+	pool           *pgxpool.Pool
+	media          MediaSigner
+	catalogCovers  library.CatalogCoverURLer
+	envelopeCipher *envelope.Cipher
+	quotaLimits    auth.QuotaLimits
+	now            func() time.Time
+	logger         *slog.Logger
 }
 
 // NewService constructs a SyncService with safe defaults.
@@ -82,12 +85,13 @@ func NewService(cfg *ServiceConfig) *Service {
 	}
 
 	return &Service{
-		pool:          cfg.Pool,
-		media:         cfg.Media,
-		catalogCovers: cfg.CatalogCovers,
-		quotaLimits:   cfg.QuotaLimits.Normalize(),
-		now:           nowFn,
-		logger:        logger,
+		pool:           cfg.Pool,
+		media:          cfg.Media,
+		catalogCovers:  cfg.CatalogCovers,
+		envelopeCipher: cfg.EnvelopeCipher,
+		quotaLimits:    cfg.QuotaLimits.Normalize(),
+		now:            nowFn,
+		logger:         logger,
 	}
 }
 
@@ -111,7 +115,7 @@ func (s *Service) PullDelta(ctx context.Context, userID uuid.UUID, cursor int64,
 	}
 
 	err := db.WithTenantSnapshotTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
-		profile, err := auth.LoadProfileTx(ctx, tx, userID, now, s.quotaLimits)
+		profile, err := auth.LoadProfileTx(ctx, tx, userID, now, s.quotaLimits, s.envelopeCipher)
 		if err != nil {
 			return err
 		}
@@ -158,16 +162,16 @@ func (s *Service) PullDelta(ctx context.Context, userID uuid.UUID, cursor int64,
 		if out.Skills, err = library.LoadSkillsByIDsTx(ctx, tx, skillIDs); err != nil {
 			return err
 		}
-		if out.Notes, err = library.LoadNotesByIDsTx(ctx, tx, noteIDs); err != nil {
+		if out.Notes, err = library.LoadNotesByIDsTx(ctx, tx, userID, noteIDs, s.envelopeCipher); err != nil {
 			return err
 		}
-		if out.Reflections, err = library.LoadReflectionsByIDsTx(ctx, tx, reflectionIDs); err != nil {
+		if out.Reflections, err = library.LoadReflectionsByIDsTx(ctx, tx, userID, reflectionIDs, s.envelopeCipher); err != nil {
 			return err
 		}
-		if out.Actions, err = library.LoadActionsByIDsTx(ctx, tx, actionIDs); err != nil {
+		if out.Actions, err = library.LoadActionsByIDsTx(ctx, tx, userID, actionIDs, s.envelopeCipher); err != nil {
 			return err
 		}
-		if out.InsightSnapshots, err = insights.LoadSnapshotsByIDsTx(ctx, tx, snapshotIDs); err != nil {
+		if out.InsightSnapshots, err = insights.LoadSnapshotsByIDsTx(ctx, tx, userID, snapshotIDs, s.envelopeCipher); err != nil {
 			return err
 		}
 		return nil

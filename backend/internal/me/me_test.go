@@ -349,6 +349,14 @@ func seedFullTenant(t *testing.T, pool *pgxpool.Pool, label, provider string, en
 				sql:  "INSERT INTO usage_ledger (id, user_id, idempotency_key, operation, model) VALUES ($1, $2, $3, 'reflect', 'gemini-4-hydrogen')",
 				args: []any{uuid.NewV7().String(), userID.String(), "ledger-" + userID.String()},
 			},
+			{
+				sql:  "INSERT INTO idempotency_keys (user_id, idempotency_key, procedure, request_hash, response_payload, expires_at) VALUES ($1, $2, '/reflectionread.v1.LibraryService/AddBook', $3, $4, $5)",
+				args: []any{userID.String(), "idem-" + userID.String(), []byte("reqhash"), []byte("payload"), time.Now().Add(time.Hour)},
+			},
+			{
+				sql:  "INSERT INTO user_keys (user_id, wrapped_dek, kms_key_version) VALUES ($1, $2, 'v1')",
+				args: []any{userID.String(), []byte("wrapped-dek-" + label)},
+			},
 		}
 		for _, s := range stmts {
 			if _, err := tx.Exec(ctx, s.sql, s.args...); err != nil {
@@ -989,6 +997,7 @@ func TestDeleteMe(t *testing.T) {
 
 	allTenantTables := []string{
 		"users",
+		"user_keys",
 		"user_identities",
 		"user_sessions",
 		"user_books",
@@ -1002,6 +1011,7 @@ func TestDeleteMe(t *testing.T) {
 		"entitlements",
 		"iap_events",
 		"usage_ledger",
+		"idempotency_keys",
 	}
 
 	countTenantRows := func(t *testing.T, uid uuid.UUID) map[string]int {
@@ -1023,7 +1033,7 @@ func TestDeleteMe(t *testing.T) {
 		return counts
 	}
 
-	t.Run("revokes Apple token with valid ES256 client_secret, deletes GCS prefix, and cascades all 14 tenant tables", func(t *testing.T) {
+	t.Run("revokes Apple token with valid ES256 client_secret, deletes GCS prefix, and cascades all 16 tenant tables", func(t *testing.T) {
 		var (
 			revokeMu      sync.Mutex
 			revokedTokens []string

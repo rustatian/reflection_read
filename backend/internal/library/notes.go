@@ -16,6 +16,7 @@ import (
 
 	"github.com/rustatian/reflection_read/backend/internal/auth"
 	"github.com/rustatian/reflection_read/backend/internal/db"
+	"github.com/rustatian/reflection_read/backend/internal/envelope"
 	"github.com/rustatian/reflection_read/backend/internal/media"
 )
 
@@ -132,6 +133,7 @@ func (s *Service) ListBookNotes(ctx context.Context, userID uuid.UUID, input *Li
 		defer rows.Close()
 
 		loaded, err := scanNotes(rows)
+		rows.Close()
 		if err != nil {
 			return err
 		}
@@ -139,6 +141,9 @@ func (s *Service) ListBookNotes(ctx context.Context, userID uuid.UUID, input *Li
 			loaded = loaded[:limit]
 			last := loaded[len(loaded)-1]
 			nextCursor = new(encodeTimeIDCursor(last.CreatedAt, last.ID))
+		}
+		if err := decryptNotesTx(ctx, tx, userID, s.envelopeCipher, loaded); err != nil {
+			return err
 		}
 		items = loaded
 		return nil
@@ -188,6 +193,18 @@ func (s *Service) CreateTextNote(ctx context.Context, userID uuid.UUID, input *C
 			return nil, err
 		}
 
+		storedContent := input.Content
+		if s.envelopeCipher != nil {
+			key, keyErr := s.envelopeCipher.WriteKeyTx(ctx, tx, userID)
+			if keyErr != nil {
+				return nil, fmt.Errorf("load user encryption key for note: %w", keyErr)
+			}
+			storedContent, keyErr = key.EncryptString(envelope.FieldAAD(userID, "notes", noteID.String(), "content"), input.Content)
+			if keyErr != nil {
+				return nil, fmt.Errorf("encrypt note content: %w", keyErr)
+			}
+		}
+
 		row := tx.QueryRow(ctx,
 			`INSERT INTO notes (id, user_id, user_book_id, kind, content, created_at)
 			 VALUES ($1, $2, $3, 'text', $4, $5)
@@ -195,7 +212,7 @@ func (s *Service) CreateTextNote(ctx context.Context, userID uuid.UUID, input *C
 			           waveform_peaks, audio_duration_sec, audio_size_bytes,
 			           transcription_status, transcription_error,
 			           created_at, updated_at, deleted_at, sync_seq`,
-			noteID.String(), userID.String(), bookID.String(), input.Content, createdAt,
+			noteID.String(), userID.String(), bookID.String(), storedContent, createdAt,
 		)
 		n, err := scanNoteRow(row)
 		if err != nil {
@@ -204,6 +221,7 @@ func (s *Service) CreateTextNote(ctx context.Context, userID uuid.UUID, input *C
 			}
 			return nil, fmt.Errorf("insert text note: %w", err)
 		}
+		n.Content = input.Content
 		return n, nil
 	})
 	if err != nil {
@@ -362,6 +380,18 @@ func (s *Service) UpdateNote(ctx context.Context, userID uuid.UUID, rawNoteID, c
 
 	now := s.now().UTC()
 	note, err := s.runIdempotentTx(ctx, userID, idem, now, func(tx pgx.Tx) (*Note, error) {
+		storedContent := content
+		if s.envelopeCipher != nil {
+			key, keyErr := s.envelopeCipher.WriteKeyTx(ctx, tx, userID)
+			if keyErr != nil {
+				return nil, fmt.Errorf("load user encryption key for note update: %w", keyErr)
+			}
+			storedContent, keyErr = key.EncryptString(envelope.FieldAAD(userID, "notes", noteID.String(), "content"), content)
+			if keyErr != nil {
+				return nil, fmt.Errorf("encrypt note content: %w", keyErr)
+			}
+		}
+
 		row := tx.QueryRow(ctx,
 			`UPDATE notes
 			 SET content = $2
@@ -370,7 +400,7 @@ func (s *Service) UpdateNote(ctx context.Context, userID uuid.UUID, rawNoteID, c
 			           waveform_peaks, audio_duration_sec, audio_size_bytes,
 			           transcription_status, transcription_error,
 			           created_at, updated_at, deleted_at, sync_seq`,
-			noteID.String(), content,
+			noteID.String(), storedContent,
 		)
 		n, err := scanNoteRow(row)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -379,6 +409,7 @@ func (s *Service) UpdateNote(ctx context.Context, userID uuid.UUID, rawNoteID, c
 		if err != nil {
 			return nil, fmt.Errorf("update note: %w", err)
 		}
+		n.Content = content
 		return n, nil
 	})
 	if err != nil {
@@ -542,7 +573,7 @@ func (s *Service) preflightTranscribeNote(
 ) (transcribePreflight, error) {
 	var out transcribePreflight
 	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
-		n, loadErr := loadActiveNoteTx(ctx, tx, noteID.String())
+		n, loadErr := loadActiveNoteTx(ctx, tx, userID, noteID.String(), s.envelopeCipher)
 		if loadErr != nil {
 			return loadErr
 		}
@@ -589,7 +620,7 @@ func (s *Service) markNoteProcessingTx(
 	var out markProcessingResult
 	err := db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		if idem != nil && idem.Key != "" {
-			stored, found, lookupErr := lookupIdempotencyTx[Note](ctx, tx, idem, now)
+			stored, found, lookupErr := lookupIdempotencyTx[Note](ctx, tx, userID, idem, now, s.envelopeCipher)
 			if lookupErr != nil {
 				return lookupErr
 			}
@@ -599,7 +630,7 @@ func (s *Service) markNoteProcessingTx(
 			}
 		}
 
-		current, loadErr := loadActiveNoteTx(ctx, tx, noteID.String())
+		current, loadErr := loadActiveNoteTx(ctx, tx, userID, noteID.String(), s.envelopeCipher)
 		if loadErr != nil {
 			return loadErr
 		}
@@ -609,7 +640,7 @@ func (s *Service) markNoteProcessingTx(
 		if current.TranscriptionStatus != nil && (*current.TranscriptionStatus == "ready" || *current.TranscriptionStatus == "processing") {
 			out.note = current
 			if *current.TranscriptionStatus == "ready" && idem != nil && idem.Key != "" {
-				return saveIdempotencyTx(ctx, tx, userID, idem, current, now.Add(s.idempotencyTTL))
+				return saveIdempotencyTx(ctx, tx, userID, idem, current, now.Add(s.idempotencyTTL), s.envelopeCipher)
 			}
 			return nil
 		}
@@ -646,6 +677,9 @@ func (s *Service) markNoteProcessingTx(
 		}
 		if scanErr != nil {
 			return fmt.Errorf("mark voice note processing: %w", scanErr)
+		}
+		if err := decryptNoteTx(ctx, tx, userID, s.envelopeCipher, scanned); err != nil {
+			return err
 		}
 		out.note = scanned
 		out.shouldSend = true
@@ -730,7 +764,7 @@ func (s *Service) revertProcessingStatusBestEffort(
 	}
 }
 
-func loadActiveNoteTx(ctx context.Context, tx pgx.Tx, noteID string) (*Note, error) {
+func loadActiveNoteTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, noteID string, cipher *envelope.Cipher) (*Note, error) {
 	row := tx.QueryRow(ctx,
 		`SELECT id::text, user_book_id::text, kind, content, audio_gcs_key,
 		        waveform_peaks, audio_duration_sec, audio_size_bytes,
@@ -747,11 +781,14 @@ func loadActiveNoteTx(ctx context.Context, tx pgx.Tx, noteID string) (*Note, err
 	if err != nil {
 		return nil, fmt.Errorf("load active note: %w", err)
 	}
+	if err := decryptNoteTx(ctx, tx, userID, cipher, n); err != nil {
+		return nil, err
+	}
 	return n, nil
 }
 
 // LoadNotesByIDsTx loads tenant notes (including tombstones) in the exact order of ids.
-func LoadNotesByIDsTx(ctx context.Context, tx pgx.Tx, ids []string) ([]*Note, error) {
+func LoadNotesByIDsTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, ids []string, cipher *envelope.Cipher) ([]*Note, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -771,7 +808,11 @@ func LoadNotesByIDsTx(ctx context.Context, tx pgx.Tx, ids []string) ([]*Note, er
 	defer rows.Close()
 
 	loaded, err := scanNotes(rows)
+	rows.Close()
 	if err != nil {
+		return nil, err
+	}
+	if err := decryptNotesTx(ctx, tx, userID, cipher, loaded); err != nil {
 		return nil, err
 	}
 
@@ -786,6 +827,27 @@ func LoadNotesByIDsTx(ctx context.Context, tx pgx.Tx, ids []string) ([]*Note, er
 		}
 	}
 	return ordered, nil
+}
+
+func decryptNoteTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, cipher *envelope.Cipher, n *Note) error {
+	if n == nil || n.Content == "" {
+		return nil
+	}
+	plain, err := cipher.DecryptStringTx(ctx, tx, userID, envelope.FieldAAD(userID, "notes", n.ID, "content"), n.Content)
+	if err != nil {
+		return fmt.Errorf("decrypt note content: %w", err)
+	}
+	n.Content = plain
+	return nil
+}
+
+func decryptNotesTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, cipher *envelope.Cipher, notes []*Note) error {
+	for _, n := range notes {
+		if err := decryptNoteTx(ctx, tx, userID, cipher, n); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func scanNotes(rows pgx.Rows) ([]*Note, error) {
