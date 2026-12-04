@@ -26,6 +26,14 @@ struct MeShellView: View {
     @State private var newFocusSkillText = ""
     @State private var showDeleteAccountSheet = false
     @State private var showOfferCodeRedemption = false
+    @State private var aiConsentEnabled = false
+    @State private var showRevokeConsentDialog = false
+    @State private var isConfirmingConsentRevoke = false
+    @State private var isExportingData = false
+    @State private var exportTask: Task<Void, Never>?
+    @State private var exportShareItem: ExportShareItem?
+    @State private var pendingExportCleanupURL: URL?
+    @State private var privacyErrorMessage: String?
     @State private var errorMessage: String?
 
     private var localProfile: LocalReaderProfile? {
@@ -161,6 +169,57 @@ struct MeShellView: View {
                 Task {
                     await billingCoordinator.handleOfferCodeRedemption(result)
                 }
+            }
+            .onAppear {
+                aiConsentEnabled = profile.hasAIConsent
+            }
+            .onDisappear {
+                exportTask?.cancel()
+                exportTask = nil
+                if exportShareItem == nil {
+                    cleanupExportFile()
+                }
+            }
+            .onChange(of: profile.hasAIConsent) { _, newValue in
+                aiConsentEnabled = newValue
+            }
+            .onChange(of: aiConsentEnabled) { _, newValue in
+                guard newValue != profile.hasAIConsent else { return }
+                if newValue {
+                    sessionStore.presentAIConsent()
+                } else {
+                    showRevokeConsentDialog = true
+                }
+            }
+            .onChange(of: showRevokeConsentDialog) { _, isPresented in
+                if !isPresented && !isConfirmingConsentRevoke && !sessionStore.isSavingConsent {
+                    aiConsentEnabled = profile.hasAIConsent
+                }
+            }
+            .onChange(of: sessionStore.showAIConsentSheet) { _, isPresented in
+                if !isPresented && !sessionStore.isSavingConsent {
+                    aiConsentEnabled = profile.hasAIConsent
+                }
+            }
+            .confirmationDialog(
+                "Withdraw AI consent?",
+                isPresented: $showRevokeConsentDialog,
+                titleVisibility: .visible
+            ) {
+                Button("Withdraw consent", role: .destructive) {
+                    isConfirmingConsentRevoke = true
+                    Task {
+                        await handleRevokeAIConsent()
+                    }
+                }
+                Button("Cancel", role: .cancel) {
+                    aiConsentEnabled = profile.hasAIConsent
+                }
+            } message: {
+                Text("Cloud AI voice transcription, book reflections, and reading insights will stop immediately. Your local library and text notes stay available, and you can allow AI again anytime.")
+            }
+            .sheet(item: $exportShareItem, onDismiss: cleanupExportFile) { item in
+                ShareActivitySheet(fileURL: item.fileURL)
             }
         }
     }
@@ -541,22 +600,68 @@ struct MeShellView: View {
                 .font(AppTypography.cardTitle)
                 .foregroundStyle(palette.textPrimary)
 
-            HStack {
-                Text("AI processing consent")
-                    .font(AppTypography.subheadline)
-                    .foregroundStyle(palette.textPrimary)
-                Spacer()
-                Text(profile.hasAIConsent ? "Allowed" : "Not granted")
-                    .font(.system(.footnote, design: .default, weight: .semibold))
-                    .foregroundStyle(profile.hasAIConsent ? palette.accent : palette.textSecondary)
+            Toggle(isOn: $aiConsentEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("AI Features & Consent")
+                        .font(AppTypography.subheadline)
+                        .foregroundStyle(palette.textPrimary)
+                    Text(
+                        profile.hasAIConsent
+                            ? "Cloud AI transcription, reflections, and insights are enabled."
+                            : "Disabled. Your library and text notes remain available."
+                    )
+                    .font(AppTypography.footnote)
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .tint(palette.accent)
+            .disabled(sessionStore.isSavingConsent)
+
+            if sessionStore.isSavingConsent {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(palette.accent)
+                    Text("Updating AI consent...")
+                        .font(AppTypography.footnote)
+                        .foregroundStyle(palette.textSecondary)
+                }
             }
 
-            if !profile.hasAIConsent {
-                Button("Review AI consent") {
-                    sessionStore.presentAIConsent()
-                }
-                .buttonStyle(PrimaryButtonStyle())
+            if let privacyErrorMessage {
+                Text(privacyErrorMessage)
+                    .font(AppTypography.footnote)
+                    .foregroundStyle(palette.destructive)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+
+            Divider()
+                .overlay(palette.border)
+
+            Button {
+                startExportMyData()
+            } label: {
+                HStack(spacing: 10) {
+                    if isExportingData {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(palette.accent)
+                    } else {
+                        Image(systemName: "square.and.arrow.up")
+                            .foregroundStyle(palette.accent)
+                            .accessibilityHidden(true)
+                    }
+                    Text(isExportingData ? "Preparing data export..." : "Export my data")
+                        .font(.system(.subheadline, design: .default, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(isExportingData || syncCoordinator == nil)
 
             Link("Privacy Policy", destination: GDPRConsentPolicy.privacyPolicyURL)
                 .font(.system(.subheadline, design: .default, weight: .semibold))
@@ -703,6 +808,65 @@ struct MeShellView: View {
             return
         }
         try? await AppStore.showManageSubscriptions(in: scene)
+    }
+
+    private func handleRevokeAIConsent() async {
+        privacyErrorMessage = nil
+        defer { isConfirmingConsentRevoke = false }
+
+        if let updatedProfile = await sessionStore.revokeAIConsent() {
+            aiConsentEnabled = updatedProfile.hasAIConsent
+            await syncCoordinator?.applyUpdatedProfile(updatedProfile)
+        } else {
+            aiConsentEnabled = profile.hasAIConsent
+            if let sessionError = sessionStore.errorMessage {
+                privacyErrorMessage = sessionError
+            }
+        }
+    }
+
+    private func startExportMyData() {
+        guard !isExportingData, syncCoordinator != nil else { return }
+        exportTask?.cancel()
+        exportTask = Task {
+            await handleExportMyData()
+        }
+    }
+
+    private func handleExportMyData() async {
+        guard !isExportingData, let syncCoordinator else { return }
+        privacyErrorMessage = nil
+        isExportingData = true
+        defer {
+            isExportingData = false
+            exportTask = nil
+        }
+
+        do {
+            let archive = try await syncCoordinator.exportMyData()
+            guard !Task.isCancelled, case .signedIn = sessionStore.state else { return }
+            cleanupExportFile()
+            let fileURL = try DataExportFileWriter.writeTemporaryFile(for: archive)
+            guard !Task.isCancelled, case .signedIn = sessionStore.state else {
+                DataExportFileWriter.removeTemporaryFile(at: fileURL)
+                return
+            }
+            pendingExportCleanupURL = fileURL
+            exportShareItem = ExportShareItem(fileURL: fileURL)
+        } catch APIError.cancelled {
+            return
+        } catch {
+            if !Task.isCancelled {
+                privacyErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func cleanupExportFile() {
+        if let pendingExportCleanupURL {
+            DataExportFileWriter.removeTemporaryFile(at: pendingExportCleanupURL)
+            self.pendingExportCleanupURL = nil
+        }
     }
 
     private func initials(for name: String) -> String {

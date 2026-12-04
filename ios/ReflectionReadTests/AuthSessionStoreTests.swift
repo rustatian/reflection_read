@@ -283,4 +283,89 @@ struct AuthSessionStoreTests {
         #expect(wiped.withLock { $0 } == true)
         #expect(store.state == .signedOut)
     }
+
+    @Test
+    func revokesAIConsentUpdatesProfileWithoutRepromptingSheet() async {
+        let consented = Self.makeProfile(consented: true)
+        let revoked = Self.makeProfile(consented: false)
+        let tokenStore = AppTestTokenStore(initialTokens: Self.makeTokens())
+        let client = AppMockAuthClient(revokeConsentHandler: { accessToken in
+            #expect(accessToken == "jwt-access-valid")
+            return revoked
+        })
+        let coordinator = SessionTokenCoordinator(
+            tokenStore: tokenStore,
+            authClient: client,
+            now: { Self.fixedNow }
+        )
+        let store = AuthSessionStore(
+            authClient: client,
+            tokenCoordinator: coordinator,
+            initialState: .signedIn(consented)
+        )
+
+        let updated = await store.revokeAIConsent()
+
+        #expect(updated == revoked)
+        #expect(await client.revokeConsentCallCount == 1)
+        #expect(store.state == .signedIn(revoked))
+        #expect(store.showAIConsentSheet == false)
+        #expect(store.errorMessage == nil)
+    }
+
+    @Test
+    func revokeAIConsentClearsSessionWhenUnauthenticated() async throws {
+        let consented = Self.makeProfile(consented: true)
+        let tokenStore = AppTestTokenStore(initialTokens: Self.makeTokens())
+        let client = AppMockAuthClient(
+            refreshHandler: { _ throws(AuthError) in throw .unauthenticated },
+            revokeConsentHandler: { _ throws(AuthError) in throw .unauthenticated }
+        )
+        let coordinator = SessionTokenCoordinator(
+            tokenStore: tokenStore,
+            authClient: client,
+            now: { Self.fixedNow }
+        )
+        let wiped = Mutex(false)
+        let store = AuthSessionStore(
+            authClient: client,
+            tokenCoordinator: coordinator,
+            initialState: .signedIn(consented),
+            onClearLocalData: {
+                wiped.withLock { $0 = true }
+            }
+        )
+
+        let updated = await store.revokeAIConsent()
+
+        #expect(updated == nil)
+        #expect(store.state == .signedOut)
+        #expect(try tokenStore.loadTokens() == nil)
+        #expect(wiped.withLock { $0 } == true)
+    }
+
+    @Test
+    func revokeAIConsentPreservesProfileAndReportsErrorOnServerFailure() async {
+        let consented = Self.makeProfile(consented: true)
+        let tokenStore = AppTestTokenStore(initialTokens: Self.makeTokens())
+        let client = AppMockAuthClient(revokeConsentHandler: { _ throws(AuthError) in
+            throw .unavailable("Service unavailable")
+        })
+        let coordinator = SessionTokenCoordinator(
+            tokenStore: tokenStore,
+            authClient: client,
+            now: { Self.fixedNow }
+        )
+        let store = AuthSessionStore(
+            authClient: client,
+            tokenCoordinator: coordinator,
+            initialState: .signedIn(consented)
+        )
+
+        let updated = await store.revokeAIConsent()
+
+        #expect(updated == nil)
+        #expect(store.state == .signedIn(consented))
+        #expect(store.errorMessage == "Service unavailable")
+    }
 }

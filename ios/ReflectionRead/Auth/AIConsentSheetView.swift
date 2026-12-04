@@ -58,7 +58,7 @@ struct AIConsentSheetView: View {
                         ConsentPointRow(
                             systemImage: "hand.raised",
                             title: "Always your choice (GDPR)",
-                            detail: "You can continue without AI and still manage your library and text notes. You can allow AI later or delete your account and cloud data anytime in Me."
+                            detail: "You can continue without AI and still manage your library and text notes. You can allow or withdraw AI consent, export your data, or delete your account anytime in Me."
                         )
                     }
                     .padding(16)

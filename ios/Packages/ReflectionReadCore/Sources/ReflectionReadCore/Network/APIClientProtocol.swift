@@ -21,5 +21,6 @@ public protocol APIClientProtocol: Sendable {
     func updateMe(_ mutation: UpdateMeMutation) async throws(APIError) -> ReaderProfile
     func initAvatarUpload(contentType: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo
     func deleteMe() async throws(APIError)
+    func exportMyData() async throws(APIError) -> DataExportArchive
     func syncBilling() async throws(APIError) -> BillingSyncResult
 }

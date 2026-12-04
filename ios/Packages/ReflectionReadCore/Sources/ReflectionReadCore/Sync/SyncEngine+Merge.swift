@@ -5,9 +5,10 @@ extension SyncEngine {
     func pullDeltas(
         apiClient: any APIClientProtocol,
         generation: UInt64
-    ) async throws(APIError) -> (pages: Int, finalCursor: Int64) {
+    ) async throws(APIError) -> (pages: Int, finalCursor: Int64, latestProfile: ReaderProfile?) {
         var cursor = try currentCursor()
         var pagesPulled = 0
+        var latestProfile: ReaderProfile?
 
         while true {
             try ensureActiveGeneration(generation)
@@ -41,6 +42,7 @@ extension SyncEngine {
             }
             if let profile = page.profile {
                 try upsertProfile(profile, pendingEntityKeys: pendingKeys)
+                latestProfile = profile
             }
             if let entitlement = page.entitlement ?? page.profile?.entitlement {
                 try upsertEntitlement(entitlement)
@@ -59,7 +61,7 @@ extension SyncEngine {
             }
         }
 
-        return (pagesPulled, cursor)
+        return (pagesPulled, cursor, latestProfile)
     }
 
     func applyRemoteBook(

@@ -84,6 +84,9 @@ struct ReflectionReadApp: App {
         coordinator.onUnauthenticated = { [weak sessionStore] in
             await sessionStore?.handleUnauthenticatedSession()
         }
+        coordinator.onProfileSynced = { [weak sessionStore] profile in
+            sessionStore?.applyProfileUpdate(profile)
+        }
 
         let usesRevenueCat = !configuration.revenueCatAppleAPIKey.isEmpty
         let billingStoreClient: any BillingStoreClientProtocol = if usesRevenueCat {

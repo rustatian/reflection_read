@@ -74,4 +74,39 @@ struct ProtoMapperTests {
         }
         #expect(error == .unavailable("Received an incomplete session from the server."))
     }
+
+    @Test
+    func mapsDataExportResponseAndFallsBackWhenFilenameBlank() throws {
+        let exportedAt = Date(timeIntervalSince1970: 1_800_000_123)
+        let payload = Data(#"{"schema_version":"2026-12-v1"}"#.utf8)
+
+        var full = Reflectionread_V1_ExportMyDataResponse()
+        full.jsonData = payload
+        full.filename = "reflection-read-export-2026-12-04.json"
+        full.exportedAt = Google_Protobuf_Timestamp(date: exportedAt)
+        full.schemaVersion = "2026-12-v1"
+
+        let mapped = try ProtoMapper.mapDataExport(full)
+        #expect(mapped.jsonData == payload)
+        #expect(mapped.filename == "reflection-read-export-2026-12-04.json")
+        #expect(mapped.exportedAt == exportedAt)
+        #expect(mapped.schemaVersion == "2026-12-v1")
+
+        var blankName = Reflectionread_V1_ExportMyDataResponse()
+        blankName.jsonData = payload
+        blankName.filename = "   "
+        blankName.exportedAt = Google_Protobuf_Timestamp(date: exportedAt)
+
+        let fallback = try ProtoMapper.mapDataExport(blankName)
+        #expect(fallback.filename == "reflection-read-export.json")
+    }
+
+    @Test
+    func rejectsEmptyDataExportPayload() {
+        let empty = Reflectionread_V1_ExportMyDataResponse()
+        let error = #expect(throws: APIError.self) {
+            _ = try ProtoMapper.mapDataExport(empty)
+        }
+        #expect(error == .unavailable("Received an empty data export from the server."))
+    }
 }

@@ -115,6 +115,98 @@ struct AppSyncCoordinatorTests {
         let reflectIndex = try #require(recordedCalls.firstIndex(of: "GenerateBookReflection"))
         #expect(noteIndex < reflectIndex)
     }
+
+    @Test
+    func exportMyDataReturnsArchiveAndAppliesRevokedProfileLocally() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-export-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let recorder = RecordingReflectionAPIClient()
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            mediaClient: NoopStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        let archive = try await coordinator.exportMyData()
+        #expect(archive.filename == "reflection-read-export-2026-12-04.json")
+        #expect(archive.schemaVersion == "2026-12-v1")
+        #expect(archive.jsonData == Data(#"{"profile":{"display_name":"Olga"}}"#.utf8))
+
+        let consented = ReaderProfile(
+            id: "01950000-0000-7000-8000-000000000001",
+            displayName: "Olga",
+            aiConsentAt: Date(timeIntervalSince1970: 1_800_000_000)
+        )
+        await coordinator.applyUpdatedProfile(consented)
+        let revoked = ReaderProfile(
+            id: "01950000-0000-7000-8000-000000000001",
+            displayName: "Olga",
+            aiConsentAt: nil
+        )
+        await coordinator.applyUpdatedProfile(revoked)
+
+        let readContext = ModelContext(container)
+        let profiles = try readContext.fetch(FetchDescriptor<LocalReaderProfile>())
+        let stored = try #require(profiles.first)
+        #expect(stored.aiConsentAt == nil)
+    }
+
+    @Test
+    func exportMyDataTriggersUnauthenticatedCallbackWhenRejected() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-export-unauth-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: UnauthenticatedStubAPIClient(),
+            mediaClient: NoopStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+        var unauthCalled = false
+        coordinator.onUnauthenticated = {
+            unauthCalled = true
+        }
+
+        await #expect(throws: APIError.unauthenticated) {
+            _ = try await coordinator.exportMyData()
+        }
+        #expect(unauthCalled == true)
+    }
+
+    @Test
+    func syncNowPropagatesRemoteProfileUpdatesViaOnProfileSynced() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-profile-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let remoteRevokedProfile = ReaderProfile(
+            id: "01950000-0000-7000-8000-000000000001",
+            displayName: "Olga",
+            aiConsentAt: nil
+        )
+        let recorder = RecordingReflectionAPIClient(pulledProfile: remoteRevokedProfile)
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            mediaClient: NoopStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+        var receivedProfile: ReaderProfile?
+        coordinator.onProfileSynced = { profile in
+            receivedProfile = profile
+        }
+
+        await coordinator.syncNow(ignoreBackoff: true)
+
+        #expect(receivedProfile == remoteRevokedProfile)
+    }
 }
 
 private struct UnauthenticatedStubAPIClient: APIClientProtocol {
@@ -140,15 +232,26 @@ private struct UnauthenticatedStubAPIClient: APIClientProtocol {
     func updateMe(_ mutation: UpdateMeMutation) async throws(APIError) -> ReaderProfile { throw .unauthenticated }
     func initAvatarUpload(contentType: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unauthenticated }
     func deleteMe() async throws(APIError) { throw .unauthenticated }
+    func exportMyData() async throws(APIError) -> DataExportArchive { throw .unauthenticated }
     func syncBilling() async throws(APIError) -> BillingSyncResult { throw .unauthenticated }
 }
 
 private actor RecordingReflectionAPIClient: APIClientProtocol {
     private(set) var calls: [String] = []
+    private let pulledProfile: ReaderProfile?
+
+    init(pulledProfile: ReaderProfile? = nil) {
+        self.pulledProfile = pulledProfile
+    }
 
     func pullDelta(cursor: Int64, limit: Int) async throws(APIError) -> DeltaPageDTO {
         calls.append("PullDelta")
-        return DeltaPageDTO(nextCursor: max(cursor, 1), hasMore: false, serverTime: Date())
+        return DeltaPageDTO(
+            nextCursor: max(cursor, 1),
+            hasMore: false,
+            serverTime: Date(),
+            profile: pulledProfile
+        )
     }
 
     func addBook(_ mutation: AddBookMutation, idempotencyKey: String) async throws(APIError) -> UserBookDTO {
@@ -205,6 +308,15 @@ private actor RecordingReflectionAPIClient: APIClientProtocol {
     func updateMe(_ mutation: UpdateMeMutation) async throws(APIError) -> ReaderProfile { throw .unavailable("unused") }
     func initAvatarUpload(contentType: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unavailable("unused") }
     func deleteMe() async throws(APIError) {}
+    func exportMyData() async throws(APIError) -> DataExportArchive {
+        calls.append("ExportMyData")
+        return DataExportArchive(
+            jsonData: Data(#"{"profile":{"display_name":"Olga"}}"#.utf8),
+            filename: "reflection-read-export-2026-12-04.json",
+            exportedAt: Date(timeIntervalSince1970: 1_800_000_000),
+            schemaVersion: "2026-12-v1"
+        )
+    }
     func syncBilling() async throws(APIError) -> BillingSyncResult { throw .unavailable("unused") }
 }
 

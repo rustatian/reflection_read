@@ -329,6 +329,7 @@ private struct OfflineLibraryStubAPIClient: APIClientProtocol {
     func updateMe(_ mutation: UpdateMeMutation) async throws(APIError) -> ReaderProfile { throw .unavailable("offline") }
     func initAvatarUpload(contentType: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unavailable("offline") }
     func deleteMe() async throws(APIError) { throw .unavailable("offline") }
+    func exportMyData() async throws(APIError) -> DataExportArchive { throw .unavailable("offline") }
     func syncBilling() async throws(APIError) -> BillingSyncResult { throw .unavailable("offline") }
 }
 
