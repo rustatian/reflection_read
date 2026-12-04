@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -315,6 +316,10 @@ func seedTenantFixture(t *testing.T, pool *pgxpool.Pool, label string) tenantFix
 				sql:  "INSERT INTO idempotency_keys (user_id, idempotency_key, procedure, request_hash, response_payload, expires_at) VALUES ($1, $2, '/reflectionread.v1.LibraryService/AddBook', $3, $4, $5)",
 				args: []any{f.userID.String(), "idem-key-" + f.userID.String(), []byte("reqhash"), []byte("resp-" + label), time.Now().Add(time.Hour)},
 			},
+			{
+				sql:  "INSERT INTO user_keys (user_id, wrapped_dek, kms_key_version) VALUES ($1, $2, 'v1')",
+				args: []any{f.userID.String(), []byte("wrapped-dek-" + label)},
+			},
 		}
 
 		for _, s := range stmts {
@@ -369,6 +374,16 @@ func TestRowLevelSecurityIsolation(t *testing.T) {
 		checkTenantBIntact string
 		wantBValue         string
 	}{
+		{
+			name:               "user_keys",
+			table:              "user_keys",
+			crossInsertSQL:     "INSERT INTO user_keys (user_id, wrapped_dek, kms_key_version) VALUES ($1, $2, 'forged')",
+			crossInsertArgs:    []any{tenantB.userID.String(), []byte("forged-dek")},
+			unfilteredUpdate:   "UPDATE user_keys SET kms_key_version = 'hijacked'",
+			unfilteredDelete:   "DELETE FROM user_keys",
+			checkTenantBIntact: "SELECT kms_key_version FROM user_keys",
+			wantBValue:         "v1",
+		},
 		{
 			name:               "idempotency_keys",
 			table:              "idempotency_keys",
@@ -804,6 +819,34 @@ func TestSyncSequenceAndSchemaConstraints(t *testing.T) {
 			},
 		},
 		{
+			name: "reflection_actions text accepts ciphertext over 500 characters while rejecting blank text",
+			run: func(t *testing.T) {
+				f := seedTenantFixture(t, appPool, "action-ciphertext-len")
+				ctx := t.Context()
+
+				longCiphertext := "enc:v1:" + strings.Repeat("a", 900)
+				err := db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
+					_, execErr := tx.Exec(ctx,
+						"INSERT INTO reflection_actions (id, user_id, user_book_id, text) VALUES ($1, $2, $3, $4)",
+						uuid.NewV7().String(), f.userID.String(), f.bookID.String(), longCiphertext,
+					)
+					return execErr
+				})
+				if err != nil {
+					t.Fatalf("insert long encrypted reflection action: %v", err)
+				}
+
+				err = db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
+					_, execErr := tx.Exec(ctx,
+						"INSERT INTO reflection_actions (id, user_id, user_book_id, text) VALUES ($1, $2, $3, '   ')",
+						uuid.NewV7().String(), f.userID.String(), f.bookID.String(),
+					)
+					return execErr
+				})
+				assertPGCode(t, err, "23514")
+			},
+		},
+		{
 			name: "hard deleting users cascades to child tenant tables",
 			run: func(t *testing.T) {
 				f := seedTenantFixture(t, appPool, "cascade-delete")
@@ -813,7 +856,7 @@ func TestSyncSequenceAndSchemaConstraints(t *testing.T) {
 					if _, err := tx.Exec(ctx, "DELETE FROM users"); err != nil {
 						return err
 					}
-					for _, tbl := range []string{"user_books", "notes", "reflections", "reflection_actions", "entitlements", "usage_ledger", "idempotency_keys"} {
+					for _, tbl := range []string{"user_keys", "user_books", "notes", "reflections", "reflection_actions", "entitlements", "usage_ledger", "idempotency_keys"} {
 						var n int
 						if err := tx.QueryRow(ctx, "SELECT count(*) FROM "+tbl).Scan(&n); err != nil {
 							return err

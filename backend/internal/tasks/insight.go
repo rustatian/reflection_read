@@ -17,6 +17,7 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/rustatian/reflection_read/backend/internal/db"
+	"github.com/rustatian/reflection_read/backend/internal/envelope"
 )
 
 const (
@@ -163,6 +164,7 @@ func buildInsightPrompt(input *InsightInput) string {
 type InsightWorkerConfig struct {
 	Pool                   *pgxpool.Pool
 	Generator              InsightGenerator
+	EnvelopeCipher         *envelope.Cipher
 	MaxRetries             int
 	DailyAICostLimitMicros int64
 	Now                    func() time.Time
@@ -173,6 +175,7 @@ type InsightWorkerConfig struct {
 type InsightWorker struct {
 	pool                 *pgxpool.Pool
 	generator            InsightGenerator
+	envelopeCipher       *envelope.Cipher
 	maxRetries           int
 	dailyCostLimitMicros int64
 	now                  func() time.Time
@@ -201,6 +204,7 @@ func NewInsightWorker(cfg *InsightWorkerConfig) *InsightWorker {
 	return &InsightWorker{
 		pool:                 cfg.Pool,
 		generator:            cfg.Generator,
+		envelopeCipher:       cfg.EnvelopeCipher,
 		maxRetries:           maxRetries,
 		dailyCostLimitMicros: dailyLimit,
 		now:                  nowFn,
@@ -354,6 +358,15 @@ func (w *InsightWorker) loadInsightContext(ctx context.Context, ids insightTaskI
 		if rowErr != nil {
 			return fmt.Errorf("load insight snapshot job: %w", rowErr)
 		}
+		if out.input.Profile.DisplayName, rowErr = w.envelopeCipher.DecryptStringTx(ctx, tx, ids.userID, envelope.FieldAAD(ids.userID, "users", ids.userID.String(), "display_name"), out.input.Profile.DisplayName); rowErr != nil {
+			return fmt.Errorf("decrypt display name for insight: %w", rowErr)
+		}
+		if roleHeadline, rowErr = w.envelopeCipher.DecryptOptionalStringTx(ctx, tx, ids.userID, envelope.FieldAAD(ids.userID, "users", ids.userID.String(), "role_headline"), roleHeadline); rowErr != nil {
+			return fmt.Errorf("decrypt role headline for insight: %w", rowErr)
+		}
+		if bio, rowErr = w.envelopeCipher.DecryptOptionalStringTx(ctx, tx, ids.userID, envelope.FieldAAD(ids.userID, "users", ids.userID.String(), "bio"), bio); rowErr != nil {
+			return fmt.Errorf("decrypt bio for insight: %w", rowErr)
+		}
 		if roleHeadline != nil {
 			out.input.Profile.RoleHeadline = strings.TrimSpace(*roleHeadline)
 		}
@@ -374,7 +387,7 @@ func (w *InsightWorker) loadInsightContext(ctx context.Context, ids insightTaskI
 			return fmt.Errorf("check insight usage_ledger idempotency: %w", ledgerErr)
 		}
 
-		return loadInsightPeriodMetricsTx(ctx, tx, winStart, winEnd, out)
+		return loadInsightPeriodMetricsTx(ctx, tx, ids.userID, winStart, winEnd, w.envelopeCipher, out)
 	})
 	if err != nil {
 		return nil, err
@@ -382,7 +395,7 @@ func (w *InsightWorker) loadInsightContext(ctx context.Context, ids insightTaskI
 	return out, nil
 }
 
-func loadInsightPeriodMetricsTx(ctx context.Context, tx pgx.Tx, winStart, winEnd *time.Time, out *loadedInsightJob) error {
+func loadInsightPeriodMetricsTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, winStart, winEnd *time.Time, cipher *envelope.Cipher, out *loadedInsightJob) error {
 	if err := tx.QueryRow(ctx,
 		`SELECT GREATEST(
 		     COALESCE((SELECT MAX(sync_seq) FROM user_books), 0),
@@ -479,6 +492,7 @@ func loadInsightPeriodMetricsTx(ctx context.Context, tx pgx.Tx, winStart, winEnd
 	refRows, err := tx.Query(ctx,
 		`WITH latest_per_book AS (
 		     SELECT DISTINCT ON (r.user_book_id)
+		            r.id::text AS reflection_id,
 		            ub.title, ub.author, r.summary_short,
 		            COALESCE(r.generated_at, r.updated_at) AS ref_at
 		     FROM reflections r
@@ -491,7 +505,7 @@ func loadInsightPeriodMetricsTx(ctx context.Context, tx pgx.Tx, winStart, winEnd
 		       AND ($2::timestamptz IS NULL OR COALESCE(r.generated_at, r.updated_at) < $2)
 		     ORDER BY r.user_book_id, r.version DESC
 		 )
-		 SELECT title, author, summary_short
+		 SELECT reflection_id, title, author, summary_short
 		 FROM latest_per_book
 		 ORDER BY ref_at DESC
 		 LIMIT $3`,
@@ -502,14 +516,34 @@ func loadInsightPeriodMetricsTx(ctx context.Context, tx pgx.Tx, winStart, winEnd
 	}
 	defer refRows.Close()
 
+	type rawInsightReflection struct {
+		id      string
+		summary PriorReflectionSummary
+	}
+	var rawRefs []rawInsightReflection
 	for refRows.Next() {
-		var pr PriorReflectionSummary
-		if err := refRows.Scan(&pr.BookTitle, &pr.BookAuthor, &pr.SummaryShort); err != nil {
+		var rr rawInsightReflection
+		if err := refRows.Scan(&rr.id, &rr.summary.BookTitle, &rr.summary.BookAuthor, &rr.summary.SummaryShort); err != nil {
 			return fmt.Errorf("scan insight reflection summary: %w", err)
 		}
-		out.input.Reflections = append(out.input.Reflections, pr)
+		rawRefs = append(rawRefs, rr)
 	}
-	return refRows.Err()
+	refRows.Close()
+	if err := refRows.Err(); err != nil {
+		return err
+	}
+	for _, rr := range rawRefs {
+		plain, decErr := cipher.DecryptStringTx(ctx, tx, userID, envelope.FieldAAD(userID, "reflections", rr.id, "summary_short"), rr.summary.SummaryShort)
+		if decErr != nil {
+			return fmt.Errorf("decrypt insight reflection summary: %w", decErr)
+		}
+		if strings.TrimSpace(plain) == "" {
+			continue
+		}
+		rr.summary.SummaryShort = plain
+		out.input.Reflections = append(out.input.Reflections, rr.summary)
+	}
+	return nil
 }
 
 func loadInsightThemesTx(ctx context.Context, tx pgx.Tx, winStart, winEnd *time.Time) ([]InsightThemeContext, error) {
@@ -661,6 +695,18 @@ func (w *InsightWorker) persistInsightTx(ctx context.Context, in *persistInsight
 			return fmt.Errorf("insert insight usage_ledger: %w", err)
 		}
 
+		storedInsight := in.keyInsight
+		if w.envelopeCipher != nil {
+			key, err := w.envelopeCipher.WriteKeyTx(ctx, tx, in.ids.userID)
+			if err != nil {
+				return fmt.Errorf("load user encryption key for insight: %w", err)
+			}
+			storedInsight, err = key.EncryptString(envelope.FieldAAD(in.ids.userID, "insight_snapshots", in.ids.snapshotID.String(), "key_insight"), in.keyInsight)
+			if err != nil {
+				return fmt.Errorf("encrypt key insight: %w", err)
+			}
+		}
+
 		if _, err := tx.Exec(ctx,
 			`UPDATE insight_snapshots
 			 SET status = 'ready',
@@ -669,7 +715,7 @@ func (w *InsightWorker) persistInsightTx(ctx context.Context, in *persistInsight
 			     generated_at = $4
 			 WHERE id = $1 AND deleted_at IS NULL AND (status IS DISTINCT FROM 'ready' OR source_watermark <= $3)`,
 			in.ids.snapshotID.String(),
-			in.keyInsight,
+			storedInsight,
 			in.sourceWatermark,
 			now,
 		); err != nil {

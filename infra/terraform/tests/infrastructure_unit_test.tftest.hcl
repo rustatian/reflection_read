@@ -34,6 +34,18 @@ mock_provider "google" {
     }
   }
 
+  mock_resource "google_kms_key_ring" {
+    defaults = {
+      id = "projects/reflection-read/locations/europe-west4/keyRings/reflection-read-keyring"
+    }
+  }
+
+  mock_resource "google_kms_crypto_key" {
+    defaults = {
+      id = "projects/reflection-read/locations/europe-west4/keyRings/reflection-read-keyring/cryptoKeys/user-dek-kek"
+    }
+  }
+
   mock_resource "google_iam_workload_identity_pool" {
     defaults = {
       name = "projects/475346654586/locations/global/workloadIdentityPools/github-actions"
@@ -190,6 +202,18 @@ run "rejects_invalid_github_repository_id" {
 
   expect_failures = [
     var.github_repository_id,
+  ]
+}
+
+run "rejects_invalid_kms_rotation_period" {
+  command = plan
+
+  variables {
+    kms_rotation_period = "100s"
+  }
+
+  expect_failures = [
+    var.kms_rotation_period,
   ]
 }
 
@@ -452,5 +476,39 @@ run "configures_github_wif_for_master_deploy_only" {
   assert {
     condition     = google_compute_subnetwork_iam_member.github_deployer_subnet_user.role == "roles/compute.networkUser"
     error_message = "GitHub deployer service account must have networkUser on the Cloud Run subnet for Direct VPC Egress."
+  }
+}
+
+run "provisions_kms_keyring_and_least_privilege_iam" {
+  command = apply
+
+  assert {
+    condition     = contains(keys(google_project_service.apis), "cloudkms.googleapis.com")
+    error_message = "Cloud KMS API must be enabled."
+  }
+
+  assert {
+    condition     = google_kms_key_ring.main.name == "reflection-read-keyring" && google_kms_key_ring.main.location == "europe-west4"
+    error_message = "Cloud KMS key ring must be named reflection-read-keyring in europe-west4."
+  }
+
+  assert {
+    condition     = google_kms_crypto_key.user_dek.name == "user-dek-kek" && google_kms_crypto_key.user_dek.purpose == "ENCRYPT_DECRYPT" && google_kms_crypto_key.user_dek.rotation_period == "7776000s"
+    error_message = "Cloud KMS user DEK key must use ENCRYPT_DECRYPT with a 90-day rotation period."
+  }
+
+  assert {
+    condition     = google_kms_crypto_key.user_dek.version_template[0].algorithm == "GOOGLE_SYMMETRIC_ENCRYPTION" && google_kms_crypto_key.user_dek.version_template[0].protection_level == "SOFTWARE"
+    error_message = "Cloud KMS user DEK key must use software symmetric encryption."
+  }
+
+  assert {
+    condition     = google_kms_crypto_key_iam_member.api_user_dek.role == "roles/cloudkms.cryptoKeyEncrypterDecrypter" && google_kms_crypto_key_iam_member.api_user_dek.member == google_service_account.api.member && google_kms_crypto_key_iam_member.api_user_dek.crypto_key_id == google_kms_crypto_key.user_dek.id
+    error_message = "API service account must have cryptoKeyEncrypterDecrypter on the user DEK key."
+  }
+
+  assert {
+    condition     = output.kms_user_dek_key_id == "projects/reflection-read/locations/europe-west4/keyRings/reflection-read-keyring/cryptoKeys/user-dek-kek"
+    error_message = "Output kms_user_dek_key_id must expose the Cloud KMS crypto key resource ID."
   }
 }

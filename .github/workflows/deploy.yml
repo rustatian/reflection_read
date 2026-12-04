@@ -31,6 +31,7 @@ env:
   DB_NAME: reflection_read
   USER_MEDIA_BUCKET: reflection-read-user-media
   CATALOG_COVERS_BUCKET: reflection-read-catalog-covers
+  CLOUD_KMS_KEY_NAME: projects/reflection-read/locations/europe-west4/keyRings/reflection-read-keyring/cryptoKeys/user-dek-kek
   CLOUD_TASKS_LOCATION: europe-west1
   CLOUD_TASKS_QUEUE: reflection-jobs
   APPLE_CLIENT_ID: com.rustatian.reflectionread
@@ -95,6 +96,7 @@ jobs:
           API_ENV_VARS="${API_ENV_VARS},DB_NAME=${DB_NAME}"
           API_ENV_VARS="${API_ENV_VARS},DB_USER=app_user"
           API_ENV_VARS="${API_ENV_VARS},DB_SSLMODE=require"
+          API_ENV_VARS="${API_ENV_VARS},CLOUD_KMS_KEY_NAME=${CLOUD_KMS_KEY_NAME}"
           API_ENV_VARS="${API_ENV_VARS},APPLE_CLIENT_ID=${APPLE_CLIENT_ID}"
           API_ENV_VARS="${API_ENV_VARS},APPLE_TEAM_ID=${APPLE_TEAM_ID}"
           API_ENV_VARS="${API_ENV_VARS},APPLE_KEY_ID=${APPLE_KEY_ID}"

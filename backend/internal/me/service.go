@@ -16,6 +16,7 @@ import (
 
 	"github.com/rustatian/reflection_read/backend/internal/auth"
 	"github.com/rustatian/reflection_read/backend/internal/db"
+	"github.com/rustatian/reflection_read/backend/internal/envelope"
 )
 
 const (
@@ -80,24 +81,26 @@ type UpdateProfileInput struct {
 
 // ServiceConfig wires dependencies for the reader profile and compliance service.
 type ServiceConfig struct {
-	Pool         *pgxpool.Pool
-	Media        MediaStore
-	AppleRevoker AppleRevoker
-	TokenCipher  *auth.TokenCipher
-	QuotaLimits  auth.QuotaLimits
-	Now          func() time.Time
-	Logger       *slog.Logger
+	Pool           *pgxpool.Pool
+	Media          MediaStore
+	AppleRevoker   AppleRevoker
+	TokenCipher    *auth.TokenCipher
+	EnvelopeCipher *envelope.Cipher
+	QuotaLimits    auth.QuotaLimits
+	Now            func() time.Time
+	Logger         *slog.Logger
 }
 
 // Service implements MeService business logic and AI consent verification.
 type Service struct {
-	pool         *pgxpool.Pool
-	media        MediaStore
-	appleRevoker AppleRevoker
-	tokenCipher  *auth.TokenCipher
-	quotaLimits  auth.QuotaLimits
-	now          func() time.Time
-	logger       *slog.Logger
+	pool           *pgxpool.Pool
+	media          MediaStore
+	appleRevoker   AppleRevoker
+	tokenCipher    *auth.TokenCipher
+	envelopeCipher *envelope.Cipher
+	quotaLimits    auth.QuotaLimits
+	now            func() time.Time
+	logger         *slog.Logger
 }
 
 // NewService constructs a MeService with default clock and logger fallbacks.
@@ -115,13 +118,14 @@ func NewService(cfg *ServiceConfig) *Service {
 	}
 
 	return &Service{
-		pool:         cfg.Pool,
-		media:        cfg.Media,
-		appleRevoker: cfg.AppleRevoker,
-		tokenCipher:  cfg.TokenCipher,
-		quotaLimits:  cfg.QuotaLimits.Normalize(),
-		now:          nowFn,
-		logger:       logger,
+		pool:           cfg.Pool,
+		media:          cfg.Media,
+		appleRevoker:   cfg.AppleRevoker,
+		tokenCipher:    cfg.TokenCipher,
+		envelopeCipher: cfg.EnvelopeCipher,
+		quotaLimits:    cfg.QuotaLimits.Normalize(),
+		now:            nowFn,
+		logger:         logger,
 	}
 }
 
@@ -135,7 +139,7 @@ func (s *Service) GetMe(ctx context.Context, userID uuid.UUID) (*auth.MeResponse
 	var profile *auth.MeResponse
 	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		var loadErr error
-		profile, loadErr = auth.LoadProfileTx(ctx, tx, userID, now, s.quotaLimits)
+		profile, loadErr = auth.LoadProfileTx(ctx, tx, userID, now, s.quotaLimits, s.envelopeCipher)
 		return loadErr
 	})
 	if err != nil {
@@ -161,7 +165,7 @@ func (s *Service) UpdateMe(ctx context.Context, userID uuid.UUID, input *UpdateP
 	var profile *auth.MeResponse
 
 	err = db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
-		if err := applyUserColumnUpdatesTx(ctx, tx, userID, validated); err != nil {
+		if err := applyUserColumnUpdatesTx(ctx, tx, userID, validated, s.envelopeCipher); err != nil {
 			return err
 		}
 		if validated.SetFocusSkills {
@@ -171,7 +175,7 @@ func (s *Service) UpdateMe(ctx context.Context, userID uuid.UUID, input *UpdateP
 		}
 
 		var loadErr error
-		profile, loadErr = auth.LoadProfileTx(ctx, tx, userID, now, s.quotaLimits)
+		profile, loadErr = auth.LoadProfileTx(ctx, tx, userID, now, s.quotaLimits, s.envelopeCipher)
 		return loadErr
 	})
 	if err != nil {
@@ -259,7 +263,7 @@ func (s *Service) RecordAIConsent(ctx context.Context, userID uuid.UUID, consent
 		}
 
 		var loadErr error
-		profile, loadErr = auth.LoadProfileTx(ctx, tx, userID, now, s.quotaLimits)
+		profile, loadErr = auth.LoadProfileTx(ctx, tx, userID, now, s.quotaLimits, s.envelopeCipher)
 		return loadErr
 	})
 	if err != nil {
@@ -385,12 +389,22 @@ func (s *Service) DeleteMe(ctx context.Context, userID uuid.UUID) error {
 		return fmt.Errorf("delete user media objects: %w", err)
 	}
 
-	return db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+	err = db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+		if s.envelopeCipher != nil {
+			if err := s.envelopeCipher.DeleteUserKeyTx(ctx, tx, userID); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx, "DELETE FROM users WHERE id = $1", userID.String()); err != nil {
 			return fmt.Errorf("hard-delete user: %w", err)
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	s.envelopeCipher.Evict(userID)
+	return nil
 }
 
 func (s *Service) signAvatarIfPresent(ctx context.Context, profile *auth.MeResponse, now time.Time) {
@@ -496,20 +510,54 @@ func validateUpdateInput(userID uuid.UUID, input *UpdateProfileInput) (*validate
 	return out, nil
 }
 
-func applyUserColumnUpdatesTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, u *validatedUpdate) error {
+func applyUserColumnUpdatesTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, u *validatedUpdate, cipher *envelope.Cipher) error {
 	setClauses := make([]string, 0, 4)
 	args := []any{userID.String()}
 
+	var key *envelope.UserKey
+	needsEncryption := cipher != nil && (u.SetDisplayName || (u.SetRoleHeadline && u.roleHeadline != nil) || (u.SetBio && u.bio != nil))
+	if needsEncryption {
+		var err error
+		key, err = cipher.WriteKeyTx(ctx, tx, userID)
+		if err != nil {
+			return fmt.Errorf("load user encryption key: %w", err)
+		}
+	}
+
 	if u.SetDisplayName {
-		args = append(args, u.displayName)
+		displayName := u.displayName
+		if key != nil {
+			var err error
+			displayName, err = key.EncryptString(envelope.FieldAAD(userID, "users", userID.String(), "display_name"), displayName)
+			if err != nil {
+				return fmt.Errorf("encrypt display name: %w", err)
+			}
+		}
+		args = append(args, displayName)
 		setClauses = append(setClauses, fmt.Sprintf("display_name = $%d", len(args)))
 	}
 	if u.SetRoleHeadline {
-		args = append(args, u.roleHeadline)
+		roleHeadline := u.roleHeadline
+		if key != nil {
+			var err error
+			roleHeadline, err = key.EncryptOptionalString(envelope.FieldAAD(userID, "users", userID.String(), "role_headline"), roleHeadline)
+			if err != nil {
+				return fmt.Errorf("encrypt role headline: %w", err)
+			}
+		}
+		args = append(args, roleHeadline)
 		setClauses = append(setClauses, fmt.Sprintf("role_headline = $%d", len(args)))
 	}
 	if u.SetBio {
-		args = append(args, u.bio)
+		bio := u.bio
+		if key != nil {
+			var err error
+			bio, err = key.EncryptOptionalString(envelope.FieldAAD(userID, "users", userID.String(), "bio"), bio)
+			if err != nil {
+				return fmt.Errorf("encrypt bio: %w", err)
+			}
+		}
+		args = append(args, bio)
 		setClauses = append(setClauses, fmt.Sprintf("bio = $%d", len(args)))
 	}
 	if u.SetAvatarGCSKey {

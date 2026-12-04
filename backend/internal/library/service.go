@@ -24,6 +24,7 @@ import (
 
 	"github.com/rustatian/reflection_read/backend/internal/auth"
 	"github.com/rustatian/reflection_read/backend/internal/db"
+	"github.com/rustatian/reflection_read/backend/internal/envelope"
 )
 
 const (
@@ -231,6 +232,7 @@ type ServiceConfig struct {
 	ReflectEnqueuer        ReflectionEnqueuer
 	CatalogCovers          CatalogCoverURLer
 	CoverEnsurer           CatalogCoverEnsurer
+	EnvelopeCipher         *envelope.Cipher
 	IdempotencyTTL         time.Duration
 	FreeVoiceMinutesLimit  int
 	ProVoiceMinutesLimit   int
@@ -251,6 +253,7 @@ type Service struct {
 	reflectEnqueuer       ReflectionEnqueuer
 	catalogCovers         CatalogCoverURLer
 	coverEnsurer          CatalogCoverEnsurer
+	envelopeCipher        *envelope.Cipher
 	idempotencyTTL        time.Duration
 	freeVoiceMinutesLimit int
 	proVoiceMinutesLimit  int
@@ -312,6 +315,7 @@ func NewService(cfg *ServiceConfig) *Service {
 		reflectEnqueuer:       cfg.ReflectEnqueuer,
 		catalogCovers:         cfg.CatalogCovers,
 		coverEnsurer:          cfg.CoverEnsurer,
+		envelopeCipher:        cfg.EnvelopeCipher,
 		idempotencyTTL:        idemTTL,
 		freeVoiceMinutesLimit: freeVoiceLimit,
 		proVoiceMinutesLimit:  proVoiceLimit,
@@ -475,7 +479,7 @@ func (s *Service) peekIdempotency[T any](
 	)
 	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		var lookupErr error
-		cached, hit, lookupErr = lookupIdempotencyTx[T](ctx, tx, idem, now)
+		cached, hit, lookupErr = lookupIdempotencyTx[T](ctx, tx, userID, idem, now, s.envelopeCipher)
 		return lookupErr
 	})
 	if err != nil {
@@ -495,7 +499,7 @@ func (s *Service) runIdempotentTx[T any](
 
 	err := db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		if idem != nil && idem.Key != "" {
-			cached, hit, lookupErr := lookupIdempotencyTx[T](ctx, tx, idem, now)
+			cached, hit, lookupErr := lookupIdempotencyTx[T](ctx, tx, userID, idem, now, s.envelopeCipher)
 			if lookupErr != nil {
 				return lookupErr
 			}
@@ -512,7 +516,7 @@ func (s *Service) runIdempotentTx[T any](
 		out = res
 
 		if idem != nil && idem.Key != "" {
-			return saveIdempotencyTx(ctx, tx, userID, idem, res, now.Add(s.idempotencyTTL))
+			return saveIdempotencyTx(ctx, tx, userID, idem, res, now.Add(s.idempotencyTTL), s.envelopeCipher)
 		}
 		return nil
 	})
@@ -541,8 +545,10 @@ func (s *Service) runIdempotentVoidTx(
 func lookupIdempotencyTx[T any](
 	ctx context.Context,
 	tx pgx.Tx,
+	userID uuid.UUID,
 	idem *IdempotencyMeta,
 	now time.Time,
+	cipher *envelope.Cipher,
 ) (*T, bool, error) {
 	var (
 		storedProc    string
@@ -569,8 +575,13 @@ func lookupIdempotencyTx[T any](
 		return nil, false, ErrIdempotencyConflict
 	}
 
+	decryptedPayload, err := cipher.DecryptBytesTx(ctx, tx, userID, envelope.FieldAAD(userID, "idempotency_keys", idem.Key, "response_payload"), storedPayload)
+	if err != nil {
+		return nil, false, fmt.Errorf("decrypt idempotency response: %w", err)
+	}
+
 	val := new(T)
-	if err := json.Unmarshal(storedPayload, val); err != nil {
+	if err := json.Unmarshal(decryptedPayload, val); err != nil {
 		return nil, false, fmt.Errorf("decode idempotency response: %w", err)
 	}
 	return val, true, nil
@@ -583,10 +594,21 @@ func saveIdempotencyTx[T any](
 	idem *IdempotencyMeta,
 	resp *T,
 	expiresAt time.Time,
+	cipher *envelope.Cipher,
 ) error {
 	payload, err := json.Marshal(resp)
 	if err != nil {
 		return fmt.Errorf("encode idempotency response: %w", err)
+	}
+	if cipher != nil {
+		key, err := cipher.WriteKeyTx(ctx, tx, userID)
+		if err != nil {
+			return fmt.Errorf("load user encryption key for idempotency: %w", err)
+		}
+		payload, err = key.EncryptBytes(envelope.FieldAAD(userID, "idempotency_keys", idem.Key, "response_payload"), payload)
+		if err != nil {
+			return fmt.Errorf("encrypt idempotency response: %w", err)
+		}
 	}
 	if _, err := tx.Exec(ctx,
 		`INSERT INTO idempotency_keys (user_id, idempotency_key, procedure, request_hash, response_payload, expires_at)
@@ -609,7 +631,7 @@ func (s *Service) saveIdempotencyBestEffort[T any](ctx context.Context, userID u
 		return
 	}
 	err := db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
-		return saveIdempotencyTx(ctx, tx, userID, idem, resp, now.Add(s.idempotencyTTL))
+		return saveIdempotencyTx(ctx, tx, userID, idem, resp, now.Add(s.idempotencyTTL), s.envelopeCipher)
 	})
 	if err != nil {
 		s.logger.WarnContext(ctx, "failed to save idempotency record", slog.String("error", err.Error()))

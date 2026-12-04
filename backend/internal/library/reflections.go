@@ -17,6 +17,7 @@ import (
 
 	"github.com/rustatian/reflection_read/backend/internal/auth"
 	"github.com/rustatian/reflection_read/backend/internal/db"
+	"github.com/rustatian/reflection_read/backend/internal/envelope"
 )
 
 // LatestReflectionOutput holds a book's latest reflection (if generated) and active actions.
@@ -92,7 +93,7 @@ func (s *Service) GetLatestBookReflection(ctx context.Context, userID uuid.UUID,
 			return fmt.Errorf("query latest reflection: %w", rowErr)
 		}
 		if rowErr == nil {
-			refs, loadErr := LoadReflectionsByIDsTx(ctx, tx, []string{latestID})
+			refs, loadErr := LoadReflectionsByIDsTx(ctx, tx, userID, []string{latestID}, s.envelopeCipher)
 			if loadErr != nil {
 				return loadErr
 			}
@@ -101,7 +102,7 @@ func (s *Service) GetLatestBookReflection(ctx context.Context, userID uuid.UUID,
 			}
 		}
 
-		actions, err := loadBookActionsTx(ctx, tx, bookID.String())
+		actions, err := loadBookActionsTx(ctx, tx, userID, bookID.String(), s.envelopeCipher)
 		if err != nil {
 			return err
 		}
@@ -169,7 +170,7 @@ func (s *Service) planBookReflectionTx(
 
 	err := db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		if idem != nil && idem.Key != "" {
-			cached, hit, lookupErr := lookupIdempotencyTx[GenerateReflectionOutput](ctx, tx, idem, now)
+			cached, hit, lookupErr := lookupIdempotencyTx[GenerateReflectionOutput](ctx, tx, userID, idem, now, s.envelopeCipher)
 			if lookupErr != nil {
 				return lookupErr
 			}
@@ -183,7 +184,7 @@ func (s *Service) planBookReflectionTx(
 			return err
 		}
 
-		actions, err := loadBookActionsTx(ctx, tx, bookID.String())
+		actions, err := loadBookActionsTx(ctx, tx, userID, bookID.String(), s.envelopeCipher)
 		if err != nil {
 			return err
 		}
@@ -206,7 +207,7 @@ func (s *Service) planBookReflectionTx(
 			return fmt.Errorf("%w: add at least one note before generating a reflection", ErrInvalidInput)
 		}
 
-		latest, err := loadLatestBookReflectionTx(ctx, tx, bookID.String())
+		latest, err := loadLatestBookReflectionTx(ctx, tx, userID, bookID.String(), s.envelopeCipher)
 		if err != nil {
 			return err
 		}
@@ -226,7 +227,7 @@ func (s *Service) planBookReflectionTx(
 			}
 			plan.output = out
 			if idem != nil && idem.Key != "" {
-				return saveIdempotencyTx(ctx, tx, userID, idem, out, now.Add(s.idempotencyTTL))
+				return saveIdempotencyTx(ctx, tx, userID, idem, out, now.Add(s.idempotencyTTL), s.envelopeCipher)
 			}
 			return nil
 		}
@@ -260,7 +261,7 @@ func (s *Service) planBookReflectionTx(
 			return fmt.Errorf("insert queued reflection: %w", err)
 		}
 
-		refs, err := LoadReflectionsByIDsTx(ctx, tx, []string{reflectionID.String()})
+		refs, err := LoadReflectionsByIDsTx(ctx, tx, userID, []string{reflectionID.String()}, s.envelopeCipher)
 		if err != nil {
 			return err
 		}
@@ -366,7 +367,7 @@ func (s *Service) failQueuedReflectionBestEffort(ctx context.Context, userID, re
 	}
 }
 
-func loadLatestBookReflectionTx(ctx context.Context, tx pgx.Tx, bookID string) (*Reflection, error) {
+func loadLatestBookReflectionTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, bookID string, cipher *envelope.Cipher) (*Reflection, error) {
 	var latestID string
 	rowErr := tx.QueryRow(ctx,
 		`SELECT id::text
@@ -383,7 +384,7 @@ func loadLatestBookReflectionTx(ctx context.Context, tx pgx.Tx, bookID string) (
 		return nil, fmt.Errorf("query latest reflection: %w", rowErr)
 	}
 
-	refs, err := LoadReflectionsByIDsTx(ctx, tx, []string{latestID})
+	refs, err := LoadReflectionsByIDsTx(ctx, tx, userID, []string{latestID}, cipher)
 	if err != nil {
 		return nil, err
 	}
@@ -393,7 +394,7 @@ func loadLatestBookReflectionTx(ctx context.Context, tx pgx.Tx, bookID string) (
 	return refs[0], nil
 }
 
-func loadBookActionsTx(ctx context.Context, tx pgx.Tx, bookID string) ([]*ReflectionAction, error) {
+func loadBookActionsTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, bookID string, cipher *envelope.Cipher) ([]*ReflectionAction, error) {
 	rows, err := tx.Query(ctx,
 		`SELECT id::text, user_book_id::text, reflection_id::text, text,
 		        is_completed, completed_at, is_user_edited, sort_order,
@@ -407,7 +408,15 @@ func loadBookActionsTx(ctx context.Context, tx pgx.Tx, bookID string) ([]*Reflec
 		return nil, fmt.Errorf("list book actions: %w", err)
 	}
 	defer rows.Close()
-	return scanActions(rows)
+	actions, err := scanActions(rows)
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if err := decryptActionsTx(ctx, tx, userID, cipher, actions); err != nil {
+		return nil, err
+	}
+	return actions, nil
 }
 
 // CreateBookAction creates a user-authored action item preserved across reflection refreshes.
@@ -467,13 +476,25 @@ func (s *Service) CreateBookAction(ctx context.Context, userID uuid.UUID, input 
 			}
 		}
 
+		storedText := text
+		if s.envelopeCipher != nil {
+			key, keyErr := s.envelopeCipher.WriteKeyTx(ctx, tx, userID)
+			if keyErr != nil {
+				return nil, fmt.Errorf("load user encryption key for action: %w", keyErr)
+			}
+			storedText, keyErr = key.EncryptString(envelope.FieldAAD(userID, "reflection_actions", actionID.String(), "text"), text)
+			if keyErr != nil {
+				return nil, fmt.Errorf("encrypt reflection action text: %w", keyErr)
+			}
+		}
+
 		row := tx.QueryRow(ctx,
 			`INSERT INTO reflection_actions (id, user_id, user_book_id, reflection_id, text, is_user_edited, sort_order)
 			 VALUES ($1, $2, $3, $4, $5, true, $6)
 			 RETURNING id::text, user_book_id::text, reflection_id::text, text,
 			           is_completed, completed_at, is_user_edited, sort_order,
 			           updated_at, deleted_at, sync_seq`,
-			actionID.String(), userID.String(), bookID.String(), reflectionID, text, input.SortOrder,
+			actionID.String(), userID.String(), bookID.String(), reflectionID, storedText, input.SortOrder,
 		)
 		act, err := scanActionRow(row)
 		if err != nil {
@@ -482,6 +503,7 @@ func (s *Service) CreateBookAction(ctx context.Context, userID uuid.UUID, input 
 			}
 			return nil, fmt.Errorf("insert reflection action: %w", err)
 		}
+		act.Text = text
 		return act, nil
 	})
 	if err != nil {
@@ -510,7 +532,18 @@ func (s *Service) UpdateAction(ctx context.Context, userID uuid.UUID, input *Upd
 		args := []any{validated.id.String()}
 
 		if validated.setText {
-			args = append(args, validated.text)
+			storedText := validated.text
+			if s.envelopeCipher != nil {
+				key, keyErr := s.envelopeCipher.WriteKeyTx(ctx, tx, userID)
+				if keyErr != nil {
+					return nil, fmt.Errorf("load user encryption key for action update: %w", keyErr)
+				}
+				storedText, keyErr = key.EncryptString(envelope.FieldAAD(userID, "reflection_actions", validated.id.String(), "text"), validated.text)
+				if keyErr != nil {
+					return nil, fmt.Errorf("encrypt reflection action text: %w", keyErr)
+				}
+			}
+			args = append(args, storedText)
 			setClauses = append(setClauses, fmt.Sprintf("text = $%d", len(args)))
 		}
 		if validated.setIsCompleted {
@@ -548,6 +581,11 @@ func (s *Service) UpdateAction(ctx context.Context, userID uuid.UUID, input *Upd
 		}
 		if err != nil {
 			return nil, fmt.Errorf("update reflection action: %w", err)
+		}
+		if validated.setText {
+			act.Text = validated.text
+		} else if err := decryptActionTx(ctx, tx, userID, s.envelopeCipher, act); err != nil {
+			return nil, err
 		}
 		return act, nil
 	})
@@ -589,7 +627,7 @@ func (s *Service) DeleteAction(ctx context.Context, userID uuid.UUID, rawActionI
 }
 
 // LoadReflectionsByIDsTx loads tenant reflections (including tombstones) and computes staleness in the exact order of ids.
-func LoadReflectionsByIDsTx(ctx context.Context, tx pgx.Tx, ids []string) ([]*Reflection, error) {
+func LoadReflectionsByIDsTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, ids []string, cipher *envelope.Cipher) ([]*Reflection, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -607,8 +645,11 @@ func LoadReflectionsByIDsTx(ctx context.Context, tx pgx.Tx, ids []string) ([]*Re
 	}
 	defer rows.Close()
 
-	byID := make(map[string]*Reflection, len(ids))
-	bookSet := make(map[string]struct{}, len(ids))
+	type scannedReflection struct {
+		ref         *Reflection
+		rawSections []byte
+	}
+	scanned := make([]scannedReflection, 0, len(ids))
 	for rows.Next() {
 		r := new(Reflection)
 		var rawSections []byte
@@ -627,9 +668,27 @@ func LoadReflectionsByIDsTx(ctx context.Context, tx pgx.Tx, ids []string) ([]*Re
 		); err != nil {
 			return nil, fmt.Errorf("scan reflection: %w", err)
 		}
-		if len(rawSections) > 0 {
+		scanned = append(scanned, scannedReflection{ref: r, rawSections: rawSections})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate reflections: %w", err)
+	}
+	if len(scanned) == 0 {
+		return nil, nil
+	}
+
+	byID := make(map[string]*Reflection, len(scanned))
+	bookSet := make(map[string]struct{}, len(scanned))
+	for _, item := range scanned {
+		r := item.ref
+		if len(item.rawSections) > 0 {
+			plainSections, err := cipher.DecryptJSONBTx(ctx, tx, userID, envelope.FieldAAD(userID, "reflections", r.ID, "sections"), item.rawSections)
+			if err != nil {
+				return nil, fmt.Errorf("decrypt reflection sections: %w", err)
+			}
 			var sec reflectionSections
-			if err := json.Unmarshal(rawSections, &sec); err != nil {
+			if err := json.Unmarshal(plainSections, &sec); err != nil {
 				return nil, fmt.Errorf("decode reflection sections: %w", err)
 			}
 			r.WhatStayed = sec.WhatStayed
@@ -637,14 +696,15 @@ func LoadReflectionsByIDsTx(ctx context.Context, tx pgx.Tx, ids []string) ([]*Re
 			r.AhaMoments = sec.AhaMoments
 			r.PersonalConnections = sec.PersonalConnections
 		}
+		if r.SummaryShort != nil {
+			plainSummary, err := cipher.DecryptOptionalStringTx(ctx, tx, userID, envelope.FieldAAD(userID, "reflections", r.ID, "summary_short"), r.SummaryShort)
+			if err != nil {
+				return nil, fmt.Errorf("decrypt reflection summary_short: %w", err)
+			}
+			r.SummaryShort = plainSummary
+		}
 		byID[r.ID] = r
 		bookSet[r.UserBookID] = struct{}{}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate reflections: %w", err)
-	}
-	if len(byID) == 0 {
-		return nil, nil
 	}
 
 	bookIDs := slices.Collect(maps.Keys(bookSet))
@@ -666,7 +726,7 @@ func LoadReflectionsByIDsTx(ctx context.Context, tx pgx.Tx, ids []string) ([]*Re
 }
 
 // LoadActionsByIDsTx loads tenant reflection_actions (including tombstones) in the exact order of ids.
-func LoadActionsByIDsTx(ctx context.Context, tx pgx.Tx, ids []string) ([]*ReflectionAction, error) {
+func LoadActionsByIDsTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, ids []string, cipher *envelope.Cipher) ([]*ReflectionAction, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -685,7 +745,11 @@ func LoadActionsByIDsTx(ctx context.Context, tx pgx.Tx, ids []string) ([]*Reflec
 	defer rows.Close()
 
 	loaded, err := scanActions(rows)
+	rows.Close()
 	if err != nil {
+		return nil, err
+	}
+	if err := decryptActionsTx(ctx, tx, userID, cipher, loaded); err != nil {
 		return nil, err
 	}
 
@@ -700,6 +764,27 @@ func LoadActionsByIDsTx(ctx context.Context, tx pgx.Tx, ids []string) ([]*Reflec
 		}
 	}
 	return ordered, nil
+}
+
+func decryptActionTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, cipher *envelope.Cipher, a *ReflectionAction) error {
+	if a == nil || a.Text == "" {
+		return nil
+	}
+	plain, err := cipher.DecryptStringTx(ctx, tx, userID, envelope.FieldAAD(userID, "reflection_actions", a.ID, "text"), a.Text)
+	if err != nil {
+		return fmt.Errorf("decrypt reflection action text: %w", err)
+	}
+	a.Text = plain
+	return nil
+}
+
+func decryptActionsTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, cipher *envelope.Cipher, actions []*ReflectionAction) error {
+	for _, a := range actions {
+		if err := decryptActionTx(ctx, tx, userID, cipher, a); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func loadNoteWatermarksBatchTx(ctx context.Context, tx pgx.Tx, bookIDs []string) (map[string]int64, error) {

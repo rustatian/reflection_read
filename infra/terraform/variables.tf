@@ -194,6 +194,39 @@ variable "github_repository_id" {
   }
 }
 
+variable "kms_key_ring_name" {
+  description = "Cloud KMS key ring name for application envelope encryption keys."
+  type        = string
+  default     = "reflection-read-keyring"
+
+  validation {
+    condition     = can(regex("^[a-zA-Z0-9_-]{1,63}$", var.kms_key_ring_name))
+    error_message = "Cloud KMS key ring name must be 1 to 63 letters, digits, hyphens, or underscores."
+  }
+}
+
+variable "kms_rotation_period" {
+  description = "Automatic symmetric key rotation period in seconds (minimum 86400s, default 90 days)."
+  type        = string
+  default     = "7776000s"
+
+  validation {
+    condition     = try(can(regex("^[0-9]+s$", var.kms_rotation_period)) && tonumber(trimsuffix(var.kms_rotation_period, "s")) >= 86400, false)
+    error_message = "Cloud KMS rotation period must be at least 86400s in whole seconds (for example 7776000s)."
+  }
+}
+
+variable "kms_user_dek_key_name" {
+  description = "Cloud KMS symmetric key name used to wrap per-user data encryption keys."
+  type        = string
+  default     = "user-dek-kek"
+
+  validation {
+    condition     = can(regex("^[a-zA-Z0-9_-]{1,63}$", var.kms_user_dek_key_name))
+    error_message = "Cloud KMS crypto key name must be 1 to 63 letters, digits, hyphens, or underscores."
+  }
+}
+
 variable "private_service_cidr" {
   description = "Internal CIDR block allocated for Cloud SQL Private Services Access peering."
   type        = string

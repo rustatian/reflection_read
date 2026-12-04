@@ -10,6 +10,7 @@ locals {
     "artifactregistry.googleapis.com",
     "billingbudgets.googleapis.com",
     "cloudbilling.googleapis.com",
+    "cloudkms.googleapis.com",
     "cloudtasks.googleapis.com",
     "compute.googleapis.com",
     "iam.googleapis.com",

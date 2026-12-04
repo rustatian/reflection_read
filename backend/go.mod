@@ -6,6 +6,7 @@ require (
 	cloud.google.com/go/cloudtasks v1.21.1
 	cloud.google.com/go/compute/metadata v0.10.0
 	cloud.google.com/go/iam v1.15.1
+	cloud.google.com/go/kms v1.37.0
 	cloud.google.com/go/storage v1.71.1
 	connectrpc.com/connect v1.21.1
 	connectrpc.com/grpchealth v1.5.0

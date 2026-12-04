@@ -10,6 +10,7 @@ import (
 
 	"github.com/rustatian/reflection_read/backend/internal/auth"
 	"github.com/rustatian/reflection_read/backend/internal/db"
+	"github.com/rustatian/reflection_read/backend/internal/envelope"
 )
 
 type apiConfig struct {
@@ -19,6 +20,7 @@ type apiConfig struct {
 	JWTIssuer                      string
 	JWTAudience                    string
 	TokenEncryptionKeyB64          string
+	CloudKMSKeyName                string
 	AppleClientID                  string
 	AppleTeamID                    string
 	AppleKeyID                     string
@@ -71,6 +73,7 @@ func loadAPIConfig(lookup func(string) string) (*apiConfig, error) {
 		JWTIssuer:                      cmp.Or(strings.TrimSpace(lookup("JWT_ISSUER")), defaultJWTIssuer),
 		JWTAudience:                    cmp.Or(strings.TrimSpace(lookup("JWT_AUDIENCE")), defaultJWTAudience),
 		TokenEncryptionKeyB64:          strings.TrimSpace(lookup("TOKEN_ENCRYPTION_KEY_BASE64")),
+		CloudKMSKeyName:                strings.TrimSpace(lookup("CLOUD_KMS_KEY_NAME")),
 		AppleClientID:                  strings.TrimSpace(lookup("APPLE_CLIENT_ID")),
 		AppleTeamID:                    strings.TrimSpace(lookup("APPLE_TEAM_ID")),
 		AppleKeyID:                     strings.TrimSpace(lookup("APPLE_KEY_ID")),
@@ -112,6 +115,7 @@ func (c *apiConfig) hasBillingConfig() bool {
 
 func (c *apiConfig) hasDependentFeatureConfig() bool {
 	return c.TokenEncryptionKeyB64 != "" ||
+		c.CloudKMSKeyName != "" ||
 		c.AppleClientID != "" ||
 		c.GoogleClientID != "" ||
 		c.UserMediaBucket != "" ||
@@ -171,6 +175,14 @@ func (c *apiConfig) validate(hasPool bool) error {
 	}
 	if c.AppleClientID != "" && c.TokenEncryptionKeyB64 == "" {
 		return errors.New("TOKEN_ENCRYPTION_KEY_BASE64 is required when APPLE_CLIENT_ID is configured")
+	}
+	if (c.AppleClientID != "" || c.GoogleClientID != "") && c.CloudKMSKeyName == "" {
+		return errors.New("CLOUD_KMS_KEY_NAME is required when OIDC authentication is configured")
+	}
+	if c.CloudKMSKeyName != "" {
+		if err := envelope.ValidateKMSKeyName(c.CloudKMSKeyName); err != nil {
+			return fmt.Errorf("CLOUD_KMS_KEY_NAME: %w", err)
+		}
 	}
 	if c.hasCloudTasksConfig() && c.UserMediaBucket == "" {
 		return errors.New("USER_MEDIA_BUCKET is required when Cloud Tasks settings are configured")

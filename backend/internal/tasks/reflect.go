@@ -16,6 +16,7 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/rustatian/reflection_read/backend/internal/db"
+	"github.com/rustatian/reflection_read/backend/internal/envelope"
 )
 
 const (
@@ -265,6 +266,7 @@ func normalizeReflectResult(parsed *structuredReflectionJSON, model string, usag
 type ReflectWorkerConfig struct {
 	Pool                   *pgxpool.Pool
 	Reflector              Reflector
+	EnvelopeCipher         *envelope.Cipher
 	MaxRetries             int
 	DailyAICostLimitMicros int64
 	Now                    func() time.Time
@@ -275,6 +277,7 @@ type ReflectWorkerConfig struct {
 type ReflectWorker struct {
 	pool                 *pgxpool.Pool
 	reflector            Reflector
+	envelopeCipher       *envelope.Cipher
 	maxRetries           int
 	dailyCostLimitMicros int64
 	now                  func() time.Time
@@ -303,6 +306,7 @@ func NewReflectWorker(cfg *ReflectWorkerConfig) *ReflectWorker {
 	return &ReflectWorker{
 		pool:                 cfg.Pool,
 		reflector:            cfg.Reflector,
+		envelopeCipher:       cfg.EnvelopeCipher,
 		maxRetries:           maxRetries,
 		dailyCostLimitMicros: dailyLimit,
 		now:                  nowFn,
@@ -445,6 +449,15 @@ func (w *ReflectWorker) loadReflectContext(ctx context.Context, ids reflectTaskI
 		if rowErr != nil {
 			return fmt.Errorf("load reflection job: %w", rowErr)
 		}
+		if out.input.Profile.DisplayName, rowErr = w.envelopeCipher.DecryptStringTx(ctx, tx, ids.userID, envelope.FieldAAD(ids.userID, "users", ids.userID.String(), "display_name"), out.input.Profile.DisplayName); rowErr != nil {
+			return fmt.Errorf("decrypt display name for reflection: %w", rowErr)
+		}
+		if roleHeadline, rowErr = w.envelopeCipher.DecryptOptionalStringTx(ctx, tx, ids.userID, envelope.FieldAAD(ids.userID, "users", ids.userID.String(), "role_headline"), roleHeadline); rowErr != nil {
+			return fmt.Errorf("decrypt role headline for reflection: %w", rowErr)
+		}
+		if bio, rowErr = w.envelopeCipher.DecryptOptionalStringTx(ctx, tx, ids.userID, envelope.FieldAAD(ids.userID, "users", ids.userID.String(), "bio"), bio); rowErr != nil {
+			return fmt.Errorf("decrypt bio for reflection: %w", rowErr)
+		}
 		if roleHeadline != nil {
 			out.input.Profile.RoleHeadline = strings.TrimSpace(*roleHeadline)
 		}
@@ -465,7 +478,7 @@ func (w *ReflectWorker) loadReflectContext(ctx context.Context, ids reflectTaskI
 			return fmt.Errorf("check reflect usage_ledger idempotency: %w", ledgerErr)
 		}
 
-		return loadReflectPromptDataTx(ctx, tx, ids.userBookID.String(), out)
+		return loadReflectPromptDataTx(ctx, tx, ids.userID, ids.userBookID.String(), w.envelopeCipher, out)
 	})
 	if err != nil {
 		return nil, err
@@ -473,7 +486,7 @@ func (w *ReflectWorker) loadReflectContext(ctx context.Context, ids reflectTaskI
 	return out, nil
 }
 
-func loadReflectPromptDataTx(ctx context.Context, tx pgx.Tx, bookID string, out *loadedReflectJob) error {
+func loadReflectPromptDataTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, bookID string, cipher *envelope.Cipher, out *loadedReflectJob) error {
 	focusSkills, err := loadStringColumnTx(ctx, tx,
 		`SELECT us.name
 		 FROM user_focus_skills ufs
@@ -506,7 +519,7 @@ func loadReflectPromptDataTx(ctx context.Context, tx pgx.Tx, bookID string, out 
 	}
 
 	noteRows, err := tx.Query(ctx,
-		`SELECT kind, content, created_at
+		`SELECT id::text, kind, content, created_at
 		 FROM notes
 		 WHERE user_book_id = $1
 		   AND deleted_at IS NULL
@@ -519,20 +532,38 @@ func loadReflectPromptDataTx(ctx context.Context, tx pgx.Tx, bookID string, out 
 	}
 	defer noteRows.Close()
 
+	type rawBookNote struct {
+		id   string
+		note BookNoteContext
+	}
+	var rawNotes []rawBookNote
 	for noteRows.Next() {
-		var n BookNoteContext
-		if err := noteRows.Scan(&n.Kind, &n.Content, &n.CreatedAt); err != nil {
+		var rn rawBookNote
+		if err := noteRows.Scan(&rn.id, &rn.note.Kind, &rn.note.Content, &rn.note.CreatedAt); err != nil {
 			return fmt.Errorf("scan book note: %w", err)
 		}
-		out.input.Notes = append(out.input.Notes, n)
+		rawNotes = append(rawNotes, rn)
 	}
+	noteRows.Close()
 	if err := noteRows.Err(); err != nil {
 		return fmt.Errorf("iterate book notes: %w", err)
+	}
+	for _, rn := range rawNotes {
+		plain, decErr := cipher.DecryptStringTx(ctx, tx, userID, envelope.FieldAAD(userID, "notes", rn.id, "content"), rn.note.Content)
+		if decErr != nil {
+			return fmt.Errorf("decrypt book note content: %w", decErr)
+		}
+		if strings.TrimSpace(plain) == "" {
+			continue
+		}
+		rn.note.Content = plain
+		out.input.Notes = append(out.input.Notes, rn.note)
 	}
 
 	priorRows, err := tx.Query(ctx,
 		`WITH latest_per_book AS (
 		     SELECT DISTINCT ON (r.user_book_id)
+		            r.id::text AS reflection_id,
 		            ub.title, ub.author, r.summary_short,
 		            COALESCE(r.generated_at, r.updated_at) AS ref_at
 		     FROM reflections r
@@ -544,7 +575,7 @@ func loadReflectPromptDataTx(ctx context.Context, tx pgx.Tx, bookID string, out 
 		       AND char_length(trim(r.summary_short)) > 0
 		     ORDER BY r.user_book_id, r.version DESC
 		 )
-		 SELECT title, author, summary_short
+		 SELECT reflection_id, title, author, summary_short
 		 FROM latest_per_book
 		 ORDER BY ref_at DESC
 		 LIMIT $2`,
@@ -555,19 +586,36 @@ func loadReflectPromptDataTx(ctx context.Context, tx pgx.Tx, bookID string, out 
 	}
 	defer priorRows.Close()
 
+	type rawPriorReflection struct {
+		id      string
+		summary PriorReflectionSummary
+	}
+	var rawPriors []rawPriorReflection
 	for priorRows.Next() {
-		var pr PriorReflectionSummary
-		if err := priorRows.Scan(&pr.BookTitle, &pr.BookAuthor, &pr.SummaryShort); err != nil {
+		var rp rawPriorReflection
+		if err := priorRows.Scan(&rp.id, &rp.summary.BookTitle, &rp.summary.BookAuthor, &rp.summary.SummaryShort); err != nil {
 			return fmt.Errorf("scan prior reflection summary: %w", err)
 		}
-		out.input.PriorReflections = append(out.input.PriorReflections, pr)
+		rawPriors = append(rawPriors, rp)
 	}
+	priorRows.Close()
 	if err := priorRows.Err(); err != nil {
 		return fmt.Errorf("iterate prior reflection summaries: %w", err)
 	}
+	for _, rp := range rawPriors {
+		plain, decErr := cipher.DecryptStringTx(ctx, tx, userID, envelope.FieldAAD(userID, "reflections", rp.id, "summary_short"), rp.summary.SummaryShort)
+		if decErr != nil {
+			return fmt.Errorf("decrypt prior reflection summary: %w", decErr)
+		}
+		if strings.TrimSpace(plain) == "" {
+			continue
+		}
+		rp.summary.SummaryShort = plain
+		out.input.PriorReflections = append(out.input.PriorReflections, rp.summary)
+	}
 
-	existingActions, err := loadStringColumnTx(ctx, tx,
-		`SELECT text
+	actionRows, err := tx.Query(ctx,
+		`SELECT id::text, text
 		 FROM reflection_actions
 		 WHERE user_book_id = $1
 		   AND deleted_at IS NULL
@@ -578,7 +626,33 @@ func loadReflectPromptDataTx(ctx context.Context, tx pgx.Tx, bookID string, out 
 	if err != nil {
 		return fmt.Errorf("load preserved book actions: %w", err)
 	}
-	out.input.ExistingActions = existingActions
+	defer actionRows.Close()
+
+	type rawActionText struct {
+		id   string
+		text string
+	}
+	var rawActions []rawActionText
+	for actionRows.Next() {
+		var ra rawActionText
+		if err := actionRows.Scan(&ra.id, &ra.text); err != nil {
+			return fmt.Errorf("scan preserved book action: %w", err)
+		}
+		rawActions = append(rawActions, ra)
+	}
+	actionRows.Close()
+	if err := actionRows.Err(); err != nil {
+		return fmt.Errorf("iterate preserved book actions: %w", err)
+	}
+	for _, ra := range rawActions {
+		plain, decErr := cipher.DecryptStringTx(ctx, tx, userID, envelope.FieldAAD(userID, "reflection_actions", ra.id, "text"), ra.text)
+		if decErr != nil {
+			return fmt.Errorf("decrypt preserved book action: %w", decErr)
+		}
+		if trimmed := strings.TrimSpace(plain); trimmed != "" {
+			out.input.ExistingActions = append(out.input.ExistingActions, trimmed)
+		}
+	}
 	return nil
 }
 
@@ -645,6 +719,27 @@ func (w *ReflectWorker) persistReflectionTx(ctx context.Context, in *persistRefl
 			return fmt.Errorf("insert reflect usage_ledger: %w", err)
 		}
 
+		var key *envelope.UserKey
+		if w.envelopeCipher != nil {
+			key, err = w.envelopeCipher.WriteKeyTx(ctx, tx, in.ids.userID)
+			if err != nil {
+				return fmt.Errorf("load user encryption key for reflection: %w", err)
+			}
+		}
+
+		storedSections := sectionsRaw
+		storedSummary := in.result.SummaryShort
+		if key != nil {
+			storedSections, err = key.EncryptJSONB(envelope.FieldAAD(in.ids.userID, "reflections", in.ids.reflectionID.String(), "sections"), sectionsRaw)
+			if err != nil {
+				return fmt.Errorf("encrypt reflection sections: %w", err)
+			}
+			storedSummary, err = key.EncryptString(envelope.FieldAAD(in.ids.userID, "reflections", in.ids.reflectionID.String(), "summary_short"), in.result.SummaryShort)
+			if err != nil {
+				return fmt.Errorf("encrypt reflection summary_short: %w", err)
+			}
+		}
+
 		tag, err := tx.Exec(ctx,
 			`UPDATE reflections
 			 SET status = 'ready',
@@ -654,8 +749,8 @@ func (w *ReflectWorker) persistReflectionTx(ctx context.Context, in *persistRefl
 			     generated_at = $5
 			 WHERE id = $1 AND deleted_at IS NULL AND status IS DISTINCT FROM 'ready'`,
 			in.ids.reflectionID.String(),
-			sectionsRaw,
-			in.result.SummaryShort,
+			storedSections,
+			storedSummary,
 			in.notesWatermark,
 			now,
 		)
@@ -690,16 +785,24 @@ func (w *ReflectWorker) persistReflectionTx(ctx context.Context, in *persistRefl
 		}
 
 		for i, text := range in.result.SuggestedActions {
+			actionID := uuid.NewV7().String()
+			storedText := text
+			if key != nil {
+				storedText, err = key.EncryptString(envelope.FieldAAD(in.ids.userID, "reflection_actions", actionID, "text"), text)
+				if err != nil {
+					return fmt.Errorf("encrypt suggested reflection action: %w", err)
+				}
+			}
 			if _, err := tx.Exec(ctx,
 				`INSERT INTO reflection_actions (
 				     id, user_id, user_book_id, reflection_id, text,
 				     is_completed, is_user_edited, sort_order
 				 ) VALUES ($1, $2, $3, $4, $5, false, false, $6)`,
-				uuid.NewV7().String(),
+				actionID,
 				in.ids.userID.String(),
 				in.ids.userBookID.String(),
 				in.ids.reflectionID.String(),
-				text,
+				storedText,
 				nextSortOrder+int32(i),
 			); err != nil {
 				return fmt.Errorf("insert suggested reflection action: %w", err)
