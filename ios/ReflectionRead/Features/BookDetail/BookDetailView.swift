@@ -551,6 +551,10 @@ struct BookDetailView: View {
     }
 
     private func retryTranscription(_ note: LocalNote) async {
+        guard hasAIConsent else {
+            onRequestAIConsent()
+            return
+        }
         errorMessage = nil
         if let syncCoordinator {
             do {

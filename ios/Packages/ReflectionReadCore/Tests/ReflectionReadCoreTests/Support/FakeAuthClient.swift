@@ -5,6 +5,7 @@ actor FakeAuthClient: AuthClientProtocol {
     var refreshHandler: @Sendable (String) async throws(AuthError) -> AuthSessionResult
     var getMeHandler: @Sendable (String) async throws(AuthError) -> ReaderProfile
     var recordConsentHandler: @Sendable (String, String) async throws(AuthError) -> ReaderProfile
+    var revokeConsentHandler: @Sendable (String) async throws(AuthError) -> ReaderProfile
     var logoutHandler: @Sendable (String, String) async throws(AuthError) -> Void
 
     private(set) var refreshCalls: [String] = []
@@ -20,11 +21,15 @@ actor FakeAuthClient: AuthClientProtocol {
         recordConsentHandler: @escaping @Sendable (String, String) async throws(AuthError) -> ReaderProfile = { _, _ in
             throw .unauthenticated
         },
+        revokeConsentHandler: @escaping @Sendable (String) async throws(AuthError) -> ReaderProfile = { _ in
+            throw .unauthenticated
+        },
         logoutHandler: @escaping @Sendable (String, String) async throws(AuthError) -> Void = { _, _ in }
     ) {
         self.refreshHandler = refreshHandler
         self.getMeHandler = getMeHandler
         self.recordConsentHandler = recordConsentHandler
+        self.revokeConsentHandler = revokeConsentHandler
         self.logoutHandler = logoutHandler
     }
 
@@ -60,5 +65,9 @@ actor FakeAuthClient: AuthClientProtocol {
 
     func recordAIConsent(accessToken: String, consentVersion: String) async throws(AuthError) -> ReaderProfile {
         try await recordConsentHandler(accessToken, consentVersion)
+    }
+
+    func revokeAIConsent(accessToken: String) async throws(AuthError) -> ReaderProfile {
+        try await revokeConsentHandler(accessToken)
     }
 }

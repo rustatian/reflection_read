@@ -7,8 +7,10 @@ actor AppMockAuthClient: AuthClientProtocol {
     var refreshHandler: @Sendable (String) async throws(AuthError) -> AuthSessionResult
     var getMeHandler: @Sendable (String) async throws(AuthError) -> ReaderProfile
     var consentHandler: @Sendable (String, String) async throws(AuthError) -> ReaderProfile
+    var revokeConsentHandler: @Sendable (String) async throws(AuthError) -> ReaderProfile
 
     private(set) var recordedConsentVersions: [String] = []
+    private(set) var revokeConsentCallCount = 0
     private(set) var logoutRefreshTokens: [String] = []
 
     init(
@@ -26,6 +28,9 @@ actor AppMockAuthClient: AuthClientProtocol {
         },
         consentHandler: @escaping @Sendable (String, String) async throws(AuthError) -> ReaderProfile = { _, _ throws(AuthError) in
             throw .unauthenticated
+        },
+        revokeConsentHandler: @escaping @Sendable (String) async throws(AuthError) -> ReaderProfile = { _ throws(AuthError) in
+            throw .unauthenticated
         }
     ) {
         self.appleHandler = appleHandler
@@ -33,6 +38,7 @@ actor AppMockAuthClient: AuthClientProtocol {
         self.refreshHandler = refreshHandler
         self.getMeHandler = getMeHandler
         self.consentHandler = consentHandler
+        self.revokeConsentHandler = revokeConsentHandler
     }
 
     func signInWithApple(
@@ -66,5 +72,10 @@ actor AppMockAuthClient: AuthClientProtocol {
     func recordAIConsent(accessToken: String, consentVersion: String) async throws(AuthError) -> ReaderProfile {
         recordedConsentVersions.append(consentVersion)
         return try await consentHandler(accessToken, consentVersion)
+    }
+
+    func revokeAIConsent(accessToken: String) async throws(AuthError) -> ReaderProfile {
+        revokeConsentCallCount += 1
+        return try await revokeConsentHandler(accessToken)
     }
 }

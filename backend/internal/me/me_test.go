@@ -36,6 +36,7 @@ import (
 	"github.com/rustatian/reflection_read/backend/gen/reflectionread/v1/reflectionreadv1connect"
 	"github.com/rustatian/reflection_read/backend/internal/auth"
 	"github.com/rustatian/reflection_read/backend/internal/db"
+	"github.com/rustatian/reflection_read/backend/internal/envelope"
 	"github.com/rustatian/reflection_read/backend/internal/me"
 	"github.com/rustatian/reflection_read/backend/internal/server"
 )
@@ -356,6 +357,10 @@ func seedFullTenant(t *testing.T, pool *pgxpool.Pool, label, provider string, en
 			{
 				sql:  "INSERT INTO user_keys (user_id, wrapped_dek, kms_key_version) VALUES ($1, $2, 'v1')",
 				args: []any{userID.String(), []byte("wrapped-dek-" + label)},
+			},
+			{
+				sql:  "INSERT INTO user_consent_events (id, user_id, consent_type, action, consent_version) VALUES ($1, $2, 'ai_processing', 'granted', '2026-12-v1')",
+				args: []any{uuid.NewV7().String(), userID.String()},
 			},
 		}
 		for _, s := range stmts {
@@ -998,6 +1003,7 @@ func TestDeleteMe(t *testing.T) {
 	allTenantTables := []string{
 		"users",
 		"user_keys",
+		"user_consent_events",
 		"user_identities",
 		"user_sessions",
 		"user_books",
@@ -1033,7 +1039,7 @@ func TestDeleteMe(t *testing.T) {
 		return counts
 	}
 
-	t.Run("revokes Apple token with valid ES256 client_secret, deletes GCS prefix, and cascades all 16 tenant tables", func(t *testing.T) {
+	t.Run("revokes Apple token with valid ES256 client_secret, deletes GCS prefix, and cascades all 17 tenant tables", func(t *testing.T) {
 		var (
 			revokeMu      sync.Mutex
 			revokedTokens []string
@@ -1447,6 +1453,890 @@ func TestDeleteMe(t *testing.T) {
 			}
 			if counts := countTenantRows(t, uid); counts["users"] != 1 {
 				t.Fatalf("users count = %d, want 1 preserved when misconfigured", counts["users"])
+			}
+		})
+	}
+}
+
+func TestRevokeAIConsent(t *testing.T) {
+	pool := openAppPool(t)
+	nowMu := sync.Mutex{}
+	currentNow := time.Date(2026, 12, 4, 14, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return currentNow
+	}
+	setNow := func(ts time.Time) {
+		nowMu.Lock()
+		currentNow = ts
+		nowMu.Unlock()
+	}
+
+	signer, err := auth.NewTokenSigner(generateEd25519PEM(t), "reflection-read", "reflection-read-ios", 15*time.Minute, nowFn)
+	if err != nil {
+		t.Fatalf("NewTokenSigner: %v", err)
+	}
+
+	meSvc := me.NewService(&me.ServiceConfig{
+		Pool:  pool,
+		Media: newFakeMediaStore(),
+		Now:   nowFn,
+	})
+
+	bookStub := &stubBookHandler{}
+	libStub := &stubLibraryHandler{}
+	insightStub := &stubInsightHandler{}
+	interceptors := connect.WithInterceptors(
+		auth.NewAuthInterceptor(signer),
+		me.NewAIConsentInterceptor(meSvc, nil),
+	)
+
+	srv := httptest.NewUnstartedServer(server.NewHandler(pool.Ping, func(mux *http.ServeMux) {
+		me.RegisterConnectRoutes(mux, meSvc, signer)
+		p, h := reflectionreadv1connect.NewBookServiceHandler(bookStub, interceptors)
+		mux.Handle(p, h)
+		p, h = reflectionreadv1connect.NewLibraryServiceHandler(libStub, interceptors)
+		mux.Handle(p, h)
+		p, h = reflectionreadv1connect.NewInsightServiceHandler(insightStub, interceptors)
+		mux.Handle(p, h)
+	}))
+	srv.Config.Protocols = server.NewProtocols()
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	httpClient := newH2CClient()
+	meClient := reflectionreadv1connect.NewMeServiceClient(httpClient, srv.URL, connect.WithGRPC())
+	bookClient := reflectionreadv1connect.NewBookServiceClient(httpClient, srv.URL, connect.WithGRPC())
+	libClient := reflectionreadv1connect.NewLibraryServiceClient(httpClient, srv.URL, connect.WithGRPC())
+	insightClient := reflectionreadv1connect.NewInsightServiceClient(httpClient, srv.URL, connect.WithGRPC())
+
+	t.Run("revoking consent clears user flags, writes audit trail, fails in-flight AI jobs, blocks AI RPCs, and allows re-grant", func(t *testing.T) {
+		uid := seedUser(t, pool, "Consent Revoker")
+		tok, err := signer.Issue(uid)
+		if err != nil {
+			t.Fatalf("Issue token: %v", err)
+		}
+
+		// 1. Grant consent (repeating the same version is idempotent and writes only one audit row).
+		grantAt := time.Date(2026, 12, 4, 14, 0, 0, 0, time.UTC)
+		setNow(grantAt)
+		grantReq := connect.NewRequest(&reflectionreadv1.RecordAiConsentRequest{ConsentVersion: "2026-12-v1"})
+		grantReq.Header().Set("Authorization", "Bearer "+tok)
+		grantResp, err := meClient.RecordAiConsent(t.Context(), grantReq)
+		if err != nil {
+			t.Fatalf("RecordAiConsent: %v", err)
+		}
+		if grantResp.Msg.GetProfile().GetAiConsentAt() == nil {
+			t.Fatal("expected non-nil ai_consent_at after grant")
+		}
+		setNow(grantAt.Add(30 * time.Second))
+		repeatGrantReq := connect.NewRequest(&reflectionreadv1.RecordAiConsentRequest{ConsentVersion: "2026-12-v1"})
+		repeatGrantReq.Header().Set("Authorization", "Bearer "+tok)
+		if _, err := meClient.RecordAiConsent(t.Context(), repeatGrantReq); err != nil {
+			t.Fatalf("repeat RecordAiConsent: %v", err)
+		}
+
+		// Seed in-flight AI jobs to confirm revocation transitions them out of queued/processing.
+		bookID := uuid.NewV7()
+		voiceNoteID := uuid.NewV7()
+		reflectionID := uuid.NewV7()
+		snapshotID := uuid.NewV7()
+		err = db.WithTenantTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
+			ctx := t.Context()
+			if _, err := tx.Exec(ctx, "INSERT INTO user_books (id, user_id, title, author, status) VALUES ($1, $2, 'Deep Work', 'Cal Newport', 'reading')", bookID.String(), uid.String()); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "INSERT INTO notes (id, user_id, user_book_id, kind, content, audio_gcs_key, transcription_status) VALUES ($1, $2, $3, 'voice', '', $4, 'processing')", voiceNoteID.String(), uid.String(), bookID.String(), "users/"+uid.String()+"/audio/n1.m4a"); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "INSERT INTO reflections (id, user_id, user_book_id, version, status) VALUES ($1, $2, $3, 1, 'queued')", reflectionID.String(), uid.String(), bookID.String()); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, "INSERT INTO insight_snapshots (id, user_id, period, status) VALUES ($1, $2, 'year', 'processing')", snapshotID.String(), uid.String())
+			return err
+		})
+		if err != nil {
+			t.Fatalf("seed in-flight AI jobs: %v", err)
+		}
+
+		// 2. Revoke consent.
+		revokeAt := grantAt.Add(2 * time.Minute)
+		setNow(revokeAt)
+		revokeReq := connect.NewRequest(&reflectionreadv1.RevokeAiConsentRequest{})
+		revokeReq.Header().Set("Authorization", "Bearer "+tok)
+		revokeResp, err := meClient.RevokeAiConsent(t.Context(), revokeReq)
+		if err != nil {
+			t.Fatalf("RevokeAiConsent: %v", err)
+		}
+		if revokeResp.Msg.GetProfile().GetAiConsentAt() != nil {
+			t.Fatalf("ai_consent_at = %v after revoke, want nil", revokeResp.Msg.GetProfile().GetAiConsentAt())
+		}
+
+		// 3. Second revoke is idempotent and does not append a duplicate audit event.
+		secondRevokeAt := revokeAt.Add(time.Minute)
+		setNow(secondRevokeAt)
+		revokeAgainReq := connect.NewRequest(&reflectionreadv1.RevokeAiConsentRequest{})
+		revokeAgainReq.Header().Set("Authorization", "Bearer "+tok)
+		revokeAgainResp, err := meClient.RevokeAiConsent(t.Context(), revokeAgainReq)
+		if err != nil {
+			t.Fatalf("second RevokeAiConsent: %v", err)
+		}
+		if revokeAgainResp.Msg.GetProfile().GetAiConsentAt() != nil {
+			t.Fatalf("ai_consent_at = %v after idempotent revoke, want nil", revokeAgainResp.Msg.GetProfile().GetAiConsentAt())
+		}
+
+		// Verify DB state: users flags NULL, 2 audit rows (granted then revoked), in-flight jobs marked failed.
+		type auditEvent struct {
+			action  string
+			version *string
+			at      time.Time
+		}
+		var (
+			storedAt       *time.Time
+			storedVersion  *string
+			auditEvents    []auditEvent
+			noteStatus     *string
+			noteErr        *string
+			reflStatus     string
+			snapshotStatus string
+		)
+		err = db.WithTenantTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
+			ctx := t.Context()
+			if err := tx.QueryRow(ctx, "SELECT ai_consent_at, ai_consent_version FROM users WHERE id = $1", uid.String()).Scan(&storedAt, &storedVersion); err != nil {
+				return err
+			}
+			rows, err := tx.Query(ctx, "SELECT action, consent_version, created_at FROM user_consent_events WHERE user_id = $1 ORDER BY created_at ASC", uid.String())
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var ev auditEvent
+				if err := rows.Scan(&ev.action, &ev.version, &ev.at); err != nil {
+					rows.Close()
+					return err
+				}
+				auditEvents = append(auditEvents, ev)
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return err
+			}
+			rows.Close()
+
+			if err := tx.QueryRow(ctx, "SELECT transcription_status, transcription_error FROM notes WHERE id = $1", voiceNoteID.String()).Scan(&noteStatus, &noteErr); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, "SELECT status FROM reflections WHERE id = $1", reflectionID.String()).Scan(&reflStatus); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, "SELECT status FROM insight_snapshots WHERE id = $1", snapshotID.String()).Scan(&snapshotStatus)
+		})
+		if err != nil {
+			t.Fatalf("verify DB after revoke: %v", err)
+		}
+		if storedAt != nil || storedVersion != nil {
+			t.Fatalf("users consent columns = (%v, %v), want (nil, nil)", storedAt, storedVersion)
+		}
+		if len(auditEvents) != 2 {
+			t.Fatalf("auditEvents len = %d, want 2 (%+v)", len(auditEvents), auditEvents)
+		}
+		if auditEvents[0].action != "granted" || auditEvents[0].version == nil || *auditEvents[0].version != "2026-12-v1" || !auditEvents[0].at.UTC().Equal(grantAt) {
+			t.Fatalf("auditEvents[0] = %+v, want granted 2026-12-v1 at %v", auditEvents[0], grantAt)
+		}
+		if auditEvents[1].action != "revoked" || auditEvents[1].version == nil || *auditEvents[1].version != "2026-12-v1" || !auditEvents[1].at.UTC().Equal(revokeAt) {
+			t.Fatalf("auditEvents[1] = %+v, want revoked 2026-12-v1 at %v", auditEvents[1], revokeAt)
+		}
+		if noteStatus == nil || *noteStatus != "failed" || noteErr == nil || *noteErr != "AI consent withdrawn" {
+			t.Fatalf("voice note status/error = (%v, %v), want (failed, AI consent withdrawn)", noteStatus, noteErr)
+		}
+		if reflStatus != "failed" || snapshotStatus != "failed" {
+			t.Fatalf("in-flight reflection/snapshot status = (%q, %q), want (failed, failed)", reflStatus, snapshotStatus)
+		}
+
+		// 4. All 4 AI RPCs are immediately blocked with CodeFailedPrecondition (consent_required), while non-AI RPCs still work.
+		blockedCases := []struct {
+			name string
+			call func(context.Context) error
+		}{
+			{
+				name: "BookService.SuggestSkills",
+				call: func(ctx context.Context) error {
+					req := connect.NewRequest(&reflectionreadv1.SuggestSkillsRequest{Title: "Deep Work", Author: "Cal Newport"})
+					req.Header().Set("Authorization", "Bearer "+tok)
+					_, err := bookClient.SuggestSkills(ctx, req)
+					return err
+				},
+			},
+			{
+				name: "LibraryService.EnqueueNoteTranscription",
+				call: func(ctx context.Context) error {
+					req := connect.NewRequest(&reflectionreadv1.EnqueueNoteTranscriptionRequest{NoteId: voiceNoteID.String()})
+					req.Header().Set("Authorization", "Bearer "+tok)
+					_, err := libClient.EnqueueNoteTranscription(ctx, req)
+					return err
+				},
+			},
+			{
+				name: "LibraryService.GenerateBookReflection",
+				call: func(ctx context.Context) error {
+					req := connect.NewRequest(&reflectionreadv1.GenerateBookReflectionRequest{UserBookId: bookID.String()})
+					req.Header().Set("Authorization", "Bearer "+tok)
+					_, err := libClient.GenerateBookReflection(ctx, req)
+					return err
+				},
+			},
+			{
+				name: "InsightService.RefreshInsights",
+				call: func(ctx context.Context) error {
+					req := connect.NewRequest(&reflectionreadv1.RefreshInsightsRequest{Period: reflectionreadv1.InsightsPeriod_INSIGHTS_PERIOD_YEAR})
+					req.Header().Set("Authorization", "Bearer "+tok)
+					_, err := insightClient.RefreshInsights(ctx, req)
+					return err
+				},
+			},
+		}
+		for _, tc := range blockedCases {
+			err := tc.call(t.Context())
+			if got := connect.CodeOf(err); got != connect.CodeFailedPrecondition {
+				t.Fatalf("%s code after revoke = %v (err=%v), want CodeFailedPrecondition", tc.name, got, err)
+			}
+			connErr, ok := errors.AsType[*connect.Error](err)
+			if !ok || connErr.Message() != "consent_required" {
+				t.Fatalf("%s message = %q, want consent_required", tc.name, err.Error())
+			}
+		}
+
+		// Non-AI RPC still works after consent revocation.
+		searchReq := connect.NewRequest(&reflectionreadv1.SearchBooksRequest{Query: "Deep Work"})
+		searchReq.Header().Set("Authorization", "Bearer "+tok)
+		if _, err := bookClient.SearchBooks(t.Context(), searchReq); err != nil {
+			t.Fatalf("SearchBooks failed after consent revoke: %v", err)
+		}
+
+		// 5. Re-granting restores AI RPCs and appends a third audit event.
+		regrantAt := secondRevokeAt.Add(time.Minute)
+		setNow(regrantAt)
+		regrantReq := connect.NewRequest(&reflectionreadv1.RecordAiConsentRequest{ConsentVersion: "2026-12-v2"})
+		regrantReq.Header().Set("Authorization", "Bearer "+tok)
+		if _, err := meClient.RecordAiConsent(t.Context(), regrantReq); err != nil {
+			t.Fatalf("re-grant RecordAiConsent: %v", err)
+		}
+		for _, tc := range blockedCases {
+			if err := tc.call(t.Context()); err != nil {
+				t.Fatalf("%s failed after re-grant: %v", tc.name, err)
+			}
+		}
+	})
+
+	errorCases := []struct {
+		name     string
+		token    func(t *testing.T) string
+		wantCode connect.Code
+	}{
+		{
+			name:     "unauthenticated request is rejected",
+			token:    func(*testing.T) string { return "" },
+			wantCode: connect.CodeUnauthenticated,
+		},
+		{
+			name: "missing user returns CodeNotFound",
+			token: func(t *testing.T) string {
+				tok, err := signer.Issue(uuid.NewV7())
+				if err != nil {
+					t.Fatalf("Issue ghost token: %v", err)
+				}
+				return tok
+			},
+			wantCode: connect.CodeNotFound,
+		},
+	}
+
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := connect.NewRequest(&reflectionreadv1.RevokeAiConsentRequest{})
+			if tok := tc.token(t); tok != "" {
+				req.Header().Set("Authorization", "Bearer "+tok)
+			}
+			_, err := meClient.RevokeAiConsent(t.Context(), req)
+			if got := connect.CodeOf(err); got != tc.wantCode {
+				t.Fatalf("code = %v (err=%v), want %v", got, err, tc.wantCode)
+			}
+		})
+	}
+}
+
+func TestExportMyData(t *testing.T) {
+	pool := openAppPool(t)
+	fixedNow := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+
+	signer, err := auth.NewTokenSigner(generateEd25519PEM(t), "reflection-read", "reflection-read-ios", 15*time.Minute, func() time.Time { return fixedNow })
+	if err != nil {
+		t.Fatalf("NewTokenSigner: %v", err)
+	}
+	wrapper, err := envelope.NewLocalKeyWrapper(bytes.Repeat([]byte{0x42}, 32))
+	if err != nil {
+		t.Fatalf("NewLocalKeyWrapper: %v", err)
+	}
+	envCipher, err := envelope.NewCipher(&envelope.Config{Wrapper: wrapper})
+	if err != nil {
+		t.Fatalf("NewCipher: %v", err)
+	}
+
+	t.Run("exports complete decrypted user archive with signed media URLs and excludes secrets and other tenants", func(t *testing.T) {
+		mediaStore := newFakeMediaStore()
+		meSvc := me.NewService(&me.ServiceConfig{
+			Pool:           pool,
+			Media:          mediaStore,
+			EnvelopeCipher: envCipher,
+			QuotaLimits: auth.QuotaLimits{
+				FreeVoiceMinutes: 30,
+				ProVoiceMinutes:  120,
+				FreeReflections:  5,
+				ProReflections:   50,
+			},
+			Now: func() time.Time { return fixedNow },
+		})
+
+		srv := httptest.NewUnstartedServer(server.NewHandler(pool.Ping, func(mux *http.ServeMux) {
+			me.RegisterConnectRoutes(mux, meSvc, signer)
+		}))
+		srv.Config.Protocols = server.NewProtocols()
+		srv.Start()
+		t.Cleanup(srv.Close)
+		meClient := reflectionreadv1connect.NewMeServiceClient(newH2CClient(), srv.URL, connect.WithGRPC())
+
+		// Seed another tenant to verify tenant isolation.
+		_ = seedFullTenant(t, pool, "other-tenant-secret-marker", "google", nil)
+
+		userID := uuid.NewV7()
+		bookID := uuid.NewV7()
+		deletedBookID := uuid.NewV7()
+		skillID := uuid.NewV7()
+		textNoteID := uuid.NewV7()
+		voiceNoteID := uuid.NewV7()
+		reflectionID := uuid.NewV7()
+		actionID := uuid.NewV7()
+		snapshotID := uuid.NewV7()
+		avatarKey := "users/" + userID.String() + "/avatars/me.jpg"
+		coverKey := "users/" + userID.String() + "/covers/book1.jpg"
+		audioKey := "users/" + userID.String() + "/audio/voice1.m4a"
+		consentGrantedAt := fixedNow.Add(-2 * time.Hour)
+		consentRevokedAt := fixedNow.Add(-1 * time.Hour)
+		deletedAt := fixedNow.Add(-30 * time.Minute)
+		expiresAt := fixedNow.Add(30 * 24 * time.Hour)
+
+		err := db.WithTenantTx(t.Context(), pool, userID, func(tx pgx.Tx) error {
+			ctx := t.Context()
+			if _, err := tx.Exec(ctx, "INSERT INTO users (id, display_name) VALUES ($1, 'placeholder')", userID.String()); err != nil {
+				return err
+			}
+			ukey, err := envCipher.WriteKeyTx(ctx, tx, userID)
+			if err != nil {
+				return err
+			}
+			encName, err := ukey.EncryptString(envelope.FieldAAD(userID, "users", userID.String(), "display_name"), "Ada Lovelace")
+			if err != nil {
+				return err
+			}
+			encRole, err := ukey.EncryptOptionalString(envelope.FieldAAD(userID, "users", userID.String(), "role_headline"), new("Systems Engineer"))
+			if err != nil {
+				return err
+			}
+			encBio, err := ukey.EncryptOptionalString(envelope.FieldAAD(userID, "users", userID.String(), "bio"), new("Reading computing history"))
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`UPDATE users
+				 SET display_name = $2, role_headline = $3, bio = $4, avatar_gcs_key = $5,
+				     ai_consent_at = $6, ai_consent_version = '2026-12-v1'
+				 WHERE id = $1`,
+				userID.String(), encName, encRole, encBio, avatarKey, consentGrantedAt,
+			); err != nil {
+				return err
+			}
+
+			encEmail, err := ukey.EncryptOptionalString(envelope.FieldAAD(userID, "user_identities", "apple:sub-ada", "email"), new("ada@example.com"))
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO user_identities (id, user_id, provider, provider_sub, email, encrypted_apple_refresh_token)
+				 VALUES ($1, $2, 'apple', 'sub-ada', $3, $4)`,
+				uuid.NewV7().String(), userID.String(), encEmail, []byte("secret-apple-refresh-bytes"),
+			); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO user_sessions (id, user_id, family_id, refresh_token_hash, expires_at)
+				 VALUES ($1, $2, $3, $4, $5)`,
+				uuid.NewV7().String(), userID.String(), uuid.NewV7().String(), []byte("secret-session-hash"), fixedNow.Add(time.Hour),
+			); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO user_consent_events (id, user_id, consent_type, action, consent_version, created_at)
+				 VALUES ($1, $2, 'ai_processing', 'granted', '2026-12-v1', $3),
+				        ($4, $2, 'ai_processing', 'revoked', '2026-12-v1', $5)`,
+				uuid.NewV7().String(), userID.String(), consentGrantedAt, uuid.NewV7().String(), consentRevokedAt,
+			); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "INSERT INTO user_skills (id, user_id, name) VALUES ($1, $2, 'Systems Thinking')", skillID.String(), userID.String()); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "INSERT INTO user_focus_skills (user_id, user_skill_id) VALUES ($1, $2)", userID.String(), skillID.String()); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO user_books (id, user_id, title, author, published_year, page_count, current_page, status, custom_cover_gcs_key)
+				 VALUES ($1, $2, 'Thinking in Systems', 'Donella Meadows', 2008, 240, 120, 'reading', $3)`,
+				bookID.String(), userID.String(), coverKey,
+			); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO user_books (id, user_id, title, author, status, deleted_at)
+				 VALUES ($1, $2, 'Old Deleted Book', 'Author', 'read', $3)`,
+				deletedBookID.String(), userID.String(), deletedAt,
+			); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "INSERT INTO user_book_skills (user_id, user_book_id, user_skill_id) VALUES ($1, $2, $3)", userID.String(), bookID.String(), skillID.String()); err != nil {
+				return err
+			}
+
+			encTextNote, err := ukey.EncryptString(envelope.FieldAAD(userID, "notes", textNoteID.String(), "content"), "Feedback loops drive system behavior.")
+			if err != nil {
+				return err
+			}
+			encVoiceNote, err := ukey.EncryptString(envelope.FieldAAD(userID, "notes", voiceNoteID.String(), "content"), "Voice transcript about leverage points.")
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO notes (id, user_id, user_book_id, kind, content) VALUES ($1, $2, $3, 'text', $4)`,
+				textNoteID.String(), userID.String(), bookID.String(), encTextNote,
+			); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO notes (id, user_id, user_book_id, kind, content, audio_gcs_key, audio_duration_sec, audio_size_bytes, transcription_status)
+				 VALUES ($1, $2, $3, 'voice', $4, $5, 90, 240000, 'ready')`,
+				voiceNoteID.String(), userID.String(), bookID.String(), encVoiceNote, audioKey,
+			); err != nil {
+				return err
+			}
+
+			sectionsJSON := []byte(`{"what_stayed":"Leverage points","where_stuck":"Delays","aha_moments":"Mental models","personal_connections":"Incident postmortems"}`)
+			encSections, err := ukey.EncryptJSONB(envelope.FieldAAD(userID, "reflections", reflectionID.String(), "sections"), sectionsJSON)
+			if err != nil {
+				return err
+			}
+			encSummary, err := ukey.EncryptOptionalString(envelope.FieldAAD(userID, "reflections", reflectionID.String(), "summary_short"), new("Core summary of systems thinking"))
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO reflections (id, user_id, user_book_id, version, status, sections, summary_short, generated_at)
+				 VALUES ($1, $2, $3, 1, 'ready', $4::jsonb, $5, $6)`,
+				reflectionID.String(), userID.String(), bookID.String(), encSections, encSummary, fixedNow,
+			); err != nil {
+				return err
+			}
+
+			encAction, err := ukey.EncryptString(envelope.FieldAAD(userID, "reflection_actions", actionID.String(), "text"), "Map system delays before tuning alerts.")
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO reflection_actions (id, user_id, user_book_id, reflection_id, text, is_completed, is_user_edited, sort_order)
+				 VALUES ($1, $2, $3, $4, $5, true, true, 1)`,
+				actionID.String(), userID.String(), bookID.String(), reflectionID.String(), encAction,
+			); err != nil {
+				return err
+			}
+
+			encInsight, err := ukey.EncryptOptionalString(envelope.FieldAAD(userID, "insight_snapshots", snapshotID.String(), "key_insight"), new("You consistently connect mental models to engineering work."))
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO insight_snapshots (id, user_id, period, status, key_insight, generated_at)
+				 VALUES ($1, $2, 'year', 'ready', $3, $4)`,
+				snapshotID.String(), userID.String(), encInsight, fixedNow,
+			); err != nil {
+				return err
+			}
+
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO entitlements (user_id, tier, status, expires_at, will_renew, revenuecat_original_app_user_id)
+				 VALUES ($1, 'pro', 'active', $2, true, 'rc_secret_original_user_id')`,
+				userID.String(), expiresAt,
+			); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO iap_events (event_id, user_id, event_type, payload)
+				 VALUES ($1, $2, 'INITIAL_PURCHASE', '{"secret_rc_webhook":"do-not-export"}'::jsonb)`,
+				"evt-"+uuid.NewV7().String(), userID.String(),
+			); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO usage_ledger (id, user_id, idempotency_key, operation, model, audio_seconds, cost_micros, created_at)
+				 VALUES ($1, $2, 'secret-usage-idem-1', 'transcribe', 'gemini-3.5-flash-lite', 90, 9999, $3),
+				        ($4, $2, 'secret-usage-idem-2', 'reflect', 'gemini-4-hydrogen', 0, 8888, $3)`,
+				uuid.NewV7().String(), userID.String(), fixedNow, uuid.NewV7().String(),
+			); err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx,
+				`INSERT INTO idempotency_keys (user_id, idempotency_key, procedure, request_hash, response_payload, expires_at)
+				 VALUES ($1, 'secret-rpc-idem', '/reflectionread.v1.LibraryService/AddBook', $2, $3, $4)`,
+				userID.String(), []byte("secret-req-hash"), []byte("secret-cached-response"), fixedNow.Add(time.Hour),
+			)
+			return err
+		})
+		if err != nil {
+			t.Fatalf("seed encrypted user: %v", err)
+		}
+		t.Cleanup(func() {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = db.WithTenantTx(cleanupCtx, pool, userID, func(tx pgx.Tx) error {
+				_, err := tx.Exec(cleanupCtx, "DELETE FROM users WHERE id = $1", userID.String())
+				return err
+			})
+		})
+
+		tok, err := signer.Issue(userID)
+		if err != nil {
+			t.Fatalf("Issue token: %v", err)
+		}
+		req := connect.NewRequest(&reflectionreadv1.ExportMyDataRequest{})
+		req.Header().Set("Authorization", "Bearer "+tok)
+		resp, err := meClient.ExportMyData(t.Context(), req)
+		if err != nil {
+			t.Fatalf("ExportMyData: %v", err)
+		}
+
+		if resp.Msg.GetFilename() != "reflection-read-export-2026-12-04.json" {
+			t.Fatalf("filename = %q, want reflection-read-export-2026-12-04.json", resp.Msg.GetFilename())
+		}
+		if resp.Msg.GetSchemaVersion() != me.ExportSchemaVersion {
+			t.Fatalf("schema_version = %q, want %q", resp.Msg.GetSchemaVersion(), me.ExportSchemaVersion)
+		}
+		if resp.Msg.GetExportedAt() == nil || !resp.Msg.GetExportedAt().AsTime().Equal(fixedNow) {
+			t.Fatalf("exported_at = %v, want %v", resp.Msg.GetExportedAt(), fixedNow)
+		}
+
+		rawJSON := string(resp.Msg.GetJsonData())
+		forbidden := []string{
+			"enc:v1:",
+			"_enc_v1",
+			"wrapped_dek",
+			"secret-apple-refresh-bytes",
+			"sub-ada",
+			"secret-session-hash",
+			"rc_secret_original_user_id",
+			"secret_rc_webhook",
+			"secret-usage-idem-1",
+			"cost_micros",
+			"secret-rpc-idem",
+			"secret-cached-response",
+			"other-tenant-secret-marker",
+		}
+		for _, needle := range forbidden {
+			if strings.Contains(rawJSON, needle) {
+				t.Fatalf("export JSON leaked forbidden internal/secret marker %q", needle)
+			}
+		}
+
+		var doc struct {
+			SchemaVersion     string     `json:"schema_version"`
+			ExportedAt        time.Time  `json:"exported_at"`
+			MediaURLsExpireAt *time.Time `json:"media_urls_expire_at"`
+			Profile           struct {
+				ID               string     `json:"id"`
+				DisplayName      string     `json:"display_name"`
+				RoleHeadline     *string    `json:"role_headline"`
+				Bio              *string    `json:"bio"`
+				AvatarURL        *string    `json:"avatar_url"`
+				FocusSkills      []string   `json:"focus_skills"`
+				AIConsentAt      *time.Time `json:"ai_consent_at"`
+				AIConsentVersion *string    `json:"ai_consent_version"`
+			} `json:"profile"`
+			Identities []struct {
+				Provider string  `json:"provider"`
+				Email    *string `json:"email"`
+			} `json:"identities"`
+			ConsentHistory []struct {
+				Action         string  `json:"action"`
+				ConsentVersion *string `json:"consent_version"`
+			} `json:"consent_history"`
+			Entitlement struct {
+				Tier      string `json:"tier"`
+				Status    string `json:"status"`
+				WillRenew bool   `json:"will_renew"`
+			} `json:"entitlement"`
+			Quota struct {
+				VoiceMinutesUsed  float64 `json:"voice_minutes_used"`
+				VoiceMinutesLimit int     `json:"voice_minutes_limit"`
+				ReflectionsUsed   int     `json:"reflections_used"`
+				ReflectionsLimit  int     `json:"reflections_limit"`
+			} `json:"quota"`
+			Skills []struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"skills"`
+			Books []struct {
+				ID             string     `json:"id"`
+				Title          string     `json:"title"`
+				Author         string     `json:"author"`
+				Skills         []string   `json:"skills"`
+				CustomCoverURL *string    `json:"custom_cover_url"`
+				DeletedAt      *time.Time `json:"deleted_at"`
+			} `json:"books"`
+			Notes []struct {
+				ID       string  `json:"id"`
+				Kind     string  `json:"kind"`
+				Content  string  `json:"content"`
+				AudioURL *string `json:"audio_url"`
+			} `json:"notes"`
+			Reflections []struct {
+				ID                  string  `json:"id"`
+				WhatStayed          *string `json:"what_stayed"`
+				WhereStuck          *string `json:"where_stuck"`
+				AhaMoments          *string `json:"aha_moments"`
+				PersonalConnections *string `json:"personal_connections"`
+				SummaryShort        *string `json:"summary_short"`
+			} `json:"reflections"`
+			ReflectionActions []struct {
+				ID          string `json:"id"`
+				Text        string `json:"text"`
+				IsCompleted bool   `json:"is_completed"`
+			} `json:"reflection_actions"`
+			Insights []struct {
+				ID         string  `json:"id"`
+				Period     string  `json:"period"`
+				KeyInsight *string `json:"key_insight"`
+			} `json:"insights"`
+		}
+		if err := json.Unmarshal(resp.Msg.GetJsonData(), &doc); err != nil {
+			t.Fatalf("unmarshal export JSON: %v", err)
+		}
+
+		wantMediaExpiry := fixedNow.Add(me.DefaultExportMediaTTL)
+		if doc.MediaURLsExpireAt == nil || !doc.MediaURLsExpireAt.Equal(wantMediaExpiry) {
+			t.Fatalf("media_urls_expire_at = %v, want %v", doc.MediaURLsExpireAt, wantMediaExpiry)
+		}
+		if doc.Profile.ID != userID.String() || doc.Profile.DisplayName != "Ada Lovelace" {
+			t.Fatalf("profile id/name = (%q, %q), want (%q, Ada Lovelace)", doc.Profile.ID, doc.Profile.DisplayName, userID.String())
+		}
+		if doc.Profile.RoleHeadline == nil || *doc.Profile.RoleHeadline != "Systems Engineer" {
+			t.Fatalf("role_headline = %v, want Systems Engineer", doc.Profile.RoleHeadline)
+		}
+		if doc.Profile.Bio == nil || *doc.Profile.Bio != "Reading computing history" {
+			t.Fatalf("bio = %v, want Reading computing history", doc.Profile.Bio)
+		}
+		if doc.Profile.AvatarURL == nil || !strings.Contains(*doc.Profile.AvatarURL, avatarKey) || !strings.Contains(*doc.Profile.AvatarURL, fmt.Sprintf("get_exp=%d", wantMediaExpiry.Unix())) {
+			t.Fatalf("avatar_url = %v, want signed URL for %s expiring at %d", doc.Profile.AvatarURL, avatarKey, wantMediaExpiry.Unix())
+		}
+		if !slices.Equal(doc.Profile.FocusSkills, []string{"Systems Thinking"}) {
+			t.Fatalf("focus_skills = %v, want [Systems Thinking]", doc.Profile.FocusSkills)
+		}
+		if len(doc.Identities) != 1 || doc.Identities[0].Provider != "apple" || doc.Identities[0].Email == nil || *doc.Identities[0].Email != "ada@example.com" {
+			t.Fatalf("identities = %+v, want apple ada@example.com", doc.Identities)
+		}
+		if len(doc.ConsentHistory) != 2 || doc.ConsentHistory[0].Action != "granted" || doc.ConsentHistory[1].Action != "revoked" {
+			t.Fatalf("consent_history = %+v, want [granted, revoked]", doc.ConsentHistory)
+		}
+		if doc.Entitlement.Tier != "pro" || doc.Entitlement.Status != "active" || !doc.Entitlement.WillRenew {
+			t.Fatalf("entitlement = %+v, want pro active will_renew=true", doc.Entitlement)
+		}
+		if doc.Quota.VoiceMinutesUsed != 1.5 || doc.Quota.VoiceMinutesLimit != 120 || doc.Quota.ReflectionsUsed != 1 || doc.Quota.ReflectionsLimit != 50 {
+			t.Fatalf("quota = %+v, want voice 1.5/120 reflections 1/50", doc.Quota)
+		}
+		if len(doc.Books) != 2 {
+			t.Fatalf("books len = %d, want 2 (active + tombstone)", len(doc.Books))
+		}
+		var foundActiveBook, foundDeletedBook bool
+		for _, b := range doc.Books {
+			switch b.ID {
+			case bookID.String():
+				foundActiveBook = true
+				if b.Title != "Thinking in Systems" || !slices.Equal(b.Skills, []string{"Systems Thinking"}) {
+					t.Fatalf("active book = %+v, unexpected title or skills", b)
+				}
+				if b.CustomCoverURL == nil || !strings.Contains(*b.CustomCoverURL, coverKey) {
+					t.Fatalf("custom_cover_url = %v, want signed URL for %s", b.CustomCoverURL, coverKey)
+				}
+			case deletedBookID.String():
+				foundDeletedBook = true
+				if b.DeletedAt == nil {
+					t.Fatalf("deleted book missing deleted_at")
+				}
+			}
+		}
+		if !foundActiveBook || !foundDeletedBook {
+			t.Fatalf("expected both active and deleted books in export, got %+v", doc.Books)
+		}
+		if len(doc.Notes) != 2 {
+			t.Fatalf("notes len = %d, want 2", len(doc.Notes))
+		}
+		for _, n := range doc.Notes {
+			switch n.ID {
+			case textNoteID.String():
+				if n.Content != "Feedback loops drive system behavior." || n.AudioURL != nil {
+					t.Fatalf("text note = %+v", n)
+				}
+			case voiceNoteID.String():
+				if n.Content != "Voice transcript about leverage points." || n.AudioURL == nil || !strings.Contains(*n.AudioURL, audioKey) {
+					t.Fatalf("voice note = %+v", n)
+				}
+			}
+		}
+		if len(doc.Reflections) != 1 || doc.Reflections[0].WhatStayed == nil || *doc.Reflections[0].WhatStayed != "Leverage points" || doc.Reflections[0].SummaryShort == nil || *doc.Reflections[0].SummaryShort != "Core summary of systems thinking" {
+			t.Fatalf("reflections = %+v", doc.Reflections)
+		}
+		if len(doc.ReflectionActions) != 1 || doc.ReflectionActions[0].Text != "Map system delays before tuning alerts." || !doc.ReflectionActions[0].IsCompleted {
+			t.Fatalf("reflection_actions = %+v", doc.ReflectionActions)
+		}
+		if len(doc.Insights) != 1 || doc.Insights[0].KeyInsight == nil || *doc.Insights[0].KeyInsight != "You consistently connect mental models to engineering work." {
+			t.Fatalf("insights = %+v", doc.Insights)
+		}
+	})
+
+	t.Run("minimal plaintext user with no media omits media_urls_expire_at and encodes empty slices as arrays", func(t *testing.T) {
+		meSvc := me.NewService(&me.ServiceConfig{
+			Pool:  pool,
+			Media: newFakeMediaStore(),
+			Now:   func() time.Time { return fixedNow },
+		})
+		srv := httptest.NewUnstartedServer(server.NewHandler(pool.Ping, func(mux *http.ServeMux) {
+			me.RegisterConnectRoutes(mux, meSvc, signer)
+		}))
+		srv.Config.Protocols = server.NewProtocols()
+		srv.Start()
+		t.Cleanup(srv.Close)
+		meClient := reflectionreadv1connect.NewMeServiceClient(newH2CClient(), srv.URL, connect.WithGRPC())
+
+		uid := seedUser(t, pool, "Minimal Reader")
+		tok, err := signer.Issue(uid)
+		if err != nil {
+			t.Fatalf("Issue token: %v", err)
+		}
+		req := connect.NewRequest(&reflectionreadv1.ExportMyDataRequest{})
+		req.Header().Set("Authorization", "Bearer "+tok)
+		resp, err := meClient.ExportMyData(t.Context(), req)
+		if err != nil {
+			t.Fatalf("ExportMyData: %v", err)
+		}
+
+		var raw map[string]any
+		if err := json.Unmarshal(resp.Msg.GetJsonData(), &raw); err != nil {
+			t.Fatalf("unmarshal raw export: %v", err)
+		}
+		if _, exists := raw["media_urls_expire_at"]; exists {
+			t.Fatalf("media_urls_expire_at should be omitted when user has no media URLs")
+		}
+		for _, arrField := range []string{"identities", "consent_history", "skills", "books", "notes", "reflections", "reflection_actions", "insights"} {
+			v, ok := raw[arrField].([]any)
+			if !ok || len(v) != 0 {
+				t.Fatalf("%s = %#v, want empty JSON array []", arrField, raw[arrField])
+			}
+		}
+	})
+
+	errorCases := []struct {
+		name     string
+		setup    func(t *testing.T) (*me.Service, string)
+		wantCode connect.Code
+	}{
+		{
+			name: "unauthenticated request returns CodeUnauthenticated",
+			setup: func(*testing.T) (*me.Service, string) {
+				return me.NewService(&me.ServiceConfig{Pool: pool, Media: newFakeMediaStore(), Now: func() time.Time { return fixedNow }}), ""
+			},
+			wantCode: connect.CodeUnauthenticated,
+		},
+		{
+			name: "missing user returns CodeNotFound",
+			setup: func(t *testing.T) (*me.Service, string) {
+				tok, err := signer.Issue(uuid.NewV7())
+				if err != nil {
+					t.Fatalf("Issue token: %v", err)
+				}
+				return me.NewService(&me.ServiceConfig{Pool: pool, Media: newFakeMediaStore(), Now: func() time.Time { return fixedNow }}), tok
+			},
+			wantCode: connect.CodeNotFound,
+		},
+		{
+			name: "signed media URL failure returns CodeUnavailable",
+			setup: func(t *testing.T) (*me.Service, string) {
+				uid := seedFullTenant(t, pool, "export-sign-fail", "google", nil)
+				mediaStore := newFakeMediaStore()
+				mediaStore.setSignGetErr(errors.New("iam sign failed"))
+				tok, err := signer.Issue(uid)
+				if err != nil {
+					t.Fatalf("Issue token: %v", err)
+				}
+				return me.NewService(&me.ServiceConfig{Pool: pool, Media: mediaStore, Now: func() time.Time { return fixedNow }}), tok
+			},
+			wantCode: connect.CodeUnavailable,
+		},
+		{
+			name: "crypto-shredded encrypted rows fail closed with CodeUnavailable",
+			setup: func(t *testing.T) (*me.Service, string) {
+				uid := seedUser(t, pool, "Encrypted Reader")
+				err := db.WithTenantTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
+					ukey, err := envCipher.WriteKeyTx(t.Context(), tx, uid)
+					if err != nil {
+						return err
+					}
+					encName, err := ukey.EncryptString(envelope.FieldAAD(uid, "users", uid.String(), "display_name"), "Secret")
+					if err != nil {
+						return err
+					}
+					if _, err := tx.Exec(t.Context(), "UPDATE users SET display_name = $2 WHERE id = $1", uid.String(), encName); err != nil {
+						return err
+					}
+					return envCipher.DeleteUserKeyTx(t.Context(), tx, uid)
+				})
+				if err != nil {
+					t.Fatalf("seed shredded user: %v", err)
+				}
+				envCipher.Evict(uid)
+				tok, err := signer.Issue(uid)
+				if err != nil {
+					t.Fatalf("Issue token: %v", err)
+				}
+				return me.NewService(&me.ServiceConfig{Pool: pool, Media: newFakeMediaStore(), EnvelopeCipher: envCipher, Now: func() time.Time { return fixedNow }}), tok
+			},
+			wantCode: connect.CodeUnavailable,
+		},
+	}
+
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			meSvc, tok := tc.setup(t)
+			srv := httptest.NewUnstartedServer(server.NewHandler(pool.Ping, func(mux *http.ServeMux) {
+				me.RegisterConnectRoutes(mux, meSvc, signer)
+			}))
+			srv.Config.Protocols = server.NewProtocols()
+			srv.Start()
+			t.Cleanup(srv.Close)
+
+			meClient := reflectionreadv1connect.NewMeServiceClient(newH2CClient(), srv.URL, connect.WithGRPC())
+			req := connect.NewRequest(&reflectionreadv1.ExportMyDataRequest{})
+			if tok != "" {
+				req.Header().Set("Authorization", "Bearer "+tok)
+			}
+			_, err := meClient.ExportMyData(t.Context(), req)
+			if got := connect.CodeOf(err); got != tc.wantCode {
+				t.Fatalf("code = %v (err=%v), want %v", got, err, tc.wantCode)
 			}
 		})
 	}

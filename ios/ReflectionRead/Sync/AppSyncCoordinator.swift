@@ -17,6 +17,7 @@ final class AppSyncCoordinator {
     private(set) var lastSyncedAt: Date?
     private(set) var pendingOutboxCount = 0
     var onUnauthenticated: (@MainActor () async -> Void)?
+    var onProfileSynced: (@MainActor (ReaderProfile) -> Void)?
 
     private let modelContainer: ModelContainer
     private let apiClient: any APIClientProtocol
@@ -391,6 +392,20 @@ final class AppSyncCoordinator {
         }
     }
 
+    func exportMyData() async throws(APIError) -> DataExportArchive {
+        do {
+            return try await apiClient.exportMyData()
+        } catch .unauthenticated {
+            await handleUnauthenticatedError()
+            throw .unauthenticated
+        }
+    }
+
+    func applyUpdatedProfile(_ profile: ReaderProfile) async {
+        let syncEngine = await resolveEngine()
+        try? await syncEngine.applyUpdatedProfile(profile)
+    }
+
     func syncNow(ignoreBackoff: Bool = false) async {
         let syncEngine = await resolveEngine()
         activeSyncCount += 1
@@ -404,6 +419,9 @@ final class AppSyncCoordinator {
             let report = try await syncEngine.syncNow(ignoreBackoff: ignoreBackoff)
             pendingOutboxCount = report.pendingOutboxCount
             lastSyncedAt = Date()
+            if let syncedProfile = report.syncedProfile {
+                onProfileSynced?(syncedProfile)
+            }
         } catch .cancelled {
             return
         } catch .unauthenticated {
@@ -428,6 +446,7 @@ final class AppSyncCoordinator {
         }
         coverFileStore.wipeAllStoredCovers()
         voiceAudioFileStore.wipeAllStoredAudio()
+        DataExportFileWriter.wipeAllTemporaryExports()
     }
 
     private func handleUnauthenticatedError() async {

@@ -555,7 +555,13 @@ public actor SyncEngine {
 
     public func syncNow(ignoreBackoff: Bool = false) async throws(APIError) -> SyncReport {
         if let existing = inFlightSync {
-            return try await awaitSyncTask(existing)
+            let report = try await awaitSyncTask(existing)
+            if !ignoreBackoff {
+                return report
+            }
+            if let nextExisting = inFlightSync {
+                return try await awaitSyncTask(nextExisting)
+            }
         }
 
         let generation = dataGeneration
@@ -635,7 +641,7 @@ public actor SyncEngine {
         )
         try ensureActiveGeneration(generation)
 
-        let (pulledPages, finalCursor) = try await pullDeltas(
+        let (pulledPages, finalCursor, syncedProfile) = try await pullDeltas(
             apiClient: apiClient,
             generation: generation
         )
@@ -645,7 +651,8 @@ public actor SyncEngine {
             flushedCount: flushedCount,
             pulledPages: pulledPages,
             finalCursor: finalCursor,
-            pendingOutboxCount: try pendingOutboxCount()
+            pendingOutboxCount: try pendingOutboxCount(),
+            syncedProfile: syncedProfile
         )
     }
 

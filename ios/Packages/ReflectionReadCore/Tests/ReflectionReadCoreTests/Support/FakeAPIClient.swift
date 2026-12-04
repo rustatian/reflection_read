@@ -271,6 +271,10 @@ actor FakeAPIClient: APIClientProtocol {
 
     func deleteMe() async throws(APIError) {}
 
+    func exportMyData() async throws(APIError) -> DataExportArchive {
+        throw .unavailable("unused")
+    }
+
     func syncBilling() async throws(APIError) -> BillingSyncResult {
         throw .unavailable("unused")
     }

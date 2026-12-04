@@ -112,6 +112,34 @@ final class AuthSessionStore {
         }
     }
 
+    @discardableResult
+    func revokeAIConsent() async -> ReaderProfile? {
+        guard !isSavingConsent else { return nil }
+        isSavingConsent = true
+        errorMessage = nil
+        defer { isSavingConsent = false }
+
+        do {
+            let client = authClient
+            let updatedProfile = try await tokenCoordinator.performAuthenticated { accessToken throws(AuthError) in
+                try await client.revokeAIConsent(accessToken: accessToken)
+            }
+            hasDeferredConsentThisSession = true
+            showAIConsentSheet = false
+            state = .signedIn(updatedProfile)
+            return updatedProfile
+        } catch AuthError.cancelled {
+            return nil
+        } catch AuthError.unauthenticated {
+            await handleUnauthenticatedSession()
+            return nil
+        } catch {
+            Self.logger.error("Revoke AI consent failed: \(error.localizedDescription, privacy: .private)")
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
     func deferAIConsent() {
         hasDeferredConsentThisSession = true
         showAIConsentSheet = false
@@ -151,7 +179,7 @@ final class AuthSessionStore {
     }
 
     func applyProfileUpdate(_ profile: ReaderProfile) {
-        guard case .signedIn = state else { return }
+        guard case let .signedIn(current) = state, current.id == profile.id, current != profile else { return }
         state = .signedIn(profile)
     }
 

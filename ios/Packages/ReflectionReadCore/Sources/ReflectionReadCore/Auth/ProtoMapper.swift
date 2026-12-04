@@ -68,6 +68,22 @@ public enum ProtoMapper: Sendable {
         )
     }
 
+    public static func mapDataExport(
+        _ proto: Reflectionread_V1_ExportMyDataResponse
+    ) throws(APIError) -> DataExportArchive {
+        guard !proto.jsonData.isEmpty else {
+            throw .unavailable("Received an empty data export from the server.")
+        }
+        let trimmedFilename = proto.filename.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filename = trimmedFilename.isEmpty ? "reflection-read-export.json" : trimmedFilename
+        return DataExportArchive(
+            jsonData: proto.jsonData,
+            filename: filename,
+            exportedAt: proto.hasExportedAt ? proto.exportedAt.date : Date(),
+            schemaVersion: proto.schemaVersion
+        )
+    }
+
     private static func mapTier(_ proto: Reflectionread_V1_SubscriptionTier) -> SubscriptionTier {
         switch proto {
         case .free: .free

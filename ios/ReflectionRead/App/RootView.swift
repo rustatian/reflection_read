@@ -78,13 +78,15 @@ struct RootView: View {
                 }
                 guard let syncCoordinator else { return }
                 syncCoordinator.startMonitoring()
-                let grantedConsentNow: Bool = if case let .signedIn(oldProfile) = oldState {
-                    !oldProfile.hasAIConsent && newProfile.hasAIConsent
+                let consentChangedNow: Bool = if case let .signedIn(oldProfile) = oldState {
+                    oldProfile.hasAIConsent != newProfile.hasAIConsent
                 } else {
                     false
                 }
-                Task {
-                    await syncCoordinator.syncNow(ignoreBackoff: grantedConsentNow)
+                if previousUserID != newProfile.id || consentChangedNow {
+                    Task {
+                        await syncCoordinator.syncNow(ignoreBackoff: consentChangedNow)
+                    }
                 }
             } else {
                 if case .signedIn = oldState {

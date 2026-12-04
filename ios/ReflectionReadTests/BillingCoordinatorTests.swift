@@ -554,6 +554,7 @@ private actor BillingStubAPIClient: APIClientProtocol {
     func updateMe(_ mutation: UpdateMeMutation) async throws(APIError) -> ReaderProfile { throw .unavailable("unused") }
     func initAvatarUpload(contentType: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unavailable("unused") }
     func deleteMe() async throws(APIError) {}
+    func exportMyData() async throws(APIError) -> DataExportArchive { throw .unavailable("unused") }
 }
 
 private struct NoopBillingMediaClient: MediaTransferClientProtocol {

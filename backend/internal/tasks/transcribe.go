@@ -231,7 +231,11 @@ func (w *TranscribeWorker) processTranscribe(ctx context.Context, ids transcribe
 	if loaded.status != nil && *loaded.status == "ready" {
 		return nil
 	}
-	if !loaded.hasAIConsent || loaded.kind != "voice" || loaded.audioGCSKey == nil || *loaded.audioGCSKey == "" {
+	if !loaded.hasAIConsent {
+		w.markFailedBestEffort(ctx, ids.userID, ids.noteID, "AI consent withdrawn")
+		return fmt.Errorf("%w: ai consent is required for transcription", ErrInvalidTask)
+	}
+	if loaded.kind != "voice" || loaded.audioGCSKey == nil || *loaded.audioGCSKey == "" {
 		return fmt.Errorf("%w: note is not eligible for transcription", ErrInvalidTask)
 	}
 
@@ -341,10 +345,15 @@ func (w *TranscribeWorker) persistTranscriptTx(ctx context.Context, in *persistT
 			     transcription_status = 'ready',
 			     transcription_error = NULL,
 			     audio_size_bytes = $3
-			 WHERE id = $1 AND deleted_at IS NULL AND transcription_status IS DISTINCT FROM 'ready'`,
+			 WHERE id = $1
+			   AND deleted_at IS NULL
+			   AND transcription_status IS DISTINCT FROM 'ready'
+			   AND transcription_status IS DISTINCT FROM 'failed'
+			   AND EXISTS (SELECT 1 FROM users WHERE id = $4 AND ai_consent_at IS NOT NULL)`,
 			in.ids.noteID.String(),
 			storedTranscript,
 			int32(in.realSize),
+			in.ids.userID.String(),
 		); err != nil {
 			return fmt.Errorf("persist voice transcript: %w", err)
 		}

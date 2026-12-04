@@ -115,6 +115,21 @@ public struct GRPCAuthClient: AuthClientProtocol {
         return ProtoMapper.mapProfile(response.profile)
     }
 
+    public func revokeAIConsent(accessToken: String) async throws(AuthError) -> ReaderProfile {
+        let metadata = bearerMetadata(accessToken)
+        let options = callOptions()
+
+        let response = try await runRPC { grpcClient in
+            let client = Reflectionread_V1_MeService.Client(wrapping: grpcClient)
+            return try await client.revokeAiConsent(
+                Reflectionread_V1_RevokeAiConsentRequest(),
+                metadata: metadata,
+                options: options
+            )
+        }
+        return ProtoMapper.mapProfile(response.profile)
+    }
+
     private func bearerMetadata(_ accessToken: String) -> Metadata {
         ["authorization": "Bearer \(accessToken)"]
     }

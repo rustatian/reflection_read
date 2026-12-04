@@ -333,6 +333,21 @@ public struct GRPCAPIClient: APIClientProtocol {
         }
     }
 
+    private static let maxExportMessageBytes = 32 * 1024 * 1024
+
+    public func exportMyData() async throws(APIError) -> DataExportArchive {
+        var options = callOptions(timeout: max(timeout, .seconds(30)))
+        // Set both limits: grpc-swift-nio-transport 2.13.3 passes maxRequestMessageBytes to the inbound decoder.
+        options.maxRequestMessageBytes = Self.maxExportMessageBytes
+        options.maxResponseMessageBytes = Self.maxExportMessageBytes
+        let exportOptions = options
+        let response = try await runAuthenticatedRPC { grpcClient in
+            let client = Reflectionread_V1_MeService.Client(wrapping: grpcClient)
+            return try await client.exportMyData(Reflectionread_V1_ExportMyDataRequest(), options: exportOptions)
+        }
+        return try ProtoMapper.mapDataExport(response)
+    }
+
     public func syncBilling() async throws(APIError) -> BillingSyncResult {
         let options = callOptions()
         let response = try await runAuthenticatedRPC { grpcClient in
@@ -349,9 +364,9 @@ public struct GRPCAPIClient: APIClientProtocol {
         ["idempotency-key": .string(key)]
     }
 
-    private func callOptions() -> CallOptions {
+    private func callOptions(timeout overrideTimeout: Duration? = nil) -> CallOptions {
         var options = CallOptions.defaults
-        options.timeout = timeout
+        options.timeout = overrideTimeout ?? timeout
         return options
     }
 

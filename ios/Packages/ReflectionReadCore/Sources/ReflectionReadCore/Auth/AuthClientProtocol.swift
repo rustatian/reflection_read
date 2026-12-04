@@ -15,4 +15,5 @@ public protocol AuthClientProtocol: Sendable {
     func logout(accessToken: String, refreshToken: String) async throws(AuthError)
     func getMe(accessToken: String) async throws(AuthError) -> ReaderProfile
     func recordAIConsent(accessToken: String, consentVersion: String) async throws(AuthError) -> ReaderProfile
+    func revokeAIConsent(accessToken: String) async throws(AuthError) -> ReaderProfile
 }

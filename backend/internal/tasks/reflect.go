@@ -363,6 +363,7 @@ func (w *ReflectWorker) processReflect(ctx context.Context, ids reflectTaskIDs, 
 		return nil
 	}
 	if !loaded.hasAIConsent {
+		w.markFailedBestEffort(ctx, ids.userID, ids.reflectionID)
 		return fmt.Errorf("%w: ai consent is required for book reflection", ErrInvalidTask)
 	}
 	if len(loaded.input.Notes) == 0 {
@@ -375,8 +376,12 @@ func (w *ReflectWorker) processReflect(ctx context.Context, ids reflectTaskIDs, 
 	}
 
 	if loaded.status == "queued" {
-		if err := w.markProcessingTx(ctx, ids.userID, ids.reflectionID); err != nil {
+		marked, err := w.markProcessingTx(ctx, ids.userID, ids.reflectionID)
+		if err != nil {
 			return err
+		}
+		if !marked {
+			return nil
 		}
 	}
 
@@ -676,16 +681,26 @@ func loadStringColumnTx(ctx context.Context, tx pgx.Tx, query string, args ...an
 	return out, rows.Err()
 }
 
-func (w *ReflectWorker) markProcessingTx(ctx context.Context, userID, reflectionID uuid.UUID) error {
-	return db.WithTenantWriteTx(ctx, w.pool, userID, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx,
+func (w *ReflectWorker) markProcessingTx(ctx context.Context, userID, reflectionID uuid.UUID) (bool, error) {
+	var marked bool
+	err := db.WithTenantWriteTx(ctx, w.pool, userID, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx,
 			`UPDATE reflections
 			 SET status = 'processing'
-			 WHERE id = $1 AND deleted_at IS NULL AND status = 'queued'`,
+			 WHERE id = $1
+			   AND deleted_at IS NULL
+			   AND status = 'queued'
+			   AND EXISTS (SELECT 1 FROM users WHERE id = $2 AND ai_consent_at IS NOT NULL)`,
 			reflectionID.String(),
+			userID.String(),
 		)
-		return err
+		if err != nil {
+			return err
+		}
+		marked = tag.RowsAffected() == 1
+		return nil
 	})
+	return marked, err
 }
 
 func (w *ReflectWorker) persistReflectionTx(ctx context.Context, in *persistReflectionInput) error {
@@ -747,12 +762,16 @@ func (w *ReflectWorker) persistReflectionTx(ctx context.Context, in *persistRefl
 			     summary_short = $3,
 			     source_notes_watermark = $4,
 			     generated_at = $5
-			 WHERE id = $1 AND deleted_at IS NULL AND status IS DISTINCT FROM 'ready'`,
+			 WHERE id = $1
+			   AND deleted_at IS NULL
+			   AND status IN ('queued', 'processing')
+			   AND EXISTS (SELECT 1 FROM users WHERE id = $6 AND ai_consent_at IS NOT NULL)`,
 			in.ids.reflectionID.String(),
 			storedSections,
 			storedSummary,
 			in.notesWatermark,
 			now,
+			in.ids.userID.String(),
 		)
 		if err != nil {
 			return fmt.Errorf("persist book reflection: %w", err)
