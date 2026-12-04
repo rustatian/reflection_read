@@ -16,8 +16,8 @@ import (
 const (
 	// DefaultSkillModel is the Gemini model used for globally cached catalog skill suggestions.
 	DefaultSkillModel = "gemini-3.5-flash-lite"
-	// DefaultGeminiLocation routes Vertex AI Gemini requests through Google's global endpoint.
-	DefaultGeminiLocation = "global"
+	// DefaultGeminiLocation routes Vertex AI Gemini requests through Google Cloud's EU multi-region endpoint.
+	DefaultGeminiLocation = "eu"
 
 	minSuggestedSkills   = 3
 	maxSuggestedSkills   = 4
@@ -59,7 +59,7 @@ type GeminiSkillSuggester struct {
 	model  string
 }
 
-// NewGeminiSkillSuggester creates a Vertex AI Gemini client targeting GOOGLE_CLOUD_LOCATION=global.
+// NewGeminiSkillSuggester creates a Vertex AI Gemini client targeting GOOGLE_CLOUD_LOCATION (default eu).
 func NewGeminiSkillSuggester(ctx context.Context, cfg *GeminiSkillConfig) (*GeminiSkillSuggester, error) {
 	if cfg == nil {
 		return nil, errors.New("gemini skill config is required")

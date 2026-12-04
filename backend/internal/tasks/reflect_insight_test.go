@@ -314,7 +314,6 @@ func TestGeminiClientStructuredReflectionAndInsight(t *testing.T) {
 
 		client, err := tasks.NewGeminiClient(t.Context(), &tasks.GeminiConfig{
 			Project:    "reflection-read",
-			Location:   "global",
 			Model:      tasks.DefaultAIModel,
 			BaseURL:    fakeVertex.URL,
 			HTTPClient: fakeVertex.Client(),
@@ -350,8 +349,8 @@ func TestGeminiClientStructuredReflectionAndInsight(t *testing.T) {
 			t.Fatalf("GenerateReflection: %v", err)
 		}
 
-		if !strings.Contains(capturedPath, "locations/global") || !strings.Contains(capturedPath, "gemini-4-hydrogen") {
-			t.Fatalf("request path = %q, want locations/global and gemini-4-hydrogen", capturedPath)
+		if !strings.Contains(capturedPath, "locations/eu") || !strings.Contains(capturedPath, "gemini-4-hydrogen") {
+			t.Fatalf("request path = %q, want locations/eu and gemini-4-hydrogen", capturedPath)
 		}
 		bodyStr := string(capturedBody)
 		for _, want := range []string{
@@ -413,7 +412,6 @@ func TestGeminiClientStructuredReflectionAndInsight(t *testing.T) {
 
 		client, err := tasks.NewGeminiClient(t.Context(), &tasks.GeminiConfig{
 			Project:    "reflection-read",
-			Location:   "global",
 			Model:      tasks.DefaultAIModel,
 			BaseURL:    fakeVertex.URL,
 			HTTPClient: fakeVertex.Client(),
@@ -443,8 +441,8 @@ func TestGeminiClientStructuredReflectionAndInsight(t *testing.T) {
 			t.Fatalf("GenerateInsight: %v", err)
 		}
 
-		if !strings.Contains(capturedPath, "locations/global") || !strings.Contains(capturedPath, "gemini-4-hydrogen") {
-			t.Fatalf("request path = %q", capturedPath)
+		if !strings.Contains(capturedPath, "locations/eu") || !strings.Contains(capturedPath, "gemini-4-hydrogen") {
+			t.Fatalf("request path = %q, want locations/eu and gemini-4-hydrogen", capturedPath)
 		}
 		bodyStr := string(capturedBody)
 		for _, want := range []string{`"application/json"`, `"key_insight"`, "Engineering Manager", "Systems Thinking", "Leverage points beat local tweaks."} {

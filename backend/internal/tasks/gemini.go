@@ -17,8 +17,8 @@ const (
 	DefaultAIModel = "gemini-4-hydrogen"
 	// DefaultTranscribeModel is the Vertex AI Gemini model for zero-copy voice note transcription.
 	DefaultTranscribeModel = DefaultAIModel
-	// DefaultGeminiLocation routes Vertex AI requests through Google's global endpoint.
-	DefaultGeminiLocation = "global"
+	// DefaultGeminiLocation routes Vertex AI requests through Google Cloud's EU multi-region endpoint.
+	DefaultGeminiLocation = "eu"
 	// DefaultMaxTaskRetries matches Cloud Tasks max_attempts=5 (retry counts 0..4).
 	DefaultMaxTaskRetries = 4
 
@@ -46,7 +46,7 @@ type GeminiClient struct {
 	outputMicrosPerMillionTokens int64
 }
 
-// NewGeminiClient constructs a Vertex AI Gemini client targeting GOOGLE_CLOUD_LOCATION=global.
+// NewGeminiClient constructs a Vertex AI Gemini client targeting GOOGLE_CLOUD_LOCATION (default eu).
 func NewGeminiClient(ctx context.Context, cfg *GeminiConfig) (*GeminiClient, error) {
 	if cfg == nil {
 		return nil, errors.New("gemini config is required")
