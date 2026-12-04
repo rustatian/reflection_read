@@ -744,6 +744,57 @@ func TestEndToEndHTTPGDPRLifecycle(t *testing.T) {
 		t.Fatalf("NewAppleClient: %v", err)
 	}
 
+	const (
+		rcProjectID      = "proj_gdpr_e2e"
+		rcEntitlementID  = "entl_gdpr_e2e"
+		rcEntitlementKey = "reflection_read_pro"
+		rcAPIKey         = "sk_gdpr_e2e_rc"
+	)
+	var (
+		rcMu               sync.Mutex
+		deletedRCCustomers []string
+	)
+	rcSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+rcAPIKey {
+			http.Error(w, `{"object":"error","type":"authorization_error"}`, http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		prefix := "/v2/projects/" + rcProjectID + "/customers/"
+		rest, ok := strings.CutPrefix(r.URL.Path, prefix)
+		if !ok || rest == "" {
+			http.NotFound(w, r)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(rest, "/subscriptions"):
+			customerID := strings.TrimSuffix(rest, "/subscriptions")
+			_, _ = w.Write([]byte(`{"object":"list","items":[{"original_customer_id":"` + customerID + `","status":"active","auto_renewal_status":"will_renew","gives_access":true,"starts_at":1796313600000,"current_period_ends_at":1799078400000,"entitlements":{"items":[{"id":"` + rcEntitlementID + `","lookup_key":"` + rcEntitlementKey + `"}]}}]}`))
+		case r.Method == http.MethodGet && !strings.Contains(rest, "/"):
+			_, _ = w.Write([]byte(`{"object":"customer","id":"` + rest + `","active_entitlements":{"items":[{"entitlement_id":"` + rcEntitlementID + `","expires_at":1799078400000}]}}`))
+		case r.Method == http.MethodDelete && !strings.Contains(rest, "/"):
+			rcMu.Lock()
+			deletedRCCustomers = append(deletedRCCustomers, rest)
+			rcMu.Unlock()
+			_, _ = w.Write([]byte(`{"object":"customer","id":"` + rest + `","deleted_at":1796401831000}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(rcSrv.Close)
+
+	rcClient, err := billing.NewRevenueCatClient(&billing.RevenueCatConfig{
+		APIKey:               rcAPIKey,
+		ProjectID:            rcProjectID,
+		BaseURL:              rcSrv.URL,
+		EntitlementID:        rcEntitlementID,
+		EntitlementLookupKey: rcEntitlementKey,
+		HTTPClient:           rcSrv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewRevenueCatClient: %v", err)
+	}
+
 	mediaStore := new(recordingMediaStore)
 	appleSub := "apple-sub-" + uuid.NewV7().String()
 
@@ -766,6 +817,7 @@ func TestEndToEndHTTPGDPRLifecycle(t *testing.T) {
 		Pool:           pool,
 		Media:          mediaStore,
 		AppleRevoker:   appleClient,
+		BillingDeleter: rcClient,
 		TokenCipher:    tokenCipher,
 		EnvelopeCipher: envCipher,
 		Now:            clock,
@@ -801,11 +853,13 @@ func TestEndToEndHTTPGDPRLifecycle(t *testing.T) {
 	})
 	const rcWebhookSecret = "rc-gdpr-e2e-webhook-secret"
 	billingSvc := billing.NewService(&billing.ServiceConfig{
-		Pool:           pool,
-		RevenueCat:     stubRevenueCatClient{},
-		WebhookSecret:  rcWebhookSecret,
-		EnvelopeCipher: envCipher,
-		Now:            clock,
+		Pool:                 pool,
+		RevenueCat:           rcClient,
+		EntitlementID:        rcEntitlementID,
+		EntitlementLookupKey: rcEntitlementKey,
+		WebhookSecret:        rcWebhookSecret,
+		EnvelopeCipher:       envCipher,
+		Now:                  clock,
 	})
 
 	srv := httptest.NewUnstartedServer(server.NewHandler(pool.Ping, func(mux *http.ServeMux) {
@@ -1251,6 +1305,12 @@ func TestEndToEndHTTPGDPRLifecycle(t *testing.T) {
 	appleMu.Unlock()
 	if !slices.Equal(gotRevoked, []string{appleRefreshSecret}) {
 		t.Fatalf("revoked Apple tokens = %v, want [%s]", gotRevoked, appleRefreshSecret)
+	}
+	rcMu.Lock()
+	gotDeletedRC := slices.Clone(deletedRCCustomers)
+	rcMu.Unlock()
+	if !slices.Equal(gotDeletedRC, []string{userID.String()}) {
+		t.Fatalf("deleted RevenueCat customers = %v, want [%s]", gotDeletedRC, userID.String())
 	}
 	if gotPrefixes := mediaStore.prefixes(); !slices.Equal(gotPrefixes, []string{"users/" + userID.String() + "/"}) {
 		t.Fatalf("deleted media prefixes = %v, want [users/%s/]", gotPrefixes, userID.String())

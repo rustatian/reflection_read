@@ -64,3 +64,47 @@ func TestAPIAppCloseAndProbeOnlyHandler(t *testing.T) {
 		}
 	})
 }
+
+func TestInitBillingWiresCustomerDeleter(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		cfg        apiConfig
+		wantClient bool
+	}{
+		{
+			name:       "leaves RevenueCat and BillingDeleter nil when api key is empty",
+			cfg:        apiConfig{},
+			wantClient: false,
+		},
+		{
+			name: "wires RevenueCat client into both billing and me services when api key is set",
+			cfg: apiConfig{
+				RevenueCatAPIKey:               "sk_test_rc_v2_key",
+				RevenueCatProjectID:            "proj48524acb",
+				RevenueCatEntitlementID:        "entl12345678",
+				RevenueCatEntitlementLookupKey: "reflection_read_pro",
+			},
+			wantClient: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			app := new(apiApp)
+			deps := new(appDeps)
+			if err := app.initBilling(&tc.cfg, deps); err != nil {
+				t.Fatalf("initBilling: %v", err)
+			}
+			if (deps.billing.RevenueCat != nil) != tc.wantClient {
+				t.Fatalf("deps.billing.RevenueCat != nil is %v, want %v", deps.billing.RevenueCat != nil, tc.wantClient)
+			}
+			if (deps.me.BillingDeleter != nil) != tc.wantClient {
+				t.Fatalf("deps.me.BillingDeleter != nil is %v, want %v", deps.me.BillingDeleter != nil, tc.wantClient)
+			}
+		})
+	}
+}

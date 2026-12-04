@@ -261,6 +261,7 @@ func TestLegalHTMLEndpoints(t *testing.T) {
 				"AI Features &amp; Consent",
 				"Delete account",
 				"RevenueCat",
+				"deletes your opaque RevenueCat customer record",
 				"supervisory authority",
 				"piashchynski.valery@gmail.com",
 			},

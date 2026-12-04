@@ -537,6 +537,14 @@ func TestRevenueCatHTTPClient(t *testing.T) {
 			wantSubsCalled: false,
 		},
 		{
+			name:           "404 live resource_missing customer message mentioning project returns free active",
+			customerStatus: http.StatusNotFound,
+			customerBody:   `{"doc_url":"https://errors.rev.cat/resource-missing","message":"Could not find customer ID associated with this project","object":"error","retryable":false,"type":"resource_missing"}`,
+			wantTier:       "free",
+			wantStatus:     "active",
+			wantSubsCalled: false,
+		},
+		{
 			name:           "404 unknown project fails closed with error",
 			customerStatus: http.StatusNotFound,
 			customerBody:   `{"object": "error", "type": "resource_not_found", "message": "Project not found"}`,
@@ -683,6 +691,149 @@ func TestRevenueCatHTTPClient(t *testing.T) {
 				if got.ExpiresAt == nil || !got.ExpiresAt.Equal(*tc.wantExpiresAt) {
 					t.Fatalf("expires_at = %v, want %v", got.ExpiresAt, *tc.wantExpiresAt)
 				}
+			}
+		})
+	}
+}
+
+func TestRevenueCatDeleteCustomer(t *testing.T) {
+	t.Parallel()
+
+	const (
+		testProjectID      = "proj48524acb"
+		testEntitlementID  = "entl12345678"
+		testEntitlementKey = "reflection_read_pro"
+	)
+
+	tests := []struct {
+		name       string
+		appUserID  string
+		statusCode int
+		body       string
+		wantCalled bool
+		wantErr    bool
+	}{
+		{
+			name:       "200 customer deletion requested succeeds",
+			appUserID:  "01950000-0000-7000-8000-000000000901",
+			statusCode: http.StatusOK,
+			body:       `{"object":"customer","id":"01950000-0000-7000-8000-000000000901","deleted_at":1796401831000}`,
+			wantCalled: true,
+			wantErr:    false,
+		},
+		{
+			name:       "204 no content succeeds",
+			appUserID:  "01950000-0000-7000-8000-000000000902",
+			statusCode: http.StatusNoContent,
+			wantCalled: true,
+			wantErr:    false,
+		},
+		{
+			name:       "404 live resource_missing customer succeeds idempotently",
+			appUserID:  "01950000-0000-7000-8000-000000000903",
+			statusCode: http.StatusNotFound,
+			body:       `{"doc_url":"https://errors.rev.cat/resource-missing","message":"Could not find customer ID associated with this project","object":"error","retryable":false,"type":"resource_missing"}`,
+			wantCalled: true,
+			wantErr:    false,
+		},
+		{
+			name:       "404 resource_not_found customer succeeds idempotently",
+			appUserID:  "01950000-0000-7000-8000-000000000904",
+			statusCode: http.StatusNotFound,
+			body:       `{"object":"error","type":"resource_not_found","message":"Customer not found"}`,
+			wantCalled: true,
+			wantErr:    false,
+		},
+		{
+			name:       "404 unknown project fails closed",
+			appUserID:  "01950000-0000-7000-8000-000000000905",
+			statusCode: http.StatusNotFound,
+			body:       `{"object":"error","type":"resource_missing","message":"Could not find project"}`,
+			wantCalled: true,
+			wantErr:    true,
+		},
+		{
+			name:       "404 non-JSON proxy page fails closed",
+			appUserID:  "01950000-0000-7000-8000-000000000906",
+			statusCode: http.StatusNotFound,
+			body:       `<html>404 Not Found</html>`,
+			wantCalled: true,
+			wantErr:    true,
+		},
+		{
+			name:       "403 missing write scope fails closed",
+			appUserID:  "01950000-0000-7000-8000-000000000907",
+			statusCode: http.StatusForbidden,
+			body:       `{"object":"error","type":"authorization_error","message":"The API key needs at least the customer_information:customers:read_write permission defined"}`,
+			wantCalled: true,
+			wantErr:    true,
+		},
+		{
+			name:       "500 upstream error fails closed",
+			appUserID:  "01950000-0000-7000-8000-000000000908",
+			statusCode: http.StatusInternalServerError,
+			body:       `{"object":"error","type":"server_error"}`,
+			wantCalled: true,
+			wantErr:    true,
+		},
+		{
+			name:       "empty app_user_id fails without calling RevenueCat",
+			appUserID:  "   ",
+			wantCalled: false,
+			wantErr:    true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				called    bool
+				gotMethod string
+				gotPath   string
+				gotAuth   string
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				gotMethod = r.Method
+				gotPath = r.URL.Path
+				gotAuth = r.Header.Get("Authorization")
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.statusCode)
+				if tc.body != "" {
+					_, _ = w.Write([]byte(tc.body))
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			client, err := billing.NewRevenueCatClient(&billing.RevenueCatConfig{
+				APIKey:               "sk_test_rc_v2_key",
+				ProjectID:            testProjectID,
+				BaseURL:              srv.URL,
+				EntitlementID:        testEntitlementID,
+				EntitlementLookupKey: testEntitlementKey,
+				HTTPClient:           srv.Client(),
+			})
+			if err != nil {
+				t.Fatalf("NewRevenueCatClient: %v", err)
+			}
+
+			err = client.DeleteCustomer(t.Context(), tc.appUserID)
+			if called != tc.wantCalled {
+				t.Fatalf("called = %v, want %v", called, tc.wantCalled)
+			}
+			if tc.wantCalled {
+				wantPath := "/v2/projects/" + testProjectID + "/customers/" + strings.TrimSpace(tc.appUserID)
+				if gotMethod != http.MethodDelete || gotPath != wantPath || gotAuth != "Bearer sk_test_rc_v2_key" {
+					t.Fatalf("request = (%s %s, auth=%q), want (DELETE %s, Bearer sk_test_rc_v2_key)", gotMethod, gotPath, gotAuth, wantPath)
+				}
+			}
+			if tc.wantErr && err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("DeleteCustomer: %v", err)
 			}
 		})
 	}

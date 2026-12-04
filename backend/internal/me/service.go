@@ -51,6 +51,11 @@ type AppleRevoker interface {
 	RevokeRefreshToken(ctx context.Context, refreshToken string) error
 }
 
+// BillingCustomerDeleter deletes a user's customer record from the billing provider during account deletion.
+type BillingCustomerDeleter interface {
+	DeleteCustomer(ctx context.Context, appUserID string) error
+}
+
 // ConsentChecker checks whether a user has recorded cloud AI processing consent.
 type ConsentChecker interface {
 	HasAIConsent(ctx context.Context, userID uuid.UUID) (bool, error)
@@ -84,6 +89,7 @@ type ServiceConfig struct {
 	Pool           *pgxpool.Pool
 	Media          MediaStore
 	AppleRevoker   AppleRevoker
+	BillingDeleter BillingCustomerDeleter
 	TokenCipher    *auth.TokenCipher
 	EnvelopeCipher *envelope.Cipher
 	QuotaLimits    auth.QuotaLimits
@@ -96,6 +102,7 @@ type Service struct {
 	pool           *pgxpool.Pool
 	media          MediaStore
 	appleRevoker   AppleRevoker
+	billingDeleter BillingCustomerDeleter
 	tokenCipher    *auth.TokenCipher
 	envelopeCipher *envelope.Cipher
 	quotaLimits    auth.QuotaLimits
@@ -121,6 +128,7 @@ func NewService(cfg *ServiceConfig) *Service {
 		pool:           cfg.Pool,
 		media:          cfg.Media,
 		appleRevoker:   cfg.AppleRevoker,
+		billingDeleter: cfg.BillingDeleter,
 		tokenCipher:    cfg.TokenCipher,
 		envelopeCipher: cfg.EnvelopeCipher,
 		quotaLimits:    cfg.QuotaLimits.Normalize(),
@@ -430,8 +438,9 @@ func (s *Service) HasAIConsent(ctx context.Context, userID uuid.UUID) (bool, err
 	return consented, nil
 }
 
-// DeleteMe revokes sessions, revokes stored Sign in with Apple refresh tokens (App Store Guideline 5.1.1(v) / TN3194),
-// deletes all GCS objects under users/{user_id}/, and hard-deletes the users row cascading all tenant data.
+// DeleteMe revokes sessions and Sign in with Apple refresh tokens (App Store Guideline 5.1.1(v) / TN3194),
+// deletes the RevenueCat customer record and all GCS objects under users/{user_id}/, shreds user_keys,
+// and hard-deletes the users row cascading all tenant data.
 func (s *Service) DeleteMe(ctx context.Context, userID uuid.UUID) error {
 	if s.pool == nil || s.media == nil {
 		return errors.New("account deletion dependencies are not configured")
@@ -512,6 +521,12 @@ func (s *Service) DeleteMe(ctx context.Context, userID uuid.UUID) error {
 			if err := s.appleRevoker.RevokeRefreshToken(ctx, refreshToken); err != nil {
 				return fmt.Errorf("revoke apple refresh token: %w", err)
 			}
+		}
+	}
+
+	if s.billingDeleter != nil {
+		if err := s.billingDeleter.DeleteCustomer(ctx, userID.String()); err != nil {
+			return fmt.Errorf("delete billing customer: %w", err)
 		}
 	}
 

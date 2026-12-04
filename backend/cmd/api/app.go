@@ -427,5 +427,6 @@ func (a *apiApp) initBilling(cfg *apiConfig, deps *appDeps) error {
 		return fmt.Errorf("configure revenuecat client: %w", err)
 	}
 	deps.billing.RevenueCat = rcClient
+	deps.me.BillingDeleter = rcClient
 	return nil
 }
