@@ -134,6 +134,47 @@ func (h *connectHandler) RecordAiConsent(
 	}), nil
 }
 
+func (h *connectHandler) RevokeAiConsent(
+	ctx context.Context,
+	_ *connect.Request[reflectionreadv1.RevokeAiConsentRequest],
+) (*connect.Response[reflectionreadv1.RevokeAiConsentResponse], error) {
+	userID, ok := auth.UserIDFromContext(ctx)
+	if !ok {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
+	}
+
+	profile, err := h.svc.RevokeAIConsent(ctx, userID)
+	if err != nil {
+		return nil, h.mapError(ctx, "revoke ai consent failed", err)
+	}
+
+	return connect.NewResponse(&reflectionreadv1.RevokeAiConsentResponse{
+		Profile: auth.ToProtoUserProfile(profile),
+	}), nil
+}
+
+func (h *connectHandler) ExportMyData(
+	ctx context.Context,
+	_ *connect.Request[reflectionreadv1.ExportMyDataRequest],
+) (*connect.Response[reflectionreadv1.ExportMyDataResponse], error) {
+	userID, ok := auth.UserIDFromContext(ctx)
+	if !ok {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
+	}
+
+	archive, err := h.svc.ExportMyData(ctx, userID)
+	if err != nil {
+		return nil, h.mapError(ctx, "export user data failed", err)
+	}
+
+	return connect.NewResponse(&reflectionreadv1.ExportMyDataResponse{
+		JsonData:      archive.JSONData,
+		Filename:      archive.Filename,
+		ExportedAt:    timestamppb.New(archive.ExportedAt),
+		SchemaVersion: archive.SchemaVersion,
+	}), nil
+}
+
 func (h *connectHandler) mapError(ctx context.Context, msg string, err error) error {
 	if errors.Is(err, ErrInvalidInput) {
 		return connect.NewError(connect.CodeInvalidArgument, err)

@@ -320,6 +320,10 @@ func seedTenantFixture(t *testing.T, pool *pgxpool.Pool, label string) tenantFix
 				sql:  "INSERT INTO user_keys (user_id, wrapped_dek, kms_key_version) VALUES ($1, $2, 'v1')",
 				args: []any{f.userID.String(), []byte("wrapped-dek-" + label)},
 			},
+			{
+				sql:  "INSERT INTO user_consent_events (id, user_id, consent_type, action, consent_version) VALUES ($1, $2, 'ai_processing', 'granted', '2026-12-v1')",
+				args: []any{uuid.NewV7().String(), f.userID.String()},
+			},
 		}
 
 		for _, s := range stmts {
@@ -374,6 +378,15 @@ func TestRowLevelSecurityIsolation(t *testing.T) {
 		checkTenantBIntact string
 		wantBValue         string
 	}{
+		{
+			name:               "user_consent_events",
+			table:              "user_consent_events",
+			crossInsertSQL:     "INSERT INTO user_consent_events (id, user_id, consent_type, action, consent_version) VALUES ($1, $2, 'ai_processing', 'revoked', 'forged')",
+			crossInsertArgs:    []any{uuid.NewV7().String(), tenantB.userID.String()},
+			unfilteredDelete:   "DELETE FROM user_consent_events",
+			checkTenantBIntact: "SELECT consent_version FROM user_consent_events",
+			wantBValue:         "2026-12-v1",
+		},
 		{
 			name:               "user_keys",
 			table:              "user_keys",

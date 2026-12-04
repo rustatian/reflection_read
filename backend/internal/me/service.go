@@ -233,7 +233,7 @@ func (s *Service) InitAvatarUpload(ctx context.Context, userID uuid.UUID, conten
 	}, nil
 }
 
-// RecordAIConsent records the user's cloud AI processing consent timestamp and version.
+// RecordAIConsent records the user's cloud AI processing consent timestamp, version, and audit event.
 func (s *Service) RecordAIConsent(ctx context.Context, userID uuid.UUID, consentVersion string) (*auth.MeResponse, error) {
 	if s.pool == nil {
 		return nil, errors.New("me service database pool is not configured")
@@ -245,21 +245,52 @@ func (s *Service) RecordAIConsent(ctx context.Context, userID uuid.UUID, consent
 		return nil, fmt.Errorf("%w: consent_version must be between 1 and %d characters", ErrInvalidInput, maxConsentVersionLength)
 	}
 
-	now := s.now().UTC()
-	var profile *auth.MeResponse
+	var (
+		profile  *auth.MeResponse
+		now      time.Time
+		recorded bool
+	)
 
-	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx,
-			`UPDATE users
-			 SET ai_consent_at = $2, ai_consent_version = $3
-			 WHERE id = $1`,
-			userID.String(), now, trimmed,
+	err := db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+		now = s.now().UTC()
+		var (
+			currentAt      *time.Time
+			currentVersion *string
 		)
-		if err != nil {
-			return fmt.Errorf("record ai consent: %w", err)
-		}
-		if tag.RowsAffected() == 0 {
+		err := tx.QueryRow(ctx,
+			`SELECT ai_consent_at, ai_consent_version
+			 FROM users
+			 WHERE id = $1
+			 FOR UPDATE`,
+			userID.String(),
+		).Scan(&currentAt, &currentVersion)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return auth.ErrUserNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("load ai consent for grant: %w", err)
+		}
+
+		// Keep retries with the active consent version idempotent without duplicating audit events.
+		alreadyCurrent := currentAt != nil && currentVersion != nil && *currentVersion == trimmed
+		if !alreadyCurrent {
+			if _, err := tx.Exec(ctx,
+				`UPDATE users
+				 SET ai_consent_at = $2, ai_consent_version = $3
+				 WHERE id = $1`,
+				userID.String(), now, trimmed,
+			); err != nil {
+				return fmt.Errorf("record ai consent: %w", err)
+			}
+
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO user_consent_events (id, user_id, consent_type, action, consent_version, created_at)
+				 VALUES ($1, $2, 'ai_processing', 'granted', $3, $4)`,
+				uuid.NewV7().String(), userID.String(), trimmed, now,
+			); err != nil {
+				return fmt.Errorf("record ai consent audit event: %w", err)
+			}
+			recorded = true
 		}
 
 		var loadErr error
@@ -271,6 +302,105 @@ func (s *Service) RecordAIConsent(ctx context.Context, userID uuid.UUID, consent
 	}
 
 	s.signAvatarIfPresent(ctx, profile, now)
+	if recorded {
+		s.logger.InfoContext(ctx, "ai consent granted",
+			slog.String("user_id", userID.String()),
+			slog.String("consent_version", trimmed),
+		)
+	}
+	return profile, nil
+}
+
+// RevokeAIConsent withdraws cloud AI processing consent (GDPR Art. 7(3)), records an audit event,
+// and marks in-flight AI jobs failed so clients do not poll indefinitely.
+func (s *Service) RevokeAIConsent(ctx context.Context, userID uuid.UUID) (*auth.MeResponse, error) {
+	if s.pool == nil {
+		return nil, errors.New("me service database pool is not configured")
+	}
+
+	var (
+		profile      *auth.MeResponse
+		now          time.Time
+		wasConsented bool
+		prevVersion  *string
+	)
+
+	err := db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+		now = s.now().UTC()
+		var currentConsentAt *time.Time
+		err := tx.QueryRow(ctx,
+			`SELECT ai_consent_at, ai_consent_version
+			 FROM users
+			 WHERE id = $1
+			 FOR UPDATE`,
+			userID.String(),
+		).Scan(&currentConsentAt, &prevVersion)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return auth.ErrUserNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("load ai consent for revocation: %w", err)
+		}
+		wasConsented = currentConsentAt != nil
+
+		if wasConsented || prevVersion != nil {
+			if _, err := tx.Exec(ctx,
+				`UPDATE users
+				 SET ai_consent_at = NULL, ai_consent_version = NULL
+				 WHERE id = $1`,
+				userID.String(),
+			); err != nil {
+				return fmt.Errorf("clear ai consent: %w", err)
+			}
+		}
+
+		if wasConsented {
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO user_consent_events (id, user_id, consent_type, action, consent_version, created_at)
+				 VALUES ($1, $2, 'ai_processing', 'revoked', $3, $4)`,
+				uuid.NewV7().String(), userID.String(), prevVersion, now,
+			); err != nil {
+				return fmt.Errorf("record ai consent revocation audit event: %w", err)
+			}
+		}
+
+		if _, err := tx.Exec(ctx,
+			`UPDATE notes
+			 SET transcription_status = 'failed', transcription_error = 'AI consent withdrawn'
+			 WHERE user_id = $1 AND kind = 'voice' AND transcription_status = 'processing' AND deleted_at IS NULL`,
+			userID.String(),
+		); err != nil {
+			return fmt.Errorf("fail in-flight voice transcriptions on consent revoke: %w", err)
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE reflections
+			 SET status = 'failed'
+			 WHERE user_id = $1 AND status IN ('queued', 'processing') AND deleted_at IS NULL`,
+			userID.String(),
+		); err != nil {
+			return fmt.Errorf("fail in-flight reflections on consent revoke: %w", err)
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE insight_snapshots
+			 SET status = 'failed'
+			 WHERE user_id = $1 AND status IN ('queued', 'processing') AND deleted_at IS NULL`,
+			userID.String(),
+		); err != nil {
+			return fmt.Errorf("fail in-flight insights on consent revoke: %w", err)
+		}
+
+		var loadErr error
+		profile, loadErr = auth.LoadProfileTx(ctx, tx, userID, now, s.quotaLimits, s.envelopeCipher)
+		return loadErr
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	s.signAvatarIfPresent(ctx, profile, now)
+	if wasConsented {
+		s.logger.InfoContext(ctx, "ai consent revoked", slog.String("user_id", userID.String()))
+	}
 	return profile, nil
 }
 

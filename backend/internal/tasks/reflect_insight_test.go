@@ -1211,3 +1211,456 @@ func TestTranscribeWorkerDailyGlobalCircuitBreaker(t *testing.T) {
 		t.Fatalf("transcriber calls = %d, want 0", transcriber.calls.Load())
 	}
 }
+
+func TestWorkersFailAndSkipGeminiWhenAIConsentMissing(t *testing.T) {
+	pool := openAppPool(t)
+	ctx := t.Context()
+	now := time.Date(2098, time.March, 15, 12, 0, 0, 0, time.UTC)
+
+	cleanupUser := func(t *testing.T, userID uuid.UUID) {
+		t.Helper()
+		t.Cleanup(func() {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = db.WithTenantTx(cleanupCtx, pool, userID, func(tx pgx.Tx) error {
+				_, err := tx.Exec(cleanupCtx, "DELETE FROM users WHERE id = $1", userID.String())
+				return err
+			})
+		})
+	}
+
+	cases := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "transcribe worker marks voice note failed and skips Gemini without consent",
+			run: func(t *testing.T) {
+				userID := uuid.NewV7()
+				bookID := uuid.NewV7()
+				noteID := uuid.NewV7()
+				audioKey := "users/" + userID.String() + "/audio/" + noteID.String() + ".m4a"
+				cleanupUser(t, userID)
+
+				err := db.WithTenantWriteTx(ctx, pool, userID, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, "INSERT INTO users (id, display_name) VALUES ($1, 'No Consent')", userID.String()); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(ctx, "INSERT INTO user_books (id, user_id, title, author, status) VALUES ($1, $2, 'Book', 'Author', 'reading')", bookID.String(), userID.String()); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx,
+						`INSERT INTO notes (id, user_id, user_book_id, kind, content, audio_gcs_key, audio_duration_sec, audio_size_bytes, transcription_status)
+						 VALUES ($1, $2, $3, 'voice', '', $4, 30, 60000, 'processing')`,
+						noteID.String(), userID.String(), bookID.String(), audioKey,
+					)
+					return err
+				})
+				if err != nil {
+					t.Fatalf("seed transcribe note: %v", err)
+				}
+
+				transcriber := &fakeTranscriber{
+					fn: func(context.Context, *tasks.TranscribeInput) (*tasks.TranscribeResult, error) {
+						return nil, errors.New("should never be called")
+					},
+				}
+				worker := tasks.NewTranscribeWorker(&tasks.TranscribeWorkerConfig{
+					Pool:        pool,
+					Objects:     &fakeObjectInspector{bucket: testBucket, sizes: map[string]int64{audioKey: 60000}},
+					Transcriber: transcriber,
+					Now:         func() time.Time { return now },
+				})
+
+				err = worker.Handle(ctx, &tasks.TranscribeTaskPayload{
+					UserID:         userID.String(),
+					NoteID:         noteID.String(),
+					IdempotencyKey: "transcribe:noconsent:" + noteID.String(),
+				}, 0)
+				if !errors.Is(err, tasks.ErrInvalidTask) {
+					t.Fatalf("err = %v, want ErrInvalidTask", err)
+				}
+				if transcriber.calls.Load() != 0 {
+					t.Fatalf("transcriber calls = %d, want 0", transcriber.calls.Load())
+				}
+
+				var status, errMsg *string
+				if err := db.WithTenantTx(ctx, pool, userID, func(tx pgx.Tx) error {
+					return tx.QueryRow(ctx, "SELECT transcription_status, transcription_error FROM notes WHERE id = $1", noteID.String()).Scan(&status, &errMsg)
+				}); err != nil {
+					t.Fatalf("read note status: %v", err)
+				}
+				if status == nil || *status != "failed" || errMsg == nil || *errMsg != "AI consent withdrawn" {
+					t.Fatalf("note status/error = (%v, %v), want (failed, AI consent withdrawn)", status, errMsg)
+				}
+			},
+		},
+		{
+			name: "reflect worker marks reflection failed and skips Gemini without consent",
+			run: func(t *testing.T) {
+				userID := uuid.NewV7()
+				bookID := uuid.NewV7()
+				reflectionID := uuid.NewV7()
+				cleanupUser(t, userID)
+
+				err := db.WithTenantWriteTx(ctx, pool, userID, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, "INSERT INTO users (id, display_name) VALUES ($1, 'No Consent')", userID.String()); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(ctx, "INSERT INTO user_books (id, user_id, title, author, status) VALUES ($1, $2, 'Book', 'Author', 'reading')", bookID.String(), userID.String()); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx, "INSERT INTO reflections (id, user_id, user_book_id, version, status) VALUES ($1, $2, $3, 1, 'queued')", reflectionID.String(), userID.String(), bookID.String())
+					return err
+				})
+				if err != nil {
+					t.Fatalf("seed reflection: %v", err)
+				}
+
+				reflector := &fakeReflector{
+					fn: func(context.Context, *tasks.ReflectInput) (*tasks.ReflectResult, error) {
+						return nil, errors.New("should never be called")
+					},
+				}
+				worker := tasks.NewReflectWorker(&tasks.ReflectWorkerConfig{
+					Pool:      pool,
+					Reflector: reflector,
+					Now:       func() time.Time { return now },
+				})
+
+				err = worker.Handle(ctx, &tasks.ReflectTaskPayload{
+					UserID:         userID.String(),
+					UserBookID:     bookID.String(),
+					ReflectionID:   reflectionID.String(),
+					IdempotencyKey: "reflect:noconsent:" + reflectionID.String(),
+				}, 0)
+				if !errors.Is(err, tasks.ErrInvalidTask) {
+					t.Fatalf("err = %v, want ErrInvalidTask", err)
+				}
+				if reflector.calls.Load() != 0 {
+					t.Fatalf("reflector calls = %d, want 0", reflector.calls.Load())
+				}
+
+				var status string
+				if err := db.WithTenantTx(ctx, pool, userID, func(tx pgx.Tx) error {
+					return tx.QueryRow(ctx, "SELECT status FROM reflections WHERE id = $1", reflectionID.String()).Scan(&status)
+				}); err != nil {
+					t.Fatalf("read reflection status: %v", err)
+				}
+				if status != "failed" {
+					t.Fatalf("reflection status = %q, want failed", status)
+				}
+			},
+		},
+		{
+			name: "insight worker marks snapshot failed and skips Gemini without consent",
+			run: func(t *testing.T) {
+				userID := uuid.NewV7()
+				snapshotID := uuid.NewV7()
+				cleanupUser(t, userID)
+
+				err := db.WithTenantWriteTx(ctx, pool, userID, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, "INSERT INTO users (id, display_name) VALUES ($1, 'No Consent')", userID.String()); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx, "INSERT INTO insight_snapshots (id, user_id, period, status) VALUES ($1, $2, 'year', 'queued')", snapshotID.String(), userID.String())
+					return err
+				})
+				if err != nil {
+					t.Fatalf("seed snapshot: %v", err)
+				}
+
+				gen := &fakeInsightGenerator{
+					fn: func(context.Context, *tasks.InsightInput) (*tasks.InsightResult, error) {
+						return nil, errors.New("should never be called")
+					},
+				}
+				worker := tasks.NewInsightWorker(&tasks.InsightWorkerConfig{
+					Pool:      pool,
+					Generator: gen,
+					Now:       func() time.Time { return now },
+				})
+
+				err = worker.Handle(ctx, &tasks.InsightTaskPayload{
+					UserID:         userID.String(),
+					SnapshotID:     snapshotID.String(),
+					Period:         "year",
+					IdempotencyKey: "insight:noconsent:" + snapshotID.String(),
+				}, 0)
+				if !errors.Is(err, tasks.ErrInvalidTask) {
+					t.Fatalf("err = %v, want ErrInvalidTask", err)
+				}
+				if gen.calls.Load() != 0 {
+					t.Fatalf("insight generator calls = %d, want 0", gen.calls.Load())
+				}
+
+				var status string
+				if err := db.WithTenantTx(ctx, pool, userID, func(tx pgx.Tx) error {
+					return tx.QueryRow(ctx, "SELECT status FROM insight_snapshots WHERE id = $1", snapshotID.String()).Scan(&status)
+				}); err != nil {
+					t.Fatalf("read snapshot status: %v", err)
+				}
+				if status != "failed" {
+					t.Fatalf("snapshot status = %q, want failed", status)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, tc.run)
+	}
+}
+
+func TestWorkersDoNotPersistAfterMidFlightConsentRevocation(t *testing.T) {
+	pool := openAppPool(t)
+	ctx := t.Context()
+	now := time.Date(2098, time.March, 16, 12, 0, 0, 0, time.UTC)
+
+	cleanupUser := func(t *testing.T, userID uuid.UUID) {
+		t.Helper()
+		t.Cleanup(func() {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = db.WithTenantTx(cleanupCtx, pool, userID, func(tx pgx.Tx) error {
+				_, err := tx.Exec(cleanupCtx, "DELETE FROM users WHERE id = $1", userID.String())
+				return err
+			})
+		})
+	}
+
+	revokeInDB := func(userID uuid.UUID) error {
+		return db.WithTenantWriteTx(ctx, pool, userID, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "UPDATE users SET ai_consent_at = NULL, ai_consent_version = NULL WHERE id = $1", userID.String()); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "UPDATE notes SET transcription_status = 'failed', transcription_error = 'AI consent withdrawn' WHERE user_id = $1 AND kind = 'voice' AND transcription_status = 'processing'", userID.String()); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "UPDATE reflections SET status = 'failed' WHERE user_id = $1 AND status IN ('queued', 'processing')", userID.String()); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, "UPDATE insight_snapshots SET status = 'failed' WHERE user_id = $1 AND status IN ('queued', 'processing')", userID.String())
+			return err
+		})
+	}
+
+	cases := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "transcribe worker keeps failed state if consent revoked while Gemini runs",
+			run: func(t *testing.T) {
+				userID := uuid.NewV7()
+				bookID := uuid.NewV7()
+				noteID := uuid.NewV7()
+				audioKey := "users/" + userID.String() + "/audio/" + noteID.String() + ".m4a"
+				cleanupUser(t, userID)
+
+				err := db.WithTenantWriteTx(ctx, pool, userID, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, "INSERT INTO users (id, display_name, ai_consent_at) VALUES ($1, 'Reader', $2)", userID.String(), now); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(ctx, "INSERT INTO user_books (id, user_id, title, author, status) VALUES ($1, $2, 'Book', 'Author', 'reading')", bookID.String(), userID.String()); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx,
+						`INSERT INTO notes (id, user_id, user_book_id, kind, content, audio_gcs_key, audio_duration_sec, audio_size_bytes, transcription_status)
+						 VALUES ($1, $2, $3, 'voice', '', $4, 30, 60000, 'processing')`,
+						noteID.String(), userID.String(), bookID.String(), audioKey,
+					)
+					return err
+				})
+				if err != nil {
+					t.Fatalf("seed transcribe note: %v", err)
+				}
+
+				transcriber := &fakeTranscriber{
+					fn: func(context.Context, *tasks.TranscribeInput) (*tasks.TranscribeResult, error) {
+						if err := revokeInDB(userID); err != nil {
+							return nil, err
+						}
+						return &tasks.TranscribeResult{
+							Transcript:   "Should never be persisted",
+							Model:        tasks.DefaultTranscribeModel,
+							InputTokens:  100,
+							OutputTokens: 20,
+							CostMicros:   50,
+						}, nil
+					},
+				}
+				worker := tasks.NewTranscribeWorker(&tasks.TranscribeWorkerConfig{
+					Pool:        pool,
+					Objects:     &fakeObjectInspector{bucket: testBucket, sizes: map[string]int64{audioKey: 60000}},
+					Transcriber: transcriber,
+					Now:         func() time.Time { return now },
+				})
+
+				if err := worker.Handle(ctx, &tasks.TranscribeTaskPayload{
+					UserID:         userID.String(),
+					NoteID:         noteID.String(),
+					IdempotencyKey: "transcribe:midflight:" + noteID.String(),
+				}, 0); err != nil {
+					t.Fatalf("Handle: %v", err)
+				}
+
+				var (
+					content string
+					status  *string
+				)
+				if err := db.WithTenantTx(ctx, pool, userID, func(tx pgx.Tx) error {
+					return tx.QueryRow(ctx, "SELECT content, transcription_status FROM notes WHERE id = $1", noteID.String()).Scan(&content, &status)
+				}); err != nil {
+					t.Fatalf("read note: %v", err)
+				}
+				if status == nil || *status != "failed" || content != "" {
+					t.Fatalf("note = (status=%v, content=%q), want (failed, empty)", status, content)
+				}
+			},
+		},
+		{
+			name: "reflect worker keeps failed state and skips action writes if consent revoked while Gemini runs",
+			run: func(t *testing.T) {
+				userID := uuid.NewV7()
+				bookID := uuid.NewV7()
+				reflectionID := uuid.NewV7()
+				cleanupUser(t, userID)
+
+				err := db.WithTenantWriteTx(ctx, pool, userID, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, "INSERT INTO users (id, display_name, ai_consent_at) VALUES ($1, 'Reader', $2)", userID.String(), now); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(ctx, "INSERT INTO user_books (id, user_id, title, author, status) VALUES ($1, $2, 'Book', 'Author', 'reading')", bookID.String(), userID.String()); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(ctx, "INSERT INTO notes (id, user_id, user_book_id, kind, content) VALUES ($1, $2, $3, 'text', 'A reading note')", uuid.NewV7().String(), userID.String(), bookID.String()); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx, "INSERT INTO reflections (id, user_id, user_book_id, version, status) VALUES ($1, $2, $3, 1, 'queued')", reflectionID.String(), userID.String(), bookID.String())
+					return err
+				})
+				if err != nil {
+					t.Fatalf("seed reflection: %v", err)
+				}
+
+				reflector := &fakeReflector{
+					fn: func(context.Context, *tasks.ReflectInput) (*tasks.ReflectResult, error) {
+						if err := revokeInDB(userID); err != nil {
+							return nil, err
+						}
+						return &tasks.ReflectResult{
+							WhatStayed:       "Should not save",
+							SummaryShort:     "Should not save",
+							SuggestedActions: []string{"Should not save action"},
+							Model:            tasks.DefaultAIModel,
+							InputTokens:      100,
+							OutputTokens:     20,
+							CostMicros:       50,
+						}, nil
+					},
+				}
+				worker := tasks.NewReflectWorker(&tasks.ReflectWorkerConfig{
+					Pool:      pool,
+					Reflector: reflector,
+					Now:       func() time.Time { return now },
+				})
+
+				if err := worker.Handle(ctx, &tasks.ReflectTaskPayload{
+					UserID:         userID.String(),
+					UserBookID:     bookID.String(),
+					ReflectionID:   reflectionID.String(),
+					IdempotencyKey: "reflect:midflight:" + reflectionID.String(),
+				}, 0); err != nil {
+					t.Fatalf("Handle: %v", err)
+				}
+
+				var (
+					status      string
+					summary     *string
+					actionCount int
+				)
+				if err := db.WithTenantTx(ctx, pool, userID, func(tx pgx.Tx) error {
+					if err := tx.QueryRow(ctx, "SELECT status, summary_short FROM reflections WHERE id = $1", reflectionID.String()).Scan(&status, &summary); err != nil {
+						return err
+					}
+					return tx.QueryRow(ctx, "SELECT count(*) FROM reflection_actions WHERE user_book_id = $1", bookID.String()).Scan(&actionCount)
+				}); err != nil {
+					t.Fatalf("read reflection: %v", err)
+				}
+				if status != "failed" || summary != nil || actionCount != 0 {
+					t.Fatalf("reflection = (status=%q, summary=%v, actions=%d), want (failed, nil, 0)", status, summary, actionCount)
+				}
+			},
+		},
+		{
+			name: "insight worker keeps failed state if consent revoked while Gemini runs",
+			run: func(t *testing.T) {
+				userID := uuid.NewV7()
+				bookID := uuid.NewV7()
+				snapshotID := uuid.NewV7()
+				cleanupUser(t, userID)
+
+				err := db.WithTenantWriteTx(ctx, pool, userID, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, "INSERT INTO users (id, display_name, ai_consent_at) VALUES ($1, 'Reader', $2)", userID.String(), now); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(ctx, "INSERT INTO user_books (id, user_id, title, author, status, finished_at) VALUES ($1, $2, 'Book', 'Author', 'read', $3)", bookID.String(), userID.String(), now); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx, "INSERT INTO insight_snapshots (id, user_id, period, status) VALUES ($1, $2, 'year', 'queued')", snapshotID.String(), userID.String())
+					return err
+				})
+				if err != nil {
+					t.Fatalf("seed insight: %v", err)
+				}
+
+				gen := &fakeInsightGenerator{
+					fn: func(context.Context, *tasks.InsightInput) (*tasks.InsightResult, error) {
+						if err := revokeInDB(userID); err != nil {
+							return nil, err
+						}
+						return &tasks.InsightResult{
+							KeyInsight:   "Should not save insight",
+							Model:        tasks.DefaultAIModel,
+							InputTokens:  100,
+							OutputTokens: 20,
+							CostMicros:   50,
+						}, nil
+					},
+				}
+				worker := tasks.NewInsightWorker(&tasks.InsightWorkerConfig{
+					Pool:      pool,
+					Generator: gen,
+					Now:       func() time.Time { return now },
+				})
+
+				if err := worker.Handle(ctx, &tasks.InsightTaskPayload{
+					UserID:         userID.String(),
+					SnapshotID:     snapshotID.String(),
+					Period:         "year",
+					IdempotencyKey: "insight:midflight:" + snapshotID.String(),
+				}, 0); err != nil {
+					t.Fatalf("Handle: %v", err)
+				}
+
+				var (
+					status     string
+					keyInsight *string
+				)
+				if err := db.WithTenantTx(ctx, pool, userID, func(tx pgx.Tx) error {
+					return tx.QueryRow(ctx, "SELECT status, key_insight FROM insight_snapshots WHERE id = $1", snapshotID.String()).Scan(&status, &keyInsight)
+				}); err != nil {
+					t.Fatalf("read insight: %v", err)
+				}
+				if status != "failed" || keyInsight != nil {
+					t.Fatalf("insight = (status=%q, keyInsight=%v), want (failed, nil)", status, keyInsight)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, tc.run)
+	}
+}

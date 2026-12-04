@@ -269,6 +269,7 @@ func (w *InsightWorker) processInsight(ctx context.Context, ids insightTaskIDs, 
 		return nil
 	}
 	if !loaded.hasAIConsent {
+		w.markFailedBestEffort(ctx, ids.userID, ids.snapshotID)
 		return fmt.Errorf("%w: ai consent is required for insights generation", ErrInvalidTask)
 	}
 	if loaded.activeBookCount == 0 && len(loaded.input.Reflections) == 0 {
@@ -280,8 +281,12 @@ func (w *InsightWorker) processInsight(ctx context.Context, ids insightTaskIDs, 
 	}
 
 	if loaded.status == "queued" {
-		if err := w.markProcessingTx(ctx, ids.userID, ids.snapshotID); err != nil {
+		marked, err := w.markProcessingTx(ctx, ids.userID, ids.snapshotID)
+		if err != nil {
 			return err
+		}
+		if !marked {
+			return nil
 		}
 	}
 
@@ -647,16 +652,26 @@ func insightPeriodWindow(period string, now time.Time) (*time.Time, *time.Time) 
 	}
 }
 
-func (w *InsightWorker) markProcessingTx(ctx context.Context, userID, snapshotID uuid.UUID) error {
-	return db.WithTenantWriteTx(ctx, w.pool, userID, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx,
+func (w *InsightWorker) markProcessingTx(ctx context.Context, userID, snapshotID uuid.UUID) (bool, error) {
+	var marked bool
+	err := db.WithTenantWriteTx(ctx, w.pool, userID, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx,
 			`UPDATE insight_snapshots
 			 SET status = 'processing'
-			 WHERE id = $1 AND deleted_at IS NULL AND status = 'queued'`,
+			 WHERE id = $1
+			   AND deleted_at IS NULL
+			   AND status = 'queued'
+			   AND EXISTS (SELECT 1 FROM users WHERE id = $2 AND ai_consent_at IS NOT NULL)`,
 			snapshotID.String(),
+			userID.String(),
 		)
-		return err
+		if err != nil {
+			return err
+		}
+		marked = tag.RowsAffected() == 1
+		return nil
 	})
+	return marked, err
 }
 
 func (w *InsightWorker) markInsufficientDataTx(ctx context.Context, userID, snapshotID uuid.UUID, watermark int64) error {
@@ -713,11 +728,16 @@ func (w *InsightWorker) persistInsightTx(ctx context.Context, in *persistInsight
 			     key_insight = $2,
 			     source_watermark = $3,
 			     generated_at = $4
-			 WHERE id = $1 AND deleted_at IS NULL AND (status IS DISTINCT FROM 'ready' OR source_watermark <= $3)`,
+			 WHERE id = $1
+			   AND deleted_at IS NULL
+			   AND status != 'failed'
+			   AND (status IS DISTINCT FROM 'ready' OR source_watermark <= $3)
+			   AND EXISTS (SELECT 1 FROM users WHERE id = $5 AND ai_consent_at IS NOT NULL)`,
 			in.ids.snapshotID.String(),
 			storedInsight,
 			in.sourceWatermark,
 			now,
+			in.ids.userID.String(),
 		); err != nil {
 			return fmt.Errorf("persist insight snapshot: %w", err)
 		}
