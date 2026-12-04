@@ -92,7 +92,7 @@
   <text x="406" y="162" class="mono code-b">AuthService</text>
   <text x="504" y="162" class="sans muted">OIDC sign-in, refresh, logout</text>
   <text x="406" y="180" class="mono code-b">MeService</text>
-  <text x="504" y="180" class="sans muted">profile, consent, delete</text>
+  <text x="504" y="180" class="sans muted">profile, consent, export, delete</text>
   <text x="406" y="198" class="mono code-b">BookService</text>
   <text x="504" y="198" class="sans muted">search, covers, skill tags</text>
   <text x="406" y="216" class="mono code-b">LibraryService</text>
@@ -126,7 +126,7 @@
   <path d="M 392 476 Q 392 466 402 466 L 678 466 Q 688 466 688 476 L 688 492 L 392 492 Z" fill="#e7f0fb"/>
   <text x="406" y="483" class="sans card-title" fill="#1c559c">Migration Job (cmd/migrate)</text>
   <text x="674" y="483" text-anchor="end" class="mono" font-size="9.5" fill="#1c559c">Goose SQL</text>
-  <text x="406" y="508" class="sans muted">Separate migrator role, 00001..00006, advisory lock</text>
+  <text x="406" y="508" class="sans muted">Separate migrator role, 00001..00007, advisory lock</text>
 
   <!-- ================= COLUMN 3: GCP DATA, STORAGE & EXTERNAL ================= -->
   <rect x="756" y="78" width="212" height="20" rx="10" fill="#e7f0fb" stroke="#9bbbe6" stroke-width="1"/>
@@ -139,7 +139,7 @@
   <text x="1038" y="124" text-anchor="end" class="mono" font-size="9.5" fill="#1c559c">Private IP</text>
   <text x="770" y="152" class="mono code">Direct VPC Egress (10.10.0.0/24 -&gt; .3)</text>
   <text x="770" y="170" class="mono code">app_user (NOBYPASSRLS) + FORCE RLS</text>
-  <text x="770" y="188" class="mono code">16 tenant tables + 2 catalog (pg_trgm)</text>
+  <text x="770" y="188" class="mono code">17 tenant tables + 2 catalog (pg_trgm)</text>
   <text x="770" y="206" class="mono code">user_keys (Cloud KMS DEK, crypto-shred)</text>
   <text x="770" y="224" class="mono code">entitlements, iap_events, usage_ledger</text>
   <text x="770" y="246" class="sans muted">TLS ENCRYPTED_ONLY; no public database IP</text>
@@ -157,8 +157,8 @@
   <!-- Card 3C: Vertex AI Gemini, RevenueCat & ISBNdb -->
   <rect x="756" y="402" width="296" height="128" rx="10" fill="#ffffff" stroke="#8f5a0d" stroke-width="1.6"/>
   <path d="M 756 412 Q 756 402 766 402 L 1042 402 Q 1052 402 1052 412 L 1052 430 L 756 430 Z" fill="#fcf3e3"/>
-  <text x="770" y="420" class="sans card-title" fill="#8f5a0d">Vertex AI, RevenueCat &amp; ISBNdb</text>
-  <text x="1038" y="420" text-anchor="end" class="mono" font-size="9.5" fill="#8f5a0d">External</text>
+  <text x="770" y="420" class="sans card-title" fill="#8f5a0d">Vertex AI &amp; External APIs</text>
+  <text x="1038" y="420" text-anchor="end" class="mono" font-size="9.5" fill="#8f5a0d">EU / External</text>
   <text x="770" y="450" class="mono code-b">gemini-4-hydrogen</text>
   <text x="900" y="450" class="sans muted">audio, reflect, insight</text>
   <text x="770" y="471" class="mono code-b">gemini-3.5-flash-lite</text>

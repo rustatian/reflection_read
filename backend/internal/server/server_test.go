@@ -228,24 +228,44 @@ func TestLegalHTMLEndpoints(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name             string
-		method           string
-		target           string
-		wantStatus       int
-		wantBodySnippets []string
+		name              string
+		method            string
+		target            string
+		wantStatus        int
+		wantBodySnippets  []string
+		forbidBodySnippet []string
 	}{
 		{
-			name:       "privacy returns HTML privacy policy with consent version and deletion details",
+			name:       "privacy returns HTML privacy policy with GDPR Art. 13/14 disclosures and EU Vertex AI residency",
 			method:     http.MethodGet,
 			target:     "/privacy",
 			wantStatus: http.StatusOK,
 			wantBodySnippets: []string{
 				"Privacy Policy",
 				"2026-12-v1",
+				"Valery Piashchynski",
+				"Article 6(1)(b)",
+				"Article 6(1)(a)",
+				"Article 6(1)(f)",
+				"Article 7(3)",
 				"Vertex AI",
+				"EU multi-region",
+				"Cloud KMS",
+				"crypto-shred",
+				"7 days",
+				"Standard Contractual Clauses",
+				"copies of applicable transfer safeguards",
+				"not a statutory requirement",
+				"publicly accessible sources",
+				"Export my data",
+				"AI Features &amp; Consent",
+				"Delete account",
 				"RevenueCat",
-				"Delete Account",
+				"supervisory authority",
 				"piashchynski.valery@gmail.com",
+			},
+			forbidBodySnippet: []string{
+				"global endpoint",
 			},
 		},
 		{
@@ -303,6 +323,11 @@ func TestLegalHTMLEndpoints(t *testing.T) {
 			for _, snippet := range tc.wantBodySnippets {
 				if !strings.Contains(body, snippet) {
 					t.Fatalf("body for %s missing %q", tc.target, snippet)
+				}
+			}
+			for _, forbidden := range tc.forbidBodySnippet {
+				if strings.Contains(body, forbidden) {
+					t.Fatalf("body for %s must not contain %q", tc.target, forbidden)
 				}
 			}
 		})

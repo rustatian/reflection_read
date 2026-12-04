@@ -8,7 +8,7 @@ Reflection Read is a native iPhone application and Go modular monolith on Google
 
 ## Voice Pipeline, AI Reflections, and Cost Guards
 
-Voice notes upload directly from iOS to private Google Cloud Storage via 5-minute V4 signed PUT URLs, so audio bytes never enter Cloud Run. Cloud Tasks (`europe-west1`) pushes OIDC-authenticated requests to `/internal/tasks/{transcribe,reflect,insight}`, where Vertex AI `gemini-4-hydrogen` (`GOOGLE_CLOUD_LOCATION=global`) transcribes audio via zero-copy `gs://` URIs and generates strict JSON Schema reflections and period insights behind five server-side cost and quality gates.
+Voice notes upload directly from iOS to private Google Cloud Storage via 5-minute V4 signed PUT URLs, so audio bytes never enter Cloud Run. Cloud Tasks (`europe-west1`) pushes OIDC-authenticated requests to `/internal/tasks/{transcribe,reflect,insight}`, where Vertex AI `gemini-4-hydrogen` (`GOOGLE_CLOUD_LOCATION=eu`) transcribes audio via zero-copy `gs://` URIs and generates strict JSON Schema reflections and period insights behind five server-side cost and quality gates.
 
 ![Zero-copy voice pipeline, structured reflections, insights, and server cost guards](docs/diagrams/ai-pipeline-cost-guards.svg)
 

@@ -33,7 +33,7 @@
 
   <!-- Header -->
   <text x="28" y="34" class="sans title">Zero-Copy Voice Pipeline, Structured AI Reflections, and Server Cost Guards</text>
-  <text x="28" y="53" class="sans subtitle">Audio stays in GCS while Vertex AI gemini-4-hydrogen (global) transcribes and generates structured outputs behind five hard cost gates.</text>
+  <text x="28" y="53" class="sans subtitle">Audio stays in GCS while Vertex AI gemini-4-hydrogen (eu) transcribes and generates structured outputs behind five hard cost gates.</text>
   <line x1="28" y1="66" x2="1052" y2="66" stroke="#d5dcd7" stroke-width="1"/>
 
   <!-- ================= TRACK A: ZERO-COPY VOICE TRANSCRIPTION ================= -->

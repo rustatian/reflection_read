@@ -499,7 +499,6 @@ func TestGeminiTranscriberZeroCopyURI(t *testing.T) {
 
 	transcriber, err := tasks.NewGeminiClient(t.Context(), &tasks.GeminiConfig{
 		Project:    "reflection-read",
-		Location:   "global",
 		Model:      tasks.DefaultTranscribeModel,
 		BaseURL:    fakeVertex.URL,
 		HTTPClient: fakeVertex.Client(),
@@ -518,8 +517,8 @@ func TestGeminiTranscriberZeroCopyURI(t *testing.T) {
 		t.Fatalf("Transcribe: %v", err)
 	}
 
-	if !strings.Contains(capturedPath, "locations/global") || !strings.Contains(capturedPath, "gemini-4-hydrogen") {
-		t.Fatalf("request path = %q, want locations/global and gemini-4-hydrogen", capturedPath)
+	if !strings.Contains(capturedPath, "locations/eu") || !strings.Contains(capturedPath, "gemini-4-hydrogen") {
+		t.Fatalf("request path = %q, want locations/eu and gemini-4-hydrogen", capturedPath)
 	}
 	bodyStr := string(capturedBody)
 	if !strings.Contains(bodyStr, gcsURI) || !strings.Contains(bodyStr, `"audio/mp4"`) {

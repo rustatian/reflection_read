@@ -630,7 +630,6 @@ func TestGeminiSkillSuggester(t *testing.T) {
 
 	suggester, err := books.NewGeminiSkillSuggester(t.Context(), &books.GeminiSkillConfig{
 		Project:    "reflection-read",
-		Location:   "global",
 		Model:      "gemini-3.5-flash-lite",
 		BaseURL:    vertexSrv.URL,
 		HTTPClient: vertexSrv.Client(),
@@ -648,8 +647,8 @@ func TestGeminiSkillSuggester(t *testing.T) {
 		t.Fatalf("SuggestSkills: %v", err)
 	}
 
-	if !strings.Contains(gotPath, "locations/global") || !strings.Contains(gotPath, "gemini-3.5-flash-lite:generateContent") {
-		t.Fatalf("request path = %q, want locations/global and gemini-3.5-flash-lite:generateContent", gotPath)
+	if !strings.Contains(gotPath, "locations/eu") || !strings.Contains(gotPath, "gemini-3.5-flash-lite:generateContent") {
+		t.Fatalf("request path = %q, want locations/eu and gemini-3.5-flash-lite:generateContent", gotPath)
 	}
 	if gotMIMEType != "application/json" || !gotHasReq {
 		t.Fatalf("generationConfig = (mime=%q, hasSchema=%v), want application/json + schema", gotMIMEType, gotHasReq)
