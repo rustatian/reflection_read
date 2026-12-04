@@ -153,7 +153,7 @@ func (c *RevenueCatClient) GetSubscriber(ctx context.Context, appUserID string, 
 	}
 
 	nowUTC := now.UTC()
-	customerPath := "/v2/projects/" + url.PathEscape(c.projectID) + "/customers/" + url.PathEscape(trimmedID)
+	customerPath := c.customerPath(trimmedID)
 
 	customer, notFound, err := c.fetchCustomer(ctx, c.baseURL.String()+customerPath)
 	if err != nil {
@@ -180,21 +180,43 @@ func (c *RevenueCatClient) GetSubscriber(ctx context.Context, appUserID string, 
 	return resolveV2SubscriberEntitlement(customer, activeEnt, subs, c.entitlementID, c.entitlementLookupKey, nowUTC), nil
 }
 
+// DeleteCustomer requests asynchronous erasure of the customer profile and purchase history in RevenueCat REST API v2.
+// Treat a missing-customer 404 as idempotent success. Fail closed on unexpected 404, 403, and 5xx responses.
+// https://www.revenuecat.com/docs/api-v2
+func (c *RevenueCatClient) DeleteCustomer(ctx context.Context, appUserID string) error {
+	trimmedID := strings.TrimSpace(appUserID)
+	if trimmedID == "" {
+		return errors.New("app_user_id is required")
+	}
+
+	status, raw, err := c.doRequest(ctx, http.MethodDelete, c.baseURL.String()+c.customerPath(trimmedID))
+	if err != nil {
+		return fmt.Errorf("call revenuecat customer delete api: %w", err)
+	}
+	if status == http.StatusOK || status == http.StatusNoContent {
+		return nil
+	}
+	if status == http.StatusNotFound {
+		if isCustomerNotFoundResponse(raw) {
+			return nil
+		}
+		return errors.New("revenuecat customer delete returned unexpected 404")
+	}
+	return fmt.Errorf("revenuecat customer delete returned status %d", status)
+}
+
+func (c *RevenueCatClient) customerPath(appUserID string) string {
+	return "/v2/projects/" + url.PathEscape(c.projectID) + "/customers/" + url.PathEscape(appUserID)
+}
+
 func (c *RevenueCatClient) fetchCustomer(ctx context.Context, endpoint string) (*rcV2Customer, bool, error) {
-	status, raw, err := c.doGet(ctx, endpoint)
+	status, raw, err := c.doRequest(ctx, http.MethodGet, endpoint)
 	if err != nil {
 		return nil, false, fmt.Errorf("call revenuecat customer api: %w", err)
 	}
 	if status == http.StatusNotFound {
-		var apiErr rcV2Error
-		if json.Unmarshal(raw, &apiErr) == nil {
-			errType := strings.ToLower(strings.TrimSpace(apiErr.Type))
-			lowerMsg := strings.ToLower(apiErr.Message)
-			if (errType == "resource_not_found" || errType == "not_found") &&
-				strings.Contains(lowerMsg, "customer") &&
-				!strings.Contains(lowerMsg, "project") {
-				return nil, true, nil
-			}
+		if isCustomerNotFoundResponse(raw) {
+			return nil, true, nil
 		}
 		return nil, false, errors.New("revenuecat customer api returned unexpected 404")
 	}
@@ -207,6 +229,17 @@ func (c *RevenueCatClient) fetchCustomer(ctx context.Context, endpoint string) (
 		return nil, false, fmt.Errorf("decode revenuecat customer response: %w", err)
 	}
 	return &parsed, false, nil
+}
+
+func isCustomerNotFoundResponse(raw []byte) bool {
+	var apiErr rcV2Error
+	if json.Unmarshal(raw, &apiErr) != nil {
+		return false
+	}
+	errType := strings.ToLower(strings.TrimSpace(apiErr.Type))
+	lowerMsg := strings.ToLower(apiErr.Message)
+	return (errType == "resource_missing" || errType == "resource_not_found" || errType == "not_found") &&
+		strings.Contains(lowerMsg, "customer")
 }
 
 func (c *RevenueCatClient) findActiveEntitlement(ctx context.Context, initial *rcV2ActiveEntitlementList, allowedPathPrefix string) (*rcV2ActiveEntitlement, error) {
@@ -232,7 +265,7 @@ func (c *RevenueCatClient) findActiveEntitlement(ctx context.Context, initial *r
 		if err != nil {
 			return nil, err
 		}
-		status, raw, err := c.doGet(ctx, nextURL)
+		status, raw, err := c.doRequest(ctx, http.MethodGet, nextURL)
 		if err != nil {
 			return nil, fmt.Errorf("call revenuecat active entitlements page: %w", err)
 		}
@@ -253,7 +286,7 @@ func (c *RevenueCatClient) fetchSubscriptions(ctx context.Context, firstURL, all
 	nextURL := firstURL
 
 	for pageNum := range maxPaginationPages {
-		status, raw, err := c.doGet(ctx, nextURL)
+		status, raw, err := c.doRequest(ctx, http.MethodGet, nextURL)
 		if err != nil {
 			return nil, fmt.Errorf("call revenuecat subscriptions api: %w", err)
 		}
@@ -282,8 +315,8 @@ func (c *RevenueCatClient) fetchSubscriptions(ctx context.Context, firstURL, all
 	return all, nil
 }
 
-func (c *RevenueCatClient) doGet(ctx context.Context, endpoint string) (int, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+func (c *RevenueCatClient) doRequest(ctx context.Context, method, endpoint string) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, nil)
 	if err != nil {
 		return 0, nil, fmt.Errorf("build revenuecat request: %w", err)
 	}

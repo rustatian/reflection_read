@@ -189,7 +189,7 @@ func (s *Service) SearchBooks(ctx context.Context, input *SearchBooksInput) ([]*
 		return nil, err
 	}
 	if hit {
-		s.writeSearchCacheBestEffort(ctx, normalized.cacheHash, normalized.cacheKey, local, now)
+		s.writeSearchCacheBestEffort(ctx, normalized.cacheHash, local, now)
 		if len(local) > normalized.limit {
 			return local[:normalized.limit], nil
 		}
@@ -381,7 +381,6 @@ type normalizedSearch struct {
 	query     string
 	isbn      string
 	limit     int
-	cacheKey  string
 	cacheHash string
 }
 
@@ -409,7 +408,6 @@ func validateSearchInput(input *SearchBooksInput) (*normalizedSearch, error) {
 		return &normalizedSearch{
 			isbn:      canonical,
 			limit:     limit,
-			cacheKey:  key,
 			cacheHash: sha256HexString(key),
 		}, nil
 	}
@@ -424,7 +422,6 @@ func validateSearchInput(input *SearchBooksInput) (*normalizedSearch, error) {
 	return &normalizedSearch{
 		query:     trimmed,
 		limit:     limit,
-		cacheKey:  key,
 		cacheHash: sha256HexString(key),
 	}, nil
 }
@@ -514,7 +511,7 @@ func (s *Service) resolveUpstreamSearch(ctx context.Context, req *normalizedSear
 		catalogBooks = append(catalogBooks, book)
 	}
 
-	s.writeSearchCacheBestEffort(ctx, req.cacheHash, req.cacheKey, catalogBooks, now)
+	s.writeSearchCacheBestEffort(ctx, req.cacheHash, catalogBooks, now)
 	return catalogBooks, nil
 }
 
@@ -564,7 +561,7 @@ func (s *Service) lookupSearchCache(ctx context.Context, queryHash string, now t
 	return books, true, nil
 }
 
-func (s *Service) writeSearchCacheBestEffort(ctx context.Context, queryHash, queryText string, books []*CatalogBook, now time.Time) {
+func (s *Service) writeSearchCacheBestEffort(ctx context.Context, queryHash string, books []*CatalogBook, now time.Time) {
 	ids := make([]string, 0, len(books))
 	for _, b := range books {
 		ids = append(ids, b.ID)
@@ -577,14 +574,13 @@ func (s *Service) writeSearchCacheBestEffort(ctx context.Context, queryHash, que
 
 	expiresAt := now.Add(s.searchCacheTTL)
 	if _, err := s.pool.Exec(ctx,
-		`INSERT INTO book_search_cache (query_hash, query_text, results, created_at, expires_at)
-		 VALUES ($1, $2, $3::jsonb, $4, $5)
+		`INSERT INTO book_search_cache (query_hash, results, created_at, expires_at)
+		 VALUES ($1, $2::jsonb, $3, $4)
 		 ON CONFLICT (query_hash) DO UPDATE
-		 SET query_text = EXCLUDED.query_text,
-		     results = EXCLUDED.results,
+		 SET results = EXCLUDED.results,
 		     created_at = EXCLUDED.created_at,
 		     expires_at = EXCLUDED.expires_at`,
-		queryHash, queryText, string(payload), now, expiresAt,
+		queryHash, string(payload), now, expiresAt,
 	); err != nil {
 		s.logger.WarnContext(ctx, "write book_search_cache failed", slog.String("error", err.Error()))
 	}

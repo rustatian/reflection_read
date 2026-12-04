@@ -6,8 +6,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json/v2"
 	"encoding/pem"
 	"errors"
@@ -761,11 +763,13 @@ func TestBookServiceSearchCachingCoalescingAndCovers(t *testing.T) {
 			_, _ = pool.Exec(cleanupCtx, "DELETE FROM books_catalog WHERE id = $1", id)
 		})
 	}
-	cleanupSearchQuery := func(q string) {
+	cleanupSearchQuery := func(cacheKey string) {
+		sum := sha256.Sum256([]byte(cacheKey))
+		queryHash := hex.EncodeToString(sum[:])
 		t.Cleanup(func() {
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_, _ = pool.Exec(cleanupCtx, "DELETE FROM book_search_cache WHERE query_text = $1", q)
+			_, _ = pool.Exec(cleanupCtx, "DELETE FROM book_search_cache WHERE query_hash = $1", queryHash)
 		})
 	}
 
@@ -818,6 +822,18 @@ func TestBookServiceSearchCachingCoalescingAndCovers(t *testing.T) {
 	})
 
 	t.Run("serves normalized repeat search from 24h book_search_cache and expires after 24h", func(t *testing.T) {
+		var queryTextCols int
+		if err := pool.QueryRow(t.Context(),
+			`SELECT count(*)
+			 FROM information_schema.columns
+			 WHERE table_schema = 'public' AND table_name = 'book_search_cache' AND column_name = 'query_text'`,
+		).Scan(&queryTextCols); err != nil {
+			t.Fatalf("inspect book_search_cache columns: %v", err)
+		}
+		if queryTextCols != 0 {
+			t.Fatalf("book_search_cache.query_text column still exists (count=%d), want 0", queryTextCols)
+		}
+
 		req := connect.NewRequest(&reflectionreadv1.SearchBooksRequest{Query: "  " + strings.ToUpper(queryText) + "  ", Limit: 5})
 		req.Header().Set("Authorization", "Bearer "+tok)
 		resp, err := bookClient.SearchBooks(t.Context(), req)

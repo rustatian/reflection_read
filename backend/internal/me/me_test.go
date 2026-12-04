@@ -174,6 +174,31 @@ func (f *fakeMediaStore) setSignGetErr(err error) {
 	f.mu.Unlock()
 }
 
+type fakeBillingDeleter struct {
+	mu      sync.Mutex
+	deleted []string
+	err     error
+}
+
+func (f *fakeBillingDeleter) DeleteCustomer(_ context.Context, appUserID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleted = append(f.deleted, appUserID)
+	return f.err
+}
+
+func (f *fakeBillingDeleter) deletedIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.deleted)
+}
+
+func (f *fakeBillingDeleter) setErr(err error) {
+	f.mu.Lock()
+	f.err = err
+	f.mu.Unlock()
+}
+
 type stubBookHandler struct {
 	reflectionreadv1connect.UnimplementedBookServiceHandler
 	suggestCalls atomic.Int32
@@ -1122,12 +1147,14 @@ func TestDeleteMe(t *testing.T) {
 			"users/"+tenantA.String()+"/audio/note1.m4a",
 			"users/"+tenantB.String()+"/avatars/b.jpg",
 		)
+		billingDeleter := new(fakeBillingDeleter)
 		meSvc := me.NewService(&me.ServiceConfig{
-			Pool:         pool,
-			Media:        mediaStore,
-			AppleRevoker: appleClient,
-			TokenCipher:  cipher,
-			Now:          func() time.Time { return fixedNow },
+			Pool:           pool,
+			Media:          mediaStore,
+			AppleRevoker:   appleClient,
+			BillingDeleter: billingDeleter,
+			TokenCipher:    cipher,
+			Now:            func() time.Time { return fixedNow },
 		})
 
 		srv := httptest.NewUnstartedServer(server.NewHandler(pool.Ping, func(mux *http.ServeMux) {
@@ -1154,6 +1181,9 @@ func TestDeleteMe(t *testing.T) {
 		revokeMu.Unlock()
 		if !slices.Equal(gotRevoked, []string{"apple-secret-refresh-token-1"}) {
 			t.Fatalf("revoked Apple tokens = %v, want [apple-secret-refresh-token-1]", gotRevoked)
+		}
+		if gotDeleted := billingDeleter.deletedIDs(); !slices.Equal(gotDeleted, []string{tenantA.String()}) {
+			t.Fatalf("deleted billing customers = %v, want [%s]", gotDeleted, tenantA.String())
 		}
 
 		wantRemainingMedia := []string{"users/" + tenantB.String() + "/avatars/b.jpg"}
@@ -1344,6 +1374,67 @@ func TestDeleteMe(t *testing.T) {
 		}
 		if len(mediaStore.remainingKeys()) != 0 {
 			t.Fatalf("remaining GCS keys = %v after retry, want empty", mediaStore.remainingKeys())
+		}
+	})
+
+	t.Run("Billing customer delete failure revokes sessions, preserves user and GCS, and succeeds on retry", func(t *testing.T) {
+		uid := seedFullTenant(t, pool, "billing-retry", "google", nil)
+		mediaStore := newFakeMediaStore("users/" + uid.String() + "/avatars/a.jpg")
+		billingDeleter := &fakeBillingDeleter{err: errors.New("revenuecat unavailable")}
+
+		meSvc := me.NewService(&me.ServiceConfig{
+			Pool:           pool,
+			Media:          mediaStore,
+			BillingDeleter: billingDeleter,
+			Now:            func() time.Time { return fixedNow },
+		})
+
+		srv := httptest.NewUnstartedServer(server.NewHandler(pool.Ping, func(mux *http.ServeMux) {
+			me.RegisterConnectRoutes(mux, meSvc, signer)
+		}))
+		srv.Config.Protocols = server.NewProtocols()
+		srv.Start()
+		t.Cleanup(srv.Close)
+
+		meClient := reflectionreadv1connect.NewMeServiceClient(newH2CClient(), srv.URL, connect.WithGRPC())
+		tok, err := signer.Issue(uid)
+		if err != nil {
+			t.Fatalf("Issue: %v", err)
+		}
+
+		delReq := connect.NewRequest(&reflectionreadv1.DeleteMeRequest{})
+		delReq.Header().Set("Authorization", "Bearer "+tok)
+		if _, err := meClient.DeleteMe(t.Context(), delReq); connect.CodeOf(err) != connect.CodeUnavailable {
+			t.Fatalf("code = %v, want CodeUnavailable", connect.CodeOf(err))
+		}
+		var activeSessions int
+		err = db.WithTenantTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
+			return tx.QueryRow(t.Context(), "SELECT count(*) FROM user_sessions WHERE user_id = $1 AND revoked_at IS NULL", uid.String()).Scan(&activeSessions)
+		})
+		if err != nil || activeSessions != 0 {
+			t.Fatalf("activeSessions = %d (err=%v), want 0", activeSessions, err)
+		}
+		if counts := countTenantRows(t, uid); counts["users"] != 1 {
+			t.Fatalf("users count = %d, want 1 preserved for retry", counts["users"])
+		}
+		if len(mediaStore.remainingKeys()) != 1 {
+			t.Fatalf("GCS keys should remain untouched when billing delete fails")
+		}
+
+		billingDeleter.setErr(nil)
+		retryReq := connect.NewRequest(&reflectionreadv1.DeleteMeRequest{})
+		retryReq.Header().Set("Authorization", "Bearer "+tok)
+		if _, err := meClient.DeleteMe(t.Context(), retryReq); err != nil {
+			t.Fatalf("retry DeleteMe failed: %v", err)
+		}
+		if counts := countTenantRows(t, uid); counts["users"] != 0 {
+			t.Fatalf("users count = %d after retry, want 0", counts["users"])
+		}
+		if len(mediaStore.remainingKeys()) != 0 {
+			t.Fatalf("remaining GCS keys = %v after retry, want empty", mediaStore.remainingKeys())
+		}
+		if gotDeleted := billingDeleter.deletedIDs(); !slices.Equal(gotDeleted, []string{uid.String(), uid.String()}) {
+			t.Fatalf("billing delete attempts = %v, want two attempts for %s", gotDeleted, uid.String())
 		}
 	})
 
