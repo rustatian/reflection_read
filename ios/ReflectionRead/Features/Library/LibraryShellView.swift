@@ -33,7 +33,7 @@ struct LibraryShellView: View {
     @State private var activeAddBookViewModel: AddBookViewModel?
     @State private var progressSheetBook: LocalBook?
     @State private var bookPendingDeletion: LocalBook?
-    @State private var actionErrorMessage: String?
+    @State private var activeError: AppErrorPresentation?
 
     init(
         syncCoordinator: AppSyncCoordinator?,
@@ -98,12 +98,6 @@ struct LibraryShellView: View {
                     topBar(palette: palette)
                     headerRow(palette: palette)
                     filterBar(palette: palette)
-
-                    if let actionErrorMessage {
-                        Text(actionErrorMessage)
-                            .font(AppTypography.footnote)
-                            .foregroundStyle(palette.destructive)
-                    }
 
                     if filteredBooks.isEmpty {
                         emptyStateCard(palette: palette)
@@ -207,6 +201,7 @@ struct LibraryShellView: View {
                     Text("Remove \"\(book.title)\" and its local notes from your library?")
                 }
             }
+            .appErrorAlert($activeError, onUpgrade: onUpgradeToPro)
         }
     }
 
@@ -408,7 +403,7 @@ struct LibraryShellView: View {
     }
 
     private func applyBookUpdate(_ mutation: UpdateBookMutation) async -> String? {
-        actionErrorMessage = nil
+        activeError = nil
         guard let syncCoordinator else {
             if let book = activeBooks.first(where: { $0.id == mutation.id }) {
                 if let currentPage = mutation.currentPage { book.currentPage = currentPage }
@@ -428,7 +423,7 @@ struct LibraryShellView: View {
             try await syncCoordinator.updateBook(mutation)
             return nil
         } catch {
-            return error.localizedDescription
+            return AppErrorMapper.message(for: error, context: .updateBook)
         }
     }
 
@@ -443,18 +438,21 @@ struct LibraryShellView: View {
             startedAt: book.startedAt == nil ? .set(now) : .unchanged,
             finishedAt: nextStatus == .read ? .set(now) : .clear
         )
-        if let error = await applyBookUpdate(mutation) {
-            actionErrorMessage = error
+        if let errorText = await applyBookUpdate(mutation) {
+            activeError = AppErrorMapper.fromMessage(errorText, context: .updateBook, isRetryable: true)
+                .withRetry { await toggleBookStatus(book) }
         }
     }
 
     private func deleteBook(_ book: LocalBook) async {
-        actionErrorMessage = nil
+        activeError = nil
         if let syncCoordinator {
             do {
                 try await syncCoordinator.deleteBook(bookID: book.id)
             } catch {
-                actionErrorMessage = error.localizedDescription
+                guard !AppErrorMapper.isCancellation(error) else { return }
+                activeError = AppErrorMapper.map(error, context: .deleteBook)
+                    .withRetry { await deleteBook(book) }
             }
         } else {
             book.deletedAt = Date()

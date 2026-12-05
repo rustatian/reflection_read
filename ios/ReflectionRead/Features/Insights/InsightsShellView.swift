@@ -30,7 +30,7 @@ struct InsightsShellView: View {
     @State private var selectedPeriod: InsightsPeriodSelection = .year
     @State private var navigationPath: [InsightsRoute]
     @State private var isRefreshingInsight = false
-    @State private var errorMessage: String?
+    @State private var activeError: AppErrorPresentation?
 
     init(
         syncCoordinator: AppSyncCoordinator?,
@@ -82,12 +82,6 @@ struct InsightsShellView: View {
 
                     periodSelector(palette: palette)
 
-                    if let errorMessage {
-                        Text(errorMessage)
-                            .font(AppTypography.footnote)
-                            .foregroundStyle(palette.destructive)
-                    }
-
                     summaryMetricsCard(totals: overview.totals, palette: palette)
 
                     themesSection(themes: overview.themes, palette: palette)
@@ -111,6 +105,7 @@ struct InsightsShellView: View {
                     ReadingTimelineView(syncCoordinator: syncCoordinator)
                 }
             }
+            .appErrorAlert($activeError, onUpgrade: onUpgradeToPro)
         }
     }
 
@@ -307,9 +302,16 @@ struct InsightsShellView: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                 case .failed:
-                    Text("Could not refresh your insight right now. Tap refresh to try again.")
-                        .font(AppTypography.subheadline)
-                        .foregroundStyle(palette.destructive)
+                    InlineErrorBannerView(
+                        message: "Could not refresh your insight right now. Your reading totals stay up to date.",
+                        style: .error,
+                        retryTitle: "Try Again",
+                        onRetry: {
+                            Task {
+                                await triggerInsightRefresh()
+                            }
+                        }
+                    )
 
                 default:
                     Text("As you add books and complete reflections, your key reading insight appears here.")
@@ -371,7 +373,7 @@ struct InsightsShellView: View {
             return
         }
 
-        errorMessage = nil
+        activeError = nil
         isRefreshingInsight = true
         defer { isRefreshingInsight = false }
 
@@ -380,9 +382,11 @@ struct InsightsShellView: View {
         } catch .consentRequired {
             onRequestAIConsent()
         } catch let error where error.isMonthlyQuotaExceeded {
-            onUpgradeToPro(error.localizedDescription)
+            onUpgradeToPro(AppErrorMapper.message(for: error, context: .generateInsight))
         } catch {
-            errorMessage = error.localizedDescription
+            guard !AppErrorMapper.isCancellation(error) else { return }
+            activeError = AppErrorMapper.map(error, context: .generateInsight)
+                .withRetry { await triggerInsightRefresh() }
         }
     }
 }

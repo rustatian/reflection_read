@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import UIKit
 import Vision
 import VisionKit
 
@@ -7,11 +8,12 @@ struct ISBNScannerSheetView: View {
     private enum ScannerAvailability: Equatable {
         case checking
         case ready
-        case unavailable(String)
+        case unavailable(String, opensSettings: Bool)
     }
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
     let onScannedISBN: (String) -> Void
 
     @State private var availability: ScannerAvailability = .checking
@@ -37,7 +39,7 @@ struct ISBNScannerSheetView: View {
                             }
                         },
                         onUnavailable: { message in
-                            availability = .unavailable(message)
+                            availability = .unavailable(message, opensSettings: false)
                         }
                     )
                     .ignoresSafeArea()
@@ -53,23 +55,21 @@ struct ISBNScannerSheetView: View {
                             .padding(.bottom, 12)
                     }
 
-                case let .unavailable(reason):
-                    VStack(spacing: 14) {
-                        Image(systemName: "barcode.viewfinder")
-                            .font(.largeTitle)
-                            .foregroundStyle(palette.accent)
-                            .accessibilityHidden(true)
-
-                        Text("Barcode scanner unavailable")
-                            .font(AppTypography.cardTitle)
-                            .foregroundStyle(palette.textPrimary)
-
+                case let .unavailable(reason, opensSettings):
+                    ContentUnavailableView {
+                        Label("Barcode Scanner Unavailable", systemImage: "barcode.viewfinder")
+                    } description: {
                         Text(reason)
-                            .font(AppTypography.subheadline)
-                            .foregroundStyle(palette.textSecondary)
-                            .multilineTextAlignment(.center)
+                    } actions: {
+                        if opensSettings {
+                            Button("Open Settings") {
+                                if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                                    openURL(settingsURL)
+                                }
+                            }
+                            .buttonStyle(PrimaryButtonStyle())
+                        }
                     }
-                    .padding(24)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(palette.canvas.ignoresSafeArea())
                 }
@@ -92,7 +92,8 @@ struct ISBNScannerSheetView: View {
     private func resolveAvailability() async {
         guard DataScannerViewController.isSupported else {
             availability = .unavailable(
-                "Use a physical iPhone with camera support to scan ISBN barcodes, or search by title and author."
+                "Use a physical iPhone with camera support to scan ISBN barcodes, or search by title and author.",
+                opensSettings: false
             )
             return
         }
@@ -101,21 +102,21 @@ struct ISBNScannerSheetView: View {
         case .authorized:
             availability = DataScannerViewController.isAvailable
                 ? .ready
-                : .unavailable("Camera scanner is currently unavailable on this device.")
+                : .unavailable("Camera scanner is currently unavailable on this device.", opensSettings: false)
 
         case .notDetermined:
             let granted = await AVCaptureDevice.requestAccess(for: .video)
             if granted && DataScannerViewController.isAvailable {
                 availability = .ready
             } else {
-                availability = .unavailable("Allow camera access in Settings to scan book ISBN barcodes.")
+                availability = .unavailable("Allow camera access in Settings to scan book ISBN barcodes.", opensSettings: true)
             }
 
         case .denied, .restricted:
-            availability = .unavailable("Camera access is disabled. Allow camera access in Settings or enter the ISBN manually.")
+            availability = .unavailable("Camera access is disabled. Allow camera access in Settings or enter the ISBN manually.", opensSettings: true)
 
         @unknown default:
-            availability = .unavailable("Camera scanner is currently unavailable on this device.")
+            availability = .unavailable("Camera scanner is currently unavailable on this device.", opensSettings: false)
         }
     }
 }

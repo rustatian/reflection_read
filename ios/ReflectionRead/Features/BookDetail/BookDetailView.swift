@@ -24,7 +24,7 @@ struct BookDetailView: View {
     @State private var editingNote: LocalNote?
     @State private var notePendingDeletion: LocalNote?
     @State private var retryingNoteIDs: Set<String> = []
-    @State private var errorMessage: String?
+    @State private var activeError: AppErrorPresentation?
 
     init(
         book: LocalBook,
@@ -71,13 +71,6 @@ struct BookDetailView: View {
             VStack(alignment: .leading, spacing: 18) {
                 bookHeader(palette: palette)
                 segmentedToggle(palette: palette)
-
-                if let activeError = errorMessage ?? recorder.errorMessage ?? audioPlayer.errorMessage {
-                    Text(activeError)
-                        .font(AppTypography.footnote)
-                        .foregroundStyle(palette.destructive)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
 
                 switch selectedTab {
                 case .notes:
@@ -134,7 +127,7 @@ struct BookDetailView: View {
                     liveWaveform: recorder.liveWaveform,
                     onStartRecording: {
                         audioPlayer.stop()
-                        errorMessage = nil
+                        activeError = nil
                         Task {
                             _ = await recorder.startRecording()
                         }
@@ -216,6 +209,17 @@ struct BookDetailView: View {
         } message: {
             Text("This removes the note and any local voice recording from your device.")
         }
+        .onChange(of: recorder.errorMessage) { _, message in
+            guard let message else { return }
+            recorder.errorMessage = nil
+            activeError = AppErrorMapper.fromMessage(message, context: .recordVoice)
+        }
+        .onChange(of: audioPlayer.errorMessage) { _, message in
+            guard let message else { return }
+            audioPlayer.errorMessage = nil
+            activeError = AppErrorMapper.fromMessage(message, context: .playAudio)
+        }
+        .appErrorAlert($activeError, onUpgrade: onUpgradeToPro)
     }
 
     private func bookHeader(palette: AppPalette) -> some View {
@@ -430,7 +434,7 @@ struct BookDetailView: View {
     }
 
     private func createTextNote(content: String) async -> String? {
-        errorMessage = nil
+        activeError = nil
         let now = Date()
         let mutation = CreateTextNoteMutation(
             id: UUIDv7.generate(now: now),
@@ -444,7 +448,7 @@ struct BookDetailView: View {
                 _ = try await syncCoordinator.createTextNote(mutation)
                 return nil
             } catch {
-                return error.localizedDescription
+                return AppErrorMapper.message(for: error, context: .saveNote)
             }
         }
 
@@ -464,7 +468,7 @@ struct BookDetailView: View {
     }
 
     private func persistVoiceRecording(_ completed: CompletedVoiceRecording) async {
-        errorMessage = nil
+        activeError = nil
 
         let mutation = VoiceNoteUploadMutation(
             id: completed.noteID,
@@ -485,7 +489,8 @@ struct BookDetailView: View {
                 )
             } catch {
                 try? FileManager.default.removeItem(at: completed.fileURL)
-                errorMessage = error.localizedDescription
+                guard !AppErrorMapper.isCancellation(error) else { return }
+                activeError = AppErrorMapper.map(error, context: .saveNote)
                 return
             }
 
@@ -558,12 +563,13 @@ struct BookDetailView: View {
             } catch .notFound {
                 // Ignore transcription results for notes deleted while transcription was in flight.
             } catch {
-                errorMessage = error.localizedDescription
+                guard !AppErrorMapper.isCancellation(error) else { return }
+                activeError = AppErrorMapper.map(error, context: .saveNote)
             }
         case .localOnlyNoCloud:
             try? await syncCoordinator.markVoiceTranscriptionFailed(
                 noteID: noteID,
-                message: "Enable cloud AI or an offline speech language to transcribe this recording."
+                message: "Turn on Cloud AI or an offline speech language to transcribe this recording."
             )
             if !hasAIConsent {
                 onRequestAIConsent()
@@ -571,31 +577,36 @@ struct BookDetailView: View {
         case .deferredToOutbox:
             try? await syncCoordinator.markVoiceTranscriptionFailed(
                 noteID: noteID,
-                message: "Transcription is unavailable right now. Tap Retry to try again."
+                message: "Transcription is unavailable right now. Your audio stays saved on this device. Tap Retry in a moment."
             )
         case let .failed(apiError):
-            try? await syncCoordinator.markVoiceTranscriptionFailed(
-                noteID: noteID,
-                message: apiError.localizedDescription
-            )
             if apiError == .consentRequired {
+                try? await syncCoordinator.markVoiceTranscriptionFailed(
+                    noteID: noteID,
+                    message: "Turn on Cloud AI to transcribe this voice note."
+                )
                 onRequestAIConsent()
-            } else if apiError.isMonthlyQuotaExceeded {
-                onUpgradeToPro(apiError.localizedDescription)
             } else {
-                errorMessage = apiError.localizedDescription
+                let cleanMessage = AppErrorMapper.message(for: apiError, context: .transcribeVoice)
+                try? await syncCoordinator.markVoiceTranscriptionFailed(
+                    noteID: noteID,
+                    message: cleanMessage
+                )
+                if apiError.isMonthlyQuotaExceeded {
+                    onUpgradeToPro(cleanMessage)
+                }
             }
         }
     }
 
     private func updateNote(_ note: LocalNote, content: String) async -> String? {
-        errorMessage = nil
+        activeError = nil
         if let syncCoordinator {
             do {
                 try await syncCoordinator.updateNote(noteID: note.id, content: content)
                 return nil
             } catch {
-                return error.localizedDescription
+                return AppErrorMapper.message(for: error, context: .saveNote)
             }
         }
 
@@ -612,7 +623,7 @@ struct BookDetailView: View {
     private func retryTranscription(_ note: LocalNote) async {
         guard retryingNoteIDs.insert(note.id).inserted else { return }
         defer { retryingNoteIDs.remove(note.id) }
-        errorMessage = nil
+        activeError = nil
 
         guard preferOnDeviceSpeech || hasAIConsent else {
             onRequestAIConsent()
@@ -627,7 +638,9 @@ struct BookDetailView: View {
                 do {
                     audioURL = try await syncCoordinator.downloadVoiceNoteAudio(noteID: note.id)
                 } catch {
-                    errorMessage = error.localizedDescription
+                    guard !AppErrorMapper.isCancellation(error) else { return }
+                    activeError = AppErrorMapper.map(error, context: .transcribeVoice)
+                        .withRetry { await retryTranscription(note) }
                     return
                 }
             }
@@ -659,13 +672,15 @@ struct BookDetailView: View {
         if audioPlayer.playingNoteID == note.id {
             audioPlayer.stop()
         }
-        errorMessage = nil
+        activeError = nil
 
         if let syncCoordinator {
             do {
                 try await syncCoordinator.deleteNote(noteID: note.id)
             } catch {
-                errorMessage = error.localizedDescription
+                guard !AppErrorMapper.isCancellation(error) else { return }
+                activeError = AppErrorMapper.map(error, context: .deleteNote)
+                    .withRetry { await deleteNote(note) }
             }
         } else {
             if let path = note.localAudioPath, !path.isEmpty {
