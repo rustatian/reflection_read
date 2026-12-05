@@ -1,6 +1,5 @@
 project_id           = "reflection-read"
 region               = "europe-west4"
-cloud_tasks_location = "europe-west1"
 billing_account_id   = "000000-000000-000000"
 budget_currency_code = "PLN"
 budget_amount_units  = 400

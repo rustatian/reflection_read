@@ -58,52 +58,6 @@ variable "cloud_run_subnet_cidr" {
   }
 }
 
-variable "cloud_tasks_location" {
-  description = "Google Cloud region for the Cloud Tasks queue (Cloud Tasks is unavailable in europe-west4)."
-  type        = string
-  default     = "europe-west1"
-
-  validation {
-    condition = contains([
-      "asia-east1",
-      "asia-east2",
-      "asia-northeast1",
-      "asia-northeast2",
-      "asia-northeast3",
-      "asia-south1",
-      "asia-south2",
-      "asia-southeast1",
-      "asia-southeast2",
-      "australia-southeast1",
-      "europe-central2",
-      "europe-west1",
-      "europe-west2",
-      "europe-west3",
-      "europe-west6",
-      "me-central1",
-      "me-central2",
-      "northamerica-northeast1",
-      "northamerica-northeast2",
-      "southamerica-east1",
-      "us-central1",
-      "us-east1",
-      "us-east4",
-      "us-south1",
-      "us-west1",
-      "us-west2",
-      "us-west3",
-      "us-west4",
-    ], var.cloud_tasks_location)
-    error_message = "Cloud Tasks location must be a supported Cloud Tasks region (for example europe-west1)."
-  }
-}
-
-variable "cloud_tasks_queue_name" {
-  description = "Cloud Tasks queue name for asynchronous transcription and reflection jobs."
-  type        = string
-  default     = "reflection-jobs"
-}
-
 variable "db_deletion_protection" {
   description = "Prevent accidental deletion of the Cloud SQL instance."
   type        = bool
@@ -191,39 +145,6 @@ variable "github_repository_id" {
   validation {
     condition     = can(regex("^[0-9]+$", var.github_repository_id))
     error_message = "GitHub repository ID must contain digits only."
-  }
-}
-
-variable "kms_key_ring_name" {
-  description = "Cloud KMS key ring name for application envelope encryption keys."
-  type        = string
-  default     = "reflection-read-keyring"
-
-  validation {
-    condition     = can(regex("^[a-zA-Z0-9_-]{1,63}$", var.kms_key_ring_name))
-    error_message = "Cloud KMS key ring name must be 1 to 63 letters, digits, hyphens, or underscores."
-  }
-}
-
-variable "kms_rotation_period" {
-  description = "Automatic symmetric key rotation period in seconds (minimum 86400s, default 90 days)."
-  type        = string
-  default     = "7776000s"
-
-  validation {
-    condition     = try(can(regex("^[0-9]+s$", var.kms_rotation_period)) && tonumber(trimsuffix(var.kms_rotation_period, "s")) >= 86400, false)
-    error_message = "Cloud KMS rotation period must be at least 86400s in whole seconds (for example 7776000s)."
-  }
-}
-
-variable "kms_user_dek_key_name" {
-  description = "Cloud KMS symmetric key name used to wrap per-user data encryption keys."
-  type        = string
-  default     = "user-dek-kek"
-
-  validation {
-    condition     = can(regex("^[a-zA-Z0-9_-]{1,63}$", var.kms_user_dek_key_name))
-    error_message = "Cloud KMS crypto key name must be 1 to 63 letters, digits, hyphens, or underscores."
   }
 }
 
