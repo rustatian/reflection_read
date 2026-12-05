@@ -181,6 +181,10 @@ func newHarness(t *testing.T, blobQuotaBytes int64) *testHarness {
 }
 
 func (h *testHarness) seedUser(t *testing.T) (uuid.UUID, string) {
+	return h.seedUserWithEntitlement(t, "pro", "active")
+}
+
+func (h *testHarness) seedUserWithEntitlement(t *testing.T, tier, status string) (uuid.UUID, string) {
 	t.Helper()
 
 	uid := uuid.NewV7()
@@ -188,7 +192,10 @@ func (h *testHarness) seedUser(t *testing.T) (uuid.UUID, string) {
 		if _, err := tx.Exec(t.Context(), "INSERT INTO users (id) VALUES ($1)", uid.String()); err != nil {
 			return err
 		}
-		_, err := tx.Exec(t.Context(), "INSERT INTO entitlements (user_id) VALUES ($1)", uid.String())
+		_, err := tx.Exec(t.Context(),
+			"INSERT INTO entitlements (user_id, tier, status) VALUES ($1, $2, $3)",
+			uid.String(), tier, status,
+		)
 		return err
 	}); err != nil {
 		t.Fatalf("seed user: %v", err)
@@ -495,5 +502,99 @@ func TestPushRecordsValidation(t *testing.T) {
 				t.Fatalf("PushRecords(%s) code = %v, want CodeInvalidArgument", tc.name, connect.CodeOf(err))
 			}
 		})
+	}
+}
+
+func TestSyncWriteProGatingAndDowngradeReadCleanup(t *testing.T) {
+	h := newHarness(t, deltas.DefaultBlobQuotaBytes)
+	_, freeTok := h.seedUserWithEntitlement(t, "free", "active")
+	proID, proTok := h.seedUserWithEntitlement(t, "pro", "active")
+
+	recID := uuid.NewV7().String()
+	blobID := uuid.NewV7().String()
+
+	// 1. Free user is denied sync record and blob writes with CodePermissionDenied.
+	freePush := connect.NewRequest(&reflectionreadv1.PushRecordsRequest{
+		Records: []*reflectionreadv1.PushRecordItem{
+			{RecordId: recID, ExpectedVersion: 0, Version: 1, Ciphertext: makeCiphertext(0x11, 80)},
+		},
+	})
+	freePush.Header().Set("Authorization", "Bearer "+freeTok)
+	if _, err := h.syncCli.PushRecords(t.Context(), freePush); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("Free PushRecords code = %v, want CodePermissionDenied", connect.CodeOf(err))
+	}
+
+	freeBlob := connect.NewRequest(&reflectionreadv1.InitBlobUploadRequest{BlobId: blobID, SizeBytes: 256})
+	freeBlob.Header().Set("Authorization", "Bearer "+freeTok)
+	if _, err := h.syncCli.InitBlobUpload(t.Context(), freeBlob); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("Free InitBlobUpload code = %v, want CodePermissionDenied", connect.CodeOf(err))
+	}
+
+	// 2. Pro user pushes a record and uploads a blob.
+	proPush := connect.NewRequest(&reflectionreadv1.PushRecordsRequest{
+		Records: []*reflectionreadv1.PushRecordItem{
+			{RecordId: recID, ExpectedVersion: 0, Version: 1, Ciphertext: makeCiphertext(0x22, 80)},
+		},
+	})
+	proPush.Header().Set("Authorization", "Bearer "+proTok)
+	if _, err := h.syncCli.PushRecords(t.Context(), proPush); err != nil {
+		t.Fatalf("Pro PushRecords: %v", err)
+	}
+
+	proBlob := connect.NewRequest(&reflectionreadv1.InitBlobUploadRequest{BlobId: blobID, SizeBytes: 256})
+	proBlob.Header().Set("Authorization", "Bearer "+proTok)
+	uploadResp, err := h.syncCli.InitBlobUpload(t.Context(), proBlob)
+	if err != nil {
+		t.Fatalf("Pro InitBlobUpload: %v", err)
+	}
+	h.media.put(uploadResp.Msg.GetUpload().GetObjectKey(), 256)
+
+	// 3. Expire the Pro subscription: writes fail with CodePermissionDenied, while read and cleanup stay accessible.
+	if err := db.WithTenantWriteTx(t.Context(), h.pool, proID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(),
+			"UPDATE entitlements SET tier = 'free', status = 'expired' WHERE user_id = $1",
+			proID.String(),
+		)
+		return err
+	}); err != nil {
+		t.Fatalf("expire pro entitlement: %v", err)
+	}
+
+	expiredPush := connect.NewRequest(&reflectionreadv1.PushRecordsRequest{
+		Records: []*reflectionreadv1.PushRecordItem{
+			{RecordId: recID, ExpectedVersion: 1, Version: 2, Ciphertext: makeCiphertext(0x33, 80)},
+		},
+	})
+	expiredPush.Header().Set("Authorization", "Bearer "+proTok)
+	if _, err := h.syncCli.PushRecords(t.Context(), expiredPush); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("Downgraded PushRecords code = %v, want CodePermissionDenied", connect.CodeOf(err))
+	}
+
+	expiredBlob := connect.NewRequest(&reflectionreadv1.InitBlobUploadRequest{BlobId: uuid.NewV7().String(), SizeBytes: 256})
+	expiredBlob.Header().Set("Authorization", "Bearer "+proTok)
+	if _, err := h.syncCli.InitBlobUpload(t.Context(), expiredBlob); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("Downgraded InitBlobUpload code = %v, want CodePermissionDenied", connect.CodeOf(err))
+	}
+
+	pullReq := connect.NewRequest(&reflectionreadv1.PullRecordsRequest{Cursor: 0, Limit: 10})
+	pullReq.Header().Set("Authorization", "Bearer "+proTok)
+	pullResp, err := h.syncCli.PullRecords(t.Context(), pullReq)
+	if err != nil {
+		t.Fatalf("Downgraded PullRecords: %v", err)
+	}
+	if len(pullResp.Msg.GetRecords()) != 1 || pullResp.Msg.GetRecords()[0].GetRecordId() != recID {
+		t.Fatalf("Downgraded PullRecords records = %+v, want 1 record %s", pullResp.Msg.GetRecords(), recID)
+	}
+
+	dlReq := connect.NewRequest(&reflectionreadv1.GetBlobDownloadURLRequest{BlobId: blobID})
+	dlReq.Header().Set("Authorization", "Bearer "+proTok)
+	if _, err := h.syncCli.GetBlobDownloadURL(t.Context(), dlReq); err != nil {
+		t.Fatalf("Downgraded GetBlobDownloadURL: %v", err)
+	}
+
+	delReq := connect.NewRequest(&reflectionreadv1.DeleteBlobRequest{BlobId: blobID})
+	delReq.Header().Set("Authorization", "Bearer "+proTok)
+	if _, err := h.syncCli.DeleteBlob(t.Context(), delReq); err != nil {
+		t.Fatalf("Downgraded DeleteBlob: %v", err)
 	}
 }

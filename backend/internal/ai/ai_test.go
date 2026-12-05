@@ -354,6 +354,7 @@ func TestStatelessQuotaEnforcementAndNonContentLedger(t *testing.T) {
 		Provider:               &stubProvider{},
 		FreeVoiceMinutesLimit:  1,
 		FreeReflectionsLimit:   1,
+		FreeInsightsLimit:      1,
 		DailyAICostLimitMicros: 5_000_000,
 	})
 
@@ -388,7 +389,19 @@ func TestStatelessQuotaEnforcementAndNonContentLedger(t *testing.T) {
 		t.Fatalf("second GenerateReflection error = %v, want ErrQuotaExceeded", err)
 	}
 
-	// Verify zero rows were written to encrypted_records and non-content usage_ledger recorded 2 rows.
+	// First insight succeeds; second exceeds 1-insight free quota.
+	insightIn := &InsightInput{
+		Period:    "year",
+		BooksRead: 4,
+	}
+	if _, err := svc.GenerateInsight(t.Context(), uid, insightIn); err != nil {
+		t.Fatalf("first GenerateInsight: %v", err)
+	}
+	if _, err := svc.GenerateInsight(t.Context(), uid, insightIn); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("second GenerateInsight error = %v, want ErrQuotaExceeded", err)
+	}
+
+	// Verify zero rows were written to encrypted_records and non-content usage_ledger recorded 3 rows.
 	err := db.WithTenantTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
 		var recordsCount, ledgerCount int
 		if err := tx.QueryRow(t.Context(), `SELECT COUNT(*) FROM encrypted_records WHERE user_id = $1`, uid.String()).Scan(&recordsCount); err != nil {
@@ -400,8 +413,8 @@ func TestStatelessQuotaEnforcementAndNonContentLedger(t *testing.T) {
 		if recordsCount != 0 {
 			t.Fatalf("expected 0 encrypted_records persisted by stateless AiService, got %d", recordsCount)
 		}
-		if ledgerCount != 2 {
-			t.Fatalf("usage_ledger count = %d, want 2", ledgerCount)
+		if ledgerCount != 3 {
+			t.Fatalf("usage_ledger count = %d, want 3", ledgerCount)
 		}
 		return nil
 	})

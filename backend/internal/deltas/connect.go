@@ -175,6 +175,8 @@ func (h *connectHandler) mapError(ctx context.Context, msg string, err error) er
 		return connect.NewError(connect.CodeNotFound, err)
 	case errors.Is(err, ErrBlobQuotaExceeded):
 		return connect.NewError(connect.CodeResourceExhausted, err)
+	case errors.Is(err, auth.ErrProRequired):
+		return connect.NewError(connect.CodePermissionDenied, errors.New("pro_required"))
 	case errors.Is(err, auth.ErrUserNotFound):
 		return connect.NewError(connect.CodeNotFound, errors.New("user profile not found"))
 	default:

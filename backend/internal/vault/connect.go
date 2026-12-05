@@ -105,6 +105,8 @@ func (h *connectHandler) mapError(ctx context.Context, op string, err error) err
 		return connect.NewError(connect.CodeAlreadyExists, errors.New("vault already exists"))
 	case errors.Is(err, ErrVersionConflict):
 		return connect.NewError(connect.CodeFailedPrecondition, errors.New("recovery key version conflict"))
+	case errors.Is(err, auth.ErrProRequired):
+		return connect.NewError(connect.CodePermissionDenied, errors.New("pro_required"))
 	default:
 		h.svc.logger.ErrorContext(ctx, op+" failed", slog.String("error", err.Error()))
 		return connect.NewError(connect.CodeUnavailable, errors.New("vault service is temporarily unavailable"))

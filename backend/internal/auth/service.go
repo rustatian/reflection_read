@@ -25,10 +25,12 @@ const (
 	providerApple  = "apple"
 	providerGoogle = "google"
 
-	freeVoiceMinutesLimit = 10
+	freeVoiceMinutesLimit = 5
 	freeReflectionsLimit  = 2
-	proVoiceMinutesLimit  = 300
-	proReflectionsLimit   = 150
+	freeInsightsLimit     = 2
+	proVoiceMinutesLimit  = 120
+	proReflectionsLimit   = 30
+	proInsightsLimit      = 30
 
 	pgUniqueViolationCode = "23505"
 )
@@ -39,15 +41,19 @@ type QuotaLimits struct {
 	ProVoiceMinutes  int
 	FreeReflections  int
 	ProReflections   int
+	FreeInsights     int
+	ProInsights      int
 }
 
-// DefaultQuotaLimits returns the default monthly Free and Pro voice and reflection limits.
+// DefaultQuotaLimits returns the default monthly Free and Pro voice, reflection, and insight limits.
 func DefaultQuotaLimits() QuotaLimits {
 	return QuotaLimits{
 		FreeVoiceMinutes: freeVoiceMinutesLimit,
 		ProVoiceMinutes:  proVoiceMinutesLimit,
 		FreeReflections:  freeReflectionsLimit,
 		ProReflections:   proReflectionsLimit,
+		FreeInsights:     freeInsightsLimit,
+		ProInsights:      proInsightsLimit,
 	}
 }
 
@@ -65,10 +71,16 @@ func (q QuotaLimits) Normalize() QuotaLimits {
 	if q.ProReflections <= 0 {
 		q.ProReflections = proReflectionsLimit
 	}
+	if q.FreeInsights <= 0 {
+		q.FreeInsights = freeInsightsLimit
+	}
+	if q.ProInsights <= 0 {
+		q.ProInsights = proInsightsLimit
+	}
 	return q
 }
 
-// HasActiveProEntitlement reports whether an entitlement unlocks Pro monthly caps at now.
+// HasActiveProEntitlement reports whether an entitlement unlocks Pro caps and E2EE sync writes at now.
 func HasActiveProEntitlement(tier, status string, expiresAt *time.Time, now time.Time) bool {
 	if tier != "pro" {
 		return false
@@ -82,8 +94,34 @@ func HasActiveProEntitlement(tier, status string, expiresAt *time.Time, now time
 	return true
 }
 
-// ErrUserNotFound indicates that no users row exists for the authenticated user ID.
-var ErrUserNotFound = errors.New("user not found")
+// HasActiveProTx queries the authenticated tenant's entitlements row and checks whether Pro is active at now.
+func HasActiveProTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time) (bool, error) {
+	var (
+		tier      string
+		status    string
+		expiresAt *time.Time
+	)
+	err := tx.QueryRow(ctx,
+		`SELECT tier, status, expires_at
+		 FROM entitlements
+		 WHERE user_id = $1`,
+		userID.String(),
+	).Scan(&tier, &status, &expiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load entitlement: %w", err)
+	}
+	return HasActiveProEntitlement(tier, status, expiresAt, now), nil
+}
+
+var (
+	// ErrUserNotFound indicates that no users row exists for the authenticated user ID.
+	ErrUserNotFound = errors.New("user not found")
+	// ErrProRequired indicates the operation requires an active Pro subscription entitlement.
+	ErrProRequired = errors.New("pro subscription required")
+)
 
 // Response holds issued access and refresh tokens with non-content account metadata.
 type Response struct {
@@ -118,6 +156,8 @@ type QuotaSummary struct {
 	VoiceMinutesLimit int
 	ReflectionsUsed   int
 	ReflectionsLimit  int
+	InsightsUsed      int
+	InsightsLimit     int
 	PeriodResetsAt    time.Time
 }
 
@@ -559,24 +599,28 @@ func LoadProfileTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Ti
 	var (
 		audioSeconds    int64
 		reflectionsUsed int
+		insightsUsed    int
 	)
 	if err := tx.QueryRow(ctx,
 		`SELECT
 		     COALESCE(SUM(CASE WHEN operation = 'transcribe' THEN audio_seconds ELSE 0 END), 0),
-		     COALESCE(COUNT(*) FILTER (WHERE operation = 'reflect'), 0)
+		     COALESCE(COUNT(*) FILTER (WHERE operation = 'reflect'), 0),
+		     COALESCE(COUNT(*) FILTER (WHERE operation = 'insight'), 0)
 		 FROM usage_ledger
 		 WHERE user_id = $1 AND created_at >= $2 AND created_at < $3`,
 		userID.String(), monthStart, periodResetsAt,
-	).Scan(&audioSeconds, &reflectionsUsed); err != nil {
+	).Scan(&audioSeconds, &reflectionsUsed, &insightsUsed); err != nil {
 		return nil, fmt.Errorf("load monthly usage: %w", err)
 	}
 
 	normalizedLimits := limits.Normalize()
 	voiceLimit := normalizedLimits.FreeVoiceMinutes
 	reflectionsLimit := normalizedLimits.FreeReflections
+	insightsLimit := normalizedLimits.FreeInsights
 	if HasActiveProEntitlement(me.Entitlement.Tier, me.Entitlement.Status, me.Entitlement.ExpiresAt, now) {
 		voiceLimit = normalizedLimits.ProVoiceMinutes
 		reflectionsLimit = normalizedLimits.ProReflections
+		insightsLimit = normalizedLimits.ProInsights
 	}
 
 	me.Quota = QuotaSummary{
@@ -584,6 +628,8 @@ func LoadProfileTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Ti
 		VoiceMinutesLimit: voiceLimit,
 		ReflectionsUsed:   reflectionsUsed,
 		ReflectionsLimit:  reflectionsLimit,
+		InsightsUsed:      insightsUsed,
+		InsightsLimit:     insightsLimit,
 		PeriodResetsAt:    periodResetsAt,
 	}
 

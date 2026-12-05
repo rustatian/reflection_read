@@ -237,6 +237,62 @@ func TestVaultLifecycleAndTenantIsolation(t *testing.T) {
 	if _, err := client.RotateRecoveryKey(t.Context(), rotB); connect.CodeOf(err) != connect.CodeNotFound {
 		t.Fatalf("missing vault RotateRecoveryKey code = %v, want CodeNotFound", connect.CodeOf(err))
 	}
+
+	// 6. Free user is denied CreateVault and RotateRecoveryKey with CodePermissionDenied,
+	// while a downgraded user who already created a vault can still call GetVault.
+	freeUser := seedUserWithEntitlement(t, pool, "free", "active")
+	freeToken := signToken(t, signer, freeUser)
+
+	freeCreate := connect.NewRequest(&reflectionreadv1.CreateVaultRequest{
+		VaultVersion:     1,
+		KdfId:            vault.KDFIDHKDFSHA256V1,
+		RecoverySalt:     salt1,
+		WrappedMasterKey: wrapped1,
+	})
+	freeCreate.Header().Set("Authorization", "Bearer "+freeToken)
+	if _, err := client.CreateVault(t.Context(), freeCreate); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("Free CreateVault code = %v, want CodePermissionDenied", connect.CodeOf(err))
+	}
+
+	if err := db.WithTenantWriteTx(t.Context(), pool, userA, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(),
+			"UPDATE entitlements SET tier = 'free', status = 'expired' WHERE user_id = $1",
+			userA.String(),
+		)
+		return err
+	}); err != nil {
+		t.Fatalf("downgrade userA entitlement: %v", err)
+	}
+
+	downgradedRotate := connect.NewRequest(&reflectionreadv1.RotateRecoveryKeyRequest{
+		ExpectedRecoveryKeyVersion: 2,
+		KdfId:                      vault.KDFIDHKDFSHA256V1,
+		RecoverySalt:               salt1,
+		WrappedMasterKey:           wrapped1,
+	})
+	downgradedRotate.Header().Set("Authorization", "Bearer "+tokenA)
+	if _, err := client.RotateRecoveryKey(t.Context(), downgradedRotate); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("Downgraded RotateRecoveryKey code = %v, want CodePermissionDenied", connect.CodeOf(err))
+	}
+
+	downgradedGet := connect.NewRequest(&reflectionreadv1.GetVaultRequest{})
+	downgradedGet.Header().Set("Authorization", "Bearer "+tokenA)
+	if _, err := client.GetVault(t.Context(), downgradedGet); err != nil {
+		t.Fatalf("Downgraded GetVault failed: %v", err)
+	}
+
+	// 7. Deleted/non-existent user calling RotateRecoveryKey gets CodeNotFound, not CodePermissionDenied.
+	missingUserToken := signToken(t, signer, uuid.NewV7())
+	missingRotate := connect.NewRequest(&reflectionreadv1.RotateRecoveryKeyRequest{
+		ExpectedRecoveryKeyVersion: 1,
+		KdfId:                      vault.KDFIDHKDFSHA256V1,
+		RecoverySalt:               salt1,
+		WrappedMasterKey:           wrapped1,
+	})
+	missingRotate.Header().Set("Authorization", "Bearer "+missingUserToken)
+	if _, err := client.RotateRecoveryKey(t.Context(), missingRotate); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("Missing user RotateRecoveryKey code = %v, want CodeNotFound", connect.CodeOf(err))
+	}
 }
 
 func tryOpenAppPool(t *testing.T) *pgxpool.Pool {
@@ -254,10 +310,20 @@ func tryOpenAppPool(t *testing.T) *pgxpool.Pool {
 }
 
 func seedUser(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
+	return seedUserWithEntitlement(t, pool, "pro", "active")
+}
+
+func seedUserWithEntitlement(t *testing.T, pool *pgxpool.Pool, tier, status string) uuid.UUID {
 	t.Helper()
 	uid := uuid.NewV7()
 	if err := db.WithTenantTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `INSERT INTO users (id) VALUES ($1)`, uid.String())
+		if _, err := tx.Exec(t.Context(), `INSERT INTO users (id) VALUES ($1)`, uid.String()); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(),
+			`INSERT INTO entitlements (user_id, tier, status) VALUES ($1, $2, $3)`,
+			uid.String(), tier, status,
+		)
 		return err
 	}); err != nil {
 		t.Fatalf("seed user: %v", err)

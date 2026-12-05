@@ -64,10 +64,12 @@ func TestAPIConfigValidate(t *testing.T) {
 				RevenueCatWebhookSecret:        "rc-webhook-secret",
 				RevenueCatEntitlementID:        "entl89c69535b2",
 				RevenueCatEntitlementLookupKey: "reflection_read_pro",
-				FreeVoiceMinutesLimit:          "15",
-				ProVoiceMinutesLimit:           "400",
-				FreeReflectionsLimit:           "3",
-				ProReflectionsLimit:            "200",
+				FreeVoiceMinutesLimit:          "5",
+				ProVoiceMinutesLimit:           "120",
+				FreeReflectionsLimit:           "2",
+				ProReflectionsLimit:            "30",
+				FreeInsightsLimit:              "2",
+				ProInsightsLimit:               "30",
 				DailyAICostLimitMicros:         "10000000",
 			},
 			hasPool: true,
@@ -86,6 +88,16 @@ func TestAPIConfigValidate(t *testing.T) {
 			name:    "rejects negative PRO_VOICE_MINUTES_LIMIT",
 			cfg:     apiConfig{ProVoiceMinutesLimit: "-10"},
 			wantErr: "PRO_VOICE_MINUTES_LIMIT must be a positive integer",
+		},
+		{
+			name:    "rejects zero FREE_INSIGHTS_LIMIT",
+			cfg:     apiConfig{FreeInsightsLimit: "0"},
+			wantErr: "FREE_INSIGHTS_LIMIT must be a positive integer",
+		},
+		{
+			name:    "rejects non-numeric PRO_INSIGHTS_LIMIT",
+			cfg:     apiConfig{ProInsightsLimit: "many"},
+			wantErr: "PRO_INSIGHTS_LIMIT must be a positive integer",
 		},
 	}
 
