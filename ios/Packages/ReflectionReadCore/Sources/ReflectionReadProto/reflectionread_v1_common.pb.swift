@@ -243,6 +243,10 @@ public nonisolated struct Reflectionread_V1_QuotaSummary: Sendable {
   /// Clears the value of `periodResetsAt`. Subsequent reads from it will return its default value.
   public mutating func clearPeriodResetsAt() {self._periodResetsAt = nil}
 
+  public var insightsUsed: Int32 = 0
+
+  public var insightsLimit: Int32 = 0
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -409,7 +413,7 @@ nonisolated extension Reflectionread_V1_EntitlementSummary: SwiftProtobuf.Messag
 
 nonisolated extension Reflectionread_V1_QuotaSummary: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".QuotaSummary"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}voice_minutes_used\0\u{3}voice_minutes_limit\0\u{3}reflections_used\0\u{3}reflections_limit\0\u{3}period_resets_at\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}voice_minutes_used\0\u{3}voice_minutes_limit\0\u{3}reflections_used\0\u{3}reflections_limit\0\u{3}period_resets_at\0\u{3}insights_used\0\u{3}insights_limit\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -422,6 +426,8 @@ nonisolated extension Reflectionread_V1_QuotaSummary: SwiftProtobuf.Message, Swi
       case 3: try { try decoder.decodeSingularInt32Field(value: &self.reflectionsUsed) }()
       case 4: try { try decoder.decodeSingularInt32Field(value: &self.reflectionsLimit) }()
       case 5: try { try decoder.decodeSingularMessageField(value: &self._periodResetsAt) }()
+      case 6: try { try decoder.decodeSingularInt32Field(value: &self.insightsUsed) }()
+      case 7: try { try decoder.decodeSingularInt32Field(value: &self.insightsLimit) }()
       default: break
       }
     }
@@ -447,6 +453,12 @@ nonisolated extension Reflectionread_V1_QuotaSummary: SwiftProtobuf.Message, Swi
     try { if let v = self._periodResetsAt {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
     } }()
+    if self.insightsUsed != 0 {
+      try visitor.visitSingularInt32Field(value: self.insightsUsed, fieldNumber: 6)
+    }
+    if self.insightsLimit != 0 {
+      try visitor.visitSingularInt32Field(value: self.insightsLimit, fieldNumber: 7)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -456,6 +468,8 @@ nonisolated extension Reflectionread_V1_QuotaSummary: SwiftProtobuf.Message, Swi
     if lhs.reflectionsUsed != rhs.reflectionsUsed {return false}
     if lhs.reflectionsLimit != rhs.reflectionsLimit {return false}
     if lhs._periodResetsAt != rhs._periodResetsAt {return false}
+    if lhs.insightsUsed != rhs.insightsUsed {return false}
+    if lhs.insightsLimit != rhs.insightsLimit {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
