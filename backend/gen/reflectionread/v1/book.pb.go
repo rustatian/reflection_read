@@ -234,126 +234,6 @@ func (x *SearchBooksResponse) GetItems() []*BookSearchItem {
 	return nil
 }
 
-type SuggestSkillsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	CatalogBookId *string                `protobuf:"bytes,1,opt,name=catalog_book_id,json=catalogBookId,proto3,oneof" json:"catalog_book_id,omitempty"`
-	Title         string                 `protobuf:"bytes,2,opt,name=title,proto3" json:"title,omitempty"`
-	Author        string                 `protobuf:"bytes,3,opt,name=author,proto3" json:"author,omitempty"`
-	Subjects      []string               `protobuf:"bytes,4,rep,name=subjects,proto3" json:"subjects,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SuggestSkillsRequest) Reset() {
-	*x = SuggestSkillsRequest{}
-	mi := &file_reflectionread_v1_book_proto_msgTypes[3]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SuggestSkillsRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SuggestSkillsRequest) ProtoMessage() {}
-
-func (x *SuggestSkillsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_book_proto_msgTypes[3]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SuggestSkillsRequest.ProtoReflect.Descriptor instead.
-func (*SuggestSkillsRequest) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_book_proto_rawDescGZIP(), []int{3}
-}
-
-func (x *SuggestSkillsRequest) GetCatalogBookId() string {
-	if x != nil && x.CatalogBookId != nil {
-		return *x.CatalogBookId
-	}
-	return ""
-}
-
-func (x *SuggestSkillsRequest) GetTitle() string {
-	if x != nil {
-		return x.Title
-	}
-	return ""
-}
-
-func (x *SuggestSkillsRequest) GetAuthor() string {
-	if x != nil {
-		return x.Author
-	}
-	return ""
-}
-
-func (x *SuggestSkillsRequest) GetSubjects() []string {
-	if x != nil {
-		return x.Subjects
-	}
-	return nil
-}
-
-type SuggestSkillsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Skills        []string               `protobuf:"bytes,1,rep,name=skills,proto3" json:"skills,omitempty"`
-	Cached        bool                   `protobuf:"varint,2,opt,name=cached,proto3" json:"cached,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SuggestSkillsResponse) Reset() {
-	*x = SuggestSkillsResponse{}
-	mi := &file_reflectionread_v1_book_proto_msgTypes[4]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SuggestSkillsResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SuggestSkillsResponse) ProtoMessage() {}
-
-func (x *SuggestSkillsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_book_proto_msgTypes[4]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SuggestSkillsResponse.ProtoReflect.Descriptor instead.
-func (*SuggestSkillsResponse) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_book_proto_rawDescGZIP(), []int{4}
-}
-
-func (x *SuggestSkillsResponse) GetSkills() []string {
-	if x != nil {
-		return x.Skills
-	}
-	return nil
-}
-
-func (x *SuggestSkillsResponse) GetCached() bool {
-	if x != nil {
-		return x.Cached
-	}
-	return false
-}
-
 var File_reflectionread_v1_book_proto protoreflect.FileDescriptor
 
 const file_reflectionread_v1_book_proto_rawDesc = "" +
@@ -382,19 +262,9 @@ const file_reflectionread_v1_book_proto_rawDesc = "" +
 	"\x04isbn\x18\x03 \x01(\tH\x00R\x04isbn\x88\x01\x01B\a\n" +
 	"\x05_isbn\"N\n" +
 	"\x13SearchBooksResponse\x127\n" +
-	"\x05items\x18\x01 \x03(\v2!.reflectionread.v1.BookSearchItemR\x05items\"\xa1\x01\n" +
-	"\x14SuggestSkillsRequest\x12+\n" +
-	"\x0fcatalog_book_id\x18\x01 \x01(\tH\x00R\rcatalogBookId\x88\x01\x01\x12\x14\n" +
-	"\x05title\x18\x02 \x01(\tR\x05title\x12\x16\n" +
-	"\x06author\x18\x03 \x01(\tR\x06author\x12\x1a\n" +
-	"\bsubjects\x18\x04 \x03(\tR\bsubjectsB\x12\n" +
-	"\x10_catalog_book_id\"G\n" +
-	"\x15SuggestSkillsResponse\x12\x16\n" +
-	"\x06skills\x18\x01 \x03(\tR\x06skills\x12\x16\n" +
-	"\x06cached\x18\x02 \x01(\bR\x06cached2\xcf\x01\n" +
+	"\x05items\x18\x01 \x03(\v2!.reflectionread.v1.BookSearchItemR\x05items2k\n" +
 	"\vBookService\x12\\\n" +
-	"\vSearchBooks\x12%.reflectionread.v1.SearchBooksRequest\x1a&.reflectionread.v1.SearchBooksResponse\x12b\n" +
-	"\rSuggestSkills\x12'.reflectionread.v1.SuggestSkillsRequest\x1a(.reflectionread.v1.SuggestSkillsResponseB\xdc\x01\n" +
+	"\vSearchBooks\x12%.reflectionread.v1.SearchBooksRequest\x1a&.reflectionread.v1.SearchBooksResponseB\xdc\x01\n" +
 	"\x15com.reflectionread.v1B\tBookProtoP\x01ZSgithub.com/rustatian/reflection_read/backend/gen/reflectionread/v1;reflectionreadv1\xa2\x02\x03RXX\xaa\x02\x11Reflectionread.V1\xca\x02\x11Reflectionread\\V1\xe2\x02\x1dReflectionread\\V1\\GPBMetadata\xea\x02\x12Reflectionread::V1b\x06proto3"
 
 var (
@@ -409,22 +279,18 @@ func file_reflectionread_v1_book_proto_rawDescGZIP() []byte {
 	return file_reflectionread_v1_book_proto_rawDescData
 }
 
-var file_reflectionread_v1_book_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_reflectionread_v1_book_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_reflectionread_v1_book_proto_goTypes = []any{
-	(*BookSearchItem)(nil),        // 0: reflectionread.v1.BookSearchItem
-	(*SearchBooksRequest)(nil),    // 1: reflectionread.v1.SearchBooksRequest
-	(*SearchBooksResponse)(nil),   // 2: reflectionread.v1.SearchBooksResponse
-	(*SuggestSkillsRequest)(nil),  // 3: reflectionread.v1.SuggestSkillsRequest
-	(*SuggestSkillsResponse)(nil), // 4: reflectionread.v1.SuggestSkillsResponse
+	(*BookSearchItem)(nil),      // 0: reflectionread.v1.BookSearchItem
+	(*SearchBooksRequest)(nil),  // 1: reflectionread.v1.SearchBooksRequest
+	(*SearchBooksResponse)(nil), // 2: reflectionread.v1.SearchBooksResponse
 }
 var file_reflectionread_v1_book_proto_depIdxs = []int32{
 	0, // 0: reflectionread.v1.SearchBooksResponse.items:type_name -> reflectionread.v1.BookSearchItem
 	1, // 1: reflectionread.v1.BookService.SearchBooks:input_type -> reflectionread.v1.SearchBooksRequest
-	3, // 2: reflectionread.v1.BookService.SuggestSkills:input_type -> reflectionread.v1.SuggestSkillsRequest
-	2, // 3: reflectionread.v1.BookService.SearchBooks:output_type -> reflectionread.v1.SearchBooksResponse
-	4, // 4: reflectionread.v1.BookService.SuggestSkills:output_type -> reflectionread.v1.SuggestSkillsResponse
-	3, // [3:5] is the sub-list for method output_type
-	1, // [1:3] is the sub-list for method input_type
+	2, // 2: reflectionread.v1.BookService.SearchBooks:output_type -> reflectionread.v1.SearchBooksResponse
+	2, // [2:3] is the sub-list for method output_type
+	1, // [1:2] is the sub-list for method input_type
 	1, // [1:1] is the sub-list for extension type_name
 	1, // [1:1] is the sub-list for extension extendee
 	0, // [0:1] is the sub-list for field type_name
@@ -437,14 +303,13 @@ func file_reflectionread_v1_book_proto_init() {
 	}
 	file_reflectionread_v1_book_proto_msgTypes[0].OneofWrappers = []any{}
 	file_reflectionread_v1_book_proto_msgTypes[1].OneofWrappers = []any{}
-	file_reflectionread_v1_book_proto_msgTypes[3].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_reflectionread_v1_book_proto_rawDesc), len(file_reflectionread_v1_book_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -33,23 +33,9 @@ public enum Reflectionread_V1_BookService: Sendable {
                 type: .unary
             )
         }
-        /// Namespace for "SuggestSkills" metadata.
-        public enum SuggestSkills: Sendable {
-            /// Request type for "SuggestSkills".
-            public typealias Input = Reflectionread_V1_SuggestSkillsRequest
-            /// Response type for "SuggestSkills".
-            public typealias Output = Reflectionread_V1_SuggestSkillsResponse
-            /// Descriptor for "SuggestSkills".
-            public static let descriptor = GRPCCore.MethodDescriptor(
-                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "reflectionread.v1.BookService"),
-                method: "SuggestSkills",
-                type: .unary
-            )
-        }
         /// Descriptors for all methods in the "reflectionread.v1.BookService" service.
         public static let descriptors: [GRPCCore.MethodDescriptor] = [
-            SearchBooks.descriptor,
-            SuggestSkills.descriptor
+            SearchBooks.descriptor
         ]
     }
 }
@@ -71,7 +57,7 @@ extension Reflectionread_V1_BookService {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > BookService searches the book catalog and returns cached skill suggestions.
+    /// > BookService searches the shared public book catalog and ISBNdb metadata cache.
     public protocol ClientProtocol: Sendable {
         /// Call the "SearchBooks" method.
         ///
@@ -91,25 +77,6 @@ extension Reflectionread_V1_BookService {
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_SearchBooksResponse>) async throws -> Result
         ) async throws -> Result where Result: Sendable
-
-        /// Call the "SuggestSkills" method.
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `Reflectionread_V1_SuggestSkillsRequest` message.
-        ///   - serializer: A serializer for `Reflectionread_V1_SuggestSkillsRequest` messages.
-        ///   - deserializer: A deserializer for `Reflectionread_V1_SuggestSkillsResponse` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        func suggestSkills<Result>(
-            request: GRPCCore.ClientRequest<Reflectionread_V1_SuggestSkillsRequest>,
-            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_SuggestSkillsRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_SuggestSkillsResponse>,
-            options: GRPCCore.CallOptions,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_SuggestSkillsResponse>) async throws -> Result
-        ) async throws -> Result where Result: Sendable
     }
 
     /// Generated client for the "reflectionread.v1.BookService" service.
@@ -120,7 +87,7 @@ extension Reflectionread_V1_BookService {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > BookService searches the book catalog and returns cached skill suggestions.
+    /// > BookService searches the shared public book catalog and ISBNdb metadata cache.
     public struct Client<Transport>: ClientProtocol where Transport: GRPCCore.ClientTransport {
         private let client: GRPCCore.GRPCClient<Transport>
 
@@ -161,36 +128,6 @@ extension Reflectionread_V1_BookService {
                 onResponse: handleResponse
             )
         }
-
-        /// Call the "SuggestSkills" method.
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `Reflectionread_V1_SuggestSkillsRequest` message.
-        ///   - serializer: A serializer for `Reflectionread_V1_SuggestSkillsRequest` messages.
-        ///   - deserializer: A deserializer for `Reflectionread_V1_SuggestSkillsResponse` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        public func suggestSkills<Result>(
-            request: GRPCCore.ClientRequest<Reflectionread_V1_SuggestSkillsRequest>,
-            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_SuggestSkillsRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_SuggestSkillsResponse>,
-            options: GRPCCore.CallOptions = .defaults,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_SuggestSkillsResponse>) async throws -> Result = { response in
-                try response.message
-            }
-        ) async throws -> Result where Result: Sendable {
-            try await self.client.unary(
-                request: request,
-                descriptor: Reflectionread_V1_BookService.Method.SuggestSkills.descriptor,
-                serializer: serializer,
-                deserializer: deserializer,
-                options: options,
-                onResponse: handleResponse
-            )
-        }
     }
 }
 
@@ -217,31 +154,6 @@ extension Reflectionread_V1_BookService.ClientProtocol {
             request: request,
             serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_SearchBooksRequest>(),
             deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_SearchBooksResponse>(),
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
-    /// Call the "SuggestSkills" method.
-    ///
-    /// - Parameters:
-    ///   - request: A request containing a single `Reflectionread_V1_SuggestSkillsRequest` message.
-    ///   - options: Options to apply to this RPC.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func suggestSkills<Result>(
-        request: GRPCCore.ClientRequest<Reflectionread_V1_SuggestSkillsRequest>,
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_SuggestSkillsResponse>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        try await self.suggestSkills(
-            request: request,
-            serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_SuggestSkillsRequest>(),
-            deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_SuggestSkillsResponse>(),
             options: options,
             onResponse: handleResponse
         )
@@ -274,35 +186,6 @@ extension Reflectionread_V1_BookService.ClientProtocol {
             metadata: metadata
         )
         return try await self.searchBooks(
-            request: request,
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
-    /// Call the "SuggestSkills" method.
-    ///
-    /// - Parameters:
-    ///   - message: request message to send.
-    ///   - metadata: Additional metadata to send, defaults to empty.
-    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func suggestSkills<Result>(
-        _ message: Reflectionread_V1_SuggestSkillsRequest,
-        metadata: GRPCCore.Metadata = [:],
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_SuggestSkillsResponse>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        let request = GRPCCore.ClientRequest<Reflectionread_V1_SuggestSkillsRequest>(
-            message: message,
-            metadata: metadata
-        )
-        return try await self.suggestSkills(
             request: request,
             options: options,
             onResponse: handleResponse

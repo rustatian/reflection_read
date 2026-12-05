@@ -2,10 +2,9 @@ syntax = "proto3";
 
 package reflectionread.v1;
 
-// BookService searches the book catalog and returns cached skill suggestions.
+// BookService searches the shared public book catalog and ISBNdb metadata cache.
 service BookService {
   rpc SearchBooks(SearchBooksRequest) returns (SearchBooksResponse);
-  rpc SuggestSkills(SuggestSkillsRequest) returns (SuggestSkillsResponse);
 }
 
 message BookSearchItem {
@@ -29,16 +28,4 @@ message SearchBooksRequest {
 
 message SearchBooksResponse {
   repeated BookSearchItem items = 1;
-}
-
-message SuggestSkillsRequest {
-  optional string catalog_book_id = 1;
-  string title = 2;
-  string author = 3;
-  repeated string subjects = 4;
-}
-
-message SuggestSkillsResponse {
-  repeated string skills = 1;
-  bool cached = 2;
 }

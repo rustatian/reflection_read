@@ -126,58 +126,6 @@ func (EntitlementStatus) EnumDescriptor() ([]byte, []int) {
 	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{1}
 }
 
-type ReadingStatus int32
-
-const (
-	ReadingStatus_READING_STATUS_UNSPECIFIED  ReadingStatus = 0
-	ReadingStatus_READING_STATUS_READING      ReadingStatus = 1
-	ReadingStatus_READING_STATUS_READ         ReadingStatus = 2
-	ReadingStatus_READING_STATUS_WANT_TO_READ ReadingStatus = 3
-)
-
-// Enum value maps for ReadingStatus.
-var (
-	ReadingStatus_name = map[int32]string{
-		0: "READING_STATUS_UNSPECIFIED",
-		1: "READING_STATUS_READING",
-		2: "READING_STATUS_READ",
-		3: "READING_STATUS_WANT_TO_READ",
-	}
-	ReadingStatus_value = map[string]int32{
-		"READING_STATUS_UNSPECIFIED":  0,
-		"READING_STATUS_READING":      1,
-		"READING_STATUS_READ":         2,
-		"READING_STATUS_WANT_TO_READ": 3,
-	}
-)
-
-func (x ReadingStatus) Enum() *ReadingStatus {
-	p := new(ReadingStatus)
-	*p = x
-	return p
-}
-
-func (x ReadingStatus) String() string {
-	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
-}
-
-func (ReadingStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_reflectionread_v1_common_proto_enumTypes[2].Descriptor()
-}
-
-func (ReadingStatus) Type() protoreflect.EnumType {
-	return &file_reflectionread_v1_common_proto_enumTypes[2]
-}
-
-func (x ReadingStatus) Number() protoreflect.EnumNumber {
-	return protoreflect.EnumNumber(x)
-}
-
-// Deprecated: Use ReadingStatus.Descriptor instead.
-func (ReadingStatus) EnumDescriptor() ([]byte, []int) {
-	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{2}
-}
-
 type NoteKind int32
 
 const (
@@ -211,11 +159,11 @@ func (x NoteKind) String() string {
 }
 
 func (NoteKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_reflectionread_v1_common_proto_enumTypes[3].Descriptor()
+	return file_reflectionread_v1_common_proto_enumTypes[2].Descriptor()
 }
 
 func (NoteKind) Type() protoreflect.EnumType {
-	return &file_reflectionread_v1_common_proto_enumTypes[3]
+	return &file_reflectionread_v1_common_proto_enumTypes[2]
 }
 
 func (x NoteKind) Number() protoreflect.EnumNumber {
@@ -224,117 +172,7 @@ func (x NoteKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use NoteKind.Descriptor instead.
 func (NoteKind) EnumDescriptor() ([]byte, []int) {
-	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{3}
-}
-
-type TranscriptionStatus int32
-
-const (
-	TranscriptionStatus_TRANSCRIPTION_STATUS_UNSPECIFIED    TranscriptionStatus = 0
-	TranscriptionStatus_TRANSCRIPTION_STATUS_PENDING_UPLOAD TranscriptionStatus = 1
-	TranscriptionStatus_TRANSCRIPTION_STATUS_PROCESSING     TranscriptionStatus = 2
-	TranscriptionStatus_TRANSCRIPTION_STATUS_READY          TranscriptionStatus = 3
-	TranscriptionStatus_TRANSCRIPTION_STATUS_FAILED         TranscriptionStatus = 4
-)
-
-// Enum value maps for TranscriptionStatus.
-var (
-	TranscriptionStatus_name = map[int32]string{
-		0: "TRANSCRIPTION_STATUS_UNSPECIFIED",
-		1: "TRANSCRIPTION_STATUS_PENDING_UPLOAD",
-		2: "TRANSCRIPTION_STATUS_PROCESSING",
-		3: "TRANSCRIPTION_STATUS_READY",
-		4: "TRANSCRIPTION_STATUS_FAILED",
-	}
-	TranscriptionStatus_value = map[string]int32{
-		"TRANSCRIPTION_STATUS_UNSPECIFIED":    0,
-		"TRANSCRIPTION_STATUS_PENDING_UPLOAD": 1,
-		"TRANSCRIPTION_STATUS_PROCESSING":     2,
-		"TRANSCRIPTION_STATUS_READY":          3,
-		"TRANSCRIPTION_STATUS_FAILED":         4,
-	}
-)
-
-func (x TranscriptionStatus) Enum() *TranscriptionStatus {
-	p := new(TranscriptionStatus)
-	*p = x
-	return p
-}
-
-func (x TranscriptionStatus) String() string {
-	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
-}
-
-func (TranscriptionStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_reflectionread_v1_common_proto_enumTypes[4].Descriptor()
-}
-
-func (TranscriptionStatus) Type() protoreflect.EnumType {
-	return &file_reflectionread_v1_common_proto_enumTypes[4]
-}
-
-func (x TranscriptionStatus) Number() protoreflect.EnumNumber {
-	return protoreflect.EnumNumber(x)
-}
-
-// Deprecated: Use TranscriptionStatus.Descriptor instead.
-func (TranscriptionStatus) EnumDescriptor() ([]byte, []int) {
-	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{4}
-}
-
-type ReflectionStatus int32
-
-const (
-	ReflectionStatus_REFLECTION_STATUS_UNSPECIFIED ReflectionStatus = 0
-	ReflectionStatus_REFLECTION_STATUS_QUEUED      ReflectionStatus = 1
-	ReflectionStatus_REFLECTION_STATUS_PROCESSING  ReflectionStatus = 2
-	ReflectionStatus_REFLECTION_STATUS_READY       ReflectionStatus = 3
-	ReflectionStatus_REFLECTION_STATUS_FAILED      ReflectionStatus = 4
-)
-
-// Enum value maps for ReflectionStatus.
-var (
-	ReflectionStatus_name = map[int32]string{
-		0: "REFLECTION_STATUS_UNSPECIFIED",
-		1: "REFLECTION_STATUS_QUEUED",
-		2: "REFLECTION_STATUS_PROCESSING",
-		3: "REFLECTION_STATUS_READY",
-		4: "REFLECTION_STATUS_FAILED",
-	}
-	ReflectionStatus_value = map[string]int32{
-		"REFLECTION_STATUS_UNSPECIFIED": 0,
-		"REFLECTION_STATUS_QUEUED":      1,
-		"REFLECTION_STATUS_PROCESSING":  2,
-		"REFLECTION_STATUS_READY":       3,
-		"REFLECTION_STATUS_FAILED":      4,
-	}
-)
-
-func (x ReflectionStatus) Enum() *ReflectionStatus {
-	p := new(ReflectionStatus)
-	*p = x
-	return p
-}
-
-func (x ReflectionStatus) String() string {
-	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
-}
-
-func (ReflectionStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_reflectionread_v1_common_proto_enumTypes[5].Descriptor()
-}
-
-func (ReflectionStatus) Type() protoreflect.EnumType {
-	return &file_reflectionread_v1_common_proto_enumTypes[5]
-}
-
-func (x ReflectionStatus) Number() protoreflect.EnumNumber {
-	return protoreflect.EnumNumber(x)
-}
-
-// Deprecated: Use ReflectionStatus.Descriptor instead.
-func (ReflectionStatus) EnumDescriptor() ([]byte, []int) {
-	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{5}
+	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{2}
 }
 
 type InsightsPeriod int32
@@ -373,11 +211,11 @@ func (x InsightsPeriod) String() string {
 }
 
 func (InsightsPeriod) Descriptor() protoreflect.EnumDescriptor {
-	return file_reflectionread_v1_common_proto_enumTypes[6].Descriptor()
+	return file_reflectionread_v1_common_proto_enumTypes[3].Descriptor()
 }
 
 func (InsightsPeriod) Type() protoreflect.EnumType {
-	return &file_reflectionread_v1_common_proto_enumTypes[6]
+	return &file_reflectionread_v1_common_proto_enumTypes[3]
 }
 
 func (x InsightsPeriod) Number() protoreflect.EnumNumber {
@@ -386,141 +224,7 @@ func (x InsightsPeriod) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use InsightsPeriod.Descriptor instead.
 func (InsightsPeriod) EnumDescriptor() ([]byte, []int) {
-	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{6}
-}
-
-type InsightSnapshotStatus int32
-
-const (
-	InsightSnapshotStatus_INSIGHT_SNAPSHOT_STATUS_UNSPECIFIED       InsightSnapshotStatus = 0
-	InsightSnapshotStatus_INSIGHT_SNAPSHOT_STATUS_QUEUED            InsightSnapshotStatus = 1
-	InsightSnapshotStatus_INSIGHT_SNAPSHOT_STATUS_PROCESSING        InsightSnapshotStatus = 2
-	InsightSnapshotStatus_INSIGHT_SNAPSHOT_STATUS_READY             InsightSnapshotStatus = 3
-	InsightSnapshotStatus_INSIGHT_SNAPSHOT_STATUS_INSUFFICIENT_DATA InsightSnapshotStatus = 4
-	InsightSnapshotStatus_INSIGHT_SNAPSHOT_STATUS_FAILED            InsightSnapshotStatus = 5
-)
-
-// Enum value maps for InsightSnapshotStatus.
-var (
-	InsightSnapshotStatus_name = map[int32]string{
-		0: "INSIGHT_SNAPSHOT_STATUS_UNSPECIFIED",
-		1: "INSIGHT_SNAPSHOT_STATUS_QUEUED",
-		2: "INSIGHT_SNAPSHOT_STATUS_PROCESSING",
-		3: "INSIGHT_SNAPSHOT_STATUS_READY",
-		4: "INSIGHT_SNAPSHOT_STATUS_INSUFFICIENT_DATA",
-		5: "INSIGHT_SNAPSHOT_STATUS_FAILED",
-	}
-	InsightSnapshotStatus_value = map[string]int32{
-		"INSIGHT_SNAPSHOT_STATUS_UNSPECIFIED":       0,
-		"INSIGHT_SNAPSHOT_STATUS_QUEUED":            1,
-		"INSIGHT_SNAPSHOT_STATUS_PROCESSING":        2,
-		"INSIGHT_SNAPSHOT_STATUS_READY":             3,
-		"INSIGHT_SNAPSHOT_STATUS_INSUFFICIENT_DATA": 4,
-		"INSIGHT_SNAPSHOT_STATUS_FAILED":            5,
-	}
-)
-
-func (x InsightSnapshotStatus) Enum() *InsightSnapshotStatus {
-	p := new(InsightSnapshotStatus)
-	*p = x
-	return p
-}
-
-func (x InsightSnapshotStatus) String() string {
-	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
-}
-
-func (InsightSnapshotStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_reflectionread_v1_common_proto_enumTypes[7].Descriptor()
-}
-
-func (InsightSnapshotStatus) Type() protoreflect.EnumType {
-	return &file_reflectionread_v1_common_proto_enumTypes[7]
-}
-
-func (x InsightSnapshotStatus) Number() protoreflect.EnumNumber {
-	return protoreflect.EnumNumber(x)
-}
-
-// Deprecated: Use InsightSnapshotStatus.Descriptor instead.
-func (InsightSnapshotStatus) EnumDescriptor() ([]byte, []int) {
-	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{7}
-}
-
-type UserSkill struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	DeletedAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=deleted_at,json=deletedAt,proto3" json:"deleted_at,omitempty"`
-	SyncSeq       int64                  `protobuf:"varint,5,opt,name=sync_seq,json=syncSeq,proto3" json:"sync_seq,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UserSkill) Reset() {
-	*x = UserSkill{}
-	mi := &file_reflectionread_v1_common_proto_msgTypes[0]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UserSkill) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*UserSkill) ProtoMessage() {}
-
-func (x *UserSkill) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_common_proto_msgTypes[0]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UserSkill.ProtoReflect.Descriptor instead.
-func (*UserSkill) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{0}
-}
-
-func (x *UserSkill) GetId() string {
-	if x != nil {
-		return x.Id
-	}
-	return ""
-}
-
-func (x *UserSkill) GetName() string {
-	if x != nil {
-		return x.Name
-	}
-	return ""
-}
-
-func (x *UserSkill) GetUpdatedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.UpdatedAt
-	}
-	return nil
-}
-
-func (x *UserSkill) GetDeletedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.DeletedAt
-	}
-	return nil
-}
-
-func (x *UserSkill) GetSyncSeq() int64 {
-	if x != nil {
-		return x.SyncSeq
-	}
-	return 0
+	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{3}
 }
 
 type EntitlementSummary struct {
@@ -536,7 +240,7 @@ type EntitlementSummary struct {
 
 func (x *EntitlementSummary) Reset() {
 	*x = EntitlementSummary{}
-	mi := &file_reflectionread_v1_common_proto_msgTypes[1]
+	mi := &file_reflectionread_v1_common_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -548,7 +252,7 @@ func (x *EntitlementSummary) String() string {
 func (*EntitlementSummary) ProtoMessage() {}
 
 func (x *EntitlementSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_common_proto_msgTypes[1]
+	mi := &file_reflectionread_v1_common_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -561,7 +265,7 @@ func (x *EntitlementSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EntitlementSummary.ProtoReflect.Descriptor instead.
 func (*EntitlementSummary) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{1}
+	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *EntitlementSummary) GetTier() SubscriptionTier {
@@ -612,7 +316,7 @@ type QuotaSummary struct {
 
 func (x *QuotaSummary) Reset() {
 	*x = QuotaSummary{}
-	mi := &file_reflectionread_v1_common_proto_msgTypes[2]
+	mi := &file_reflectionread_v1_common_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -624,7 +328,7 @@ func (x *QuotaSummary) String() string {
 func (*QuotaSummary) ProtoMessage() {}
 
 func (x *QuotaSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_common_proto_msgTypes[2]
+	mi := &file_reflectionread_v1_common_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -637,7 +341,7 @@ func (x *QuotaSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QuotaSummary.ProtoReflect.Descriptor instead.
 func (*QuotaSummary) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{2}
+	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *QuotaSummary) GetVoiceMinutesUsed() float64 {
@@ -675,14 +379,10 @@ func (x *QuotaSummary) GetPeriodResetsAt() *timestamppb.Timestamp {
 	return nil
 }
 
+// UserProfile carries non-content account metadata only; reader profile fields live inside client-side E2EE records.
 type UserProfile struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	DisplayName   string                 `protobuf:"bytes,2,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
-	RoleHeadline  *string                `protobuf:"bytes,3,opt,name=role_headline,json=roleHeadline,proto3,oneof" json:"role_headline,omitempty"`
-	Bio           *string                `protobuf:"bytes,4,opt,name=bio,proto3,oneof" json:"bio,omitempty"`
-	AvatarUrl     *string                `protobuf:"bytes,5,opt,name=avatar_url,json=avatarUrl,proto3,oneof" json:"avatar_url,omitempty"`
-	FocusSkills   []*UserSkill           `protobuf:"bytes,6,rep,name=focus_skills,json=focusSkills,proto3" json:"focus_skills,omitempty"`
 	AiConsentAt   *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=ai_consent_at,json=aiConsentAt,proto3" json:"ai_consent_at,omitempty"`
 	Entitlement   *EntitlementSummary    `protobuf:"bytes,8,opt,name=entitlement,proto3" json:"entitlement,omitempty"`
 	Quota         *QuotaSummary          `protobuf:"bytes,9,opt,name=quota,proto3" json:"quota,omitempty"`
@@ -693,7 +393,7 @@ type UserProfile struct {
 
 func (x *UserProfile) Reset() {
 	*x = UserProfile{}
-	mi := &file_reflectionread_v1_common_proto_msgTypes[3]
+	mi := &file_reflectionread_v1_common_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -705,7 +405,7 @@ func (x *UserProfile) String() string {
 func (*UserProfile) ProtoMessage() {}
 
 func (x *UserProfile) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_common_proto_msgTypes[3]
+	mi := &file_reflectionread_v1_common_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -718,7 +418,7 @@ func (x *UserProfile) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserProfile.ProtoReflect.Descriptor instead.
 func (*UserProfile) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{3}
+	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *UserProfile) GetId() string {
@@ -726,41 +426,6 @@ func (x *UserProfile) GetId() string {
 		return x.Id
 	}
 	return ""
-}
-
-func (x *UserProfile) GetDisplayName() string {
-	if x != nil {
-		return x.DisplayName
-	}
-	return ""
-}
-
-func (x *UserProfile) GetRoleHeadline() string {
-	if x != nil && x.RoleHeadline != nil {
-		return *x.RoleHeadline
-	}
-	return ""
-}
-
-func (x *UserProfile) GetBio() string {
-	if x != nil && x.Bio != nil {
-		return *x.Bio
-	}
-	return ""
-}
-
-func (x *UserProfile) GetAvatarUrl() string {
-	if x != nil && x.AvatarUrl != nil {
-		return *x.AvatarUrl
-	}
-	return ""
-}
-
-func (x *UserProfile) GetFocusSkills() []*UserSkill {
-	if x != nil {
-		return x.FocusSkills
-	}
-	return nil
 }
 
 func (x *UserProfile) GetAiConsentAt() *timestamppb.Timestamp {
@@ -804,7 +469,7 @@ type SignedUpload struct {
 
 func (x *SignedUpload) Reset() {
 	*x = SignedUpload{}
-	mi := &file_reflectionread_v1_common_proto_msgTypes[4]
+	mi := &file_reflectionread_v1_common_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -816,7 +481,7 @@ func (x *SignedUpload) String() string {
 func (*SignedUpload) ProtoMessage() {}
 
 func (x *SignedUpload) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_common_proto_msgTypes[4]
+	mi := &file_reflectionread_v1_common_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -829,7 +494,7 @@ func (x *SignedUpload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignedUpload.ProtoReflect.Descriptor instead.
 func (*SignedUpload) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{4}
+	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *SignedUpload) GetObjectKey() string {
@@ -867,719 +532,11 @@ func (x *SignedUpload) GetMaxBytes() int64 {
 	return 0
 }
 
-type UserBook struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	Id              string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	CatalogBookId   *string                `protobuf:"bytes,2,opt,name=catalog_book_id,json=catalogBookId,proto3,oneof" json:"catalog_book_id,omitempty"`
-	Title           string                 `protobuf:"bytes,3,opt,name=title,proto3" json:"title,omitempty"`
-	Author          string                 `protobuf:"bytes,4,opt,name=author,proto3" json:"author,omitempty"`
-	PublishedYear   *int32                 `protobuf:"varint,5,opt,name=published_year,json=publishedYear,proto3,oneof" json:"published_year,omitempty"`
-	PageCount       *int32                 `protobuf:"varint,6,opt,name=page_count,json=pageCount,proto3,oneof" json:"page_count,omitempty"`
-	CurrentPage     int32                  `protobuf:"varint,7,opt,name=current_page,json=currentPage,proto3" json:"current_page,omitempty"`
-	ProgressPercent int32                  `protobuf:"varint,8,opt,name=progress_percent,json=progressPercent,proto3" json:"progress_percent,omitempty"`
-	Status          ReadingStatus          `protobuf:"varint,9,opt,name=status,proto3,enum=reflectionread.v1.ReadingStatus" json:"status,omitempty"`
-	CoverUrl        *string                `protobuf:"bytes,10,opt,name=cover_url,json=coverUrl,proto3,oneof" json:"cover_url,omitempty"`
-	Skills          []*UserSkill           `protobuf:"bytes,11,rep,name=skills,proto3" json:"skills,omitempty"`
-	NotesCount      int32                  `protobuf:"varint,12,opt,name=notes_count,json=notesCount,proto3" json:"notes_count,omitempty"`
-	StartedAt       *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
-	FinishedAt      *timestamppb.Timestamp `protobuf:"bytes,14,opt,name=finished_at,json=finishedAt,proto3" json:"finished_at,omitempty"`
-	CreatedAt       *timestamppb.Timestamp `protobuf:"bytes,15,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	UpdatedAt       *timestamppb.Timestamp `protobuf:"bytes,16,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	DeletedAt       *timestamppb.Timestamp `protobuf:"bytes,17,opt,name=deleted_at,json=deletedAt,proto3" json:"deleted_at,omitempty"`
-	SyncSeq         int64                  `protobuf:"varint,18,opt,name=sync_seq,json=syncSeq,proto3" json:"sync_seq,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
-}
-
-func (x *UserBook) Reset() {
-	*x = UserBook{}
-	mi := &file_reflectionread_v1_common_proto_msgTypes[5]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UserBook) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*UserBook) ProtoMessage() {}
-
-func (x *UserBook) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_common_proto_msgTypes[5]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UserBook.ProtoReflect.Descriptor instead.
-func (*UserBook) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{5}
-}
-
-func (x *UserBook) GetId() string {
-	if x != nil {
-		return x.Id
-	}
-	return ""
-}
-
-func (x *UserBook) GetCatalogBookId() string {
-	if x != nil && x.CatalogBookId != nil {
-		return *x.CatalogBookId
-	}
-	return ""
-}
-
-func (x *UserBook) GetTitle() string {
-	if x != nil {
-		return x.Title
-	}
-	return ""
-}
-
-func (x *UserBook) GetAuthor() string {
-	if x != nil {
-		return x.Author
-	}
-	return ""
-}
-
-func (x *UserBook) GetPublishedYear() int32 {
-	if x != nil && x.PublishedYear != nil {
-		return *x.PublishedYear
-	}
-	return 0
-}
-
-func (x *UserBook) GetPageCount() int32 {
-	if x != nil && x.PageCount != nil {
-		return *x.PageCount
-	}
-	return 0
-}
-
-func (x *UserBook) GetCurrentPage() int32 {
-	if x != nil {
-		return x.CurrentPage
-	}
-	return 0
-}
-
-func (x *UserBook) GetProgressPercent() int32 {
-	if x != nil {
-		return x.ProgressPercent
-	}
-	return 0
-}
-
-func (x *UserBook) GetStatus() ReadingStatus {
-	if x != nil {
-		return x.Status
-	}
-	return ReadingStatus_READING_STATUS_UNSPECIFIED
-}
-
-func (x *UserBook) GetCoverUrl() string {
-	if x != nil && x.CoverUrl != nil {
-		return *x.CoverUrl
-	}
-	return ""
-}
-
-func (x *UserBook) GetSkills() []*UserSkill {
-	if x != nil {
-		return x.Skills
-	}
-	return nil
-}
-
-func (x *UserBook) GetNotesCount() int32 {
-	if x != nil {
-		return x.NotesCount
-	}
-	return 0
-}
-
-func (x *UserBook) GetStartedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.StartedAt
-	}
-	return nil
-}
-
-func (x *UserBook) GetFinishedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.FinishedAt
-	}
-	return nil
-}
-
-func (x *UserBook) GetCreatedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.CreatedAt
-	}
-	return nil
-}
-
-func (x *UserBook) GetUpdatedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.UpdatedAt
-	}
-	return nil
-}
-
-func (x *UserBook) GetDeletedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.DeletedAt
-	}
-	return nil
-}
-
-func (x *UserBook) GetSyncSeq() int64 {
-	if x != nil {
-		return x.SyncSeq
-	}
-	return 0
-}
-
-type Note struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	Id                  string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	UserBookId          string                 `protobuf:"bytes,2,opt,name=user_book_id,json=userBookId,proto3" json:"user_book_id,omitempty"`
-	Kind                NoteKind               `protobuf:"varint,3,opt,name=kind,proto3,enum=reflectionread.v1.NoteKind" json:"kind,omitempty"`
-	Content             string                 `protobuf:"bytes,4,opt,name=content,proto3" json:"content,omitempty"`
-	WaveformPeaks       []float32              `protobuf:"fixed32,5,rep,packed,name=waveform_peaks,json=waveformPeaks,proto3" json:"waveform_peaks,omitempty"`
-	AudioDurationSec    *int32                 `protobuf:"varint,6,opt,name=audio_duration_sec,json=audioDurationSec,proto3,oneof" json:"audio_duration_sec,omitempty"`
-	AudioSizeBytes      *int32                 `protobuf:"varint,7,opt,name=audio_size_bytes,json=audioSizeBytes,proto3,oneof" json:"audio_size_bytes,omitempty"`
-	TranscriptionStatus TranscriptionStatus    `protobuf:"varint,8,opt,name=transcription_status,json=transcriptionStatus,proto3,enum=reflectionread.v1.TranscriptionStatus" json:"transcription_status,omitempty"`
-	TranscriptionError  *string                `protobuf:"bytes,9,opt,name=transcription_error,json=transcriptionError,proto3,oneof" json:"transcription_error,omitempty"`
-	CreatedAt           *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	UpdatedAt           *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	DeletedAt           *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=deleted_at,json=deletedAt,proto3" json:"deleted_at,omitempty"`
-	SyncSeq             int64                  `protobuf:"varint,13,opt,name=sync_seq,json=syncSeq,proto3" json:"sync_seq,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
-}
-
-func (x *Note) Reset() {
-	*x = Note{}
-	mi := &file_reflectionread_v1_common_proto_msgTypes[6]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *Note) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*Note) ProtoMessage() {}
-
-func (x *Note) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_common_proto_msgTypes[6]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use Note.ProtoReflect.Descriptor instead.
-func (*Note) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{6}
-}
-
-func (x *Note) GetId() string {
-	if x != nil {
-		return x.Id
-	}
-	return ""
-}
-
-func (x *Note) GetUserBookId() string {
-	if x != nil {
-		return x.UserBookId
-	}
-	return ""
-}
-
-func (x *Note) GetKind() NoteKind {
-	if x != nil {
-		return x.Kind
-	}
-	return NoteKind_NOTE_KIND_UNSPECIFIED
-}
-
-func (x *Note) GetContent() string {
-	if x != nil {
-		return x.Content
-	}
-	return ""
-}
-
-func (x *Note) GetWaveformPeaks() []float32 {
-	if x != nil {
-		return x.WaveformPeaks
-	}
-	return nil
-}
-
-func (x *Note) GetAudioDurationSec() int32 {
-	if x != nil && x.AudioDurationSec != nil {
-		return *x.AudioDurationSec
-	}
-	return 0
-}
-
-func (x *Note) GetAudioSizeBytes() int32 {
-	if x != nil && x.AudioSizeBytes != nil {
-		return *x.AudioSizeBytes
-	}
-	return 0
-}
-
-func (x *Note) GetTranscriptionStatus() TranscriptionStatus {
-	if x != nil {
-		return x.TranscriptionStatus
-	}
-	return TranscriptionStatus_TRANSCRIPTION_STATUS_UNSPECIFIED
-}
-
-func (x *Note) GetTranscriptionError() string {
-	if x != nil && x.TranscriptionError != nil {
-		return *x.TranscriptionError
-	}
-	return ""
-}
-
-func (x *Note) GetCreatedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.CreatedAt
-	}
-	return nil
-}
-
-func (x *Note) GetUpdatedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.UpdatedAt
-	}
-	return nil
-}
-
-func (x *Note) GetDeletedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.DeletedAt
-	}
-	return nil
-}
-
-func (x *Note) GetSyncSeq() int64 {
-	if x != nil {
-		return x.SyncSeq
-	}
-	return 0
-}
-
-type Reflection struct {
-	state                protoimpl.MessageState `protogen:"open.v1"`
-	Id                   string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	UserBookId           string                 `protobuf:"bytes,2,opt,name=user_book_id,json=userBookId,proto3" json:"user_book_id,omitempty"`
-	Version              int32                  `protobuf:"varint,3,opt,name=version,proto3" json:"version,omitempty"`
-	Status               ReflectionStatus       `protobuf:"varint,4,opt,name=status,proto3,enum=reflectionread.v1.ReflectionStatus" json:"status,omitempty"`
-	WhatStayed           *string                `protobuf:"bytes,5,opt,name=what_stayed,json=whatStayed,proto3,oneof" json:"what_stayed,omitempty"`
-	WhereStuck           *string                `protobuf:"bytes,6,opt,name=where_stuck,json=whereStuck,proto3,oneof" json:"where_stuck,omitempty"`
-	AhaMoments           *string                `protobuf:"bytes,7,opt,name=aha_moments,json=ahaMoments,proto3,oneof" json:"aha_moments,omitempty"`
-	PersonalConnections  *string                `protobuf:"bytes,8,opt,name=personal_connections,json=personalConnections,proto3,oneof" json:"personal_connections,omitempty"`
-	SummaryShort         *string                `protobuf:"bytes,9,opt,name=summary_short,json=summaryShort,proto3,oneof" json:"summary_short,omitempty"`
-	SourceNotesWatermark int64                  `protobuf:"varint,10,opt,name=source_notes_watermark,json=sourceNotesWatermark,proto3" json:"source_notes_watermark,omitempty"`
-	GeneratedAt          *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=generated_at,json=generatedAt,proto3" json:"generated_at,omitempty"`
-	Stale                bool                   `protobuf:"varint,12,opt,name=stale,proto3" json:"stale,omitempty"`
-	UpdatedAt            *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	DeletedAt            *timestamppb.Timestamp `protobuf:"bytes,14,opt,name=deleted_at,json=deletedAt,proto3" json:"deleted_at,omitempty"`
-	SyncSeq              int64                  `protobuf:"varint,15,opt,name=sync_seq,json=syncSeq,proto3" json:"sync_seq,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
-}
-
-func (x *Reflection) Reset() {
-	*x = Reflection{}
-	mi := &file_reflectionread_v1_common_proto_msgTypes[7]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *Reflection) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*Reflection) ProtoMessage() {}
-
-func (x *Reflection) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_common_proto_msgTypes[7]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use Reflection.ProtoReflect.Descriptor instead.
-func (*Reflection) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{7}
-}
-
-func (x *Reflection) GetId() string {
-	if x != nil {
-		return x.Id
-	}
-	return ""
-}
-
-func (x *Reflection) GetUserBookId() string {
-	if x != nil {
-		return x.UserBookId
-	}
-	return ""
-}
-
-func (x *Reflection) GetVersion() int32 {
-	if x != nil {
-		return x.Version
-	}
-	return 0
-}
-
-func (x *Reflection) GetStatus() ReflectionStatus {
-	if x != nil {
-		return x.Status
-	}
-	return ReflectionStatus_REFLECTION_STATUS_UNSPECIFIED
-}
-
-func (x *Reflection) GetWhatStayed() string {
-	if x != nil && x.WhatStayed != nil {
-		return *x.WhatStayed
-	}
-	return ""
-}
-
-func (x *Reflection) GetWhereStuck() string {
-	if x != nil && x.WhereStuck != nil {
-		return *x.WhereStuck
-	}
-	return ""
-}
-
-func (x *Reflection) GetAhaMoments() string {
-	if x != nil && x.AhaMoments != nil {
-		return *x.AhaMoments
-	}
-	return ""
-}
-
-func (x *Reflection) GetPersonalConnections() string {
-	if x != nil && x.PersonalConnections != nil {
-		return *x.PersonalConnections
-	}
-	return ""
-}
-
-func (x *Reflection) GetSummaryShort() string {
-	if x != nil && x.SummaryShort != nil {
-		return *x.SummaryShort
-	}
-	return ""
-}
-
-func (x *Reflection) GetSourceNotesWatermark() int64 {
-	if x != nil {
-		return x.SourceNotesWatermark
-	}
-	return 0
-}
-
-func (x *Reflection) GetGeneratedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.GeneratedAt
-	}
-	return nil
-}
-
-func (x *Reflection) GetStale() bool {
-	if x != nil {
-		return x.Stale
-	}
-	return false
-}
-
-func (x *Reflection) GetUpdatedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.UpdatedAt
-	}
-	return nil
-}
-
-func (x *Reflection) GetDeletedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.DeletedAt
-	}
-	return nil
-}
-
-func (x *Reflection) GetSyncSeq() int64 {
-	if x != nil {
-		return x.SyncSeq
-	}
-	return 0
-}
-
-type ReflectionAction struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	UserBookId    string                 `protobuf:"bytes,2,opt,name=user_book_id,json=userBookId,proto3" json:"user_book_id,omitempty"`
-	ReflectionId  *string                `protobuf:"bytes,3,opt,name=reflection_id,json=reflectionId,proto3,oneof" json:"reflection_id,omitempty"`
-	Text          string                 `protobuf:"bytes,4,opt,name=text,proto3" json:"text,omitempty"`
-	IsCompleted   bool                   `protobuf:"varint,5,opt,name=is_completed,json=isCompleted,proto3" json:"is_completed,omitempty"`
-	CompletedAt   *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=completed_at,json=completedAt,proto3" json:"completed_at,omitempty"`
-	IsUserEdited  bool                   `protobuf:"varint,7,opt,name=is_user_edited,json=isUserEdited,proto3" json:"is_user_edited,omitempty"`
-	SortOrder     int32                  `protobuf:"varint,8,opt,name=sort_order,json=sortOrder,proto3" json:"sort_order,omitempty"`
-	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	DeletedAt     *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=deleted_at,json=deletedAt,proto3" json:"deleted_at,omitempty"`
-	SyncSeq       int64                  `protobuf:"varint,11,opt,name=sync_seq,json=syncSeq,proto3" json:"sync_seq,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ReflectionAction) Reset() {
-	*x = ReflectionAction{}
-	mi := &file_reflectionread_v1_common_proto_msgTypes[8]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ReflectionAction) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ReflectionAction) ProtoMessage() {}
-
-func (x *ReflectionAction) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_common_proto_msgTypes[8]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ReflectionAction.ProtoReflect.Descriptor instead.
-func (*ReflectionAction) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{8}
-}
-
-func (x *ReflectionAction) GetId() string {
-	if x != nil {
-		return x.Id
-	}
-	return ""
-}
-
-func (x *ReflectionAction) GetUserBookId() string {
-	if x != nil {
-		return x.UserBookId
-	}
-	return ""
-}
-
-func (x *ReflectionAction) GetReflectionId() string {
-	if x != nil && x.ReflectionId != nil {
-		return *x.ReflectionId
-	}
-	return ""
-}
-
-func (x *ReflectionAction) GetText() string {
-	if x != nil {
-		return x.Text
-	}
-	return ""
-}
-
-func (x *ReflectionAction) GetIsCompleted() bool {
-	if x != nil {
-		return x.IsCompleted
-	}
-	return false
-}
-
-func (x *ReflectionAction) GetCompletedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.CompletedAt
-	}
-	return nil
-}
-
-func (x *ReflectionAction) GetIsUserEdited() bool {
-	if x != nil {
-		return x.IsUserEdited
-	}
-	return false
-}
-
-func (x *ReflectionAction) GetSortOrder() int32 {
-	if x != nil {
-		return x.SortOrder
-	}
-	return 0
-}
-
-func (x *ReflectionAction) GetUpdatedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.UpdatedAt
-	}
-	return nil
-}
-
-func (x *ReflectionAction) GetDeletedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.DeletedAt
-	}
-	return nil
-}
-
-func (x *ReflectionAction) GetSyncSeq() int64 {
-	if x != nil {
-		return x.SyncSeq
-	}
-	return 0
-}
-
-type InsightSnapshot struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Period        InsightsPeriod         `protobuf:"varint,2,opt,name=period,proto3,enum=reflectionread.v1.InsightsPeriod" json:"period,omitempty"`
-	Status        InsightSnapshotStatus  `protobuf:"varint,3,opt,name=status,proto3,enum=reflectionread.v1.InsightSnapshotStatus" json:"status,omitempty"`
-	KeyInsight    *string                `protobuf:"bytes,4,opt,name=key_insight,json=keyInsight,proto3,oneof" json:"key_insight,omitempty"`
-	GeneratedAt   *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=generated_at,json=generatedAt,proto3" json:"generated_at,omitempty"`
-	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	DeletedAt     *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=deleted_at,json=deletedAt,proto3" json:"deleted_at,omitempty"`
-	SyncSeq       int64                  `protobuf:"varint,8,opt,name=sync_seq,json=syncSeq,proto3" json:"sync_seq,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *InsightSnapshot) Reset() {
-	*x = InsightSnapshot{}
-	mi := &file_reflectionread_v1_common_proto_msgTypes[9]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *InsightSnapshot) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*InsightSnapshot) ProtoMessage() {}
-
-func (x *InsightSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_common_proto_msgTypes[9]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use InsightSnapshot.ProtoReflect.Descriptor instead.
-func (*InsightSnapshot) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_common_proto_rawDescGZIP(), []int{9}
-}
-
-func (x *InsightSnapshot) GetId() string {
-	if x != nil {
-		return x.Id
-	}
-	return ""
-}
-
-func (x *InsightSnapshot) GetPeriod() InsightsPeriod {
-	if x != nil {
-		return x.Period
-	}
-	return InsightsPeriod_INSIGHTS_PERIOD_UNSPECIFIED
-}
-
-func (x *InsightSnapshot) GetStatus() InsightSnapshotStatus {
-	if x != nil {
-		return x.Status
-	}
-	return InsightSnapshotStatus_INSIGHT_SNAPSHOT_STATUS_UNSPECIFIED
-}
-
-func (x *InsightSnapshot) GetKeyInsight() string {
-	if x != nil && x.KeyInsight != nil {
-		return *x.KeyInsight
-	}
-	return ""
-}
-
-func (x *InsightSnapshot) GetGeneratedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.GeneratedAt
-	}
-	return nil
-}
-
-func (x *InsightSnapshot) GetUpdatedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.UpdatedAt
-	}
-	return nil
-}
-
-func (x *InsightSnapshot) GetDeletedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.DeletedAt
-	}
-	return nil
-}
-
-func (x *InsightSnapshot) GetSyncSeq() int64 {
-	if x != nil {
-		return x.SyncSeq
-	}
-	return 0
-}
-
 var File_reflectionread_v1_common_proto protoreflect.FileDescriptor
 
 const file_reflectionread_v1_common_proto_rawDesc = "" +
 	"\n" +
-	"\x1ereflectionread/v1/common.proto\x12\x11reflectionread.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xc0\x01\n" +
-	"\tUserSkill\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\x129\n" +
-	"\n" +
-	"updated_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x129\n" +
-	"\n" +
-	"deleted_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\tdeletedAt\x12\x19\n" +
-	"\bsync_seq\x18\x05 \x01(\x03R\asyncSeq\"\xa0\x02\n" +
+	"\x1ereflectionread/v1/common.proto\x12\x11reflectionread.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa0\x02\n" +
 	"\x12EntitlementSummary\x127\n" +
 	"\x04tier\x18\x01 \x01(\x0e2#.reflectionread.v1.SubscriptionTierR\x04tier\x12<\n" +
 	"\x06status\x18\x02 \x01(\x0e2$.reflectionread.v1.EntitlementStatusR\x06status\x129\n" +
@@ -1594,24 +551,15 @@ const file_reflectionread_v1_common_proto_rawDesc = "" +
 	"\x13voice_minutes_limit\x18\x02 \x01(\x05R\x11voiceMinutesLimit\x12)\n" +
 	"\x10reflections_used\x18\x03 \x01(\x05R\x0freflectionsUsed\x12+\n" +
 	"\x11reflections_limit\x18\x04 \x01(\x05R\x10reflectionsLimit\x12D\n" +
-	"\x10period_resets_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x0eperiodResetsAt\"\x8a\x04\n" +
+	"\x10period_resets_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x0eperiodResetsAt\"\xb6\x02\n" +
 	"\vUserProfile\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
-	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12(\n" +
-	"\rrole_headline\x18\x03 \x01(\tH\x00R\froleHeadline\x88\x01\x01\x12\x15\n" +
-	"\x03bio\x18\x04 \x01(\tH\x01R\x03bio\x88\x01\x01\x12\"\n" +
-	"\n" +
-	"avatar_url\x18\x05 \x01(\tH\x02R\tavatarUrl\x88\x01\x01\x12?\n" +
-	"\ffocus_skills\x18\x06 \x03(\v2\x1c.reflectionread.v1.UserSkillR\vfocusSkills\x12>\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12>\n" +
 	"\rai_consent_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\vaiConsentAt\x12G\n" +
 	"\ventitlement\x18\b \x01(\v2%.reflectionread.v1.EntitlementSummaryR\ventitlement\x125\n" +
 	"\x05quota\x18\t \x01(\v2\x1f.reflectionread.v1.QuotaSummaryR\x05quota\x129\n" +
 	"\n" +
 	"updated_at\x18\n" +
-	" \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAtB\x10\n" +
-	"\x0e_role_headlineB\x06\n" +
-	"\x04_bioB\r\n" +
-	"\v_avatar_url\"\xc1\x02\n" +
+	" \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAtJ\x04\b\x02\x10\x03J\x04\b\x03\x10\x04J\x04\b\x04\x10\x05J\x04\b\x05\x10\x06J\x04\b\x06\x10\a\"\xc1\x02\n" +
 	"\fSignedUpload\x12\x1d\n" +
 	"\n" +
 	"object_key\x18\x01 \x01(\tR\tobjectKey\x12\x1d\n" +
@@ -1623,121 +571,7 @@ const file_reflectionread_v1_common_proto_rawDesc = "" +
 	"\tmax_bytes\x18\x05 \x01(\x03R\bmaxBytes\x1a@\n" +
 	"\x12UploadHeadersEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xce\x06\n" +
-	"\bUserBook\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12+\n" +
-	"\x0fcatalog_book_id\x18\x02 \x01(\tH\x00R\rcatalogBookId\x88\x01\x01\x12\x14\n" +
-	"\x05title\x18\x03 \x01(\tR\x05title\x12\x16\n" +
-	"\x06author\x18\x04 \x01(\tR\x06author\x12*\n" +
-	"\x0epublished_year\x18\x05 \x01(\x05H\x01R\rpublishedYear\x88\x01\x01\x12\"\n" +
-	"\n" +
-	"page_count\x18\x06 \x01(\x05H\x02R\tpageCount\x88\x01\x01\x12!\n" +
-	"\fcurrent_page\x18\a \x01(\x05R\vcurrentPage\x12)\n" +
-	"\x10progress_percent\x18\b \x01(\x05R\x0fprogressPercent\x128\n" +
-	"\x06status\x18\t \x01(\x0e2 .reflectionread.v1.ReadingStatusR\x06status\x12 \n" +
-	"\tcover_url\x18\n" +
-	" \x01(\tH\x03R\bcoverUrl\x88\x01\x01\x124\n" +
-	"\x06skills\x18\v \x03(\v2\x1c.reflectionread.v1.UserSkillR\x06skills\x12\x1f\n" +
-	"\vnotes_count\x18\f \x01(\x05R\n" +
-	"notesCount\x129\n" +
-	"\n" +
-	"started_at\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\tstartedAt\x12;\n" +
-	"\vfinished_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"finishedAt\x129\n" +
-	"\n" +
-	"created_at\x18\x0f \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
-	"\n" +
-	"updated_at\x18\x10 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x129\n" +
-	"\n" +
-	"deleted_at\x18\x11 \x01(\v2\x1a.google.protobuf.TimestampR\tdeletedAt\x12\x19\n" +
-	"\bsync_seq\x18\x12 \x01(\x03R\asyncSeqB\x12\n" +
-	"\x10_catalog_book_idB\x11\n" +
-	"\x0f_published_yearB\r\n" +
-	"\v_page_countB\f\n" +
-	"\n" +
-	"_cover_url\"\xad\x05\n" +
-	"\x04Note\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12 \n" +
-	"\fuser_book_id\x18\x02 \x01(\tR\n" +
-	"userBookId\x12/\n" +
-	"\x04kind\x18\x03 \x01(\x0e2\x1b.reflectionread.v1.NoteKindR\x04kind\x12\x18\n" +
-	"\acontent\x18\x04 \x01(\tR\acontent\x12%\n" +
-	"\x0ewaveform_peaks\x18\x05 \x03(\x02R\rwaveformPeaks\x121\n" +
-	"\x12audio_duration_sec\x18\x06 \x01(\x05H\x00R\x10audioDurationSec\x88\x01\x01\x12-\n" +
-	"\x10audio_size_bytes\x18\a \x01(\x05H\x01R\x0eaudioSizeBytes\x88\x01\x01\x12Y\n" +
-	"\x14transcription_status\x18\b \x01(\x0e2&.reflectionread.v1.TranscriptionStatusR\x13transcriptionStatus\x124\n" +
-	"\x13transcription_error\x18\t \x01(\tH\x02R\x12transcriptionError\x88\x01\x01\x129\n" +
-	"\n" +
-	"created_at\x18\n" +
-	" \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
-	"\n" +
-	"updated_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x129\n" +
-	"\n" +
-	"deleted_at\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\tdeletedAt\x12\x19\n" +
-	"\bsync_seq\x18\r \x01(\x03R\asyncSeqB\x15\n" +
-	"\x13_audio_duration_secB\x13\n" +
-	"\x11_audio_size_bytesB\x16\n" +
-	"\x14_transcription_error\"\xe0\x05\n" +
-	"\n" +
-	"Reflection\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12 \n" +
-	"\fuser_book_id\x18\x02 \x01(\tR\n" +
-	"userBookId\x12\x18\n" +
-	"\aversion\x18\x03 \x01(\x05R\aversion\x12;\n" +
-	"\x06status\x18\x04 \x01(\x0e2#.reflectionread.v1.ReflectionStatusR\x06status\x12$\n" +
-	"\vwhat_stayed\x18\x05 \x01(\tH\x00R\n" +
-	"whatStayed\x88\x01\x01\x12$\n" +
-	"\vwhere_stuck\x18\x06 \x01(\tH\x01R\n" +
-	"whereStuck\x88\x01\x01\x12$\n" +
-	"\vaha_moments\x18\a \x01(\tH\x02R\n" +
-	"ahaMoments\x88\x01\x01\x126\n" +
-	"\x14personal_connections\x18\b \x01(\tH\x03R\x13personalConnections\x88\x01\x01\x12(\n" +
-	"\rsummary_short\x18\t \x01(\tH\x04R\fsummaryShort\x88\x01\x01\x124\n" +
-	"\x16source_notes_watermark\x18\n" +
-	" \x01(\x03R\x14sourceNotesWatermark\x12=\n" +
-	"\fgenerated_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\vgeneratedAt\x12\x14\n" +
-	"\x05stale\x18\f \x01(\bR\x05stale\x129\n" +
-	"\n" +
-	"updated_at\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x129\n" +
-	"\n" +
-	"deleted_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\tdeletedAt\x12\x19\n" +
-	"\bsync_seq\x18\x0f \x01(\x03R\asyncSeqB\x0e\n" +
-	"\f_what_stayedB\x0e\n" +
-	"\f_where_stuckB\x0e\n" +
-	"\f_aha_momentsB\x17\n" +
-	"\x15_personal_connectionsB\x10\n" +
-	"\x0e_summary_short\"\xcc\x03\n" +
-	"\x10ReflectionAction\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12 \n" +
-	"\fuser_book_id\x18\x02 \x01(\tR\n" +
-	"userBookId\x12(\n" +
-	"\rreflection_id\x18\x03 \x01(\tH\x00R\freflectionId\x88\x01\x01\x12\x12\n" +
-	"\x04text\x18\x04 \x01(\tR\x04text\x12!\n" +
-	"\fis_completed\x18\x05 \x01(\bR\visCompleted\x12=\n" +
-	"\fcompleted_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\vcompletedAt\x12$\n" +
-	"\x0eis_user_edited\x18\a \x01(\bR\fisUserEdited\x12\x1d\n" +
-	"\n" +
-	"sort_order\x18\b \x01(\x05R\tsortOrder\x129\n" +
-	"\n" +
-	"updated_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x129\n" +
-	"\n" +
-	"deleted_at\x18\n" +
-	" \x01(\v2\x1a.google.protobuf.TimestampR\tdeletedAt\x12\x19\n" +
-	"\bsync_seq\x18\v \x01(\x03R\asyncSeqB\x10\n" +
-	"\x0e_reflection_id\"\xa4\x03\n" +
-	"\x0fInsightSnapshot\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x129\n" +
-	"\x06period\x18\x02 \x01(\x0e2!.reflectionread.v1.InsightsPeriodR\x06period\x12@\n" +
-	"\x06status\x18\x03 \x01(\x0e2(.reflectionread.v1.InsightSnapshotStatusR\x06status\x12$\n" +
-	"\vkey_insight\x18\x04 \x01(\tH\x00R\n" +
-	"keyInsight\x88\x01\x01\x12=\n" +
-	"\fgenerated_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\vgeneratedAt\x129\n" +
-	"\n" +
-	"updated_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x129\n" +
-	"\n" +
-	"deleted_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\tdeletedAt\x12\x19\n" +
-	"\bsync_seq\x18\b \x01(\x03R\asyncSeqB\x0e\n" +
-	"\f_key_insight*l\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01*l\n" +
 	"\x10SubscriptionTier\x12!\n" +
 	"\x1dSUBSCRIPTION_TIER_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16SUBSCRIPTION_TIER_FREE\x10\x01\x12\x19\n" +
@@ -1747,40 +581,16 @@ const file_reflectionread_v1_common_proto_rawDesc = "" +
 	"\x19ENTITLEMENT_STATUS_ACTIVE\x10\x01\x12#\n" +
 	"\x1fENTITLEMENT_STATUS_GRACE_PERIOD\x10\x02\x12\x1e\n" +
 	"\x1aENTITLEMENT_STATUS_EXPIRED\x10\x03\x12\x1e\n" +
-	"\x1aENTITLEMENT_STATUS_REVOKED\x10\x04*\x85\x01\n" +
-	"\rReadingStatus\x12\x1e\n" +
-	"\x1aREADING_STATUS_UNSPECIFIED\x10\x00\x12\x1a\n" +
-	"\x16READING_STATUS_READING\x10\x01\x12\x17\n" +
-	"\x13READING_STATUS_READ\x10\x02\x12\x1f\n" +
-	"\x1bREADING_STATUS_WANT_TO_READ\x10\x03*N\n" +
+	"\x1aENTITLEMENT_STATUS_REVOKED\x10\x04*N\n" +
 	"\bNoteKind\x12\x19\n" +
 	"\x15NOTE_KIND_UNSPECIFIED\x10\x00\x12\x12\n" +
 	"\x0eNOTE_KIND_TEXT\x10\x01\x12\x13\n" +
-	"\x0fNOTE_KIND_VOICE\x10\x02*\xca\x01\n" +
-	"\x13TranscriptionStatus\x12$\n" +
-	" TRANSCRIPTION_STATUS_UNSPECIFIED\x10\x00\x12'\n" +
-	"#TRANSCRIPTION_STATUS_PENDING_UPLOAD\x10\x01\x12#\n" +
-	"\x1fTRANSCRIPTION_STATUS_PROCESSING\x10\x02\x12\x1e\n" +
-	"\x1aTRANSCRIPTION_STATUS_READY\x10\x03\x12\x1f\n" +
-	"\x1bTRANSCRIPTION_STATUS_FAILED\x10\x04*\xb0\x01\n" +
-	"\x10ReflectionStatus\x12!\n" +
-	"\x1dREFLECTION_STATUS_UNSPECIFIED\x10\x00\x12\x1c\n" +
-	"\x18REFLECTION_STATUS_QUEUED\x10\x01\x12 \n" +
-	"\x1cREFLECTION_STATUS_PROCESSING\x10\x02\x12\x1b\n" +
-	"\x17REFLECTION_STATUS_READY\x10\x03\x12\x1c\n" +
-	"\x18REFLECTION_STATUS_FAILED\x10\x04*\x86\x01\n" +
+	"\x0fNOTE_KIND_VOICE\x10\x02*\x86\x01\n" +
 	"\x0eInsightsPeriod\x12\x1f\n" +
 	"\x1bINSIGHTS_PERIOD_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cINSIGHTS_PERIOD_THREE_MONTHS\x10\x01\x12\x18\n" +
 	"\x14INSIGHTS_PERIOD_YEAR\x10\x02\x12\x17\n" +
-	"\x13INSIGHTS_PERIOD_ALL\x10\x03*\x82\x02\n" +
-	"\x15InsightSnapshotStatus\x12'\n" +
-	"#INSIGHT_SNAPSHOT_STATUS_UNSPECIFIED\x10\x00\x12\"\n" +
-	"\x1eINSIGHT_SNAPSHOT_STATUS_QUEUED\x10\x01\x12&\n" +
-	"\"INSIGHT_SNAPSHOT_STATUS_PROCESSING\x10\x02\x12!\n" +
-	"\x1dINSIGHT_SNAPSHOT_STATUS_READY\x10\x03\x12-\n" +
-	")INSIGHT_SNAPSHOT_STATUS_INSUFFICIENT_DATA\x10\x04\x12\"\n" +
-	"\x1eINSIGHT_SNAPSHOT_STATUS_FAILED\x10\x05B\xde\x01\n" +
+	"\x13INSIGHTS_PERIOD_ALL\x10\x03B\xde\x01\n" +
 	"\x15com.reflectionread.v1B\vCommonProtoP\x01ZSgithub.com/rustatian/reflection_read/backend/gen/reflectionread/v1;reflectionreadv1\xa2\x02\x03RXX\xaa\x02\x11Reflectionread.V1\xca\x02\x11Reflectionread\\V1\xe2\x02\x1dReflectionread\\V1\\GPBMetadata\xea\x02\x12Reflectionread::V1b\x06proto3"
 
 var (
@@ -1795,74 +605,37 @@ func file_reflectionread_v1_common_proto_rawDescGZIP() []byte {
 	return file_reflectionread_v1_common_proto_rawDescData
 }
 
-var file_reflectionread_v1_common_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
-var file_reflectionread_v1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_reflectionread_v1_common_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
+var file_reflectionread_v1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_reflectionread_v1_common_proto_goTypes = []any{
 	(SubscriptionTier)(0),         // 0: reflectionread.v1.SubscriptionTier
 	(EntitlementStatus)(0),        // 1: reflectionread.v1.EntitlementStatus
-	(ReadingStatus)(0),            // 2: reflectionread.v1.ReadingStatus
-	(NoteKind)(0),                 // 3: reflectionread.v1.NoteKind
-	(TranscriptionStatus)(0),      // 4: reflectionread.v1.TranscriptionStatus
-	(ReflectionStatus)(0),         // 5: reflectionread.v1.ReflectionStatus
-	(InsightsPeriod)(0),           // 6: reflectionread.v1.InsightsPeriod
-	(InsightSnapshotStatus)(0),    // 7: reflectionread.v1.InsightSnapshotStatus
-	(*UserSkill)(nil),             // 8: reflectionread.v1.UserSkill
-	(*EntitlementSummary)(nil),    // 9: reflectionread.v1.EntitlementSummary
-	(*QuotaSummary)(nil),          // 10: reflectionread.v1.QuotaSummary
-	(*UserProfile)(nil),           // 11: reflectionread.v1.UserProfile
-	(*SignedUpload)(nil),          // 12: reflectionread.v1.SignedUpload
-	(*UserBook)(nil),              // 13: reflectionread.v1.UserBook
-	(*Note)(nil),                  // 14: reflectionread.v1.Note
-	(*Reflection)(nil),            // 15: reflectionread.v1.Reflection
-	(*ReflectionAction)(nil),      // 16: reflectionread.v1.ReflectionAction
-	(*InsightSnapshot)(nil),       // 17: reflectionread.v1.InsightSnapshot
-	nil,                           // 18: reflectionread.v1.SignedUpload.UploadHeadersEntry
-	(*timestamppb.Timestamp)(nil), // 19: google.protobuf.Timestamp
+	(NoteKind)(0),                 // 2: reflectionread.v1.NoteKind
+	(InsightsPeriod)(0),           // 3: reflectionread.v1.InsightsPeriod
+	(*EntitlementSummary)(nil),    // 4: reflectionread.v1.EntitlementSummary
+	(*QuotaSummary)(nil),          // 5: reflectionread.v1.QuotaSummary
+	(*UserProfile)(nil),           // 6: reflectionread.v1.UserProfile
+	(*SignedUpload)(nil),          // 7: reflectionread.v1.SignedUpload
+	nil,                           // 8: reflectionread.v1.SignedUpload.UploadHeadersEntry
+	(*timestamppb.Timestamp)(nil), // 9: google.protobuf.Timestamp
 }
 var file_reflectionread_v1_common_proto_depIdxs = []int32{
-	19, // 0: reflectionread.v1.UserSkill.updated_at:type_name -> google.protobuf.Timestamp
-	19, // 1: reflectionread.v1.UserSkill.deleted_at:type_name -> google.protobuf.Timestamp
-	0,  // 2: reflectionread.v1.EntitlementSummary.tier:type_name -> reflectionread.v1.SubscriptionTier
-	1,  // 3: reflectionread.v1.EntitlementSummary.status:type_name -> reflectionread.v1.EntitlementStatus
-	19, // 4: reflectionread.v1.EntitlementSummary.expires_at:type_name -> google.protobuf.Timestamp
-	19, // 5: reflectionread.v1.EntitlementSummary.updated_at:type_name -> google.protobuf.Timestamp
-	19, // 6: reflectionread.v1.QuotaSummary.period_resets_at:type_name -> google.protobuf.Timestamp
-	8,  // 7: reflectionread.v1.UserProfile.focus_skills:type_name -> reflectionread.v1.UserSkill
-	19, // 8: reflectionread.v1.UserProfile.ai_consent_at:type_name -> google.protobuf.Timestamp
-	9,  // 9: reflectionread.v1.UserProfile.entitlement:type_name -> reflectionread.v1.EntitlementSummary
-	10, // 10: reflectionread.v1.UserProfile.quota:type_name -> reflectionread.v1.QuotaSummary
-	19, // 11: reflectionread.v1.UserProfile.updated_at:type_name -> google.protobuf.Timestamp
-	18, // 12: reflectionread.v1.SignedUpload.upload_headers:type_name -> reflectionread.v1.SignedUpload.UploadHeadersEntry
-	19, // 13: reflectionread.v1.SignedUpload.expires_at:type_name -> google.protobuf.Timestamp
-	2,  // 14: reflectionread.v1.UserBook.status:type_name -> reflectionread.v1.ReadingStatus
-	8,  // 15: reflectionread.v1.UserBook.skills:type_name -> reflectionread.v1.UserSkill
-	19, // 16: reflectionread.v1.UserBook.started_at:type_name -> google.protobuf.Timestamp
-	19, // 17: reflectionread.v1.UserBook.finished_at:type_name -> google.protobuf.Timestamp
-	19, // 18: reflectionread.v1.UserBook.created_at:type_name -> google.protobuf.Timestamp
-	19, // 19: reflectionread.v1.UserBook.updated_at:type_name -> google.protobuf.Timestamp
-	19, // 20: reflectionread.v1.UserBook.deleted_at:type_name -> google.protobuf.Timestamp
-	3,  // 21: reflectionread.v1.Note.kind:type_name -> reflectionread.v1.NoteKind
-	4,  // 22: reflectionread.v1.Note.transcription_status:type_name -> reflectionread.v1.TranscriptionStatus
-	19, // 23: reflectionread.v1.Note.created_at:type_name -> google.protobuf.Timestamp
-	19, // 24: reflectionread.v1.Note.updated_at:type_name -> google.protobuf.Timestamp
-	19, // 25: reflectionread.v1.Note.deleted_at:type_name -> google.protobuf.Timestamp
-	5,  // 26: reflectionread.v1.Reflection.status:type_name -> reflectionread.v1.ReflectionStatus
-	19, // 27: reflectionread.v1.Reflection.generated_at:type_name -> google.protobuf.Timestamp
-	19, // 28: reflectionread.v1.Reflection.updated_at:type_name -> google.protobuf.Timestamp
-	19, // 29: reflectionread.v1.Reflection.deleted_at:type_name -> google.protobuf.Timestamp
-	19, // 30: reflectionread.v1.ReflectionAction.completed_at:type_name -> google.protobuf.Timestamp
-	19, // 31: reflectionread.v1.ReflectionAction.updated_at:type_name -> google.protobuf.Timestamp
-	19, // 32: reflectionread.v1.ReflectionAction.deleted_at:type_name -> google.protobuf.Timestamp
-	6,  // 33: reflectionread.v1.InsightSnapshot.period:type_name -> reflectionread.v1.InsightsPeriod
-	7,  // 34: reflectionread.v1.InsightSnapshot.status:type_name -> reflectionread.v1.InsightSnapshotStatus
-	19, // 35: reflectionread.v1.InsightSnapshot.generated_at:type_name -> google.protobuf.Timestamp
-	19, // 36: reflectionread.v1.InsightSnapshot.updated_at:type_name -> google.protobuf.Timestamp
-	19, // 37: reflectionread.v1.InsightSnapshot.deleted_at:type_name -> google.protobuf.Timestamp
-	38, // [38:38] is the sub-list for method output_type
-	38, // [38:38] is the sub-list for method input_type
-	38, // [38:38] is the sub-list for extension type_name
-	38, // [38:38] is the sub-list for extension extendee
-	0,  // [0:38] is the sub-list for field type_name
+	0,  // 0: reflectionread.v1.EntitlementSummary.tier:type_name -> reflectionread.v1.SubscriptionTier
+	1,  // 1: reflectionread.v1.EntitlementSummary.status:type_name -> reflectionread.v1.EntitlementStatus
+	9,  // 2: reflectionread.v1.EntitlementSummary.expires_at:type_name -> google.protobuf.Timestamp
+	9,  // 3: reflectionread.v1.EntitlementSummary.updated_at:type_name -> google.protobuf.Timestamp
+	9,  // 4: reflectionread.v1.QuotaSummary.period_resets_at:type_name -> google.protobuf.Timestamp
+	9,  // 5: reflectionread.v1.UserProfile.ai_consent_at:type_name -> google.protobuf.Timestamp
+	4,  // 6: reflectionread.v1.UserProfile.entitlement:type_name -> reflectionread.v1.EntitlementSummary
+	5,  // 7: reflectionread.v1.UserProfile.quota:type_name -> reflectionread.v1.QuotaSummary
+	9,  // 8: reflectionread.v1.UserProfile.updated_at:type_name -> google.protobuf.Timestamp
+	8,  // 9: reflectionread.v1.SignedUpload.upload_headers:type_name -> reflectionread.v1.SignedUpload.UploadHeadersEntry
+	9,  // 10: reflectionread.v1.SignedUpload.expires_at:type_name -> google.protobuf.Timestamp
+	11, // [11:11] is the sub-list for method output_type
+	11, // [11:11] is the sub-list for method input_type
+	11, // [11:11] is the sub-list for extension type_name
+	11, // [11:11] is the sub-list for extension extendee
+	0,  // [0:11] is the sub-list for field type_name
 }
 
 func init() { file_reflectionread_v1_common_proto_init() }
@@ -1870,19 +643,13 @@ func file_reflectionread_v1_common_proto_init() {
 	if File_reflectionread_v1_common_proto != nil {
 		return
 	}
-	file_reflectionread_v1_common_proto_msgTypes[3].OneofWrappers = []any{}
-	file_reflectionread_v1_common_proto_msgTypes[5].OneofWrappers = []any{}
-	file_reflectionread_v1_common_proto_msgTypes[6].OneofWrappers = []any{}
-	file_reflectionread_v1_common_proto_msgTypes[7].OneofWrappers = []any{}
-	file_reflectionread_v1_common_proto_msgTypes[8].OneofWrappers = []any{}
-	file_reflectionread_v1_common_proto_msgTypes[9].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_reflectionread_v1_common_proto_rawDesc), len(file_reflectionread_v1_common_proto_rawDesc)),
-			NumEnums:      8,
-			NumMessages:   11,
+			NumEnums:      4,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

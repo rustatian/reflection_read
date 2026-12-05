@@ -33,13 +33,27 @@ const (
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
-	// SyncServicePullDeltaProcedure is the fully-qualified name of the SyncService's PullDelta RPC.
-	SyncServicePullDeltaProcedure = "/reflectionread.v1.SyncService/PullDelta"
+	// SyncServicePushRecordsProcedure is the fully-qualified name of the SyncService's PushRecords RPC.
+	SyncServicePushRecordsProcedure = "/reflectionread.v1.SyncService/PushRecords"
+	// SyncServicePullRecordsProcedure is the fully-qualified name of the SyncService's PullRecords RPC.
+	SyncServicePullRecordsProcedure = "/reflectionread.v1.SyncService/PullRecords"
+	// SyncServiceInitBlobUploadProcedure is the fully-qualified name of the SyncService's
+	// InitBlobUpload RPC.
+	SyncServiceInitBlobUploadProcedure = "/reflectionread.v1.SyncService/InitBlobUpload"
+	// SyncServiceGetBlobDownloadURLProcedure is the fully-qualified name of the SyncService's
+	// GetBlobDownloadURL RPC.
+	SyncServiceGetBlobDownloadURLProcedure = "/reflectionread.v1.SyncService/GetBlobDownloadURL"
+	// SyncServiceDeleteBlobProcedure is the fully-qualified name of the SyncService's DeleteBlob RPC.
+	SyncServiceDeleteBlobProcedure = "/reflectionread.v1.SyncService/DeleteBlob"
 )
 
 // SyncServiceClient is a client for the reflectionread.v1.SyncService service.
 type SyncServiceClient interface {
-	PullDelta(context.Context, *connect.Request[v1.PullDeltaRequest]) (*connect.Response[v1.PullDeltaResponse], error)
+	PushRecords(context.Context, *connect.Request[v1.PushRecordsRequest]) (*connect.Response[v1.PushRecordsResponse], error)
+	PullRecords(context.Context, *connect.Request[v1.PullRecordsRequest]) (*connect.Response[v1.PullRecordsResponse], error)
+	InitBlobUpload(context.Context, *connect.Request[v1.InitBlobUploadRequest]) (*connect.Response[v1.InitBlobUploadResponse], error)
+	GetBlobDownloadURL(context.Context, *connect.Request[v1.GetBlobDownloadURLRequest]) (*connect.Response[v1.GetBlobDownloadURLResponse], error)
+	DeleteBlob(context.Context, *connect.Request[v1.DeleteBlobRequest]) (*connect.Response[v1.DeleteBlobResponse], error)
 }
 
 // NewSyncServiceClient constructs a client for the reflectionread.v1.SyncService service. By
@@ -53,10 +67,34 @@ func NewSyncServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 	baseURL = strings.TrimRight(baseURL, "/")
 	syncServiceMethods := v1.File_reflectionread_v1_sync_proto.Services().ByName("SyncService").Methods()
 	return &syncServiceClient{
-		pullDelta: connect.NewClient[v1.PullDeltaRequest, v1.PullDeltaResponse](
+		pushRecords: connect.NewClient[v1.PushRecordsRequest, v1.PushRecordsResponse](
 			httpClient,
-			baseURL+SyncServicePullDeltaProcedure,
-			connect.WithSchema(syncServiceMethods.ByName("PullDelta")),
+			baseURL+SyncServicePushRecordsProcedure,
+			connect.WithSchema(syncServiceMethods.ByName("PushRecords")),
+			connect.WithClientOptions(opts...),
+		),
+		pullRecords: connect.NewClient[v1.PullRecordsRequest, v1.PullRecordsResponse](
+			httpClient,
+			baseURL+SyncServicePullRecordsProcedure,
+			connect.WithSchema(syncServiceMethods.ByName("PullRecords")),
+			connect.WithClientOptions(opts...),
+		),
+		initBlobUpload: connect.NewClient[v1.InitBlobUploadRequest, v1.InitBlobUploadResponse](
+			httpClient,
+			baseURL+SyncServiceInitBlobUploadProcedure,
+			connect.WithSchema(syncServiceMethods.ByName("InitBlobUpload")),
+			connect.WithClientOptions(opts...),
+		),
+		getBlobDownloadURL: connect.NewClient[v1.GetBlobDownloadURLRequest, v1.GetBlobDownloadURLResponse](
+			httpClient,
+			baseURL+SyncServiceGetBlobDownloadURLProcedure,
+			connect.WithSchema(syncServiceMethods.ByName("GetBlobDownloadURL")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteBlob: connect.NewClient[v1.DeleteBlobRequest, v1.DeleteBlobResponse](
+			httpClient,
+			baseURL+SyncServiceDeleteBlobProcedure,
+			connect.WithSchema(syncServiceMethods.ByName("DeleteBlob")),
 			connect.WithClientOptions(opts...),
 		),
 	}
@@ -64,17 +102,45 @@ func NewSyncServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 
 // syncServiceClient implements SyncServiceClient.
 type syncServiceClient struct {
-	pullDelta *connect.Client[v1.PullDeltaRequest, v1.PullDeltaResponse]
+	pushRecords        *connect.Client[v1.PushRecordsRequest, v1.PushRecordsResponse]
+	pullRecords        *connect.Client[v1.PullRecordsRequest, v1.PullRecordsResponse]
+	initBlobUpload     *connect.Client[v1.InitBlobUploadRequest, v1.InitBlobUploadResponse]
+	getBlobDownloadURL *connect.Client[v1.GetBlobDownloadURLRequest, v1.GetBlobDownloadURLResponse]
+	deleteBlob         *connect.Client[v1.DeleteBlobRequest, v1.DeleteBlobResponse]
 }
 
-// PullDelta calls reflectionread.v1.SyncService.PullDelta.
-func (c *syncServiceClient) PullDelta(ctx context.Context, req *connect.Request[v1.PullDeltaRequest]) (*connect.Response[v1.PullDeltaResponse], error) {
-	return c.pullDelta.CallUnary(ctx, req)
+// PushRecords calls reflectionread.v1.SyncService.PushRecords.
+func (c *syncServiceClient) PushRecords(ctx context.Context, req *connect.Request[v1.PushRecordsRequest]) (*connect.Response[v1.PushRecordsResponse], error) {
+	return c.pushRecords.CallUnary(ctx, req)
+}
+
+// PullRecords calls reflectionread.v1.SyncService.PullRecords.
+func (c *syncServiceClient) PullRecords(ctx context.Context, req *connect.Request[v1.PullRecordsRequest]) (*connect.Response[v1.PullRecordsResponse], error) {
+	return c.pullRecords.CallUnary(ctx, req)
+}
+
+// InitBlobUpload calls reflectionread.v1.SyncService.InitBlobUpload.
+func (c *syncServiceClient) InitBlobUpload(ctx context.Context, req *connect.Request[v1.InitBlobUploadRequest]) (*connect.Response[v1.InitBlobUploadResponse], error) {
+	return c.initBlobUpload.CallUnary(ctx, req)
+}
+
+// GetBlobDownloadURL calls reflectionread.v1.SyncService.GetBlobDownloadURL.
+func (c *syncServiceClient) GetBlobDownloadURL(ctx context.Context, req *connect.Request[v1.GetBlobDownloadURLRequest]) (*connect.Response[v1.GetBlobDownloadURLResponse], error) {
+	return c.getBlobDownloadURL.CallUnary(ctx, req)
+}
+
+// DeleteBlob calls reflectionread.v1.SyncService.DeleteBlob.
+func (c *syncServiceClient) DeleteBlob(ctx context.Context, req *connect.Request[v1.DeleteBlobRequest]) (*connect.Response[v1.DeleteBlobResponse], error) {
+	return c.deleteBlob.CallUnary(ctx, req)
 }
 
 // SyncServiceHandler is an implementation of the reflectionread.v1.SyncService service.
 type SyncServiceHandler interface {
-	PullDelta(context.Context, *connect.Request[v1.PullDeltaRequest]) (*connect.Response[v1.PullDeltaResponse], error)
+	PushRecords(context.Context, *connect.Request[v1.PushRecordsRequest]) (*connect.Response[v1.PushRecordsResponse], error)
+	PullRecords(context.Context, *connect.Request[v1.PullRecordsRequest]) (*connect.Response[v1.PullRecordsResponse], error)
+	InitBlobUpload(context.Context, *connect.Request[v1.InitBlobUploadRequest]) (*connect.Response[v1.InitBlobUploadResponse], error)
+	GetBlobDownloadURL(context.Context, *connect.Request[v1.GetBlobDownloadURLRequest]) (*connect.Response[v1.GetBlobDownloadURLResponse], error)
+	DeleteBlob(context.Context, *connect.Request[v1.DeleteBlobRequest]) (*connect.Response[v1.DeleteBlobResponse], error)
 }
 
 // NewSyncServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -84,16 +150,48 @@ type SyncServiceHandler interface {
 // and JSON codecs. They also support gzip compression.
 func NewSyncServiceHandler(svc SyncServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
 	syncServiceMethods := v1.File_reflectionread_v1_sync_proto.Services().ByName("SyncService").Methods()
-	syncServicePullDeltaHandler := connect.NewUnaryHandler(
-		SyncServicePullDeltaProcedure,
-		svc.PullDelta,
-		connect.WithSchema(syncServiceMethods.ByName("PullDelta")),
+	syncServicePushRecordsHandler := connect.NewUnaryHandler(
+		SyncServicePushRecordsProcedure,
+		svc.PushRecords,
+		connect.WithSchema(syncServiceMethods.ByName("PushRecords")),
+		connect.WithHandlerOptions(opts...),
+	)
+	syncServicePullRecordsHandler := connect.NewUnaryHandler(
+		SyncServicePullRecordsProcedure,
+		svc.PullRecords,
+		connect.WithSchema(syncServiceMethods.ByName("PullRecords")),
+		connect.WithHandlerOptions(opts...),
+	)
+	syncServiceInitBlobUploadHandler := connect.NewUnaryHandler(
+		SyncServiceInitBlobUploadProcedure,
+		svc.InitBlobUpload,
+		connect.WithSchema(syncServiceMethods.ByName("InitBlobUpload")),
+		connect.WithHandlerOptions(opts...),
+	)
+	syncServiceGetBlobDownloadURLHandler := connect.NewUnaryHandler(
+		SyncServiceGetBlobDownloadURLProcedure,
+		svc.GetBlobDownloadURL,
+		connect.WithSchema(syncServiceMethods.ByName("GetBlobDownloadURL")),
+		connect.WithHandlerOptions(opts...),
+	)
+	syncServiceDeleteBlobHandler := connect.NewUnaryHandler(
+		SyncServiceDeleteBlobProcedure,
+		svc.DeleteBlob,
+		connect.WithSchema(syncServiceMethods.ByName("DeleteBlob")),
 		connect.WithHandlerOptions(opts...),
 	)
 	return "/reflectionread.v1.SyncService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case SyncServicePullDeltaProcedure:
-			syncServicePullDeltaHandler.ServeHTTP(w, r)
+		case SyncServicePushRecordsProcedure:
+			syncServicePushRecordsHandler.ServeHTTP(w, r)
+		case SyncServicePullRecordsProcedure:
+			syncServicePullRecordsHandler.ServeHTTP(w, r)
+		case SyncServiceInitBlobUploadProcedure:
+			syncServiceInitBlobUploadHandler.ServeHTTP(w, r)
+		case SyncServiceGetBlobDownloadURLProcedure:
+			syncServiceGetBlobDownloadURLHandler.ServeHTTP(w, r)
+		case SyncServiceDeleteBlobProcedure:
+			syncServiceDeleteBlobHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -103,6 +201,22 @@ func NewSyncServiceHandler(svc SyncServiceHandler, opts ...connect.HandlerOption
 // UnimplementedSyncServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedSyncServiceHandler struct{}
 
-func (UnimplementedSyncServiceHandler) PullDelta(context.Context, *connect.Request[v1.PullDeltaRequest]) (*connect.Response[v1.PullDeltaResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("reflectionread.v1.SyncService.PullDelta is not implemented"))
+func (UnimplementedSyncServiceHandler) PushRecords(context.Context, *connect.Request[v1.PushRecordsRequest]) (*connect.Response[v1.PushRecordsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("reflectionread.v1.SyncService.PushRecords is not implemented"))
+}
+
+func (UnimplementedSyncServiceHandler) PullRecords(context.Context, *connect.Request[v1.PullRecordsRequest]) (*connect.Response[v1.PullRecordsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("reflectionread.v1.SyncService.PullRecords is not implemented"))
+}
+
+func (UnimplementedSyncServiceHandler) InitBlobUpload(context.Context, *connect.Request[v1.InitBlobUploadRequest]) (*connect.Response[v1.InitBlobUploadResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("reflectionread.v1.SyncService.InitBlobUpload is not implemented"))
+}
+
+func (UnimplementedSyncServiceHandler) GetBlobDownloadURL(context.Context, *connect.Request[v1.GetBlobDownloadURLRequest]) (*connect.Response[v1.GetBlobDownloadURLResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("reflectionread.v1.SyncService.GetBlobDownloadURL is not implemented"))
+}
+
+func (UnimplementedSyncServiceHandler) DeleteBlob(context.Context, *connect.Request[v1.DeleteBlobRequest]) (*connect.Response[v1.DeleteBlobResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("reflectionread.v1.SyncService.DeleteBlob is not implemented"))
 }

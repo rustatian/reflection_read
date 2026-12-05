@@ -102,8 +102,7 @@ type SignInWithAppleRequest struct {
 	IdToken           string                 `protobuf:"bytes,1,opt,name=id_token,json=idToken,proto3" json:"id_token,omitempty"`
 	AuthorizationCode string                 `protobuf:"bytes,2,opt,name=authorization_code,json=authorizationCode,proto3" json:"authorization_code,omitempty"`
 	// Raw nonce preimage whose lowercase hex SHA-256 hash was sent to Apple Sign-In.
-	Nonce         string  `protobuf:"bytes,3,opt,name=nonce,proto3" json:"nonce,omitempty"`
-	DisplayName   *string `protobuf:"bytes,4,opt,name=display_name,json=displayName,proto3,oneof" json:"display_name,omitempty"`
+	Nonce         string `protobuf:"bytes,3,opt,name=nonce,proto3" json:"nonce,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -155,13 +154,6 @@ func (x *SignInWithAppleRequest) GetAuthorizationCode() string {
 func (x *SignInWithAppleRequest) GetNonce() string {
 	if x != nil {
 		return x.Nonce
-	}
-	return ""
-}
-
-func (x *SignInWithAppleRequest) GetDisplayName() string {
-	if x != nil && x.DisplayName != nil {
-		return *x.DisplayName
 	}
 	return ""
 }
@@ -487,13 +479,11 @@ const file_reflectionread_v1_auth_proto_rawDesc = "" +
 	"\n" +
 	"expires_in\x18\x03 \x01(\x05R\texpiresIn\x12#\n" +
 	"\rrefresh_token\x18\x04 \x01(\tR\frefreshToken\x122\n" +
-	"\x04user\x18\x05 \x01(\v2\x1e.reflectionread.v1.UserProfileR\x04user\"\xb1\x01\n" +
+	"\x04user\x18\x05 \x01(\v2\x1e.reflectionread.v1.UserProfileR\x04user\"~\n" +
 	"\x16SignInWithAppleRequest\x12\x19\n" +
 	"\bid_token\x18\x01 \x01(\tR\aidToken\x12-\n" +
 	"\x12authorization_code\x18\x02 \x01(\tR\x11authorizationCode\x12\x14\n" +
-	"\x05nonce\x18\x03 \x01(\tR\x05nonce\x12&\n" +
-	"\fdisplay_name\x18\x04 \x01(\tH\x00R\vdisplayName\x88\x01\x01B\x0f\n" +
-	"\r_display_name\"S\n" +
+	"\x05nonce\x18\x03 \x01(\tR\x05nonceJ\x04\b\x04\x10\x05\"S\n" +
 	"\x17SignInWithAppleResponse\x128\n" +
 	"\asession\x18\x01 \x01(\v2\x1e.reflectionread.v1.AuthSessionR\asession\"J\n" +
 	"\x17SignInWithGoogleRequest\x12\x19\n" +
@@ -566,7 +556,6 @@ func file_reflectionread_v1_auth_proto_init() {
 		return
 	}
 	file_reflectionread_v1_common_proto_init()
-	file_reflectionread_v1_auth_proto_msgTypes[1].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

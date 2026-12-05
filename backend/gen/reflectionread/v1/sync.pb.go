@@ -22,7 +22,333 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-type PullDeltaRequest struct {
+type EncryptedRecord struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RecordId      string                 `protobuf:"bytes,1,opt,name=record_id,json=recordId,proto3" json:"record_id,omitempty"`
+	Version       uint64                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	Ciphertext    []byte                 `protobuf:"bytes,3,opt,name=ciphertext,proto3" json:"ciphertext,omitempty"`
+	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	DeletedAt     *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=deleted_at,json=deletedAt,proto3" json:"deleted_at,omitempty"`
+	SyncSeq       int64                  `protobuf:"varint,6,opt,name=sync_seq,json=syncSeq,proto3" json:"sync_seq,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EncryptedRecord) Reset() {
+	*x = EncryptedRecord{}
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EncryptedRecord) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EncryptedRecord) ProtoMessage() {}
+
+func (x *EncryptedRecord) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EncryptedRecord.ProtoReflect.Descriptor instead.
+func (*EncryptedRecord) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_sync_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *EncryptedRecord) GetRecordId() string {
+	if x != nil {
+		return x.RecordId
+	}
+	return ""
+}
+
+func (x *EncryptedRecord) GetVersion() uint64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *EncryptedRecord) GetCiphertext() []byte {
+	if x != nil {
+		return x.Ciphertext
+	}
+	return nil
+}
+
+func (x *EncryptedRecord) GetUpdatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return nil
+}
+
+func (x *EncryptedRecord) GetDeletedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.DeletedAt
+	}
+	return nil
+}
+
+func (x *EncryptedRecord) GetSyncSeq() int64 {
+	if x != nil {
+		return x.SyncSeq
+	}
+	return 0
+}
+
+type PushRecordItem struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	RecordId string                 `protobuf:"bytes,1,opt,name=record_id,json=recordId,proto3" json:"record_id,omitempty"`
+	// Expected server version (0 for a newly created record).
+	ExpectedVersion uint64 `protobuf:"varint,2,opt,name=expected_version,json=expectedVersion,proto3" json:"expected_version,omitempty"`
+	// Client version bound inside ciphertext AAD (must equal expected_version + 1).
+	Version       uint64 `protobuf:"varint,3,opt,name=version,proto3" json:"version,omitempty"`
+	Ciphertext    []byte `protobuf:"bytes,4,opt,name=ciphertext,proto3" json:"ciphertext,omitempty"`
+	Deleted       bool   `protobuf:"varint,5,opt,name=deleted,proto3" json:"deleted,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PushRecordItem) Reset() {
+	*x = PushRecordItem{}
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PushRecordItem) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PushRecordItem) ProtoMessage() {}
+
+func (x *PushRecordItem) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PushRecordItem.ProtoReflect.Descriptor instead.
+func (*PushRecordItem) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_sync_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *PushRecordItem) GetRecordId() string {
+	if x != nil {
+		return x.RecordId
+	}
+	return ""
+}
+
+func (x *PushRecordItem) GetExpectedVersion() uint64 {
+	if x != nil {
+		return x.ExpectedVersion
+	}
+	return 0
+}
+
+func (x *PushRecordItem) GetVersion() uint64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *PushRecordItem) GetCiphertext() []byte {
+	if x != nil {
+		return x.Ciphertext
+	}
+	return nil
+}
+
+func (x *PushRecordItem) GetDeleted() bool {
+	if x != nil {
+		return x.Deleted
+	}
+	return false
+}
+
+type RecordConflict struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RecordId      string                 `protobuf:"bytes,1,opt,name=record_id,json=recordId,proto3" json:"record_id,omitempty"`
+	ServerRecord  *EncryptedRecord       `protobuf:"bytes,2,opt,name=server_record,json=serverRecord,proto3" json:"server_record,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecordConflict) Reset() {
+	*x = RecordConflict{}
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecordConflict) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecordConflict) ProtoMessage() {}
+
+func (x *RecordConflict) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecordConflict.ProtoReflect.Descriptor instead.
+func (*RecordConflict) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_sync_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *RecordConflict) GetRecordId() string {
+	if x != nil {
+		return x.RecordId
+	}
+	return ""
+}
+
+func (x *RecordConflict) GetServerRecord() *EncryptedRecord {
+	if x != nil {
+		return x.ServerRecord
+	}
+	return nil
+}
+
+type PushRecordsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Records       []*PushRecordItem      `protobuf:"bytes,1,rep,name=records,proto3" json:"records,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PushRecordsRequest) Reset() {
+	*x = PushRecordsRequest{}
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PushRecordsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PushRecordsRequest) ProtoMessage() {}
+
+func (x *PushRecordsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PushRecordsRequest.ProtoReflect.Descriptor instead.
+func (*PushRecordsRequest) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_sync_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *PushRecordsRequest) GetRecords() []*PushRecordItem {
+	if x != nil {
+		return x.Records
+	}
+	return nil
+}
+
+type PushRecordsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NextCursor    int64                  `protobuf:"varint,1,opt,name=next_cursor,json=nextCursor,proto3" json:"next_cursor,omitempty"`
+	Committed     []*EncryptedRecord     `protobuf:"bytes,2,rep,name=committed,proto3" json:"committed,omitempty"`
+	Conflicts     []*RecordConflict      `protobuf:"bytes,3,rep,name=conflicts,proto3" json:"conflicts,omitempty"`
+	ServerTime    *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=server_time,json=serverTime,proto3" json:"server_time,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PushRecordsResponse) Reset() {
+	*x = PushRecordsResponse{}
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PushRecordsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PushRecordsResponse) ProtoMessage() {}
+
+func (x *PushRecordsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PushRecordsResponse.ProtoReflect.Descriptor instead.
+func (*PushRecordsResponse) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_sync_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *PushRecordsResponse) GetNextCursor() int64 {
+	if x != nil {
+		return x.NextCursor
+	}
+	return 0
+}
+
+func (x *PushRecordsResponse) GetCommitted() []*EncryptedRecord {
+	if x != nil {
+		return x.Committed
+	}
+	return nil
+}
+
+func (x *PushRecordsResponse) GetConflicts() []*RecordConflict {
+	if x != nil {
+		return x.Conflicts
+	}
+	return nil
+}
+
+func (x *PushRecordsResponse) GetServerTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ServerTime
+	}
+	return nil
+}
+
+type PullRecordsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Cursor        int64                  `protobuf:"varint,1,opt,name=cursor,proto3" json:"cursor,omitempty"`
 	Limit         int32                  `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
@@ -30,21 +356,21 @@ type PullDeltaRequest struct {
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *PullDeltaRequest) Reset() {
-	*x = PullDeltaRequest{}
-	mi := &file_reflectionread_v1_sync_proto_msgTypes[0]
+func (x *PullRecordsRequest) Reset() {
+	*x = PullRecordsRequest{}
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *PullDeltaRequest) String() string {
+func (x *PullRecordsRequest) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*PullDeltaRequest) ProtoMessage() {}
+func (*PullRecordsRequest) ProtoMessage() {}
 
-func (x *PullDeltaRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_sync_proto_msgTypes[0]
+func (x *PullRecordsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -55,57 +381,52 @@ func (x *PullDeltaRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use PullDeltaRequest.ProtoReflect.Descriptor instead.
-func (*PullDeltaRequest) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_sync_proto_rawDescGZIP(), []int{0}
+// Deprecated: Use PullRecordsRequest.ProtoReflect.Descriptor instead.
+func (*PullRecordsRequest) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_sync_proto_rawDescGZIP(), []int{5}
 }
 
-func (x *PullDeltaRequest) GetCursor() int64 {
+func (x *PullRecordsRequest) GetCursor() int64 {
 	if x != nil {
 		return x.Cursor
 	}
 	return 0
 }
 
-func (x *PullDeltaRequest) GetLimit() int32 {
+func (x *PullRecordsRequest) GetLimit() int32 {
 	if x != nil {
 		return x.Limit
 	}
 	return 0
 }
 
-type PullDeltaResponse struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	NextCursor       int64                  `protobuf:"varint,1,opt,name=next_cursor,json=nextCursor,proto3" json:"next_cursor,omitempty"`
-	HasMore          bool                   `protobuf:"varint,2,opt,name=has_more,json=hasMore,proto3" json:"has_more,omitempty"`
-	ServerTime       *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=server_time,json=serverTime,proto3" json:"server_time,omitempty"`
-	Books            []*UserBook            `protobuf:"bytes,4,rep,name=books,proto3" json:"books,omitempty"`
-	Skills           []*UserSkill           `protobuf:"bytes,5,rep,name=skills,proto3" json:"skills,omitempty"`
-	Notes            []*Note                `protobuf:"bytes,6,rep,name=notes,proto3" json:"notes,omitempty"`
-	Reflections      []*Reflection          `protobuf:"bytes,7,rep,name=reflections,proto3" json:"reflections,omitempty"`
-	Actions          []*ReflectionAction    `protobuf:"bytes,8,rep,name=actions,proto3" json:"actions,omitempty"`
-	InsightSnapshots []*InsightSnapshot     `protobuf:"bytes,9,rep,name=insight_snapshots,json=insightSnapshots,proto3" json:"insight_snapshots,omitempty"`
-	Profile          *UserProfile           `protobuf:"bytes,10,opt,name=profile,proto3" json:"profile,omitempty"`
-	Entitlement      *EntitlementSummary    `protobuf:"bytes,11,opt,name=entitlement,proto3" json:"entitlement,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+type PullRecordsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NextCursor    int64                  `protobuf:"varint,1,opt,name=next_cursor,json=nextCursor,proto3" json:"next_cursor,omitempty"`
+	HasMore       bool                   `protobuf:"varint,2,opt,name=has_more,json=hasMore,proto3" json:"has_more,omitempty"`
+	ServerTime    *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=server_time,json=serverTime,proto3" json:"server_time,omitempty"`
+	Records       []*EncryptedRecord     `protobuf:"bytes,4,rep,name=records,proto3" json:"records,omitempty"`
+	Profile       *UserProfile           `protobuf:"bytes,5,opt,name=profile,proto3" json:"profile,omitempty"`
+	Entitlement   *EntitlementSummary    `protobuf:"bytes,6,opt,name=entitlement,proto3" json:"entitlement,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
-func (x *PullDeltaResponse) Reset() {
-	*x = PullDeltaResponse{}
-	mi := &file_reflectionread_v1_sync_proto_msgTypes[1]
+func (x *PullRecordsResponse) Reset() {
+	*x = PullRecordsResponse{}
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *PullDeltaResponse) String() string {
+func (x *PullRecordsResponse) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*PullDeltaResponse) ProtoMessage() {}
+func (*PullRecordsResponse) ProtoMessage() {}
 
-func (x *PullDeltaResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_sync_proto_msgTypes[1]
+func (x *PullRecordsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -116,113 +437,395 @@ func (x *PullDeltaResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use PullDeltaResponse.ProtoReflect.Descriptor instead.
-func (*PullDeltaResponse) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_sync_proto_rawDescGZIP(), []int{1}
+// Deprecated: Use PullRecordsResponse.ProtoReflect.Descriptor instead.
+func (*PullRecordsResponse) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_sync_proto_rawDescGZIP(), []int{6}
 }
 
-func (x *PullDeltaResponse) GetNextCursor() int64 {
+func (x *PullRecordsResponse) GetNextCursor() int64 {
 	if x != nil {
 		return x.NextCursor
 	}
 	return 0
 }
 
-func (x *PullDeltaResponse) GetHasMore() bool {
+func (x *PullRecordsResponse) GetHasMore() bool {
 	if x != nil {
 		return x.HasMore
 	}
 	return false
 }
 
-func (x *PullDeltaResponse) GetServerTime() *timestamppb.Timestamp {
+func (x *PullRecordsResponse) GetServerTime() *timestamppb.Timestamp {
 	if x != nil {
 		return x.ServerTime
 	}
 	return nil
 }
 
-func (x *PullDeltaResponse) GetBooks() []*UserBook {
+func (x *PullRecordsResponse) GetRecords() []*EncryptedRecord {
 	if x != nil {
-		return x.Books
+		return x.Records
 	}
 	return nil
 }
 
-func (x *PullDeltaResponse) GetSkills() []*UserSkill {
-	if x != nil {
-		return x.Skills
-	}
-	return nil
-}
-
-func (x *PullDeltaResponse) GetNotes() []*Note {
-	if x != nil {
-		return x.Notes
-	}
-	return nil
-}
-
-func (x *PullDeltaResponse) GetReflections() []*Reflection {
-	if x != nil {
-		return x.Reflections
-	}
-	return nil
-}
-
-func (x *PullDeltaResponse) GetActions() []*ReflectionAction {
-	if x != nil {
-		return x.Actions
-	}
-	return nil
-}
-
-func (x *PullDeltaResponse) GetInsightSnapshots() []*InsightSnapshot {
-	if x != nil {
-		return x.InsightSnapshots
-	}
-	return nil
-}
-
-func (x *PullDeltaResponse) GetProfile() *UserProfile {
+func (x *PullRecordsResponse) GetProfile() *UserProfile {
 	if x != nil {
 		return x.Profile
 	}
 	return nil
 }
 
-func (x *PullDeltaResponse) GetEntitlement() *EntitlementSummary {
+func (x *PullRecordsResponse) GetEntitlement() *EntitlementSummary {
 	if x != nil {
 		return x.Entitlement
 	}
 	return nil
 }
 
+type InitBlobUploadRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	BlobId        string                 `protobuf:"bytes,1,opt,name=blob_id,json=blobId,proto3" json:"blob_id,omitempty"`
+	SizeBytes     int64                  `protobuf:"varint,2,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InitBlobUploadRequest) Reset() {
+	*x = InitBlobUploadRequest{}
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InitBlobUploadRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InitBlobUploadRequest) ProtoMessage() {}
+
+func (x *InitBlobUploadRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InitBlobUploadRequest.ProtoReflect.Descriptor instead.
+func (*InitBlobUploadRequest) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_sync_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *InitBlobUploadRequest) GetBlobId() string {
+	if x != nil {
+		return x.BlobId
+	}
+	return ""
+}
+
+func (x *InitBlobUploadRequest) GetSizeBytes() int64 {
+	if x != nil {
+		return x.SizeBytes
+	}
+	return 0
+}
+
+type InitBlobUploadResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Upload        *SignedUpload          `protobuf:"bytes,1,opt,name=upload,proto3" json:"upload,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InitBlobUploadResponse) Reset() {
+	*x = InitBlobUploadResponse{}
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InitBlobUploadResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InitBlobUploadResponse) ProtoMessage() {}
+
+func (x *InitBlobUploadResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InitBlobUploadResponse.ProtoReflect.Descriptor instead.
+func (*InitBlobUploadResponse) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_sync_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *InitBlobUploadResponse) GetUpload() *SignedUpload {
+	if x != nil {
+		return x.Upload
+	}
+	return nil
+}
+
+type GetBlobDownloadURLRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	BlobId        string                 `protobuf:"bytes,1,opt,name=blob_id,json=blobId,proto3" json:"blob_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetBlobDownloadURLRequest) Reset() {
+	*x = GetBlobDownloadURLRequest{}
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetBlobDownloadURLRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetBlobDownloadURLRequest) ProtoMessage() {}
+
+func (x *GetBlobDownloadURLRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetBlobDownloadURLRequest.ProtoReflect.Descriptor instead.
+func (*GetBlobDownloadURLRequest) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_sync_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *GetBlobDownloadURLRequest) GetBlobId() string {
+	if x != nil {
+		return x.BlobId
+	}
+	return ""
+}
+
+type GetBlobDownloadURLResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	DownloadUrl   string                 `protobuf:"bytes,1,opt,name=download_url,json=downloadUrl,proto3" json:"download_url,omitempty"`
+	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetBlobDownloadURLResponse) Reset() {
+	*x = GetBlobDownloadURLResponse{}
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetBlobDownloadURLResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetBlobDownloadURLResponse) ProtoMessage() {}
+
+func (x *GetBlobDownloadURLResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetBlobDownloadURLResponse.ProtoReflect.Descriptor instead.
+func (*GetBlobDownloadURLResponse) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_sync_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *GetBlobDownloadURLResponse) GetDownloadUrl() string {
+	if x != nil {
+		return x.DownloadUrl
+	}
+	return ""
+}
+
+func (x *GetBlobDownloadURLResponse) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
+type DeleteBlobRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	BlobId        string                 `protobuf:"bytes,1,opt,name=blob_id,json=blobId,proto3" json:"blob_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteBlobRequest) Reset() {
+	*x = DeleteBlobRequest{}
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteBlobRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteBlobRequest) ProtoMessage() {}
+
+func (x *DeleteBlobRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteBlobRequest.ProtoReflect.Descriptor instead.
+func (*DeleteBlobRequest) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_sync_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *DeleteBlobRequest) GetBlobId() string {
+	if x != nil {
+		return x.BlobId
+	}
+	return ""
+}
+
+type DeleteBlobResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteBlobResponse) Reset() {
+	*x = DeleteBlobResponse{}
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteBlobResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteBlobResponse) ProtoMessage() {}
+
+func (x *DeleteBlobResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_sync_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteBlobResponse.ProtoReflect.Descriptor instead.
+func (*DeleteBlobResponse) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_sync_proto_rawDescGZIP(), []int{12}
+}
+
 var File_reflectionread_v1_sync_proto protoreflect.FileDescriptor
 
 const file_reflectionread_v1_sync_proto_rawDesc = "" +
 	"\n" +
-	"\x1creflectionread/v1/sync.proto\x12\x11reflectionread.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1ereflectionread/v1/common.proto\"@\n" +
-	"\x10PullDeltaRequest\x12\x16\n" +
+	"\x1creflectionread/v1/sync.proto\x12\x11reflectionread.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1ereflectionread/v1/common.proto\"\xf9\x01\n" +
+	"\x0fEncryptedRecord\x12\x1b\n" +
+	"\trecord_id\x18\x01 \x01(\tR\brecordId\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x1e\n" +
+	"\n" +
+	"ciphertext\x18\x03 \x01(\fR\n" +
+	"ciphertext\x129\n" +
+	"\n" +
+	"updated_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x129\n" +
+	"\n" +
+	"deleted_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tdeletedAt\x12\x19\n" +
+	"\bsync_seq\x18\x06 \x01(\x03R\asyncSeq\"\xac\x01\n" +
+	"\x0ePushRecordItem\x12\x1b\n" +
+	"\trecord_id\x18\x01 \x01(\tR\brecordId\x12)\n" +
+	"\x10expected_version\x18\x02 \x01(\x04R\x0fexpectedVersion\x12\x18\n" +
+	"\aversion\x18\x03 \x01(\x04R\aversion\x12\x1e\n" +
+	"\n" +
+	"ciphertext\x18\x04 \x01(\fR\n" +
+	"ciphertext\x12\x18\n" +
+	"\adeleted\x18\x05 \x01(\bR\adeleted\"v\n" +
+	"\x0eRecordConflict\x12\x1b\n" +
+	"\trecord_id\x18\x01 \x01(\tR\brecordId\x12G\n" +
+	"\rserver_record\x18\x02 \x01(\v2\".reflectionread.v1.EncryptedRecordR\fserverRecord\"Q\n" +
+	"\x12PushRecordsRequest\x12;\n" +
+	"\arecords\x18\x01 \x03(\v2!.reflectionread.v1.PushRecordItemR\arecords\"\xf6\x01\n" +
+	"\x13PushRecordsResponse\x12\x1f\n" +
+	"\vnext_cursor\x18\x01 \x01(\x03R\n" +
+	"nextCursor\x12@\n" +
+	"\tcommitted\x18\x02 \x03(\v2\".reflectionread.v1.EncryptedRecordR\tcommitted\x12?\n" +
+	"\tconflicts\x18\x03 \x03(\v2!.reflectionread.v1.RecordConflictR\tconflicts\x12;\n" +
+	"\vserver_time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"serverTime\"B\n" +
+	"\x12PullRecordsRequest\x12\x16\n" +
 	"\x06cursor\x18\x01 \x01(\x03R\x06cursor\x12\x14\n" +
-	"\x05limit\x18\x02 \x01(\x05R\x05limit\"\xf8\x04\n" +
-	"\x11PullDeltaResponse\x12\x1f\n" +
+	"\x05limit\x18\x02 \x01(\x05R\x05limit\"\xcf\x02\n" +
+	"\x13PullRecordsResponse\x12\x1f\n" +
 	"\vnext_cursor\x18\x01 \x01(\x03R\n" +
 	"nextCursor\x12\x19\n" +
 	"\bhas_more\x18\x02 \x01(\bR\ahasMore\x12;\n" +
 	"\vserver_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"serverTime\x121\n" +
-	"\x05books\x18\x04 \x03(\v2\x1b.reflectionread.v1.UserBookR\x05books\x124\n" +
-	"\x06skills\x18\x05 \x03(\v2\x1c.reflectionread.v1.UserSkillR\x06skills\x12-\n" +
-	"\x05notes\x18\x06 \x03(\v2\x17.reflectionread.v1.NoteR\x05notes\x12?\n" +
-	"\vreflections\x18\a \x03(\v2\x1d.reflectionread.v1.ReflectionR\vreflections\x12=\n" +
-	"\aactions\x18\b \x03(\v2#.reflectionread.v1.ReflectionActionR\aactions\x12O\n" +
-	"\x11insight_snapshots\x18\t \x03(\v2\".reflectionread.v1.InsightSnapshotR\x10insightSnapshots\x128\n" +
-	"\aprofile\x18\n" +
-	" \x01(\v2\x1e.reflectionread.v1.UserProfileR\aprofile\x12G\n" +
-	"\ventitlement\x18\v \x01(\v2%.reflectionread.v1.EntitlementSummaryR\ventitlement2e\n" +
-	"\vSyncService\x12V\n" +
-	"\tPullDelta\x12#.reflectionread.v1.PullDeltaRequest\x1a$.reflectionread.v1.PullDeltaResponseB\xdc\x01\n" +
+	"serverTime\x12<\n" +
+	"\arecords\x18\x04 \x03(\v2\".reflectionread.v1.EncryptedRecordR\arecords\x128\n" +
+	"\aprofile\x18\x05 \x01(\v2\x1e.reflectionread.v1.UserProfileR\aprofile\x12G\n" +
+	"\ventitlement\x18\x06 \x01(\v2%.reflectionread.v1.EntitlementSummaryR\ventitlement\"O\n" +
+	"\x15InitBlobUploadRequest\x12\x17\n" +
+	"\ablob_id\x18\x01 \x01(\tR\x06blobId\x12\x1d\n" +
+	"\n" +
+	"size_bytes\x18\x02 \x01(\x03R\tsizeBytes\"Q\n" +
+	"\x16InitBlobUploadResponse\x127\n" +
+	"\x06upload\x18\x01 \x01(\v2\x1f.reflectionread.v1.SignedUploadR\x06upload\"4\n" +
+	"\x19GetBlobDownloadURLRequest\x12\x17\n" +
+	"\ablob_id\x18\x01 \x01(\tR\x06blobId\"z\n" +
+	"\x1aGetBlobDownloadURLResponse\x12!\n" +
+	"\fdownload_url\x18\x01 \x01(\tR\vdownloadUrl\x129\n" +
+	"\n" +
+	"expires_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\",\n" +
+	"\x11DeleteBlobRequest\x12\x17\n" +
+	"\ablob_id\x18\x01 \x01(\tR\x06blobId\"\x14\n" +
+	"\x12DeleteBlobResponse2\xfe\x03\n" +
+	"\vSyncService\x12\\\n" +
+	"\vPushRecords\x12%.reflectionread.v1.PushRecordsRequest\x1a&.reflectionread.v1.PushRecordsResponse\x12\\\n" +
+	"\vPullRecords\x12%.reflectionread.v1.PullRecordsRequest\x1a&.reflectionread.v1.PullRecordsResponse\x12e\n" +
+	"\x0eInitBlobUpload\x12(.reflectionread.v1.InitBlobUploadRequest\x1a).reflectionread.v1.InitBlobUploadResponse\x12q\n" +
+	"\x12GetBlobDownloadURL\x12,.reflectionread.v1.GetBlobDownloadURLRequest\x1a-.reflectionread.v1.GetBlobDownloadURLResponse\x12Y\n" +
+	"\n" +
+	"DeleteBlob\x12$.reflectionread.v1.DeleteBlobRequest\x1a%.reflectionread.v1.DeleteBlobResponseB\xdc\x01\n" +
 	"\x15com.reflectionread.v1B\tSyncProtoP\x01ZSgithub.com/rustatian/reflection_read/backend/gen/reflectionread/v1;reflectionreadv1\xa2\x02\x03RXX\xaa\x02\x11Reflectionread.V1\xca\x02\x11Reflectionread\\V1\xe2\x02\x1dReflectionread\\V1\\GPBMetadata\xea\x02\x12Reflectionread::V1b\x06proto3"
 
 var (
@@ -237,37 +840,55 @@ func file_reflectionread_v1_sync_proto_rawDescGZIP() []byte {
 	return file_reflectionread_v1_sync_proto_rawDescData
 }
 
-var file_reflectionread_v1_sync_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_reflectionread_v1_sync_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_reflectionread_v1_sync_proto_goTypes = []any{
-	(*PullDeltaRequest)(nil),      // 0: reflectionread.v1.PullDeltaRequest
-	(*PullDeltaResponse)(nil),     // 1: reflectionread.v1.PullDeltaResponse
-	(*timestamppb.Timestamp)(nil), // 2: google.protobuf.Timestamp
-	(*UserBook)(nil),              // 3: reflectionread.v1.UserBook
-	(*UserSkill)(nil),             // 4: reflectionread.v1.UserSkill
-	(*Note)(nil),                  // 5: reflectionread.v1.Note
-	(*Reflection)(nil),            // 6: reflectionread.v1.Reflection
-	(*ReflectionAction)(nil),      // 7: reflectionread.v1.ReflectionAction
-	(*InsightSnapshot)(nil),       // 8: reflectionread.v1.InsightSnapshot
-	(*UserProfile)(nil),           // 9: reflectionread.v1.UserProfile
-	(*EntitlementSummary)(nil),    // 10: reflectionread.v1.EntitlementSummary
+	(*EncryptedRecord)(nil),            // 0: reflectionread.v1.EncryptedRecord
+	(*PushRecordItem)(nil),             // 1: reflectionread.v1.PushRecordItem
+	(*RecordConflict)(nil),             // 2: reflectionread.v1.RecordConflict
+	(*PushRecordsRequest)(nil),         // 3: reflectionread.v1.PushRecordsRequest
+	(*PushRecordsResponse)(nil),        // 4: reflectionread.v1.PushRecordsResponse
+	(*PullRecordsRequest)(nil),         // 5: reflectionread.v1.PullRecordsRequest
+	(*PullRecordsResponse)(nil),        // 6: reflectionread.v1.PullRecordsResponse
+	(*InitBlobUploadRequest)(nil),      // 7: reflectionread.v1.InitBlobUploadRequest
+	(*InitBlobUploadResponse)(nil),     // 8: reflectionread.v1.InitBlobUploadResponse
+	(*GetBlobDownloadURLRequest)(nil),  // 9: reflectionread.v1.GetBlobDownloadURLRequest
+	(*GetBlobDownloadURLResponse)(nil), // 10: reflectionread.v1.GetBlobDownloadURLResponse
+	(*DeleteBlobRequest)(nil),          // 11: reflectionread.v1.DeleteBlobRequest
+	(*DeleteBlobResponse)(nil),         // 12: reflectionread.v1.DeleteBlobResponse
+	(*timestamppb.Timestamp)(nil),      // 13: google.protobuf.Timestamp
+	(*UserProfile)(nil),                // 14: reflectionread.v1.UserProfile
+	(*EntitlementSummary)(nil),         // 15: reflectionread.v1.EntitlementSummary
+	(*SignedUpload)(nil),               // 16: reflectionread.v1.SignedUpload
 }
 var file_reflectionread_v1_sync_proto_depIdxs = []int32{
-	2,  // 0: reflectionread.v1.PullDeltaResponse.server_time:type_name -> google.protobuf.Timestamp
-	3,  // 1: reflectionread.v1.PullDeltaResponse.books:type_name -> reflectionread.v1.UserBook
-	4,  // 2: reflectionread.v1.PullDeltaResponse.skills:type_name -> reflectionread.v1.UserSkill
-	5,  // 3: reflectionread.v1.PullDeltaResponse.notes:type_name -> reflectionread.v1.Note
-	6,  // 4: reflectionread.v1.PullDeltaResponse.reflections:type_name -> reflectionread.v1.Reflection
-	7,  // 5: reflectionread.v1.PullDeltaResponse.actions:type_name -> reflectionread.v1.ReflectionAction
-	8,  // 6: reflectionread.v1.PullDeltaResponse.insight_snapshots:type_name -> reflectionread.v1.InsightSnapshot
-	9,  // 7: reflectionread.v1.PullDeltaResponse.profile:type_name -> reflectionread.v1.UserProfile
-	10, // 8: reflectionread.v1.PullDeltaResponse.entitlement:type_name -> reflectionread.v1.EntitlementSummary
-	0,  // 9: reflectionread.v1.SyncService.PullDelta:input_type -> reflectionread.v1.PullDeltaRequest
-	1,  // 10: reflectionread.v1.SyncService.PullDelta:output_type -> reflectionread.v1.PullDeltaResponse
-	10, // [10:11] is the sub-list for method output_type
-	9,  // [9:10] is the sub-list for method input_type
-	9,  // [9:9] is the sub-list for extension type_name
-	9,  // [9:9] is the sub-list for extension extendee
-	0,  // [0:9] is the sub-list for field type_name
+	13, // 0: reflectionread.v1.EncryptedRecord.updated_at:type_name -> google.protobuf.Timestamp
+	13, // 1: reflectionread.v1.EncryptedRecord.deleted_at:type_name -> google.protobuf.Timestamp
+	0,  // 2: reflectionread.v1.RecordConflict.server_record:type_name -> reflectionread.v1.EncryptedRecord
+	1,  // 3: reflectionread.v1.PushRecordsRequest.records:type_name -> reflectionread.v1.PushRecordItem
+	0,  // 4: reflectionread.v1.PushRecordsResponse.committed:type_name -> reflectionread.v1.EncryptedRecord
+	2,  // 5: reflectionread.v1.PushRecordsResponse.conflicts:type_name -> reflectionread.v1.RecordConflict
+	13, // 6: reflectionread.v1.PushRecordsResponse.server_time:type_name -> google.protobuf.Timestamp
+	13, // 7: reflectionread.v1.PullRecordsResponse.server_time:type_name -> google.protobuf.Timestamp
+	0,  // 8: reflectionread.v1.PullRecordsResponse.records:type_name -> reflectionread.v1.EncryptedRecord
+	14, // 9: reflectionread.v1.PullRecordsResponse.profile:type_name -> reflectionread.v1.UserProfile
+	15, // 10: reflectionread.v1.PullRecordsResponse.entitlement:type_name -> reflectionread.v1.EntitlementSummary
+	16, // 11: reflectionread.v1.InitBlobUploadResponse.upload:type_name -> reflectionread.v1.SignedUpload
+	13, // 12: reflectionread.v1.GetBlobDownloadURLResponse.expires_at:type_name -> google.protobuf.Timestamp
+	3,  // 13: reflectionread.v1.SyncService.PushRecords:input_type -> reflectionread.v1.PushRecordsRequest
+	5,  // 14: reflectionread.v1.SyncService.PullRecords:input_type -> reflectionread.v1.PullRecordsRequest
+	7,  // 15: reflectionread.v1.SyncService.InitBlobUpload:input_type -> reflectionread.v1.InitBlobUploadRequest
+	9,  // 16: reflectionread.v1.SyncService.GetBlobDownloadURL:input_type -> reflectionread.v1.GetBlobDownloadURLRequest
+	11, // 17: reflectionread.v1.SyncService.DeleteBlob:input_type -> reflectionread.v1.DeleteBlobRequest
+	4,  // 18: reflectionread.v1.SyncService.PushRecords:output_type -> reflectionread.v1.PushRecordsResponse
+	6,  // 19: reflectionread.v1.SyncService.PullRecords:output_type -> reflectionread.v1.PullRecordsResponse
+	8,  // 20: reflectionread.v1.SyncService.InitBlobUpload:output_type -> reflectionread.v1.InitBlobUploadResponse
+	10, // 21: reflectionread.v1.SyncService.GetBlobDownloadURL:output_type -> reflectionread.v1.GetBlobDownloadURLResponse
+	12, // 22: reflectionread.v1.SyncService.DeleteBlob:output_type -> reflectionread.v1.DeleteBlobResponse
+	18, // [18:23] is the sub-list for method output_type
+	13, // [13:18] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_reflectionread_v1_sync_proto_init() }
@@ -282,7 +903,7 @@ func file_reflectionread_v1_sync_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_reflectionread_v1_sync_proto_rawDesc), len(file_reflectionread_v1_sync_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

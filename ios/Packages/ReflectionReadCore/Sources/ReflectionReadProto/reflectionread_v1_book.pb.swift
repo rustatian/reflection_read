@@ -127,47 +127,6 @@ public nonisolated struct Reflectionread_V1_SearchBooksResponse: Sendable {
   public init() {}
 }
 
-public nonisolated struct Reflectionread_V1_SuggestSkillsRequest: Sendable {
-  // SwiftProtobuf.Message conformance is added in an extension below. See the
-  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
-  // methods supported on all messages.
-
-  public var catalogBookID: String {
-    get {_catalogBookID ?? String()}
-    set {_catalogBookID = newValue}
-  }
-  /// Returns true if `catalogBookID` has been explicitly set.
-  public var hasCatalogBookID: Bool {self._catalogBookID != nil}
-  /// Clears the value of `catalogBookID`. Subsequent reads from it will return its default value.
-  public mutating func clearCatalogBookID() {self._catalogBookID = nil}
-
-  public var title: String = String()
-
-  public var author: String = String()
-
-  public var subjects: [String] = []
-
-  public var unknownFields = SwiftProtobuf.UnknownStorage()
-
-  public init() {}
-
-  fileprivate var _catalogBookID: String? = nil
-}
-
-public nonisolated struct Reflectionread_V1_SuggestSkillsResponse: Sendable {
-  // SwiftProtobuf.Message conformance is added in an extension below. See the
-  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
-  // methods supported on all messages.
-
-  public var skills: [String] = []
-
-  public var cached: Bool = false
-
-  public var unknownFields = SwiftProtobuf.UnknownStorage()
-
-  public init() {}
-}
-
 // MARK: - Code below here is support for the SwiftProtobuf runtime.
 
 fileprivate nonisolated let _protobuf_package = "reflectionread.v1"
@@ -315,90 +274,6 @@ nonisolated extension Reflectionread_V1_SearchBooksResponse: SwiftProtobuf.Messa
 
   public static func ==(lhs: Reflectionread_V1_SearchBooksResponse, rhs: Reflectionread_V1_SearchBooksResponse) -> Bool {
     if lhs.items != rhs.items {return false}
-    if lhs.unknownFields != rhs.unknownFields {return false}
-    return true
-  }
-}
-
-nonisolated extension Reflectionread_V1_SuggestSkillsRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
-  public static let protoMessageName: String = _protobuf_package + ".SuggestSkillsRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}catalog_book_id\0\u{1}title\0\u{1}author\0\u{1}subjects\0")
-
-  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularStringField(value: &self._catalogBookID) }()
-      case 2: try { try decoder.decodeSingularStringField(value: &self.title) }()
-      case 3: try { try decoder.decodeSingularStringField(value: &self.author) }()
-      case 4: try { try decoder.decodeRepeatedStringField(value: &self.subjects) }()
-      default: break
-      }
-    }
-  }
-
-  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    try { if let v = self._catalogBookID {
-      try visitor.visitSingularStringField(value: v, fieldNumber: 1)
-    } }()
-    if !self.title.isEmpty {
-      try visitor.visitSingularStringField(value: self.title, fieldNumber: 2)
-    }
-    if !self.author.isEmpty {
-      try visitor.visitSingularStringField(value: self.author, fieldNumber: 3)
-    }
-    if !self.subjects.isEmpty {
-      try visitor.visitRepeatedStringField(value: self.subjects, fieldNumber: 4)
-    }
-    try unknownFields.traverse(visitor: &visitor)
-  }
-
-  public static func ==(lhs: Reflectionread_V1_SuggestSkillsRequest, rhs: Reflectionread_V1_SuggestSkillsRequest) -> Bool {
-    if lhs._catalogBookID != rhs._catalogBookID {return false}
-    if lhs.title != rhs.title {return false}
-    if lhs.author != rhs.author {return false}
-    if lhs.subjects != rhs.subjects {return false}
-    if lhs.unknownFields != rhs.unknownFields {return false}
-    return true
-  }
-}
-
-nonisolated extension Reflectionread_V1_SuggestSkillsResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
-  public static let protoMessageName: String = _protobuf_package + ".SuggestSkillsResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}skills\0\u{1}cached\0")
-
-  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeRepeatedStringField(value: &self.skills) }()
-      case 2: try { try decoder.decodeSingularBoolField(value: &self.cached) }()
-      default: break
-      }
-    }
-  }
-
-  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    if !self.skills.isEmpty {
-      try visitor.visitRepeatedStringField(value: self.skills, fieldNumber: 1)
-    }
-    if self.cached != false {
-      try visitor.visitSingularBoolField(value: self.cached, fieldNumber: 2)
-    }
-    try unknownFields.traverse(visitor: &visitor)
-  }
-
-  public static func ==(lhs: Reflectionread_V1_SuggestSkillsResponse, rhs: Reflectionread_V1_SuggestSkillsResponse) -> Bool {
-    if lhs.skills != rhs.skills {return false}
-    if lhs.cached != rhs.cached {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

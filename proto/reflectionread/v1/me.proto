@@ -2,20 +2,14 @@ syntax = "proto3";
 
 package reflectionread.v1;
 
-import "google/protobuf/field_mask.proto";
-import "google/protobuf/timestamp.proto";
 import "reflectionread/v1/common.proto";
 
-// MeService manages reader profile, avatar uploads, AI consent, GDPR data export, and account deletion.
-// Mutating RPCs accept an optional idempotency-key RPC metadata header.
+// MeService manages account metadata, AI consent, and full account deletion.
 service MeService {
   rpc GetMe(GetMeRequest) returns (GetMeResponse);
-  rpc UpdateMe(UpdateMeRequest) returns (UpdateMeResponse);
   rpc DeleteMe(DeleteMeRequest) returns (DeleteMeResponse);
-  rpc InitAvatarUpload(InitAvatarUploadRequest) returns (InitAvatarUploadResponse);
   rpc RecordAiConsent(RecordAiConsentRequest) returns (RecordAiConsentResponse);
   rpc RevokeAiConsent(RevokeAiConsentRequest) returns (RevokeAiConsentResponse);
-  rpc ExportMyData(ExportMyDataRequest) returns (ExportMyDataResponse);
 }
 
 message GetMeRequest {}
@@ -24,33 +18,9 @@ message GetMeResponse {
   UserProfile profile = 1;
 }
 
-// UpdateMeRequest requires update_mask with proto snake_case field paths.
-// An included path whose field is unset clears a nullable column or empties repeated focus_skills.
-message UpdateMeRequest {
-  optional string display_name = 1;
-  optional string role_headline = 2;
-  optional string bio = 3;
-  optional string avatar_gcs_key = 4;
-  repeated string focus_skills = 5;
-  google.protobuf.FieldMask update_mask = 6;
-}
-
-message UpdateMeResponse {
-  UserProfile profile = 1;
-}
-
 message DeleteMeRequest {}
 
 message DeleteMeResponse {}
-
-message InitAvatarUploadRequest {
-  string content_type = 1;
-  int64 size_bytes = 2;
-}
-
-message InitAvatarUploadResponse {
-  SignedUpload upload = 1;
-}
 
 message RecordAiConsentRequest {
   string consent_version = 1;
@@ -64,13 +34,4 @@ message RevokeAiConsentRequest {}
 
 message RevokeAiConsentResponse {
   UserProfile profile = 1;
-}
-
-message ExportMyDataRequest {}
-
-message ExportMyDataResponse {
-  bytes json_data = 1;
-  string filename = 2;
-  google.protobuf.Timestamp exported_at = 3;
-  string schema_version = 4;
 }
