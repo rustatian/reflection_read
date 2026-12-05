@@ -1,0 +1,50 @@
+syntax = "proto3";
+
+package reflectionread.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// VaultService stores zero-knowledge key-wrapping metadata for client-side E2EE vaults.
+service VaultService {
+  rpc GetVault(GetVaultRequest) returns (GetVaultResponse);
+  rpc CreateVault(CreateVaultRequest) returns (CreateVaultResponse);
+  rpc RotateRecoveryKey(RotateRecoveryKeyRequest) returns (RotateRecoveryKeyResponse);
+}
+
+message UserVault {
+  uint32 vault_version = 1;
+  string kdf_id = 2;
+  bytes recovery_salt = 3;
+  bytes wrapped_master_key = 4;
+  uint32 recovery_key_version = 5;
+  google.protobuf.Timestamp created_at = 6;
+  google.protobuf.Timestamp updated_at = 7;
+}
+
+message GetVaultRequest {}
+
+message GetVaultResponse {
+  UserVault vault = 1;
+}
+
+message CreateVaultRequest {
+  uint32 vault_version = 1;
+  string kdf_id = 2;
+  bytes recovery_salt = 3;
+  bytes wrapped_master_key = 4;
+}
+
+message CreateVaultResponse {
+  UserVault vault = 1;
+}
+
+message RotateRecoveryKeyRequest {
+  uint32 expected_recovery_key_version = 1;
+  string kdf_id = 2;
+  bytes recovery_salt = 3;
+  bytes wrapped_master_key = 4;
+}
+
+message RotateRecoveryKeyResponse {
+  UserVault vault = 1;
+}
