@@ -5,6 +5,7 @@ public struct SyncReport: Sendable, Equatable {
     public let pendingOutboxCount: Int
     public let syncedProfile: ReaderProfile?
     public let skippedBecauseVaultLocked: Bool
+    public let pausedBecauseProRequired: Bool
 
     public init(
         flushedCount: Int = 0,
@@ -12,7 +13,8 @@ public struct SyncReport: Sendable, Equatable {
         finalCursor: Int64 = 0,
         pendingOutboxCount: Int = 0,
         syncedProfile: ReaderProfile? = nil,
-        skippedBecauseVaultLocked: Bool = false
+        skippedBecauseVaultLocked: Bool = false,
+        pausedBecauseProRequired: Bool = false
     ) {
         self.flushedCount = flushedCount
         self.pulledPages = pulledPages
@@ -20,5 +22,6 @@ public struct SyncReport: Sendable, Equatable {
         self.pendingOutboxCount = pendingOutboxCount
         self.syncedProfile = syncedProfile
         self.skippedBecauseVaultLocked = skippedBecauseVaultLocked
+        self.pausedBecauseProRequired = pausedBecauseProRequired
     }
 }

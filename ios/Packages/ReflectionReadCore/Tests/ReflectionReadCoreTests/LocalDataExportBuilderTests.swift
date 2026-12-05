@@ -19,9 +19,11 @@ struct LocalDataExportBuilderTests {
             focusSkillNames: ["Architecture", "Habits"],
             aiConsentAt: fixedDate,
             voiceMinutesUsed: 3.5,
-            voiceMinutesLimit: 10,
+            voiceMinutesLimit: 120,
             reflectionsUsed: 1,
-            reflectionsLimit: 2,
+            reflectionsLimit: 30,
+            insightsUsed: 2,
+            insightsLimit: 30,
             periodResetsAt: fixedDate.addingTimeInterval(86_400),
             updatedAt: fixedDate
         )
@@ -105,7 +107,7 @@ struct LocalDataExportBuilderTests {
             id: "user-1",
             aiConsentAt: nil,
             entitlement: EntitlementInfo(tier: .free, status: .active, expiresAt: nil, willRenew: false, updatedAt: fixedDate),
-            quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 10, reflectionsUsed: 0, reflectionsLimit: 2, periodResetsAt: fixedDate),
+            quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 5, reflectionsUsed: 0, reflectionsLimit: 2, insightsUsed: 0, insightsLimit: 2, periodResetsAt: fixedDate),
             updatedAt: fixedDate
         )
 
@@ -133,6 +135,12 @@ struct LocalDataExportBuilderTests {
 
         let exportedInsights = try #require(decoded["insights"] as? [[String: Any]])
         #expect(exportedInsights.count == 1)
+
+        let exportedQuota = try #require(decoded["quota"] as? [String: Any])
+        #expect(exportedQuota["voice_minutes_limit"] as? Int == 120)
+        #expect(exportedQuota["reflections_limit"] as? Int == 30)
+        #expect(exportedQuota["insights_used"] as? Int == 2)
+        #expect(exportedQuota["insights_limit"] as? Int == 30)
     }
 
     @Test("Uses account-only fallbackProfile with empty identity defaults when SwiftData store is empty")
@@ -145,7 +153,7 @@ struct LocalDataExportBuilderTests {
             id: "user-empty",
             aiConsentAt: fixedDate,
             entitlement: EntitlementInfo(tier: .pro, status: .active, expiresAt: nil, willRenew: true, updatedAt: fixedDate),
-            quota: QuotaInfo(voiceMinutesUsed: 3, voiceMinutesLimit: 120, reflectionsUsed: 1, reflectionsLimit: 50, periodResetsAt: fixedDate),
+            quota: QuotaInfo(voiceMinutesUsed: 3, voiceMinutesLimit: 120, reflectionsUsed: 1, reflectionsLimit: 30, insightsUsed: 4, insightsLimit: 30, periodResetsAt: fixedDate),
             updatedAt: fixedDate
         )
 
@@ -158,6 +166,12 @@ struct LocalDataExportBuilderTests {
         #expect(profile["bio"] == nil)
         #expect((profile["focus_skills"] as? [String]) == [])
         #expect(profile["ai_consent_at"] as? String != nil)
+
+        let exportedQuota = try #require(decoded["quota"] as? [String: Any])
+        #expect(exportedQuota["voice_minutes_limit"] as? Int == 120)
+        #expect(exportedQuota["reflections_limit"] as? Int == 30)
+        #expect(exportedQuota["insights_used"] as? Int == 4)
+        #expect(exportedQuota["insights_limit"] as? Int == 30)
     }
 
     @Test("Does not resurrect cleared profile consent from stale fallbackProfile")
@@ -209,7 +223,7 @@ struct LocalDataExportBuilderTests {
             id: "user-1",
             aiConsentAt: fixedDate,
             entitlement: EntitlementInfo(tier: .free, status: .active, expiresAt: nil, willRenew: false, updatedAt: fixedDate),
-            quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 10, reflectionsUsed: 0, reflectionsLimit: 2, periodResetsAt: fixedDate),
+            quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 5, reflectionsUsed: 0, reflectionsLimit: 2, insightsUsed: 0, insightsLimit: 2, periodResetsAt: fixedDate),
             updatedAt: fixedDate
         )
 

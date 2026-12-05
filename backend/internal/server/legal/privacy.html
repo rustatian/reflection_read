@@ -84,7 +84,7 @@
 
     <h2>3. Purposes and Legal Bases (GDPR Article 6)</h2>
     <ul>
-      <li><strong>Contract performance (GDPR Article 6(1)(b)):</strong> Authenticating your account, relaying your client-encrypted sync records and encrypted media blobs across your devices, searching public book catalog metadata, and managing Pro subscription entitlements.</li>
+      <li><strong>Contract performance (GDPR Article 6(1)(b)):</strong> Authenticating your account, searching public book catalog metadata, managing Free (local on-device library up to 5 books) and Pro ($2.99/month or $24.99/year) subscription entitlements, and relaying client-encrypted sync records and encrypted media blobs across devices for Pro subscribers.</li>
       <li><strong>Explicit consent (GDPR Article 6(1)(a)):</strong> Running optional stateless cloud AI features (voice transcription, book reflections, reading insights, and book skill suggestions). Providing cloud AI consent is voluntary; you can keep Cloud AI switched off for 100% local-only reading notes and optional on-device Apple speech transcription where your device locale is supported.</li>
       <li><strong>Legal obligation (GDPR Article 6(1)(c) and Article 7(1)):</strong> Recording append-only AI consent grant and withdrawal events (timestamp and policy version) to demonstrate consent compliance.</li>
       <li><strong>Legitimate interest (GDPR Article 6(1)(f)):</strong> Protecting service security, rotating authentication sessions, preventing abuse, and enforcing fair-use AI cost caps.</li>
@@ -111,7 +111,7 @@
 
     <h2>8. Data Retention and Account Deletion</h2>
     <ul>
-      <li><strong>Active account data:</strong> Encrypted vault metadata, opaque ciphertext sync records, encrypted media blobs, subscription entitlements, non-content monthly AI counters, and consent audit events are kept while your account remains active.</li>
+      <li><strong>Active account data and subscription expiry:</strong> Subscription entitlements, non-content monthly AI counters, and consent audit events are kept while your account remains active. If a Pro subscription expires or is canceled, your local library stays available, cloud sync uploads pause, and any previously synced encrypted records and blobs remain dormant and readable until you renew Pro or erase your account via <strong>Me -&gt; Delete account</strong>.</li>
       <li><strong>Sessions and caches:</strong> Access tokens expire after 15 minutes; rotating refresh sessions expire after 60 days or immediately on sign-out or deletion. Non-personal book catalog search cache entries expire automatically after 24 hours.</li>
       <li><strong>Encrypted database backups:</strong> Automated encrypted Cloud SQL backups are retained for 7 days in <code>europe-west4</code> and contain only opaque client-encrypted ciphertext for your reading content.</li>
       <li><strong>Permanent account deletion:</strong> Open <strong>Me -&gt; Delete account</strong> inside the app at any time. Account deletion immediately revokes active sessions and Sign in with Apple refresh tokens (when applicable), deletes your opaque RevenueCat customer record, deletes all encrypted Cloud Storage blobs under your prefix with zero soft-delete retention, hard-deletes your user row cascading <code>user_vaults</code>, <code>encrypted_records</code>, <code>encrypted_blobs</code>, entitlements, usage counters, and consent events, and wipes local Keychain vault keys, auth tokens, SwiftData records, cached media, and temporary export files.</li>

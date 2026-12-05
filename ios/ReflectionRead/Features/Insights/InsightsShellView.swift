@@ -25,6 +25,7 @@ struct InsightsShellView: View {
     let syncCoordinator: AppSyncCoordinator?
     let hasAIConsent: Bool
     let onRequestAIConsent: () -> Void
+    let onUpgradeToPro: (String?) -> Void
 
     @State private var selectedPeriod: InsightsPeriodSelection = .year
     @State private var navigationPath: [InsightsRoute]
@@ -35,11 +36,13 @@ struct InsightsShellView: View {
         syncCoordinator: AppSyncCoordinator?,
         hasAIConsent: Bool = true,
         onRequestAIConsent: @escaping () -> Void = {},
+        onUpgradeToPro: @escaping (String?) -> Void = { _ in },
         previewOpensTimeline: Bool = false
     ) {
         self.syncCoordinator = syncCoordinator
         self.hasAIConsent = hasAIConsent
         self.onRequestAIConsent = onRequestAIConsent
+        self.onUpgradeToPro = onUpgradeToPro
         #if DEBUG
         _navigationPath = State(initialValue: previewOpensTimeline ? [.timeline] : [])
         #else
@@ -376,6 +379,8 @@ struct InsightsShellView: View {
             _ = try await syncCoordinator.refreshInsights(period: selectedPeriod.apiPeriod)
         } catch .consentRequired {
             onRequestAIConsent()
+        } catch let error where error.isMonthlyQuotaExceeded {
+            onUpgradeToPro(error.localizedDescription)
         } catch {
             errorMessage = error.localizedDescription
         }

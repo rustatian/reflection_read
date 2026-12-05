@@ -878,8 +878,9 @@ func TestAuthGRPCAndConnectFlows(t *testing.T) {
 		if first.GetUser().GetId() == "" ||
 			first.GetUser().GetEntitlement().GetTier() != reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_FREE ||
 			first.GetUser().GetEntitlement().GetStatus() != reflectionreadv1.EntitlementStatus_ENTITLEMENT_STATUS_ACTIVE ||
-			first.GetUser().GetQuota().GetVoiceMinutesLimit() != 10 ||
-			first.GetUser().GetQuota().GetReflectionsLimit() != 2 {
+			first.GetUser().GetQuota().GetVoiceMinutesLimit() != 5 ||
+			first.GetUser().GetQuota().GetReflectionsLimit() != 2 ||
+			first.GetUser().GetQuota().GetInsightsLimit() != 2 {
 			t.Fatalf("unexpected user profile: %+v", first.GetUser())
 		}
 		if cc := firstRes.Header().Get("Cache-Control"); cc != "no-store" {

@@ -19,7 +19,7 @@ const (
 	// DefaultRevenueCatBaseURL is the production RevenueCat REST API v2 base URL.
 	DefaultRevenueCatBaseURL = "https://api.revenuecat.com"
 	// DefaultEntitlementLookupKey is the default RevenueCat entitlement lookup key unlocking Pro quotas.
-	DefaultEntitlementLookupKey = "pro"
+	DefaultEntitlementLookupKey = "reflection_read_pro"
 
 	defaultHTTPTimeout    = 10 * time.Second
 	maxSubscriberBodySize = 1 << 20

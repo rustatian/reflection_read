@@ -310,6 +310,8 @@ type QuotaSummary struct {
 	ReflectionsUsed   int32                  `protobuf:"varint,3,opt,name=reflections_used,json=reflectionsUsed,proto3" json:"reflections_used,omitempty"`
 	ReflectionsLimit  int32                  `protobuf:"varint,4,opt,name=reflections_limit,json=reflectionsLimit,proto3" json:"reflections_limit,omitempty"`
 	PeriodResetsAt    *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=period_resets_at,json=periodResetsAt,proto3" json:"period_resets_at,omitempty"`
+	InsightsUsed      int32                  `protobuf:"varint,6,opt,name=insights_used,json=insightsUsed,proto3" json:"insights_used,omitempty"`
+	InsightsLimit     int32                  `protobuf:"varint,7,opt,name=insights_limit,json=insightsLimit,proto3" json:"insights_limit,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -377,6 +379,20 @@ func (x *QuotaSummary) GetPeriodResetsAt() *timestamppb.Timestamp {
 		return x.PeriodResetsAt
 	}
 	return nil
+}
+
+func (x *QuotaSummary) GetInsightsUsed() int32 {
+	if x != nil {
+		return x.InsightsUsed
+	}
+	return 0
+}
+
+func (x *QuotaSummary) GetInsightsLimit() int32 {
+	if x != nil {
+		return x.InsightsLimit
+	}
+	return 0
 }
 
 // UserProfile carries non-content account metadata only; reader profile fields live inside client-side E2EE records.
@@ -545,13 +561,15 @@ const file_reflectionread_v1_common_proto_rawDesc = "" +
 	"\n" +
 	"will_renew\x18\x04 \x01(\bR\twillRenew\x129\n" +
 	"\n" +
-	"updated_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\x8a\x02\n" +
+	"updated_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\xd6\x02\n" +
 	"\fQuotaSummary\x12,\n" +
 	"\x12voice_minutes_used\x18\x01 \x01(\x01R\x10voiceMinutesUsed\x12.\n" +
 	"\x13voice_minutes_limit\x18\x02 \x01(\x05R\x11voiceMinutesLimit\x12)\n" +
 	"\x10reflections_used\x18\x03 \x01(\x05R\x0freflectionsUsed\x12+\n" +
 	"\x11reflections_limit\x18\x04 \x01(\x05R\x10reflectionsLimit\x12D\n" +
-	"\x10period_resets_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x0eperiodResetsAt\"\xb6\x02\n" +
+	"\x10period_resets_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x0eperiodResetsAt\x12#\n" +
+	"\rinsights_used\x18\x06 \x01(\x05R\finsightsUsed\x12%\n" +
+	"\x0einsights_limit\x18\a \x01(\x05R\rinsightsLimit\"\xb6\x02\n" +
 	"\vUserProfile\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12>\n" +
 	"\rai_consent_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\vaiConsentAt\x12G\n" +

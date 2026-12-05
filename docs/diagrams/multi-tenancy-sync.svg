@@ -97,7 +97,7 @@
   <text x="40" y="347" class="mono code">HKDF-SHA256 + AES-256-GCM</text>
   <text x="40" y="365" class="mono code">AAD binds uid, recID, ver</text>
   <text x="40" y="383" class="mono code">RRE1 chunked blobs -&gt; GCS</text>
-  <text x="40" y="401" class="sans muted">SyncService.PushRecords</text>
+  <text x="40" y="401" class="sans muted">Pro-gated PushRecords &amp; blobs</text>
   <text x="40" y="416" class="sans muted">Version conflict -&gt; LWW retry</text>
 
   <line x1="260" y1="364" x2="288" y2="364" stroke="#1b6e42" stroke-width="1.6" marker-end="url(#arr-green)"/>

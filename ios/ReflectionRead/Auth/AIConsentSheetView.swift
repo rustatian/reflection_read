@@ -31,7 +31,7 @@ struct AIConsentSheetView: View {
                         .font(AppTypography.sectionTitle)
                         .foregroundStyle(palette.textPrimary)
 
-                    Text("Your library syncs end-to-end encrypted. Reflection Read sends content to EU Vertex AI only when you ask to transcribe a voice thought, generate a book reflection, or refresh reading insights.")
+                    Text("Your library stays private on your device, with end-to-end encrypted cloud sync on Pro. Reflection Read sends content to EU Vertex AI only when you ask to transcribe a voice thought, generate a book reflection, or refresh reading insights.")
                         .font(AppTypography.subheadline)
                         .foregroundStyle(palette.textSecondary)
                 }

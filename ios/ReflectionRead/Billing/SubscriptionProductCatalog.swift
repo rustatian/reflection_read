@@ -11,6 +11,7 @@ enum SubscriptionProductCatalog {
     static let monthlyProductID = "com.rustatian.reflectionread.pro.monthly"
     static let annualProductID = "com.rustatian.reflectionread.pro.annual"
     static let defaultEntitlementLookupKey = "reflection_read_pro"
+    static let freeBookLimit = 5
     static let allProductIDs = [annualProductID, monthlyProductID]
 
     static func missingProductIDs(from loadedProductIDs: Set<String>) -> [String] {
@@ -21,27 +22,39 @@ enum SubscriptionProductCatalog {
     static let comparisonRows: [SubscriptionComparisonRow] = [
         SubscriptionComparisonRow(
             id: "books",
-            feature: "Books & text notes",
-            freeValue: "Unlimited",
+            feature: "Books & library",
+            freeValue: "Up to 5 books",
             proValue: "Unlimited"
         ),
         SubscriptionComparisonRow(
+            id: "sync",
+            feature: "Zero-knowledge E2EE sync",
+            freeValue: "This device",
+            proValue: "All devices"
+        ),
+        SubscriptionComparisonRow(
+            id: "backup",
+            feature: "Encrypted media backup",
+            freeValue: "Local only",
+            proValue: "5 GB cloud"
+        ),
+        SubscriptionComparisonRow(
             id: "voice",
-            feature: "Voice transcription",
-            freeValue: "10 min / mo",
-            proValue: "300 min / mo"
+            feature: "Cloud voice transcription",
+            freeValue: "5 min / mo",
+            proValue: "120 min / mo"
         ),
         SubscriptionComparisonRow(
             id: "reflections",
             feature: "AI book reflections",
             freeValue: "2 / mo",
-            proValue: "150 / mo"
+            proValue: "30 / mo"
         ),
         SubscriptionComparisonRow(
             id: "insights",
-            feature: "Reading insights & timeline",
-            freeValue: "Included",
-            proValue: "Included"
+            feature: "AI reading insights",
+            freeValue: "2 / mo",
+            proValue: "30 / mo"
         ),
     ]
 

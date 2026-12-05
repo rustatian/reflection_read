@@ -84,6 +84,8 @@ func newAppDeps(pool *pgxpool.Pool, logger *slog.Logger, limits apiLimits) *appD
 			ProVoiceMinutesLimit:   limits.quota.ProVoiceMinutes,
 			FreeReflectionsLimit:   limits.quota.FreeReflections,
 			ProReflectionsLimit:    limits.quota.ProReflections,
+			FreeInsightsLimit:      limits.quota.FreeInsights,
+			ProInsightsLimit:       limits.quota.ProInsights,
 			DailyAICostLimitMicros: limits.dailyAICostLimitMicros,
 			Logger:                 logger,
 		},

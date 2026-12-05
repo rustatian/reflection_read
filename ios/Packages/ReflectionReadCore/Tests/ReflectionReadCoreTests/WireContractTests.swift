@@ -24,6 +24,18 @@ struct WireContractTests {
 
     private static let errorCases: [APIErrorCase] = [
         APIErrorCase(name: "unauthenticated", code: .unauthenticated, message: "auth required", expected: .unauthenticated),
+        APIErrorCase(
+            name: "permission denied pro_required",
+            code: .permissionDenied,
+            message: "pro_required",
+            expected: .proRequired("Reflection Read Pro is required for end-to-end encrypted cloud sync.")
+        ),
+        APIErrorCase(
+            name: "permission denied generic does not map to proRequired",
+            code: .permissionDenied,
+            message: "forbidden",
+            expected: .failedPrecondition("forbidden")
+        ),
         APIErrorCase(name: "consent required", code: .failedPrecondition, message: "consent_required", expected: .consentRequired),
         APIErrorCase(name: "invalid argument", code: .invalidArgument, message: "bad uuid", expected: .invalidArgument("bad uuid")),
         APIErrorCase(name: "not found", code: .notFound, message: "blob not found", expected: .notFound("blob not found")),

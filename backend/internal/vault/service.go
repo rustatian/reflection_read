@@ -46,12 +46,14 @@ var (
 // ServiceConfig configures the zero-knowledge VaultService.
 type ServiceConfig struct {
 	Pool   *pgxpool.Pool
+	Now    func() time.Time
 	Logger *slog.Logger
 }
 
 // Service manages opaque client-side key-wrapping metadata in user_vaults.
 type Service struct {
 	pool   *pgxpool.Pool
+	now    func() time.Time
 	logger *slog.Logger
 }
 
@@ -84,14 +86,22 @@ type RotateRecoveryKeyInput struct {
 
 // NewService constructs a VaultService backed by PostgreSQL.
 func NewService(cfg *ServiceConfig) *Service {
-	var pool *pgxpool.Pool
-	var logger *slog.Logger
+	var (
+		pool   *pgxpool.Pool
+		nowFn  func() time.Time
+		logger *slog.Logger
+	)
 	if cfg != nil {
 		pool = cfg.Pool
+		nowFn = cfg.Now
 		logger = cfg.Logger
+	}
+	if nowFn == nil {
+		nowFn = time.Now
 	}
 	return &Service{
 		pool:   pool,
+		now:    nowFn,
 		logger: cmp.Or(logger, slog.Default()),
 	}
 }
@@ -134,8 +144,24 @@ func (s *Service) CreateVault(ctx context.Context, userID uuid.UUID, in *CreateV
 		return nil, err
 	}
 
+	now := s.now().UTC()
 	var out UserVault
 	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+		var exists int
+		if err := tx.QueryRow(ctx, `SELECT 1 FROM users WHERE id = $1`, userID.String()).Scan(&exists); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return auth.ErrUserNotFound
+			}
+			return fmt.Errorf("verify vault user exists: %w", err)
+		}
+		isPro, err := auth.HasActiveProTx(ctx, tx, userID, now)
+		if err != nil {
+			return err
+		}
+		if !isPro {
+			return auth.ErrProRequired
+		}
+
 		v, err := scanUserVault(tx.QueryRow(ctx, `
 			INSERT INTO user_vaults (
 				user_id, vault_version, kdf_id, recovery_salt, wrapped_master_key, recovery_key_version
@@ -172,8 +198,24 @@ func (s *Service) RotateRecoveryKey(ctx context.Context, userID uuid.UUID, in *R
 		return nil, err
 	}
 
+	now := s.now().UTC()
 	var out UserVault
 	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+		var userExists int
+		if err := tx.QueryRow(ctx, `SELECT 1 FROM users WHERE id = $1`, userID.String()).Scan(&userExists); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return auth.ErrUserNotFound
+			}
+			return fmt.Errorf("verify vault user exists: %w", err)
+		}
+		isPro, err := auth.HasActiveProTx(ctx, tx, userID, now)
+		if err != nil {
+			return err
+		}
+		if !isPro {
+			return auth.ErrProRequired
+		}
+
 		v, err := scanUserVault(tx.QueryRow(ctx, `
 			UPDATE user_vaults
 			SET kdf_id = $2,

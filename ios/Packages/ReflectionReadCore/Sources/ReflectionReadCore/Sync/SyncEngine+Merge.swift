@@ -627,6 +627,8 @@ extension SyncEngine {
         profile.voiceMinutesLimit = remote.quota.voiceMinutesLimit
         profile.reflectionsUsed = remote.quota.reflectionsUsed
         profile.reflectionsLimit = remote.quota.reflectionsLimit
+        profile.insightsUsed = remote.quota.insightsUsed
+        profile.insightsLimit = remote.quota.insightsLimit
         profile.periodResetsAt = remote.quota.periodResetsAt
     }
 

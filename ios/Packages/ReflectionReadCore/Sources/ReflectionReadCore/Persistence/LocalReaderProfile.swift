@@ -17,6 +17,8 @@ public final class LocalReaderProfile {
     public var voiceMinutesLimit: Int
     public var reflectionsUsed: Int
     public var reflectionsLimit: Int
+    public var insightsUsed: Int = 0
+    public var insightsLimit: Int = 2
     public var periodResetsAt: Date
     public var updatedAt: Date
     public var syncSeq: Int64 = 0
@@ -32,9 +34,11 @@ public final class LocalReaderProfile {
         focusSkillNames: [String] = [],
         aiConsentAt: Date? = nil,
         voiceMinutesUsed: Double = 0,
-        voiceMinutesLimit: Int = 10,
+        voiceMinutesLimit: Int = 5,
         reflectionsUsed: Int = 0,
         reflectionsLimit: Int = 2,
+        insightsUsed: Int = 0,
+        insightsLimit: Int = 2,
         periodResetsAt: Date = .distantFuture,
         updatedAt: Date = .distantPast,
         syncSeq: Int64 = 0,
@@ -52,6 +56,8 @@ public final class LocalReaderProfile {
         self.voiceMinutesLimit = voiceMinutesLimit
         self.reflectionsUsed = reflectionsUsed
         self.reflectionsLimit = reflectionsLimit
+        self.insightsUsed = insightsUsed
+        self.insightsLimit = insightsLimit
         self.periodResetsAt = periodResetsAt
         self.updatedAt = updatedAt
         self.syncSeq = syncSeq

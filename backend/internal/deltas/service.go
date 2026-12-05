@@ -190,6 +190,13 @@ func (s *Service) PushRecords(ctx context.Context, userID uuid.UUID, items []Pus
 			}
 			return fmt.Errorf("verify sync user exists: %w", err)
 		}
+		isPro, err := auth.HasActiveProTx(ctx, tx, userID, now)
+		if err != nil {
+			return err
+		}
+		if !isPro {
+			return auth.ErrProRequired
+		}
 
 		for i := range validated {
 			item := &validated[i]
@@ -364,6 +371,13 @@ func (s *Service) InitBlobUpload(ctx context.Context, userID uuid.UUID, rawBlobI
 					return auth.ErrUserNotFound
 				}
 				return fmt.Errorf("verify blob upload user exists: %w", err)
+			}
+			isPro, err := auth.HasActiveProTx(ctx, tx, userID, now)
+			if err != nil {
+				return err
+			}
+			if !isPro {
+				return auth.ErrProRequired
 			}
 
 			var usedBytes int64

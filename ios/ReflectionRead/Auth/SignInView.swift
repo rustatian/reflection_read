@@ -135,7 +135,7 @@ struct SignInView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("No passwords stored. Your library syncs end-to-end encrypted, and optional cloud AI requires your explicit consent.")
+                    Text("No passwords stored. Your library stays private on your device, Pro syncs end-to-end encrypted, and optional cloud AI requires your explicit consent.")
                         .font(AppTypography.footnote)
                         .foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)

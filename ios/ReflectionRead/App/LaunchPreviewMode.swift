@@ -271,10 +271,12 @@ enum LaunchPreviewMode: String, Sendable {
                 bio: "I read non-fiction books about people, leadership, work, psychology and mindfulness. I am curious, I like to reflect and turn insights into real actions.",
                 focusSkillNames: ["Leadership", "Human-centered work", "Psychology", "Habits", "Wellbeing"],
                 aiConsentAt: baseDate,
-                voiceMinutesUsed: 3.5,
-                voiceMinutesLimit: 10,
+                voiceMinutesUsed: 2.5,
+                voiceMinutesLimit: 5,
                 reflectionsUsed: 1,
                 reflectionsLimit: 2,
+                insightsUsed: 1,
+                insightsLimit: 2,
                 updatedAt: baseDate
             )
         )
@@ -288,10 +290,12 @@ enum LaunchPreviewMode: String, Sendable {
             aiConsentAt: hasConsent ? .now : nil,
             entitlement: EntitlementInfo(tier: .free, status: .active),
             quota: QuotaInfo(
-                voiceMinutesUsed: 3.5,
-                voiceMinutesLimit: 10,
+                voiceMinutesUsed: 2.5,
+                voiceMinutesLimit: 5,
                 reflectionsUsed: 1,
-                reflectionsLimit: 2
+                reflectionsLimit: 2,
+                insightsUsed: 1,
+                insightsLimit: 2
             ),
             updatedAt: .now
         )

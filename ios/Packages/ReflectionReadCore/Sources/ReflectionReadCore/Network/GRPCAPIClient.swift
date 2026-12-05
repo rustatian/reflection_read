@@ -98,6 +98,18 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
         return response.items.map(SyncProtoMapper.mapBookSearchItem)
     }
 
+    public func getMe() async throws(APIError) -> ReaderProfile {
+        let options = callOptions()
+        let response = try await runAuthenticatedRPC { grpcClient in
+            let client = Reflectionread_V1_MeService.Client(wrapping: grpcClient)
+            return try await client.getMe(Reflectionread_V1_GetMeRequest(), options: options)
+        }
+        guard response.hasProfile else {
+            throw .unavailable("Received empty profile response from the server.")
+        }
+        return ProtoMapper.mapProfile(response.profile)
+    }
+
     public func deleteMe() async throws(APIError) {
         let options = callOptions()
         _ = try await runAuthenticatedRPC { grpcClient in

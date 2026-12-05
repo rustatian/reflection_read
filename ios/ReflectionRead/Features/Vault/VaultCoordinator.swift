@@ -17,6 +17,7 @@ final class VaultCoordinator {
     var pendingRecoveryKeyDisplay: String?
     var onVaultCreated: (@MainActor (String) async -> Void)?
     var onVaultUnlocked: (@MainActor (String) async -> Void)?
+    var onProRequired: (@MainActor (String) -> Void)?
 
     init(
         apiClient: (any VaultAPIClientProtocol)?,
@@ -113,6 +114,12 @@ final class VaultCoordinator {
                 recoverySalt: wrapped.recoverySalt,
                 wrappedMasterKey: wrapped.wrappedMasterKey
             )
+        } catch let .proRequired(message) {
+            guard !Task.isCancelled, generation == startGeneration else { return false }
+            errorMessage = message
+            activeSheet = nil
+            onProRequired?(message)
+            return false
         } catch .alreadyExists {
             guard !Task.isCancelled, generation == startGeneration else { return false }
             await refreshStatus(userID: userID, allowAutoPresentUnlock: false)
@@ -277,6 +284,12 @@ final class VaultCoordinator {
             state = .unlocked(vault: updatedVault, isSyncedToICloud: storedKey.isSyncedToICloud)
             pendingRecoveryKeyDisplay = newRecoveryKey.formatted
             return true
+        } catch let .proRequired(message) {
+            guard !Task.isCancelled, generation == startGeneration else { return false }
+            errorMessage = message
+            activeSheet = nil
+            onProRequired?(message)
+            return false
         } catch .failedPrecondition {
             guard !Task.isCancelled, generation == startGeneration else { return false }
             await refreshStatus(userID: userID, allowAutoPresentUnlock: false)

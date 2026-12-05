@@ -58,6 +58,8 @@ type ServiceConfig struct {
 	ProVoiceMinutesLimit   int
 	FreeReflectionsLimit   int
 	ProReflectionsLimit    int
+	FreeInsightsLimit      int
+	ProInsightsLimit       int
 	DailyAICostLimitMicros int64
 	Logger                 *slog.Logger
 	Now                    func() time.Time
@@ -71,6 +73,8 @@ type Service struct {
 	proVoiceMinutesLimit   int
 	freeReflectionsLimit   int
 	proReflectionsLimit    int
+	freeInsightsLimit      int
+	proInsightsLimit       int
 	dailyAICostLimitMicros int64
 	logger                 *slog.Logger
 	now                    func() time.Time
@@ -152,6 +156,8 @@ func NewService(cfg *ServiceConfig) *Service {
 		proVoiceMinutesLimit:   defaults.ProVoiceMinutes,
 		freeReflectionsLimit:   defaults.FreeReflections,
 		proReflectionsLimit:    defaults.ProReflections,
+		freeInsightsLimit:      defaults.FreeInsights,
+		proInsightsLimit:       defaults.ProInsights,
 		dailyAICostLimitMicros: db.DefaultDailyAICostLimitMicros,
 		logger:                 slog.Default(),
 		now:                    time.Now,
@@ -176,6 +182,12 @@ func NewService(cfg *ServiceConfig) *Service {
 	}
 	if cfg.ProReflectionsLimit > 0 {
 		svc.proReflectionsLimit = cfg.ProReflectionsLimit
+	}
+	if cfg.FreeInsightsLimit > 0 {
+		svc.freeInsightsLimit = cfg.FreeInsightsLimit
+	}
+	if cfg.ProInsightsLimit > 0 {
+		svc.proInsightsLimit = cfg.ProInsightsLimit
 	}
 	if cfg.DailyAICostLimitMicros > 0 {
 		svc.dailyAICostLimitMicros = cfg.DailyAICostLimitMicros
@@ -237,7 +249,7 @@ func (s *Service) GenerateReflection(ctx context.Context, userID uuid.UUID, in *
 	return res, nil
 }
 
-// GenerateInsight checks the daily cost limit, synthesizes a period insight in memory, and records non-content usage.
+// GenerateInsight checks monthly insight quota and daily cost limit, synthesizes a period insight in memory, and records non-content usage.
 func (s *Service) GenerateInsight(ctx context.Context, userID uuid.UUID, in *InsightInput) (*InsightResult, error) {
 	if s.provider == nil {
 		return nil, errors.New("ai provider is not configured")
@@ -248,7 +260,7 @@ func (s *Service) GenerateInsight(ctx context.Context, userID uuid.UUID, in *Ins
 	}
 
 	now := s.now().UTC()
-	if err := s.checkDailyCostOnly(ctx, now); err != nil {
+	if err := s.checkInsightQuotaAndDailyCost(ctx, userID, now); err != nil {
 		return nil, err
 	}
 
@@ -299,7 +311,7 @@ func (s *Service) checkVoiceQuotaAndDailyCost(ctx context.Context, userID uuid.U
 		if err := db.CheckDailyAICostLimit(ctx, tx, now, s.dailyAICostLimitMicros); err != nil {
 			return err
 		}
-		isPro, err := hasActiveProTx(ctx, tx, userID, now)
+		isPro, err := auth.HasActiveProTx(ctx, tx, userID, now)
 		if err != nil {
 			return err
 		}
@@ -324,6 +336,14 @@ func (s *Service) checkVoiceQuotaAndDailyCost(ctx context.Context, userID uuid.U
 }
 
 func (s *Service) checkReflectionQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, now time.Time) error {
+	return s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "reflect", s.freeReflectionsLimit, s.proReflectionsLimit, "monthly reflection quota reached")
+}
+
+func (s *Service) checkInsightQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, now time.Time) error {
+	return s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "insight", s.freeInsightsLimit, s.proInsightsLimit, "monthly insight quota reached")
+}
+
+func (s *Service) checkOperationCountQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, now time.Time, operation string, freeLimit, proLimit int, exceededMsg string) error {
 	if s.pool == nil {
 		return nil
 	}
@@ -331,25 +351,25 @@ func (s *Service) checkReflectionQuotaAndDailyCost(ctx context.Context, userID u
 		if err := db.CheckDailyAICostLimit(ctx, tx, now, s.dailyAICostLimitMicros); err != nil {
 			return err
 		}
-		isPro, err := hasActiveProTx(ctx, tx, userID, now)
+		isPro, err := auth.HasActiveProTx(ctx, tx, userID, now)
 		if err != nil {
 			return err
 		}
-		limit := s.freeReflectionsLimit
+		limit := freeLimit
 		if isPro {
-			limit = s.proReflectionsLimit
+			limit = proLimit
 		}
 		monthStart, monthEnd := utcMonthWindow(now)
 		var usedCount int64
 		if err := tx.QueryRow(ctx, `
 			SELECT COUNT(*)
 			FROM usage_ledger
-			WHERE user_id = $1 AND operation = 'reflect' AND created_at >= $2 AND created_at < $3
-		`, userID.String(), monthStart, monthEnd).Scan(&usedCount); err != nil {
-			return fmt.Errorf("count monthly reflection usage: %w", err)
+			WHERE user_id = $1 AND operation = $2 AND created_at >= $3 AND created_at < $4
+		`, userID.String(), operation, monthStart, monthEnd).Scan(&usedCount); err != nil {
+			return fmt.Errorf("count monthly %s usage: %w", operation, err)
 		}
 		if usedCount >= int64(limit) {
-			return fmt.Errorf("%w: monthly reflection quota reached", ErrQuotaExceeded)
+			return fmt.Errorf("%w: %s", ErrQuotaExceeded, exceededMsg)
 		}
 		return nil
 	})
@@ -380,23 +400,6 @@ func (s *Service) recordUsageBestEffort(ctx context.Context, userID uuid.UUID, o
 	if err != nil {
 		s.logger.WarnContext(recordCtx, "record stateless ai usage failed", slog.String("operation", operation), slog.String("error", err.Error()))
 	}
-}
-
-func hasActiveProTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time) (bool, error) {
-	var tier, status string
-	var expiresAt *time.Time
-	err := tx.QueryRow(ctx, `
-		SELECT tier, status, expires_at
-		FROM entitlements
-		WHERE user_id = $1
-	`, userID.String()).Scan(&tier, &status, &expiresAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("load entitlement: %w", err)
-	}
-	return auth.HasActiveProEntitlement(tier, status, expiresAt, now), nil
 }
 
 func utcMonthWindow(now time.Time) (time.Time, time.Time) {

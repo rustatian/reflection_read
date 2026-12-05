@@ -289,6 +289,34 @@ struct AddBookViewModelTests {
         #expect(try readContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) == 1)
     }
 
+    @Test
+    func saveBookSuppressesInlineErrorWhenProRequiredTriggersPaywall() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "add-book-pro-cap-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let coverStore = BookCoverFileStore(baseDirectory: tempDir)
+        let savedCoverPath = Mutex<String?>(nil)
+
+        let viewModel = AddBookViewModel(
+            searchBooks: { _, _, _ in [] },
+            suggestSkills: { _, _, _ in [] },
+            saveBook: { _, _, coverUpload throws(APIError) in
+                savedCoverPath.withLock { $0 = coverUpload?.localFilePath }
+                throw .proRequired("Free accounts include up to 5 books.")
+            },
+            coverFileStore: coverStore,
+            debounceDuration: .milliseconds(10)
+        )
+        viewModel.title = "Sixth Book"
+        viewModel.author = "Test Author"
+        await viewModel.setPickedPhotoData(Self.makeSamplePNGData())
+
+        let saved = await viewModel.saveBook()
+        #expect(saved == false)
+        #expect(viewModel.saveErrorMessage == nil)
+        let coverPath = try #require(savedCoverPath.withLock { $0 })
+        #expect(FileManager.default.fileExists(atPath: coverPath) == false)
+    }
+
     private static func makeSamplePNGData() -> Data {
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 60))
         return renderer.pngData { context in
@@ -340,6 +368,7 @@ private struct OfflineLibraryStubAPIClient: APIClientProtocol {
     func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL { throw .unavailable("offline") }
     func deleteBlob(blobID: String) async throws(APIError) { throw .unavailable("offline") }
     func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { throw .unavailable("offline") }
+    func getMe() async throws(APIError) -> ReaderProfile { throw .unavailable("offline") }
     func deleteMe() async throws(APIError) { throw .unavailable("offline") }
     func syncBilling() async throws(APIError) -> BillingSyncResult { throw .unavailable("offline") }
 }

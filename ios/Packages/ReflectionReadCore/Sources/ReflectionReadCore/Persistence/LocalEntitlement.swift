@@ -37,4 +37,18 @@ public final class LocalEntitlement {
         get { EntitlementStatus(rawValue: statusRaw) ?? .unspecified }
         set { statusRaw = newValue.rawValue }
     }
+
+    public var entitlementInfo: EntitlementInfo {
+        EntitlementInfo(
+            tier: tier,
+            status: status,
+            expiresAt: expiresAt,
+            willRenew: willRenew,
+            updatedAt: updatedAt
+        )
+    }
+
+    public func isActivePro(at now: Date) -> Bool {
+        entitlementInfo.isActivePro(at: now)
+    }
 }

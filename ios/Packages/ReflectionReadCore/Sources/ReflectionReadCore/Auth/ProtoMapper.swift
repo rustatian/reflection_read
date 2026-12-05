@@ -49,6 +49,8 @@ public enum ProtoMapper: Sendable {
             voiceMinutesLimit: Int(proto.voiceMinutesLimit),
             reflectionsUsed: Int(proto.reflectionsUsed),
             reflectionsLimit: Int(proto.reflectionsLimit),
+            insightsUsed: Int(proto.insightsUsed),
+            insightsLimit: proto.insightsLimit > 0 ? Int(proto.insightsLimit) : 2,
             periodResetsAt: proto.hasPeriodResetsAt ? proto.periodResetsAt.date : .distantFuture
         )
     }

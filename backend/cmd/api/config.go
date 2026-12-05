@@ -41,6 +41,8 @@ type apiConfig struct {
 	ProVoiceMinutesLimit           string
 	FreeReflectionsLimit           string
 	ProReflectionsLimit            string
+	FreeInsightsLimit              string
+	ProInsightsLimit               string
 	DailyAICostLimitMicros         string
 }
 
@@ -88,6 +90,8 @@ func loadAPIConfig(lookup func(string) string) (*apiConfig, error) {
 		ProVoiceMinutesLimit:           strings.TrimSpace(lookup("PRO_VOICE_MINUTES_LIMIT")),
 		FreeReflectionsLimit:           strings.TrimSpace(lookup("FREE_REFLECTIONS_LIMIT")),
 		ProReflectionsLimit:            strings.TrimSpace(lookup("PRO_REFLECTIONS_LIMIT")),
+		FreeInsightsLimit:              strings.TrimSpace(lookup("FREE_INSIGHTS_LIMIT")),
+		ProInsightsLimit:               strings.TrimSpace(lookup("PRO_INSIGHTS_LIMIT")),
 		DailyAICostLimitMicros:         strings.TrimSpace(lookup("DAILY_AI_COST_LIMIT_MICROS")),
 	}, nil
 }
@@ -125,6 +129,14 @@ func (c *apiConfig) parseLimits() (apiLimits, error) {
 	if err != nil {
 		return apiLimits{}, err
 	}
+	freeInsights, err := parseOptionalPositiveInt("FREE_INSIGHTS_LIMIT", c.FreeInsightsLimit, defaults.FreeInsights)
+	if err != nil {
+		return apiLimits{}, err
+	}
+	proInsights, err := parseOptionalPositiveInt("PRO_INSIGHTS_LIMIT", c.ProInsightsLimit, defaults.ProInsights)
+	if err != nil {
+		return apiLimits{}, err
+	}
 	dailyMicros, err := parseOptionalPositiveInt64("DAILY_AI_COST_LIMIT_MICROS", c.DailyAICostLimitMicros, db.DefaultDailyAICostLimitMicros)
 	if err != nil {
 		return apiLimits{}, err
@@ -136,6 +148,8 @@ func (c *apiConfig) parseLimits() (apiLimits, error) {
 			ProVoiceMinutes:  proVoice,
 			FreeReflections:  freeReflect,
 			ProReflections:   proReflect,
+			FreeInsights:     freeInsights,
+			ProInsights:      proInsights,
 		},
 		dailyAICostLimitMicros: dailyMicros,
 	}, nil

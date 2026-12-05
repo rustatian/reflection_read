@@ -43,11 +43,11 @@ struct BundleReleaseReadinessTests {
     ]
 
     @Test
-    func declaresNonExemptEncryptionFalseInInfoPlist() throws {
+    func declaresNonExemptEncryptionTrueInInfoPlist() throws {
         let value = try #require(
             Bundle.main.object(forInfoDictionaryKey: "ITSAppUsesNonExemptEncryption") as? Bool
         )
-        #expect(value == false)
+        #expect(value == true)
     }
 
     @Test

@@ -20,6 +20,7 @@ struct MainTabShellView: View {
             Tab("Library", systemImage: "book", value: AppTab.library) {
                 LibraryShellView(
                     syncCoordinator: syncCoordinator,
+                    fallbackEntitlement: profile.entitlement,
                     hasAIConsent: profile.hasAIConsent,
                     onRequestAIConsent: {
                         sessionStore.presentAIConsent()
@@ -40,6 +41,9 @@ struct MainTabShellView: View {
                     hasAIConsent: profile.hasAIConsent,
                     onRequestAIConsent: {
                         sessionStore.presentAIConsent()
+                    },
+                    onUpgradeToPro: { reason in
+                        billingCoordinator.presentPaywall(reason: reason)
                     },
                     previewOpensTimeline: previewOpensTimeline
                 )

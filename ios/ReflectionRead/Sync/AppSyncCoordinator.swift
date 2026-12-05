@@ -17,6 +17,7 @@ final class AppSyncCoordinator {
     private(set) var isSyncing = false
     private(set) var lastSyncedAt: Date?
     private(set) var pendingOutboxCount = 0
+    private(set) var isSyncPausedForPro = false
     var onUnauthenticated: (@MainActor () async -> Void)?
     var onProfileSynced: (@MainActor (ReaderProfile) -> Void)?
 
@@ -533,13 +534,19 @@ final class AppSyncCoordinator {
         }
 
         do {
+            let generation = await syncEngine.currentGeneration()
             let report = try await syncEngine.syncNow(ignoreBackoff: ignoreBackoff)
             pendingOutboxCount = report.pendingOutboxCount
+            isSyncPausedForPro = report.pausedBecauseProRequired
             if !report.skippedBecauseVaultLocked {
                 lastSyncedAt = Date()
             }
             if let syncedProfile = report.syncedProfile {
                 onProfileSynced?(syncedProfile)
+            } else if report.skippedBecauseVaultLocked {
+                let profile = try await apiClient.getMe()
+                try await syncEngine.applyAccountMetadata(profile, expectedGeneration: generation)
+                onProfileSynced?(profile)
             }
         } catch .cancelled {
             return
@@ -560,6 +567,7 @@ final class AppSyncCoordinator {
         do {
             try await syncEngine.wipeAllLocalData()
             pendingOutboxCount = 0
+            isSyncPausedForPro = false
             lastSyncedAt = nil
         } catch {
             Self.logger.error("Local store wipe failed: \(error.localizedDescription, privacy: .private)")

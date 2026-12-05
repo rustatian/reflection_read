@@ -111,8 +111,8 @@
   <rect x="448" y="260" width="186" height="114" rx="9" fill="#ffffff" stroke="#8f5a0d" stroke-width="1.75"/>
   <path d="M 448 269 Q 448 260 457 260 L 625 260 Q 634 260 634 269 L 634 284 L 448 284 Z" fill="#fcf3e3"/>
   <text x="460" y="276" class="sans card-title" fill="#8f5a0d">3. Tier Quota Cap</text>
-  <text x="460" y="303" class="mono code">Free: 10m / 2 ref / mo</text>
-  <text x="460" y="320" class="mono code">Pro: 300m / 150 ref</text>
+  <text x="460" y="303" class="mono code">Free: 5m / 2 ref / 2 ins</text>
+  <text x="460" y="320" class="mono code">Pro: 120m / 30 ref / 30 ins</text>
   <text x="460" y="337" class="sans body">Read-only MVCC query</text>
   <text x="460" y="356" class="sans muted">Aggregate ledger counts</text>
 

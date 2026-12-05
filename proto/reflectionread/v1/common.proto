@@ -45,6 +45,8 @@ message QuotaSummary {
   int32 reflections_used = 3;
   int32 reflections_limit = 4;
   google.protobuf.Timestamp period_resets_at = 5;
+  int32 insights_used = 6;
+  int32 insights_limit = 7;
 }
 
 // UserProfile carries non-content account metadata only; reader profile fields live inside client-side E2EE records.

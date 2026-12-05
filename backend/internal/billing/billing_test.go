@@ -1062,7 +1062,7 @@ func TestSyncBillingUnlocksProAndDowngradesQuotas(t *testing.T) {
 	}
 	h.rc.err = nil
 
-	// Sandbox purchase sync immediately unlocks Pro tier and Pro quotas (300 voice min, 150 reflections).
+	// Sandbox purchase sync immediately unlocks Pro tier and Pro quotas (120 voice min, 30 reflections, 30 insights).
 	proExpiry := startNow.Add(30 * 24 * time.Hour)
 	h.rc.state = &billing.SubscriberEntitlement{
 		Tier:              "pro",
@@ -1082,9 +1082,13 @@ func TestSyncBillingUnlocksProAndDowngradesQuotas(t *testing.T) {
 		!syncResp.Msg.GetEntitlement().GetWillRenew() {
 		t.Fatalf("unexpected pro entitlement: %+v", syncResp.Msg.GetEntitlement())
 	}
-	if syncResp.Msg.GetQuota().GetVoiceMinutesLimit() != 300 || syncResp.Msg.GetQuota().GetReflectionsLimit() != 150 {
-		t.Fatalf("pro quota = (%d, %d), want (300, 150)",
-			syncResp.Msg.GetQuota().GetVoiceMinutesLimit(), syncResp.Msg.GetQuota().GetReflectionsLimit())
+	if syncResp.Msg.GetQuota().GetVoiceMinutesLimit() != 120 ||
+		syncResp.Msg.GetQuota().GetReflectionsLimit() != 30 ||
+		syncResp.Msg.GetQuota().GetInsightsLimit() != 30 {
+		t.Fatalf("pro quota = (%d, %d, %d), want (120, 30, 30)",
+			syncResp.Msg.GetQuota().GetVoiceMinutesLimit(),
+			syncResp.Msg.GetQuota().GetReflectionsLimit(),
+			syncResp.Msg.GetQuota().GetInsightsLimit())
 	}
 
 	// GetMe and SyncService.PullRecords both reflect the unlocked Pro entitlement and quota.
@@ -1093,7 +1097,8 @@ func TestSyncBillingUnlocksProAndDowngradesQuotas(t *testing.T) {
 		t.Fatalf("GetMe after SyncBilling: %v", err)
 	}
 	if meResp.Msg.GetProfile().GetEntitlement().GetTier() != reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_PRO ||
-		meResp.Msg.GetProfile().GetQuota().GetReflectionsLimit() != 150 {
+		meResp.Msg.GetProfile().GetQuota().GetReflectionsLimit() != 30 ||
+		meResp.Msg.GetProfile().GetQuota().GetInsightsLimit() != 30 {
 		t.Fatalf("GetMe did not reflect Pro: %+v", meResp.Msg.GetProfile())
 	}
 
@@ -1135,8 +1140,9 @@ func TestSyncBillingUnlocksProAndDowngradesQuotas(t *testing.T) {
 	}
 	if downgradeResp.Msg.GetEntitlement().GetTier() != reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_FREE ||
 		downgradeResp.Msg.GetEntitlement().GetStatus() != reflectionreadv1.EntitlementStatus_ENTITLEMENT_STATUS_REVOKED ||
-		downgradeResp.Msg.GetQuota().GetVoiceMinutesLimit() != 10 ||
-		downgradeResp.Msg.GetQuota().GetReflectionsLimit() != 2 {
+		downgradeResp.Msg.GetQuota().GetVoiceMinutesLimit() != 5 ||
+		downgradeResp.Msg.GetQuota().GetReflectionsLimit() != 2 ||
+		downgradeResp.Msg.GetQuota().GetInsightsLimit() != 2 {
 		t.Fatalf("unexpected downgrade response: %+v", downgradeResp.Msg)
 	}
 }
@@ -1275,7 +1281,7 @@ func TestRevenueCatWebhookLifecycleIdempotencyOutOfOrderAndQuotas(t *testing.T) 
 	ctx := t.Context()
 	userID, token := h.createUser(t)
 
-	// Seed 2 billed reflections in the current month so Free tier (2/mo) is already exhausted while Pro (150/mo) allows more.
+	// Seed 2 billed reflections in the current month so Free tier (2/mo) is already exhausted while Pro (30/mo) allows more.
 	err := db.WithTenantWriteTx(ctx, h.pool, userID, func(tx pgx.Tx) error {
 		for i := range 2 {
 			if _, err := tx.Exec(ctx,
@@ -1327,8 +1333,8 @@ func TestRevenueCatWebhookLifecycleIdempotencyOutOfOrderAndQuotas(t *testing.T) 
 			wantTier:         reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_PRO,
 			wantStatus:       reflectionreadv1.EntitlementStatus_ENTITLEMENT_STATUS_ACTIVE,
 			wantWillRenew:    true,
-			wantReflectLimit: 150,
-			wantVoiceLimit:   300,
+			wantReflectLimit: 30,
+			wantVoiceLimit:   120,
 			wantExpiresAt:    new(exp1),
 		},
 		{
@@ -1348,8 +1354,8 @@ func TestRevenueCatWebhookLifecycleIdempotencyOutOfOrderAndQuotas(t *testing.T) 
 			wantTier:         reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_PRO,
 			wantStatus:       reflectionreadv1.EntitlementStatus_ENTITLEMENT_STATUS_ACTIVE,
 			wantWillRenew:    true,
-			wantReflectLimit: 150,
-			wantVoiceLimit:   300,
+			wantReflectLimit: 30,
+			wantVoiceLimit:   120,
 			wantExpiresAt:    new(exp1),
 		},
 		{
@@ -1369,8 +1375,8 @@ func TestRevenueCatWebhookLifecycleIdempotencyOutOfOrderAndQuotas(t *testing.T) 
 			wantTier:         reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_PRO,
 			wantStatus:       reflectionreadv1.EntitlementStatus_ENTITLEMENT_STATUS_ACTIVE,
 			wantWillRenew:    true,
-			wantReflectLimit: 150,
-			wantVoiceLimit:   300,
+			wantReflectLimit: 30,
+			wantVoiceLimit:   120,
 			wantExpiresAt:    new(exp2),
 		},
 		{
@@ -1391,8 +1397,8 @@ func TestRevenueCatWebhookLifecycleIdempotencyOutOfOrderAndQuotas(t *testing.T) 
 			wantTier:         reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_PRO,
 			wantStatus:       reflectionreadv1.EntitlementStatus_ENTITLEMENT_STATUS_ACTIVE,
 			wantWillRenew:    true,
-			wantReflectLimit: 150,
-			wantVoiceLimit:   300,
+			wantReflectLimit: 30,
+			wantVoiceLimit:   120,
 			wantExpiresAt:    new(exp2),
 		},
 		{
@@ -1413,8 +1419,8 @@ func TestRevenueCatWebhookLifecycleIdempotencyOutOfOrderAndQuotas(t *testing.T) 
 			wantTier:         reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_PRO,
 			wantStatus:       reflectionreadv1.EntitlementStatus_ENTITLEMENT_STATUS_GRACE_PERIOD,
 			wantWillRenew:    true,
-			wantReflectLimit: 150,
-			wantVoiceLimit:   300,
+			wantReflectLimit: 30,
+			wantVoiceLimit:   120,
 			wantExpiresAt:    new(graceExp),
 		},
 		{
@@ -1436,8 +1442,8 @@ func TestRevenueCatWebhookLifecycleIdempotencyOutOfOrderAndQuotas(t *testing.T) 
 			wantTier:         reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_PRO,
 			wantStatus:       reflectionreadv1.EntitlementStatus_ENTITLEMENT_STATUS_GRACE_PERIOD,
 			wantWillRenew:    false,
-			wantReflectLimit: 150,
-			wantVoiceLimit:   300,
+			wantReflectLimit: 30,
+			wantVoiceLimit:   120,
 			wantExpiresAt:    new(graceExp),
 		},
 		{
@@ -1456,8 +1462,8 @@ func TestRevenueCatWebhookLifecycleIdempotencyOutOfOrderAndQuotas(t *testing.T) 
 			wantTier:         reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_PRO,
 			wantStatus:       reflectionreadv1.EntitlementStatus_ENTITLEMENT_STATUS_GRACE_PERIOD,
 			wantWillRenew:    false,
-			wantReflectLimit: 150,
-			wantVoiceLimit:   300,
+			wantReflectLimit: 30,
+			wantVoiceLimit:   120,
 			wantExpiresAt:    new(graceExp),
 		},
 		{
@@ -1479,7 +1485,7 @@ func TestRevenueCatWebhookLifecycleIdempotencyOutOfOrderAndQuotas(t *testing.T) 
 			wantStatus:         reflectionreadv1.EntitlementStatus_ENTITLEMENT_STATUS_REVOKED,
 			wantWillRenew:      false,
 			wantReflectLimit:   2,
-			wantVoiceLimit:     10,
+			wantVoiceLimit:     5,
 			checkQuotaEnforced: true,
 			wantQuotaAllowed:   false,
 		},
@@ -1500,8 +1506,8 @@ func TestRevenueCatWebhookLifecycleIdempotencyOutOfOrderAndQuotas(t *testing.T) 
 			wantTier:         reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_PRO,
 			wantStatus:       reflectionreadv1.EntitlementStatus_ENTITLEMENT_STATUS_ACTIVE,
 			wantWillRenew:    true,
-			wantReflectLimit: 150,
-			wantVoiceLimit:   300,
+			wantReflectLimit: 30,
+			wantVoiceLimit:   120,
 			wantExpiresAt:    new(exp2),
 		},
 		{
@@ -1523,7 +1529,7 @@ func TestRevenueCatWebhookLifecycleIdempotencyOutOfOrderAndQuotas(t *testing.T) 
 			wantStatus:         reflectionreadv1.EntitlementStatus_ENTITLEMENT_STATUS_EXPIRED,
 			wantWillRenew:      false,
 			wantReflectLimit:   2,
-			wantVoiceLimit:     10,
+			wantVoiceLimit:     5,
 			checkQuotaEnforced: true,
 			wantQuotaAllowed:   false,
 		},
@@ -1621,8 +1627,8 @@ func TestReadTimeExpirationDropsUserToFreeLimits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetMe before expiry: %v", err)
 	}
-	if beforeResp.Msg.GetProfile().GetQuota().GetReflectionsLimit() != 150 {
-		t.Fatalf("before expiry reflections limit = %d, want 150", beforeResp.Msg.GetProfile().GetQuota().GetReflectionsLimit())
+	if beforeResp.Msg.GetProfile().GetQuota().GetReflectionsLimit() != 30 {
+		t.Fatalf("before expiry reflections limit = %d, want 30", beforeResp.Msg.GetProfile().GetQuota().GetReflectionsLimit())
 	}
 
 	// Advance clock past expires_at without waiting for webhook -> Free limits apply immediately.
@@ -1631,11 +1637,13 @@ func TestReadTimeExpirationDropsUserToFreeLimits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetMe after expiry: %v", err)
 	}
-	if afterResp.Msg.GetProfile().GetQuota().GetVoiceMinutesLimit() != 10 ||
-		afterResp.Msg.GetProfile().GetQuota().GetReflectionsLimit() != 2 {
-		t.Fatalf("after expiry quota = (%d, %d), want (10, 2)",
+	if afterResp.Msg.GetProfile().GetQuota().GetVoiceMinutesLimit() != 5 ||
+		afterResp.Msg.GetProfile().GetQuota().GetReflectionsLimit() != 2 ||
+		afterResp.Msg.GetProfile().GetQuota().GetInsightsLimit() != 2 {
+		t.Fatalf("after expiry quota = (%d, %d, %d), want (5, 2, 2)",
 			afterResp.Msg.GetProfile().GetQuota().GetVoiceMinutesLimit(),
-			afterResp.Msg.GetProfile().GetQuota().GetReflectionsLimit())
+			afterResp.Msg.GetProfile().GetQuota().GetReflectionsLimit(),
+			afterResp.Msg.GetProfile().GetQuota().GetInsightsLimit())
 	}
 }
 
@@ -1674,8 +1682,8 @@ func TestPromotionalGrantWebhookUnlocksOneMonthProAndExpiresToFree(t *testing.T)
 			wantTier:         reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_PRO,
 			wantStatus:       reflectionreadv1.EntitlementStatus_ENTITLEMENT_STATUS_ACTIVE,
 			wantWillRenew:    false,
-			wantVoiceLimit:   300,
-			wantReflectLimit: 150,
+			wantVoiceLimit:   120,
+			wantReflectLimit: 30,
 		},
 		{
 			name: "promotional grant expiration returns user to free limits",
@@ -1697,7 +1705,7 @@ func TestPromotionalGrantWebhookUnlocksOneMonthProAndExpiresToFree(t *testing.T)
 			wantTier:         reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_FREE,
 			wantStatus:       reflectionreadv1.EntitlementStatus_ENTITLEMENT_STATUS_EXPIRED,
 			wantWillRenew:    false,
-			wantVoiceLimit:   10,
+			wantVoiceLimit:   5,
 			wantReflectLimit: 2,
 		},
 	}

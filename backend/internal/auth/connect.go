@@ -202,6 +202,8 @@ func ToProtoQuotaSummary(q *QuotaSummary) *reflectionreadv1.QuotaSummary {
 		ReflectionsUsed:   int32(q.ReflectionsUsed),
 		ReflectionsLimit:  int32(q.ReflectionsLimit),
 		PeriodResetsAt:    timestamppb.New(q.PeriodResetsAt),
+		InsightsUsed:      int32(q.InsightsUsed),
+		InsightsLimit:     int32(q.InsightsLimit),
 	}
 }
 

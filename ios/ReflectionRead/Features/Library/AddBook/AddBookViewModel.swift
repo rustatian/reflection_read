@@ -314,6 +314,11 @@ final class AddBookViewModel {
             _ = try await saveBookAction(mutation, remoteCoverURL?.absoluteString, coverUpload)
             cancelTasks()
             return true
+        } catch .proRequired {
+            if let path = coverUpload?.localFilePath {
+                try? FileManager.default.removeItem(atPath: path)
+            }
+            return false
         } catch {
             if let path = coverUpload?.localFilePath {
                 try? FileManager.default.removeItem(atPath: path)

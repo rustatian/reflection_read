@@ -111,15 +111,23 @@ struct RootView: View {
                 } else {
                     false
                 }
-                if consentChangedNow {
+                let proBecameActiveNow: Bool = if case let .signedIn(oldProfile) = oldState {
+                    !oldProfile.entitlement.isActivePro(at: Date()) && newProfile.entitlement.isActivePro(at: Date())
+                } else {
+                    false
+                }
+                if previousUserID != newProfile.id || consentChangedNow || proBecameActiveNow {
+                    let shouldIgnoreBackoff = consentChangedNow || proBecameActiveNow
                     Task {
                         await syncCoordinator.applyAccountMetadata(newProfile)
+                        await syncCoordinator.syncNow(ignoreBackoff: shouldIgnoreBackoff)
                     }
                 }
-                if previousUserID != newProfile.id || consentChangedNow {
-                    Task {
-                        await syncCoordinator.syncNow(ignoreBackoff: consentChangedNow)
-                    }
+                if proBecameActiveNow {
+                    vaultCoordinator.startRefresh(
+                        userID: newProfile.id,
+                        allowAutoPresentUnlock: false
+                    )
                 }
             } else {
                 if case let .signedIn(oldProfile) = oldState {

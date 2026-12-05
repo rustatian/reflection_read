@@ -27,6 +27,11 @@ public enum GRPCErrorMapper: Sendable {
         switch error.code {
         case .unauthenticated:
             return .unauthenticated
+        case .permissionDenied:
+            if message.localizedStandardContains("pro_required") {
+                return .proRequired("Reflection Read Pro is required for end-to-end encrypted cloud sync.")
+            }
+            return .failedPrecondition(message.isEmpty ? "You do not have permission to perform this action." : message)
         case .failedPrecondition:
             if message.localizedStandardContains("consent_required") {
                 return .consentRequired

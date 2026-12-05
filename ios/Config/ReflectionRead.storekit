@@ -80,7 +80,7 @@
       "localizations" : [
         {
           "customAppName" : "Reflection Read",
-          "description" : "Higher monthly voice transcription and AI book reflection limits.",
+          "description" : "Zero-knowledge E2EE cloud sync, 5 GB encrypted backup, unlimited library, and monthly EU AI fair-use quotas.",
           "displayName" : "Reflection Read Pro",
           "locale" : "en_US"
         }
@@ -107,7 +107,7 @@
               "subscriptionPeriod" : "P1M"
             }
           ],
-          "displayPrice" : "6.99",
+          "displayPrice" : "2.99",
           "familyShareable" : false,
           "groupNumber" : 1,
           "internalID" : "6740000101",
@@ -120,7 +120,7 @@
           },
           "localizations" : [
             {
-              "description" : "300 voice transcription minutes and 150 AI book reflections each month.",
+              "description" : "Unlimited books, zero-knowledge E2EE sync, 5 GB backup, 120 voice min, 30 reflections, and 30 insights each month.",
               "displayName" : "Pro Monthly",
               "locale" : "en_US"
             }
@@ -141,7 +141,7 @@
           "codeOffers" : [
 
           ],
-          "displayPrice" : "49.99",
+          "displayPrice" : "24.99",
           "familyShareable" : false,
           "groupNumber" : 1,
           "internalID" : "6740000102",
@@ -154,7 +154,7 @@
           },
           "localizations" : [
             {
-              "description" : "300 voice transcription minutes and 150 AI book reflections each month, billed yearly.",
+              "description" : "Unlimited books, zero-knowledge E2EE sync, 5 GB backup, 120 voice min, 30 reflections, and 30 insights each month, billed yearly.",
               "displayName" : "Pro Annual",
               "locale" : "en_US"
             }

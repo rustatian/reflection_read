@@ -5,6 +5,7 @@ public protocol APIClientProtocol: Sendable {
     func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL
     func deleteBlob(blobID: String) async throws(APIError)
     func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO]
+    func getMe() async throws(APIError) -> ReaderProfile
     func deleteMe() async throws(APIError)
     func syncBilling() async throws(APIError) -> BillingSyncResult
 }

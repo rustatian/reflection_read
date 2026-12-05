@@ -263,6 +263,7 @@ func TestLegalHTMLEndpoints(t *testing.T) {
 				"Delete account",
 				"RevenueCat",
 				"deletes your opaque RevenueCat customer record",
+				"remain dormant and readable",
 				"supervisory authority",
 				"piashchynski.valery@gmail.com",
 			},
@@ -284,6 +285,8 @@ func TestLegalHTMLEndpoints(t *testing.T) {
 				"Privacy &amp; Data",
 				"Cloud AI features",
 				"offline JSON archive",
+				"$2.99/month",
+				"remains dormant and readable",
 			},
 			forbidBodySnippet: []string{
 				"Privacy &amp; GDPR",
