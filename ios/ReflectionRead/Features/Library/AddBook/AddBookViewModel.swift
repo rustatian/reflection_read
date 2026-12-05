@@ -13,6 +13,7 @@ final class AddBookViewModel {
     private(set) var searchResults: [BookSearchItemDTO] = []
     private(set) var isSearching = false
     var searchErrorMessage: String?
+    var searchNoticeMessage: String?
 
     var selectedCatalogBookID: String?
     var remoteCoverURL: URL?
@@ -32,6 +33,7 @@ final class AddBookViewModel {
 
     var validationErrorMessage: String?
     var saveErrorMessage: String?
+    var coverPhotoErrorMessage: String?
     private(set) var isSaving = false
 
     private(set) var searchTask: Task<Void, Never>?
@@ -79,6 +81,7 @@ final class AddBookViewModel {
         searchGeneration += 1
         let generation = searchGeneration
         searchErrorMessage = nil
+        searchNoticeMessage = nil
 
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 2 else {
@@ -110,14 +113,14 @@ final class AddBookViewModel {
                 guard !Task.isCancelled, self.searchGeneration == generation else { return }
                 self.searchResults = results
                 if results.isEmpty {
-                    self.searchErrorMessage = "No matching books found. You can enter the details manually below."
+                    self.searchNoticeMessage = "No matching books found. You can enter the details manually below."
                 }
             } catch APIError.cancelled {
                 return
             } catch {
                 guard !Task.isCancelled, self.searchGeneration == generation else { return }
                 self.searchResults = []
-                self.searchErrorMessage = "Search is unavailable right now. You can enter the details manually below."
+                self.searchErrorMessage = AppErrorMapper.message(for: error, context: .searchBooks)
             }
         }
     }
@@ -129,10 +132,12 @@ final class AddBookViewModel {
         searchQuery = ""
         searchResults = []
         searchErrorMessage = nil
+        searchNoticeMessage = nil
         isSearching = false
     }
 
     func searchByScannedISBN(_ rawBarcode: String) {
+        searchNoticeMessage = nil
         guard let isbn = BookCoverFileStore.normalizedISBN(from: rawBarcode) else {
             searchErrorMessage = "Scanned barcode is not a valid ISBN."
             return
@@ -146,6 +151,7 @@ final class AddBookViewModel {
             searchQuery = isbn
         }
         searchErrorMessage = nil
+        searchNoticeMessage = nil
 
         let searchAction = searchBooksAction
         searchTask = Task { [weak self] in
@@ -164,13 +170,13 @@ final class AddBookViewModel {
                 if results.count == 1, let only = results.first {
                     self.selectSearchResult(only)
                 } else if results.isEmpty {
-                    self.searchErrorMessage = "No book found for ISBN \(isbn). You can enter the details manually below."
+                    self.searchNoticeMessage = "No book found for ISBN \(isbn). You can enter the details manually below."
                 }
             } catch APIError.cancelled {
                 return
             } catch {
                 guard !Task.isCancelled, self.searchGeneration == generation else { return }
-                self.searchErrorMessage = "ISBN lookup failed offline. You can enter the details manually below."
+                self.searchErrorMessage = AppErrorMapper.message(for: error, context: .searchBooks)
             }
         }
     }
@@ -236,9 +242,9 @@ final class AddBookViewModel {
 
         if let normalized {
             customCoverJPEGData = normalized
-            validationErrorMessage = nil
+            coverPhotoErrorMessage = nil
         } else {
-            validationErrorMessage = "Selected image could not be processed. Choose another photo."
+            coverPhotoErrorMessage = "Selected image could not be processed. Choose another photo."
         }
     }
 
@@ -323,7 +329,7 @@ final class AddBookViewModel {
             if let path = coverUpload?.localFilePath {
                 try? FileManager.default.removeItem(atPath: path)
             }
-            saveErrorMessage = error.localizedDescription
+            saveErrorMessage = AppErrorMapper.message(for: error, context: .addBook)
             return false
         }
     }

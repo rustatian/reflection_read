@@ -19,6 +19,7 @@ struct AddBookView: View {
     @Bindable var viewModel: AddBookViewModel
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showISBNScanner = false
+    @State private var activeError: AppErrorPresentation?
     @FocusState private var focusedField: Field?
 
     var body: some View {
@@ -32,11 +33,12 @@ struct AddBookView: View {
                 statusSection(palette: palette)
                 skillsSection(palette: palette)
 
-                if let errorText = viewModel.validationErrorMessage ?? viewModel.saveErrorMessage {
-                    Text(errorText)
-                        .font(AppTypography.footnote)
-                        .foregroundStyle(palette.destructive)
-                        .fixedSize(horizontal: false, vertical: true)
+                if let validationError = viewModel.validationErrorMessage {
+                    InlineErrorBannerView(
+                        message: validationError,
+                        style: .error,
+                        onDismiss: { viewModel.validationErrorMessage = nil }
+                    )
                 }
 
                 Button {
@@ -82,7 +84,7 @@ struct AddBookView: View {
             do {
                 guard let data = try await selectedPhotoItem.loadTransferable(type: Data.self) else {
                     if !Task.isCancelled {
-                        viewModel.validationErrorMessage = "Could not load selected photo."
+                        viewModel.coverPhotoErrorMessage = "Could not load selected photo. Choose another photo."
                     }
                     return
                 }
@@ -90,9 +92,24 @@ struct AddBookView: View {
                 await viewModel.setPickedPhotoData(data)
             } catch {
                 if !Task.isCancelled {
-                    viewModel.validationErrorMessage = "Could not load selected photo."
+                    viewModel.coverPhotoErrorMessage = "Could not load selected photo. Choose another photo."
                 }
             }
+        }
+        .onChange(of: viewModel.coverPhotoErrorMessage) { _, message in
+            guard let message else { return }
+            viewModel.coverPhotoErrorMessage = nil
+            activeError = AppErrorMapper.fromMessage(message, context: .addBook)
+        }
+        .onChange(of: viewModel.saveErrorMessage) { _, message in
+            guard let message else { return }
+            viewModel.saveErrorMessage = nil
+            activeError = AppErrorMapper.fromMessage(message, context: .addBook, isRetryable: true)
+                .withRetry {
+                    if await viewModel.saveBook() {
+                        dismiss()
+                    }
+                }
         }
         .onDisappear {
             viewModel.cancelTasks()
@@ -102,6 +119,7 @@ struct AddBookView: View {
                 viewModel.searchByScannedISBN(isbn)
             }
         }
+        .appErrorAlert($activeError)
     }
 
     private func headerRow(palette: AppPalette) -> some View {
@@ -166,10 +184,17 @@ struct AddBookView: View {
             .editorialCard(cornerRadius: 14)
 
             if let searchErrorMessage = viewModel.searchErrorMessage {
-                Text(searchErrorMessage)
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                InlineErrorBannerView(
+                    message: searchErrorMessage,
+                    style: .error,
+                    onDismiss: { viewModel.searchErrorMessage = nil }
+                )
+            } else if let searchNoticeMessage = viewModel.searchNoticeMessage {
+                InlineErrorBannerView(
+                    message: searchNoticeMessage,
+                    style: .notice,
+                    onDismiss: { viewModel.searchNoticeMessage = nil }
+                )
             }
 
             if !viewModel.searchResults.isEmpty {

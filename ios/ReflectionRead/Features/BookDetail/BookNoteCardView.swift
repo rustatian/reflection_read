@@ -208,15 +208,14 @@ struct BookNoteCardView: View {
     private func voicePlaceholderCaption(palette: AppPalette) -> some View {
         switch note.transcriptionStatus {
         case .failed:
-            let errorText = note.transcriptionError ?? "Transcription failed. Tap Retry to transcribe this recording again."
-            let isQuotaError = errorText.localizedCaseInsensitiveContains("quota")
-                || errorText.localizedCaseInsensitiveContains("limit reached")
+            let rawErrorText = note.transcriptionError ?? "Transcription failed. Tap Retry to transcribe this recording again."
+            let errorText = AppErrorMapper.fromMessage(rawErrorText, context: .transcribeVoice).message
+            let isQuotaError = rawErrorText.localizedCaseInsensitiveContains("quota")
+                || rawErrorText.localizedCaseInsensitiveContains("limit reached")
+                || errorText.localizedCaseInsensitiveContains("monthly voice transcription limit")
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(errorText)
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.destructive)
-                    .fixedSize(horizontal: false, vertical: true)
+                InlineErrorBannerView(message: errorText, style: .error)
 
                 if isQuotaError {
                     Button("Upgrade to Pro") {

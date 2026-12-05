@@ -50,10 +50,11 @@ struct NoteEditorSheetView: View {
                     }
 
                     if let errorMessage {
-                        Text(errorMessage)
-                            .font(AppTypography.footnote)
-                            .foregroundStyle(palette.destructive)
-                            .fixedSize(horizontal: false, vertical: true)
+                        InlineErrorBannerView(
+                            message: errorMessage,
+                            style: .error,
+                            onDismiss: { self.errorMessage = nil }
+                        )
                     }
 
                     Button {

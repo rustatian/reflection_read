@@ -107,7 +107,7 @@ final class VoiceAudioPlayerController {
                 return
             } catch let apiError as APIError {
                 if playbackGeneration == generation {
-                    errorMessage = apiError.localizedDescription
+                    errorMessage = AppErrorMapper.message(for: apiError, context: .playAudio)
                 }
                 return
             } catch {

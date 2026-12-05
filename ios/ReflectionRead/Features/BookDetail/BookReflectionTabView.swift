@@ -17,7 +17,7 @@ struct BookReflectionTabView: View {
     let onUpgradeToPro: (String?) -> Void
 
     @State private var isGenerating = false
-    @State private var errorMessage: String?
+    @State private var activeError: AppErrorPresentation?
     @State private var showAddActionSheet = false
     @State private var editingAction: LocalReflectionAction?
     @State private var actionPendingDeletion: LocalReflectionAction?
@@ -75,13 +75,6 @@ struct BookReflectionTabView: View {
         let palette = AppPalette.forColorScheme(colorScheme)
 
         VStack(alignment: .leading, spacing: 14) {
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.destructive)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
             if isGenerating {
                 generatingCard(palette: palette)
             } else if let reflection = latestReflection {
@@ -138,6 +131,7 @@ struct BookReflectionTabView: View {
                 actionPendingDeletion = nil
             }
         }
+        .appErrorAlert($activeError, onUpgrade: onUpgradeToPro)
     }
 
     @ViewBuilder
@@ -327,18 +321,21 @@ struct BookReflectionTabView: View {
 
     private func failedCard(palette: AppPalette) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(hasAIConsent ? "Could not generate reflection" : "AI reflections are paused")
-                .font(AppTypography.cardTitle)
-                .foregroundStyle(palette.textPrimary)
+            Label(
+                hasAIConsent ? "Could Not Generate Reflection" : "AI Reflections Are Paused",
+                systemImage: hasAIConsent ? "exclamationmark.triangle.fill" : "sparkles"
+            )
+            .font(AppTypography.cardTitle)
+            .foregroundStyle(hasAIConsent ? palette.destructive : palette.accent)
             Text(
                 hasAIConsent
-                    ? "Something went wrong while generating your book reflection. Your notes are safe."
-                    : "Enable AI consent to generate structured reflections from your reading notes."
+                    ? "The AI service could not generate your book reflection. Your notes stay saved on this device."
+                    : "Turn on Cloud AI to generate structured reflections from your reading notes."
             )
             .font(AppTypography.subheadline)
             .foregroundStyle(palette.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
-            Button(hasAIConsent ? "Try again" : "Enable AI reflection") {
+            Button(hasAIConsent ? "Try Again" : "Enable AI reflection") {
                 Task {
                     await triggerReflectionGeneration()
                 }
@@ -407,7 +404,7 @@ struct BookReflectionTabView: View {
         }
         guard let syncCoordinator else { return }
 
-        errorMessage = nil
+        activeError = nil
         isGenerating = true
         defer { isGenerating = false }
 
@@ -416,16 +413,18 @@ struct BookReflectionTabView: View {
         } catch .consentRequired {
             onRequestAIConsent()
         } catch {
+            guard !AppErrorMapper.isCancellation(error) else { return }
             if error.isMonthlyQuotaExceeded {
-                onUpgradeToPro(error.localizedDescription)
+                onUpgradeToPro(AppErrorMapper.message(for: error, context: .generateReflection))
             } else {
-                errorMessage = error.localizedDescription
+                activeError = AppErrorMapper.map(error, context: .generateReflection)
+                    .withRetry { await triggerReflectionGeneration() }
             }
         }
     }
 
     private func toggleAction(_ action: LocalReflectionAction) async {
-        errorMessage = nil
+        activeError = nil
         let nextCompleted = !action.isCompleted
         let now = Date()
         let mutation = UpdateActionMutation(
@@ -438,7 +437,9 @@ struct BookReflectionTabView: View {
             do {
                 try await syncCoordinator.updateAction(mutation)
             } catch {
-                errorMessage = error.localizedDescription
+                guard !AppErrorMapper.isCancellation(error) else { return }
+                activeError = AppErrorMapper.map(error, context: .saveAction)
+                    .withRetry { await toggleAction(action) }
             }
         } else {
             action.isCompleted = nextCompleted
@@ -463,7 +464,7 @@ struct BookReflectionTabView: View {
                 _ = try await syncCoordinator.createBookAction(mutation)
                 return nil
             } catch {
-                return error.localizedDescription
+                return AppErrorMapper.message(for: error, context: .saveAction)
             }
         }
 
@@ -487,7 +488,7 @@ struct BookReflectionTabView: View {
                 try await syncCoordinator.updateAction(mutation)
                 return nil
             } catch {
-                return error.localizedDescription
+                return AppErrorMapper.message(for: error, context: .saveAction)
             }
         }
 
@@ -499,12 +500,14 @@ struct BookReflectionTabView: View {
     }
 
     private func deleteAction(_ action: LocalReflectionAction) async {
-        errorMessage = nil
+        activeError = nil
         if let syncCoordinator {
             do {
                 try await syncCoordinator.deleteAction(actionID: action.id)
             } catch {
-                errorMessage = error.localizedDescription
+                guard !AppErrorMapper.isCancellation(error) else { return }
+                activeError = AppErrorMapper.map(error, context: .saveAction)
+                    .withRetry { await deleteAction(action) }
             }
         } else {
             action.deletedAt = Date()

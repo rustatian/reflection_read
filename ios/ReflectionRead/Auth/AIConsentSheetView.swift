@@ -65,12 +65,11 @@ struct AIConsentSheetView: View {
                 .editorialCard(cornerRadius: 18)
 
                 if let errorMessage = sessionStore.errorMessage {
-                    Text(errorMessage)
-                        .font(AppTypography.footnote)
-                        .foregroundStyle(palette.destructive)
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .editorialCard(cornerRadius: 12, background: palette.surfaceSecondary)
+                    InlineErrorBannerView(
+                        message: errorMessage,
+                        style: .error,
+                        onDismiss: { sessionStore.clearError() }
+                    )
                 }
 
                 let legalLayout = dynamicTypeSize.isAccessibilitySize

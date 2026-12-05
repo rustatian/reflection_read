@@ -72,10 +72,11 @@ struct VaultUnlockSheetView: View {
                     .disabled(coordinator.isWorking)
 
                     if let errorMessage = coordinator.errorMessage {
-                        Text(errorMessage)
-                            .font(AppTypography.footnote)
-                            .foregroundStyle(palette.destructive)
-                            .fixedSize(horizontal: false, vertical: true)
+                        InlineErrorBannerView(
+                            message: errorMessage,
+                            style: .error,
+                            onDismiss: { coordinator.clearError() }
+                        )
                     }
 
                     Button {

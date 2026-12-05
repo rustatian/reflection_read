@@ -40,8 +40,8 @@ struct MeShellView: View {
     @State private var exportTask: Task<Void, Never>?
     @State private var exportShareItem: ExportShareItem?
     @State private var pendingExportCleanupURL: URL?
-    @State private var privacyErrorMessage: String?
-    @State private var errorMessage: String?
+    @State private var focusSkillValidationError: String?
+    @State private var activeError: AppErrorPresentation?
 
     private var localProfile: LocalReaderProfile? {
         storedProfiles.first
@@ -95,6 +95,13 @@ struct MeShellView: View {
         localProfile?.insightsLimit ?? profile.quota.insightsLimit
     }
 
+    private var isVaultUnavailable: Bool {
+        if case .unavailable = vaultCoordinator.state {
+            return true
+        }
+        return false
+    }
+
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
 
@@ -103,13 +110,6 @@ struct MeShellView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     headerBar(palette: palette)
                     avatarAndIdentitySection(palette: palette)
-
-                    if let errorMessage {
-                        Text(errorMessage)
-                            .font(AppTypography.footnote)
-                            .foregroundStyle(palette.destructive)
-                    }
-
                     aboutMeCard(palette: palette)
                     readingFocusSection(palette: palette)
                     subscriptionCard(palette: palette)
@@ -249,6 +249,7 @@ struct MeShellView: View {
             .sheet(item: $exportShareItem, onDismiss: cleanupExportFile) { item in
                 ShareActivitySheet(fileURL: item.fileURL)
             }
+            .appErrorAlert($activeError)
         }
     }
 
@@ -439,6 +440,14 @@ struct MeShellView: View {
                     .background(palette.accentGradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .buttonStyle(.plain)
                 }
+
+                if let focusSkillValidationError {
+                    InlineErrorBannerView(
+                        message: focusSkillValidationError,
+                        style: .error,
+                        onDismiss: { self.focusSkillValidationError = nil }
+                    )
+                }
             }
         }
     }
@@ -467,10 +476,10 @@ struct MeShellView: View {
 
             if isPro {
                 if activeEntitlement.status == .gracePeriod {
-                    Text("Billing issue - update your payment method in App Store settings.")
-                        .font(AppTypography.footnote)
-                        .foregroundStyle(palette.destructive)
-                        .fixedSize(horizontal: false, vertical: true)
+                    InlineErrorBannerView(
+                        message: "Billing issue. Update your payment method in App Store settings.",
+                        style: .error
+                    )
                 } else if let expiresAt = activeEntitlement.expiresAt {
                     let formattedDate = expiresAt.formatted(.dateTime.month(.abbreviated).day().year())
                     Text(activeEntitlement.willRenew ? "Renews \(formattedDate)" : "Pro access until \(formattedDate)")
@@ -527,17 +536,15 @@ struct MeShellView: View {
             }
 
             if let billingStatus = billingCoordinator.statusMessage {
-                Text(billingStatus)
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.accent)
-                    .fixedSize(horizontal: false, vertical: true)
+                InlineErrorBannerView(message: billingStatus, style: .notice)
             }
 
             if let billingError = billingCoordinator.errorMessage {
-                Text(billingError)
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.destructive)
-                    .fixedSize(horizontal: false, vertical: true)
+                InlineErrorBannerView(
+                    message: billingError,
+                    style: .error,
+                    onDismiss: { billingCoordinator.clearError() }
+                )
             }
 
             let isBillingBusy = billingCoordinator.isRestoring
@@ -678,15 +685,14 @@ struct MeShellView: View {
                 }
 
             case let .unavailable(message):
-                Text(message)
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.destructive)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Button("Retry") {
-                    vaultCoordinator.startRefresh(userID: profile.id, allowAutoPresentUnlock: false)
-                }
-                .buttonStyle(SecondaryButtonStyle())
+                InlineErrorBannerView(
+                    message: message,
+                    style: .error,
+                    retryTitle: "Try Again",
+                    onRetry: {
+                        vaultCoordinator.startRefresh(userID: profile.id, allowAutoPresentUnlock: false)
+                    }
+                )
 
             case .needsSetup:
                 if isPro {
@@ -791,11 +797,20 @@ struct MeShellView: View {
                 .buttonStyle(.plain)
             }
 
-            if let vaultError = vaultCoordinator.errorMessage {
-                Text(vaultError)
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.destructive)
-                    .fixedSize(horizontal: false, vertical: true)
+            if let vaultNotice = vaultCoordinator.noticeMessage {
+                InlineErrorBannerView(
+                    message: vaultNotice,
+                    style: .notice,
+                    onDismiss: { vaultCoordinator.clearNotice() }
+                )
+            }
+
+            if !isVaultUnavailable, let vaultError = vaultCoordinator.errorMessage {
+                InlineErrorBannerView(
+                    message: vaultError,
+                    style: .error,
+                    onDismiss: { vaultCoordinator.clearError() }
+                )
             }
         }
         .padding(18)
@@ -852,13 +867,6 @@ struct MeShellView: View {
                         .font(AppTypography.footnote)
                         .foregroundStyle(palette.textSecondary)
                 }
-            }
-
-            if let privacyErrorMessage {
-                Text(privacyErrorMessage)
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.destructive)
-                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Divider()
@@ -934,14 +942,17 @@ struct MeShellView: View {
     }
 
     private func handlePickedAvatar(_ item: PhotosPickerItem) async {
-        errorMessage = nil
+        activeError = nil
         isUploadingAvatar = true
         defer { isUploadingAvatar = false }
 
         do {
             guard let rawData = try await item.loadTransferable(type: Data.self) else {
                 if !Task.isCancelled {
-                    errorMessage = "Could not load selected photo."
+                    activeError = AppErrorMapper.fromMessage(
+                        "Could not load the selected photo. Choose another photo.",
+                        context: .updateProfile
+                    )
                 }
                 return
             }
@@ -952,7 +963,10 @@ struct MeShellView: View {
             }.value
             guard !Task.isCancelled else { return }
             guard let jpegData = normalized else {
-                errorMessage = "Selected image could not be processed."
+                activeError = AppErrorMapper.fromMessage(
+                    "Selected image could not be processed. Choose another photo.",
+                    context: .updateProfile
+                )
                 return
             }
 
@@ -970,15 +984,14 @@ struct MeShellView: View {
                 avatarImage = previewImage
             }
         } catch {
-            if !Task.isCancelled {
-                errorMessage = error.localizedDescription
+            if !Task.isCancelled, !AppErrorMapper.isCancellation(error) {
+                activeError = AppErrorMapper.map(error, context: .updateProfile)
             }
         }
         selectedAvatarPhoto = nil
     }
 
     private func saveProfileEdits(_ validated: ValidatedProfileForm) async -> String? {
-        errorMessage = nil
         let mutation = UpdateMeMutation(
             displayName: validated.displayName,
             roleHeadline: validated.roleHeadline.map(PatchValue.set) ?? .clear,
@@ -989,19 +1002,25 @@ struct MeShellView: View {
     }
 
     private func addInlineFocusSkill() async {
+        focusSkillValidationError = nil
         switch ProfileFormValidator.appendFocusSkill(newFocusSkillText, to: focusSkills) {
         case let .success(updated):
             newFocusSkillText = ""
             showAddFocusSkill = false
-            errorMessage = await applyProfileMutation(UpdateMeMutation(focusSkills: updated))
+            if let saveError = await applyProfileMutation(UpdateMeMutation(focusSkills: updated)) {
+                activeError = AppErrorMapper.fromMessage(saveError, context: .updateProfile)
+            }
         case let .failure(error):
-            errorMessage = error.localizedDescription
+            focusSkillValidationError = error.localizedDescription
         }
     }
 
     private func removeFocusSkill(_ skill: String) async {
         let updated = focusSkills.filter { $0 != skill }
-        errorMessage = await applyProfileMutation(UpdateMeMutation(focusSkills: updated))
+        if let saveError = await applyProfileMutation(UpdateMeMutation(focusSkills: updated)) {
+            activeError = AppErrorMapper.fromMessage(saveError, context: .updateProfile, isRetryable: true)
+                .withRetry { await removeFocusSkill(skill) }
+        }
     }
 
     private func applyProfileMutation(_ mutation: UpdateMeMutation) async -> String? {
@@ -1010,7 +1029,7 @@ struct MeShellView: View {
                 try await syncCoordinator.updateProfile(mutation, userID: profile.id, fallbackProfile: profile)
                 return nil
             } catch {
-                return error.localizedDescription
+                return AppErrorMapper.message(for: error, context: .updateProfile)
             }
         }
 
@@ -1037,7 +1056,7 @@ struct MeShellView: View {
     }
 
     private func handleRevokeAIConsent() async {
-        privacyErrorMessage = nil
+        activeError = nil
         defer { isConfirmingConsentRevoke = false }
 
         if let updatedProfile = await sessionStore.revokeAIConsent() {
@@ -1046,7 +1065,13 @@ struct MeShellView: View {
         } else {
             aiConsentEnabled = profile.hasAIConsent
             if let sessionError = sessionStore.errorMessage {
-                privacyErrorMessage = sessionError
+                sessionStore.clearError()
+                activeError = AppErrorMapper.fromMessage(
+                    sessionError,
+                    context: .updateConsent,
+                    isRetryable: true
+                )
+                .withRetry { await handleRevokeAIConsent() }
             }
         }
     }
@@ -1061,7 +1086,7 @@ struct MeShellView: View {
 
     private func handleExportMyData() async {
         guard !isExportingData else { return }
-        privacyErrorMessage = nil
+        activeError = nil
         isExportingData = true
         defer {
             isExportingData = false
@@ -1085,8 +1110,9 @@ struct MeShellView: View {
         } catch APIError.cancelled {
             return
         } catch {
-            if !Task.isCancelled {
-                privacyErrorMessage = error.localizedDescription
+            if !Task.isCancelled, !AppErrorMapper.isCancellation(error) {
+                activeError = AppErrorMapper.map(error, context: .exportData)
+                    .withRetry { startExportMyData() }
             }
         }
     }

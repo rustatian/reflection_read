@@ -66,9 +66,11 @@ struct DeleteAccountSheetView: View {
                     .editorialCard(cornerRadius: 14)
 
                     if let errorMessage {
-                        Text(errorMessage)
-                            .font(AppTypography.footnote)
-                            .foregroundStyle(palette.destructive)
+                        InlineErrorBannerView(
+                            message: errorMessage,
+                            style: .error,
+                            onDismiss: { self.errorMessage = nil }
+                        )
                     }
 
                     Button {
@@ -115,6 +117,9 @@ struct DeleteAccountSheetView: View {
                 }
             }
             .manageSubscriptionsSheet(isPresented: $showManageSubscriptions)
+            .sensoryFeedback(.error, trigger: errorMessage) { _, newValue in
+                newValue != nil
+            }
         }
     }
 }

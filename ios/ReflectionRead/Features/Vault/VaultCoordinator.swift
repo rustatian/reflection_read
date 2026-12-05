@@ -13,6 +13,7 @@ final class VaultCoordinator {
     var state: VaultState
     var isWorking = false
     var errorMessage: String?
+    var noticeMessage: String?
     var activeSheet: VaultSheet?
     var pendingRecoveryKeyDisplay: String?
     var onVaultCreated: (@MainActor (String) async -> Void)?
@@ -40,6 +41,7 @@ final class VaultCoordinator {
     func refreshStatus(userID: String, allowAutoPresentUnlock: Bool = true) async {
         let startGeneration = generation
         errorMessage = nil
+        noticeMessage = nil
 
         let storedKey: VaultStoredKey?
         do {
@@ -77,7 +79,7 @@ final class VaultCoordinator {
             if let storedKey {
                 state = .unlocked(vault: nil, isSyncedToICloud: storedKey.isSyncedToICloud)
             } else {
-                state = .unavailable(error.localizedDescription)
+                state = .unavailable(AppErrorMapper.message(for: error, context: .vault))
             }
         }
     }
@@ -93,6 +95,7 @@ final class VaultCoordinator {
         let startGeneration = generation
         isWorking = true
         errorMessage = nil
+        noticeMessage = nil
         defer { isWorking = false }
 
         let masterKey = VaultCrypto.generateMasterKey()
@@ -116,9 +119,8 @@ final class VaultCoordinator {
             )
         } catch let .proRequired(message) {
             guard !Task.isCancelled, generation == startGeneration else { return false }
-            errorMessage = message
             activeSheet = nil
-            onProRequired?(message)
+            onProRequired?(AppErrorMapper.message(for: APIError.proRequired(message), context: .vault))
             return false
         } catch .alreadyExists {
             guard !Task.isCancelled, generation == startGeneration else { return false }
@@ -131,7 +133,7 @@ final class VaultCoordinator {
             return false
         } catch {
             guard !Task.isCancelled, generation == startGeneration else { return false }
-            errorMessage = error.localizedDescription
+            errorMessage = AppErrorMapper.message(for: error, context: .vault)
             return false
         }
 
@@ -150,17 +152,17 @@ final class VaultCoordinator {
                 do {
                     try keyStore.saveKey(masterKey, for: userID, syncToICloud: false)
                     state = .unlocked(vault: remoteVault, isSyncedToICloud: false)
-                    errorMessage = "Vault created. iCloud Keychain sync was unavailable, so the key was saved on this device only."
+                    noticeMessage = "Vault created. iCloud Keychain sync was unavailable, so the key was saved on this device only."
                     await onVaultCreated?(userID)
                     return true
                 } catch {
                     state = .needsUnlock(remoteVault)
-                    errorMessage = "Vault created. Save this Recovery Key now, then use it to unlock this device."
+                    noticeMessage = "Vault created. Save this Recovery Key now, then use it to unlock this device."
                     return true
                 }
             }
             state = .needsUnlock(remoteVault)
-            errorMessage = "Vault created. Save this Recovery Key now, then use it to unlock this device."
+            noticeMessage = "Vault created. Save this Recovery Key now, then use it to unlock this device."
             return true
         }
     }
@@ -172,6 +174,7 @@ final class VaultCoordinator {
         let startGeneration = generation
         isWorking = true
         errorMessage = nil
+        noticeMessage = nil
         defer { isWorking = false }
 
         let recoveryKey: RecoveryKey
@@ -191,7 +194,7 @@ final class VaultCoordinator {
                 if let cached = state.vaultInfo {
                     remoteVault = cached
                 } else {
-                    errorMessage = error.localizedDescription
+                    errorMessage = AppErrorMapper.message(for: error, context: .vault)
                     return false
                 }
             }
@@ -232,6 +235,7 @@ final class VaultCoordinator {
         let startGeneration = generation
         isWorking = true
         errorMessage = nil
+        noticeMessage = nil
         defer { isWorking = false }
 
         let storedKey: VaultStoredKey
@@ -254,7 +258,7 @@ final class VaultCoordinator {
                 currentVault = try await apiClient.getVault()
             } catch {
                 guard !Task.isCancelled, generation == startGeneration else { return false }
-                errorMessage = error.localizedDescription
+                errorMessage = AppErrorMapper.message(for: error, context: .vault)
                 return false
             }
             guard !Task.isCancelled, generation == startGeneration else { return false }
@@ -286,9 +290,8 @@ final class VaultCoordinator {
             return true
         } catch let .proRequired(message) {
             guard !Task.isCancelled, generation == startGeneration else { return false }
-            errorMessage = message
             activeSheet = nil
-            onProRequired?(message)
+            onProRequired?(AppErrorMapper.message(for: APIError.proRequired(message), context: .vault))
             return false
         } catch .failedPrecondition {
             guard !Task.isCancelled, generation == startGeneration else { return false }
@@ -298,7 +301,7 @@ final class VaultCoordinator {
             return false
         } catch {
             guard !Task.isCancelled, generation == startGeneration else { return false }
-            errorMessage = error.localizedDescription
+            errorMessage = AppErrorMapper.message(for: error, context: .vault)
             return false
         }
     }
@@ -334,6 +337,15 @@ final class VaultCoordinator {
     func clearPendingRecoveryKey() {
         pendingRecoveryKeyDisplay = nil
         errorMessage = nil
+        noticeMessage = nil
+    }
+
+    func clearError() {
+        errorMessage = nil
+    }
+
+    func clearNotice() {
+        noticeMessage = nil
     }
 
     func handleSignOut(userID: String?) {
@@ -355,11 +367,12 @@ final class VaultCoordinator {
         state = .unknown
         isWorking = false
         errorMessage = nil
+        noticeMessage = nil
         activeSheet = nil
         pendingRecoveryKeyDisplay = nil
     }
 
-    static func describeVaultError(_ error: VaultError) -> String {
+    nonisolated static func describeVaultError(_ error: VaultError) -> String {
         switch error {
         case .invalidRecoveryKeyFormat:
             "Enter all 56 characters of your Recovery Key (14 groups of 4)."
