@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json/v2"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -107,4 +110,63 @@ func TestInitBillingWiresCustomerDeleter(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNewCloudLoggerMapsLevelToSeverity(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		level        slog.Level
+		wantSeverity string
+	}{
+		{name: "info maps to INFO", level: slog.LevelInfo, wantSeverity: "INFO"},
+		{name: "warn maps to WARNING", level: slog.LevelWarn, wantSeverity: "WARNING"},
+		{name: "error maps to ERROR", level: slog.LevelError, wantSeverity: "ERROR"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var buf bytes.Buffer
+			logger := newCloudLogger(&buf)
+			logger.Log(t.Context(), tc.level, "probe message")
+
+			var entry map[string]any
+			if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+				t.Fatalf("unmarshal log entry: %v (raw=%s)", err, buf.String())
+			}
+			if _, hasLevel := entry["level"]; hasLevel {
+				t.Errorf("log entry unexpectedly contains level key: %v", entry)
+			}
+			if got := entry["severity"]; got != tc.wantSeverity {
+				t.Errorf("severity = %v, want %q", got, tc.wantSeverity)
+			}
+		})
+	}
+
+	t.Run("preserves nested group level attributes", func(t *testing.T) {
+		t.Parallel()
+
+		var buf bytes.Buffer
+		logger := newCloudLogger(&buf).WithGroup("req")
+		logger.WarnContext(t.Context(), "nested level", slog.String("level", "gold"))
+
+		var entry struct {
+			Severity string `json:"severity"`
+			Req      struct {
+				Level string `json:"level"`
+			} `json:"req"`
+		}
+		if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+			t.Fatalf("unmarshal log entry: %v (raw=%s)", err, buf.String())
+		}
+		if entry.Severity != "WARNING" {
+			t.Errorf("severity = %q, want WARNING", entry.Severity)
+		}
+		if entry.Req.Level != "gold" {
+			t.Errorf("req.level = %q, want gold", entry.Req.Level)
+		}
+	})
 }

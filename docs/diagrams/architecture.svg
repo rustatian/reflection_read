@@ -117,7 +117,7 @@
   <text x="504" y="406" class="sans muted">monthly caps + daily breaker</text>
   <text x="406" y="424" class="mono code-b">BillingWebhook</text>
   <text x="504" y="424" class="sans muted">idempotent iap_events</text>
-  <text x="406" y="442" class="sans muted">ThinkingBudget caps + ThoughtsTokenCount</text>
+  <text x="406" y="442" class="sans muted">ThinkingLevel=LOW + ThoughtsTokenCount</text>
 
   <!-- Card 2C: Schema Migration Job -->
   <rect x="392" y="466" width="296" height="52" rx="10" fill="#ffffff" stroke="#9bbbe6" stroke-width="1.5"/>
