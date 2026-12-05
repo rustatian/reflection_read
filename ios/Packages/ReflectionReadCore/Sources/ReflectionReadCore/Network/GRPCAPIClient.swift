@@ -10,6 +10,9 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
     private let tokenCoordinator: SessionTokenCoordinator
     private let timeout: Duration
 
+    private static let maxSyncMessageBytes = 16 * 1024 * 1024
+    private static let maxAudioRequestBytes = 4 * 1024 * 1024
+
     public init(
         endpoint: APIEndpoint,
         tokenCoordinator: SessionTokenCoordinator,
@@ -20,221 +23,64 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
         self.timeout = timeout
     }
 
-    public func pullDelta(cursor: Int64, limit: Int) async throws(APIError) -> DeltaPageDTO {
-        let request = Reflectionread_V1_PullDeltaRequest.with {
+    public func pushRecords(_ records: [PushRecordItemDTO]) async throws(APIError) -> PushRecordsResultDTO {
+        let request = Reflectionread_V1_PushRecordsRequest.with {
+            $0.records = records.map(SyncProtoMapper.toProtoPushRecordItem)
+        }
+        let options = syncCallOptions()
+        let response = try await runAuthenticatedRPC { grpcClient in
+            let client = Reflectionread_V1_SyncService.Client(wrapping: grpcClient)
+            return try await client.pushRecords(request, options: options)
+        }
+        return try SyncProtoMapper.mapPushRecordsResponse(response)
+    }
+
+    public func pullRecords(cursor: Int64, limit: Int) async throws(APIError) -> PullRecordsPageDTO {
+        let request = Reflectionread_V1_PullRecordsRequest.with {
             $0.cursor = cursor
             $0.limit = Int32(limit)
+        }
+        let options = syncCallOptions()
+        let response = try await runAuthenticatedRPC { grpcClient in
+            let client = Reflectionread_V1_SyncService.Client(wrapping: grpcClient)
+            return try await client.pullRecords(request, options: options)
+        }
+        return SyncProtoMapper.mapPullRecordsResponse(response)
+    }
+
+    public func initBlobUpload(blobID: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo {
+        let request = Reflectionread_V1_InitBlobUploadRequest.with {
+            $0.blobID = blobID
+            $0.sizeBytes = sizeBytes
         }
         let options = callOptions()
         let response = try await runAuthenticatedRPC { grpcClient in
             let client = Reflectionread_V1_SyncService.Client(wrapping: grpcClient)
-            return try await client.pullDelta(request, options: options)
-        }
-        return SyncProtoMapper.mapDeltaPage(response)
-    }
-
-    public func addBook(_ mutation: AddBookMutation, idempotencyKey: String) async throws(APIError) -> UserBookDTO {
-        let request = Reflectionread_V1_AddBookRequest.with {
-            $0.id = mutation.id
-            if let catalogID = mutation.catalogBookID { $0.catalogBookID = catalogID }
-            $0.title = mutation.title
-            $0.author = mutation.author
-            if let year = mutation.publishedYear { $0.publishedYear = Int32(year) }
-            if let pageCount = mutation.pageCount { $0.pageCount = Int32(pageCount) }
-            $0.currentPage = Int32(mutation.currentPage)
-            $0.status = SyncProtoMapper.toProtoReadingStatus(mutation.status)
-            $0.skills = mutation.skills
-            if let startedAt = mutation.startedAt { $0.startedAt = Google_Protobuf_Timestamp(date: startedAt) }
-            if let finishedAt = mutation.finishedAt { $0.finishedAt = Google_Protobuf_Timestamp(date: finishedAt) }
-        }
-        let metadata = idempotencyMetadata(idempotencyKey)
-        let options = callOptions()
-        let response = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_LibraryService.Client(wrapping: grpcClient)
-            return try await client.addBook(request, metadata: metadata, options: options)
-        }
-        return SyncProtoMapper.mapBook(response.book)
-    }
-
-    public func updateBook(_ mutation: UpdateBookMutation, idempotencyKey: String) async throws(APIError) -> UserBookDTO {
-        let request = SyncProtoMapper.buildUpdateBookRequest(mutation)
-        let metadata = idempotencyMetadata(idempotencyKey)
-        let options = callOptions()
-        let response = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_LibraryService.Client(wrapping: grpcClient)
-            return try await client.updateBook(request, metadata: metadata, options: options)
-        }
-        return SyncProtoMapper.mapBook(response.book)
-    }
-
-    public func deleteBook(id: String, idempotencyKey: String) async throws(APIError) {
-        let request = Reflectionread_V1_DeleteBookRequest.with { $0.id = id }
-        let metadata = idempotencyMetadata(idempotencyKey)
-        let options = callOptions()
-        _ = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_LibraryService.Client(wrapping: grpcClient)
-            return try await client.deleteBook(request, metadata: metadata, options: options)
-        }
-    }
-
-    public func initBookCoverUpload(
-        userBookID: String,
-        contentType: String,
-        sizeBytes: Int64,
-        idempotencyKey: String
-    ) async throws(APIError) -> SignedUploadInfo {
-        let request = Reflectionread_V1_InitBookCoverUploadRequest.with {
-            $0.userBookID = userBookID
-            $0.contentType = contentType
-            $0.sizeBytes = sizeBytes
-        }
-        let metadata = idempotencyMetadata(idempotencyKey)
-        let options = callOptions()
-        let response = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_LibraryService.Client(wrapping: grpcClient)
-            return try await client.initBookCoverUpload(request, metadata: metadata, options: options)
+            return try await client.initBlobUpload(request, options: options)
         }
         return try SyncProtoMapper.mapSignedUpload(response.upload)
     }
 
-    public func createTextNote(_ mutation: CreateTextNoteMutation, idempotencyKey: String) async throws(APIError) -> NoteDTO {
-        let request = Reflectionread_V1_CreateTextNoteRequest.with {
-            $0.id = mutation.id
-            $0.userBookID = mutation.userBookID
-            $0.content = mutation.content
-            $0.createdAt = Google_Protobuf_Timestamp(date: mutation.createdAt)
+    public func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL {
+        let request = Reflectionread_V1_GetBlobDownloadURLRequest.with {
+            $0.blobID = blobID
         }
-        let metadata = idempotencyMetadata(idempotencyKey)
         let options = callOptions()
         let response = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_LibraryService.Client(wrapping: grpcClient)
-            return try await client.createTextNote(request, metadata: metadata, options: options)
+            let client = Reflectionread_V1_SyncService.Client(wrapping: grpcClient)
+            return try await client.getBlobDownloadURL(request, options: options)
         }
-        return SyncProtoMapper.mapNote(response.note)
+        return try SyncProtoMapper.mapBlobDownloadURL(response)
     }
 
-    public func initVoiceNote(_ mutation: VoiceNoteUploadMutation, idempotencyKey: String) async throws(APIError) -> VoiceNoteInitResult {
-        let request = Reflectionread_V1_InitVoiceNoteRequest.with {
-            $0.id = mutation.id
-            $0.userBookID = mutation.userBookID
-            $0.audioDurationSec = Int32(mutation.audioDurationSec)
-            $0.audioSizeBytes = Int32(mutation.audioSizeBytes)
-            $0.waveformPeaks = mutation.waveformPeaks
-            $0.createdAt = Google_Protobuf_Timestamp(date: mutation.createdAt)
+    public func deleteBlob(blobID: String) async throws(APIError) {
+        let request = Reflectionread_V1_DeleteBlobRequest.with {
+            $0.blobID = blobID
         }
-        let metadata = idempotencyMetadata(idempotencyKey)
-        let options = callOptions()
-        let response = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_LibraryService.Client(wrapping: grpcClient)
-            return try await client.initVoiceNote(request, metadata: metadata, options: options)
-        }
-        return VoiceNoteInitResult(
-            note: SyncProtoMapper.mapNote(response.note),
-            upload: try SyncProtoMapper.mapSignedUpload(response.upload)
-        )
-    }
-
-    public func updateNote(id: String, content: String, idempotencyKey: String) async throws(APIError) -> NoteDTO {
-        let request = Reflectionread_V1_UpdateNoteRequest.with {
-            $0.id = id
-            $0.content = content
-        }
-        let metadata = idempotencyMetadata(idempotencyKey)
-        let options = callOptions()
-        let response = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_LibraryService.Client(wrapping: grpcClient)
-            return try await client.updateNote(request, metadata: metadata, options: options)
-        }
-        return SyncProtoMapper.mapNote(response.note)
-    }
-
-    public func deleteNote(id: String, idempotencyKey: String) async throws(APIError) {
-        let request = Reflectionread_V1_DeleteNoteRequest.with { $0.id = id }
-        let metadata = idempotencyMetadata(idempotencyKey)
         let options = callOptions()
         _ = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_LibraryService.Client(wrapping: grpcClient)
-            return try await client.deleteNote(request, metadata: metadata, options: options)
-        }
-    }
-
-    public func enqueueNoteTranscription(noteID: String, idempotencyKey: String) async throws(APIError) -> NoteDTO {
-        let request = Reflectionread_V1_EnqueueNoteTranscriptionRequest.with { $0.noteID = noteID }
-        let metadata = idempotencyMetadata(idempotencyKey)
-        let options = callOptions()
-        let response = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_LibraryService.Client(wrapping: grpcClient)
-            return try await client.enqueueNoteTranscription(request, metadata: metadata, options: options)
-        }
-        return SyncProtoMapper.mapNote(response.note)
-    }
-
-    public func getNoteAudioURL(noteID: String) async throws(APIError) -> SignedAudioURL {
-        let request = Reflectionread_V1_GetNoteAudioUrlRequest.with { $0.noteID = noteID }
-        let options = callOptions()
-        let response = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_LibraryService.Client(wrapping: grpcClient)
-            return try await client.getNoteAudioUrl(request, options: options)
-        }
-        guard let url = URL(string: response.audioURL) else {
-            throw .unavailable("Received an invalid audio URL from the server.")
-        }
-        return SignedAudioURL(
-            audioURL: url,
-            expiresAt: response.hasExpiresAt ? response.expiresAt.date : .distantPast
-        )
-    }
-
-    public func generateBookReflection(userBookID: String, idempotencyKey: String) async throws(APIError) -> GenerateReflectionResult {
-        let request = Reflectionread_V1_GenerateBookReflectionRequest.with { $0.userBookID = userBookID }
-        let metadata = idempotencyMetadata(idempotencyKey)
-        let options = callOptions()
-        let response = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_LibraryService.Client(wrapping: grpcClient)
-            return try await client.generateBookReflection(request, metadata: metadata, options: options)
-        }
-        return GenerateReflectionResult(
-            reflection: SyncProtoMapper.mapReflection(response.reflection),
-            actions: response.actions.map(SyncProtoMapper.mapAction),
-            queued: response.queued
-        )
-    }
-
-    public func createBookAction(_ mutation: CreateBookActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO {
-        let request = Reflectionread_V1_CreateBookActionRequest.with {
-            $0.id = mutation.id
-            $0.userBookID = mutation.userBookID
-            if let reflectionID = mutation.reflectionID { $0.reflectionID = reflectionID }
-            $0.text = mutation.text
-            $0.sortOrder = Int32(mutation.sortOrder)
-        }
-        let metadata = idempotencyMetadata(idempotencyKey)
-        let options = callOptions()
-        let response = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_LibraryService.Client(wrapping: grpcClient)
-            return try await client.createBookAction(request, metadata: metadata, options: options)
-        }
-        return SyncProtoMapper.mapAction(response.action)
-    }
-
-    public func updateAction(_ mutation: UpdateActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO {
-        let request = SyncProtoMapper.buildUpdateActionRequest(mutation)
-        let metadata = idempotencyMetadata(idempotencyKey)
-        let options = callOptions()
-        let response = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_LibraryService.Client(wrapping: grpcClient)
-            return try await client.updateAction(request, metadata: metadata, options: options)
-        }
-        return SyncProtoMapper.mapAction(response.action)
-    }
-
-    public func deleteAction(id: String, idempotencyKey: String) async throws(APIError) {
-        let request = Reflectionread_V1_DeleteActionRequest.with { $0.id = id }
-        let metadata = idempotencyMetadata(idempotencyKey)
-        let options = callOptions()
-        _ = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_LibraryService.Client(wrapping: grpcClient)
-            return try await client.deleteAction(request, metadata: metadata, options: options)
+            let client = Reflectionread_V1_SyncService.Client(wrapping: grpcClient)
+            return try await client.deleteBlob(request, options: options)
         }
     }
 
@@ -252,100 +98,12 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
         return response.items.map(SyncProtoMapper.mapBookSearchItem)
     }
 
-    public func suggestSkills(
-        catalogBookID: String?,
-        title: String,
-        author: String,
-        subjects: [String]
-    ) async throws(APIError) -> [String] {
-        let request = Reflectionread_V1_SuggestSkillsRequest.with {
-            if let catalogBookID { $0.catalogBookID = catalogBookID }
-            $0.title = title
-            $0.author = author
-            $0.subjects = subjects
-        }
-        let options = callOptions()
-        let response = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_BookService.Client(wrapping: grpcClient)
-            return try await client.suggestSkills(request, options: options)
-        }
-        return response.skills
-    }
-
-    public func getInsights(period: InsightsPeriodValue, year: Int?) async throws(APIError) -> InsightsOverviewDTO {
-        let request = Reflectionread_V1_GetInsightsRequest.with {
-            $0.period = SyncProtoMapper.toProtoInsightsPeriod(period)
-            if let year {
-                $0.year = Int32(year)
-            }
-        }
-        let options = callOptions()
-        let response = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_InsightService.Client(wrapping: grpcClient)
-            return try await client.getInsights(request, options: options)
-        }
-        return SyncProtoMapper.mapInsightsOverview(response)
-    }
-
-    public func refreshInsights(period: InsightsPeriodValue) async throws(APIError) -> RefreshInsightsResult {
-        let request = Reflectionread_V1_RefreshInsightsRequest.with {
-            $0.period = SyncProtoMapper.toProtoInsightsPeriod(period)
-        }
-        let options = callOptions()
-        let response = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_InsightService.Client(wrapping: grpcClient)
-            return try await client.refreshInsights(request, options: options)
-        }
-        return RefreshInsightsResult(
-            snapshot: response.hasSnapshot ? SyncProtoMapper.mapInsightSnapshot(response.snapshot) : nil,
-            queued: response.queued
-        )
-    }
-
-    public func updateMe(_ mutation: UpdateMeMutation) async throws(APIError) -> ReaderProfile {
-        let request = SyncProtoMapper.buildUpdateMeRequest(mutation)
-        let options = callOptions()
-        let response = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_MeService.Client(wrapping: grpcClient)
-            return try await client.updateMe(request, options: options)
-        }
-        return ProtoMapper.mapProfile(response.profile)
-    }
-
-    public func initAvatarUpload(contentType: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo {
-        let request = Reflectionread_V1_InitAvatarUploadRequest.with {
-            $0.contentType = contentType
-            $0.sizeBytes = sizeBytes
-        }
-        let options = callOptions()
-        let response = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_MeService.Client(wrapping: grpcClient)
-            return try await client.initAvatarUpload(request, options: options)
-        }
-        return try SyncProtoMapper.mapSignedUpload(response.upload)
-    }
-
     public func deleteMe() async throws(APIError) {
         let options = callOptions()
         _ = try await runAuthenticatedRPC { grpcClient in
             let client = Reflectionread_V1_MeService.Client(wrapping: grpcClient)
             return try await client.deleteMe(Reflectionread_V1_DeleteMeRequest(), options: options)
         }
-    }
-
-    private static let maxExportMessageBytes = 32 * 1024 * 1024
-
-    public func exportMyData() async throws(APIError) -> DataExportArchive {
-        var options = callOptions(timeout: max(timeout, .seconds(30)))
-        // Set both limits: grpc-swift-nio-transport 2.13.3 passes maxRequestMessageBytes to the inbound decoder.
-        options.maxRequestMessageBytes = Self.maxExportMessageBytes
-        options.maxResponseMessageBytes = Self.maxExportMessageBytes
-        let exportOptions = options
-        let response = try await runAuthenticatedRPC { grpcClient in
-            let client = Reflectionread_V1_MeService.Client(wrapping: grpcClient)
-            return try await client.exportMyData(Reflectionread_V1_ExportMyDataRequest(), options: exportOptions)
-        }
-        return try ProtoMapper.mapDataExport(response)
     }
 
     public func syncBilling() async throws(APIError) -> BillingSyncResult {
@@ -417,8 +175,6 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
         }
         return try ProtoMapper.mapVault(response.vault)
     }
-
-    private static let maxAudioRequestBytes = 4 * 1024 * 1024
 
     public func transcribeAudio(_ input: TranscribeAudioInput) async throws(APIError) -> String {
         let request = Reflectionread_V1_TranscribeAudioRequest.with {
@@ -533,8 +289,12 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
         return response.skills
     }
 
-    private func idempotencyMetadata(_ key: String) -> Metadata {
-        ["idempotency-key": .string(key)]
+    private func syncCallOptions() -> CallOptions {
+        var options = callOptions(timeout: max(timeout, .seconds(30)))
+        // Set both limits: grpc-swift-nio-transport 2.13.3 passes maxRequestMessageBytes to the inbound decoder.
+        options.maxRequestMessageBytes = Self.maxSyncMessageBytes
+        options.maxResponseMessageBytes = Self.maxSyncMessageBytes
+        return options
     }
 
     private func callOptions(timeout overrideTimeout: Duration? = nil) -> CallOptions {

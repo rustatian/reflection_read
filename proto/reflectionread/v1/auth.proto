@@ -32,7 +32,7 @@ message SignInWithAppleRequest {
   string authorization_code = 2;
   // Raw nonce preimage whose lowercase hex SHA-256 hash was sent to Apple Sign-In.
   string nonce = 3;
-  optional string display_name = 4;
+  reserved 4;
 }
 
 message SignInWithAppleResponse {

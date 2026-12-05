@@ -23,16 +23,6 @@ output "cloud_run_subnet_id" {
   value       = google_compute_subnetwork.cloud_run.id
 }
 
-output "cloud_tasks_location" {
-  description = "Google Cloud region of the Cloud Tasks queue."
-  value       = google_cloud_tasks_queue.ai_jobs.location
-}
-
-output "cloud_tasks_queue_id" {
-  description = "Resource ID of the Cloud Tasks queue."
-  value       = google_cloud_tasks_queue.ai_jobs.id
-}
-
 output "db_connection_name" {
   description = "Cloud SQL connection name."
   value       = google_sql_database_instance.main.connection_name
@@ -58,16 +48,6 @@ output "github_workload_identity_provider_name" {
   value       = google_iam_workload_identity_pool_provider.github.name
 }
 
-output "kms_key_ring_id" {
-  description = "Resource ID of the regional Cloud KMS key ring."
-  value       = google_kms_key_ring.main.id
-}
-
-output "kms_user_dek_key_id" {
-  description = "Resource ID of the Cloud KMS key used to wrap per-user data encryption keys."
-  value       = google_kms_crypto_key.user_dek.id
-}
-
 output "migrator_service_account_email" {
   description = "Email address of the database migration Cloud Run Job service account."
   value       = google_service_account.migrator.email
@@ -78,19 +58,9 @@ output "secret_ids" {
   value       = { for k, v in google_secret_manager_secret.shells : k => v.id }
 }
 
-output "tasks_invoker_service_account_email" {
-  description = "Email address of the Cloud Tasks OIDC invoker service account."
-  value       = google_service_account.tasks_invoker.email
-}
-
 output "user_media_bucket_name" {
   description = "Name of the private user media GCS bucket."
   value       = google_storage_bucket.user_media.name
-}
-
-output "vertex_ai_service_agent_email" {
-  description = "Email address of the Vertex AI service agent."
-  value       = google_project_service_identity.aiplatform.email
 }
 
 output "vpc_network_id" {

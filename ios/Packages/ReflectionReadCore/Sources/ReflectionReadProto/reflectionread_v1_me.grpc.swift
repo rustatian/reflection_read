@@ -33,19 +33,6 @@ public enum Reflectionread_V1_MeService: Sendable {
                 type: .unary
             )
         }
-        /// Namespace for "UpdateMe" metadata.
-        public enum UpdateMe: Sendable {
-            /// Request type for "UpdateMe".
-            public typealias Input = Reflectionread_V1_UpdateMeRequest
-            /// Response type for "UpdateMe".
-            public typealias Output = Reflectionread_V1_UpdateMeResponse
-            /// Descriptor for "UpdateMe".
-            public static let descriptor = GRPCCore.MethodDescriptor(
-                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "reflectionread.v1.MeService"),
-                method: "UpdateMe",
-                type: .unary
-            )
-        }
         /// Namespace for "DeleteMe" metadata.
         public enum DeleteMe: Sendable {
             /// Request type for "DeleteMe".
@@ -56,19 +43,6 @@ public enum Reflectionread_V1_MeService: Sendable {
             public static let descriptor = GRPCCore.MethodDescriptor(
                 service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "reflectionread.v1.MeService"),
                 method: "DeleteMe",
-                type: .unary
-            )
-        }
-        /// Namespace for "InitAvatarUpload" metadata.
-        public enum InitAvatarUpload: Sendable {
-            /// Request type for "InitAvatarUpload".
-            public typealias Input = Reflectionread_V1_InitAvatarUploadRequest
-            /// Response type for "InitAvatarUpload".
-            public typealias Output = Reflectionread_V1_InitAvatarUploadResponse
-            /// Descriptor for "InitAvatarUpload".
-            public static let descriptor = GRPCCore.MethodDescriptor(
-                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "reflectionread.v1.MeService"),
-                method: "InitAvatarUpload",
                 type: .unary
             )
         }
@@ -98,28 +72,12 @@ public enum Reflectionread_V1_MeService: Sendable {
                 type: .unary
             )
         }
-        /// Namespace for "ExportMyData" metadata.
-        public enum ExportMyData: Sendable {
-            /// Request type for "ExportMyData".
-            public typealias Input = Reflectionread_V1_ExportMyDataRequest
-            /// Response type for "ExportMyData".
-            public typealias Output = Reflectionread_V1_ExportMyDataResponse
-            /// Descriptor for "ExportMyData".
-            public static let descriptor = GRPCCore.MethodDescriptor(
-                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "reflectionread.v1.MeService"),
-                method: "ExportMyData",
-                type: .unary
-            )
-        }
         /// Descriptors for all methods in the "reflectionread.v1.MeService" service.
         public static let descriptors: [GRPCCore.MethodDescriptor] = [
             GetMe.descriptor,
-            UpdateMe.descriptor,
             DeleteMe.descriptor,
-            InitAvatarUpload.descriptor,
             RecordAiConsent.descriptor,
-            RevokeAiConsent.descriptor,
-            ExportMyData.descriptor
+            RevokeAiConsent.descriptor
         ]
     }
 }
@@ -141,8 +99,7 @@ extension Reflectionread_V1_MeService {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > MeService manages reader profile, avatar uploads, AI consent, GDPR data export, and account deletion.
-    /// > Mutating RPCs accept an optional idempotency-key RPC metadata header.
+    /// > MeService manages account metadata, AI consent, and full account deletion.
     public protocol ClientProtocol: Sendable {
         /// Call the "GetMe" method.
         ///
@@ -163,25 +120,6 @@ extension Reflectionread_V1_MeService {
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_GetMeResponse>) async throws -> Result
         ) async throws -> Result where Result: Sendable
 
-        /// Call the "UpdateMe" method.
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `Reflectionread_V1_UpdateMeRequest` message.
-        ///   - serializer: A serializer for `Reflectionread_V1_UpdateMeRequest` messages.
-        ///   - deserializer: A deserializer for `Reflectionread_V1_UpdateMeResponse` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        func updateMe<Result>(
-            request: GRPCCore.ClientRequest<Reflectionread_V1_UpdateMeRequest>,
-            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_UpdateMeRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_UpdateMeResponse>,
-            options: GRPCCore.CallOptions,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_UpdateMeResponse>) async throws -> Result
-        ) async throws -> Result where Result: Sendable
-
         /// Call the "DeleteMe" method.
         ///
         /// - Parameters:
@@ -199,25 +137,6 @@ extension Reflectionread_V1_MeService {
             deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_DeleteMeResponse>,
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_DeleteMeResponse>) async throws -> Result
-        ) async throws -> Result where Result: Sendable
-
-        /// Call the "InitAvatarUpload" method.
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `Reflectionread_V1_InitAvatarUploadRequest` message.
-        ///   - serializer: A serializer for `Reflectionread_V1_InitAvatarUploadRequest` messages.
-        ///   - deserializer: A deserializer for `Reflectionread_V1_InitAvatarUploadResponse` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        func initAvatarUpload<Result>(
-            request: GRPCCore.ClientRequest<Reflectionread_V1_InitAvatarUploadRequest>,
-            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_InitAvatarUploadRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_InitAvatarUploadResponse>,
-            options: GRPCCore.CallOptions,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_InitAvatarUploadResponse>) async throws -> Result
         ) async throws -> Result where Result: Sendable
 
         /// Call the "RecordAiConsent" method.
@@ -257,25 +176,6 @@ extension Reflectionread_V1_MeService {
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_RevokeAiConsentResponse>) async throws -> Result
         ) async throws -> Result where Result: Sendable
-
-        /// Call the "ExportMyData" method.
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `Reflectionread_V1_ExportMyDataRequest` message.
-        ///   - serializer: A serializer for `Reflectionread_V1_ExportMyDataRequest` messages.
-        ///   - deserializer: A deserializer for `Reflectionread_V1_ExportMyDataResponse` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        func exportMyData<Result>(
-            request: GRPCCore.ClientRequest<Reflectionread_V1_ExportMyDataRequest>,
-            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_ExportMyDataRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_ExportMyDataResponse>,
-            options: GRPCCore.CallOptions,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_ExportMyDataResponse>) async throws -> Result
-        ) async throws -> Result where Result: Sendable
     }
 
     /// Generated client for the "reflectionread.v1.MeService" service.
@@ -286,8 +186,7 @@ extension Reflectionread_V1_MeService {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > MeService manages reader profile, avatar uploads, AI consent, GDPR data export, and account deletion.
-    /// > Mutating RPCs accept an optional idempotency-key RPC metadata header.
+    /// > MeService manages account metadata, AI consent, and full account deletion.
     public struct Client<Transport>: ClientProtocol where Transport: GRPCCore.ClientTransport {
         private let client: GRPCCore.GRPCClient<Transport>
 
@@ -329,36 +228,6 @@ extension Reflectionread_V1_MeService {
             )
         }
 
-        /// Call the "UpdateMe" method.
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `Reflectionread_V1_UpdateMeRequest` message.
-        ///   - serializer: A serializer for `Reflectionread_V1_UpdateMeRequest` messages.
-        ///   - deserializer: A deserializer for `Reflectionread_V1_UpdateMeResponse` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        public func updateMe<Result>(
-            request: GRPCCore.ClientRequest<Reflectionread_V1_UpdateMeRequest>,
-            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_UpdateMeRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_UpdateMeResponse>,
-            options: GRPCCore.CallOptions = .defaults,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_UpdateMeResponse>) async throws -> Result = { response in
-                try response.message
-            }
-        ) async throws -> Result where Result: Sendable {
-            try await self.client.unary(
-                request: request,
-                descriptor: Reflectionread_V1_MeService.Method.UpdateMe.descriptor,
-                serializer: serializer,
-                deserializer: deserializer,
-                options: options,
-                onResponse: handleResponse
-            )
-        }
-
         /// Call the "DeleteMe" method.
         ///
         /// - Parameters:
@@ -382,36 +251,6 @@ extension Reflectionread_V1_MeService {
             try await self.client.unary(
                 request: request,
                 descriptor: Reflectionread_V1_MeService.Method.DeleteMe.descriptor,
-                serializer: serializer,
-                deserializer: deserializer,
-                options: options,
-                onResponse: handleResponse
-            )
-        }
-
-        /// Call the "InitAvatarUpload" method.
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `Reflectionread_V1_InitAvatarUploadRequest` message.
-        ///   - serializer: A serializer for `Reflectionread_V1_InitAvatarUploadRequest` messages.
-        ///   - deserializer: A deserializer for `Reflectionread_V1_InitAvatarUploadResponse` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        public func initAvatarUpload<Result>(
-            request: GRPCCore.ClientRequest<Reflectionread_V1_InitAvatarUploadRequest>,
-            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_InitAvatarUploadRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_InitAvatarUploadResponse>,
-            options: GRPCCore.CallOptions = .defaults,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_InitAvatarUploadResponse>) async throws -> Result = { response in
-                try response.message
-            }
-        ) async throws -> Result where Result: Sendable {
-            try await self.client.unary(
-                request: request,
-                descriptor: Reflectionread_V1_MeService.Method.InitAvatarUpload.descriptor,
                 serializer: serializer,
                 deserializer: deserializer,
                 options: options,
@@ -478,36 +317,6 @@ extension Reflectionread_V1_MeService {
                 onResponse: handleResponse
             )
         }
-
-        /// Call the "ExportMyData" method.
-        ///
-        /// - Parameters:
-        ///   - request: A request containing a single `Reflectionread_V1_ExportMyDataRequest` message.
-        ///   - serializer: A serializer for `Reflectionread_V1_ExportMyDataRequest` messages.
-        ///   - deserializer: A deserializer for `Reflectionread_V1_ExportMyDataResponse` messages.
-        ///   - options: Options to apply to this RPC.
-        ///   - handleResponse: A closure which handles the response and returns its result to
-        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-        ///       already finished.
-        /// - Returns: The result of `handleResponse`.
-        public func exportMyData<Result>(
-            request: GRPCCore.ClientRequest<Reflectionread_V1_ExportMyDataRequest>,
-            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_ExportMyDataRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_ExportMyDataResponse>,
-            options: GRPCCore.CallOptions = .defaults,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_ExportMyDataResponse>) async throws -> Result = { response in
-                try response.message
-            }
-        ) async throws -> Result where Result: Sendable {
-            try await self.client.unary(
-                request: request,
-                descriptor: Reflectionread_V1_MeService.Method.ExportMyData.descriptor,
-                serializer: serializer,
-                deserializer: deserializer,
-                options: options,
-                onResponse: handleResponse
-            )
-        }
     }
 }
 
@@ -539,31 +348,6 @@ extension Reflectionread_V1_MeService.ClientProtocol {
         )
     }
 
-    /// Call the "UpdateMe" method.
-    ///
-    /// - Parameters:
-    ///   - request: A request containing a single `Reflectionread_V1_UpdateMeRequest` message.
-    ///   - options: Options to apply to this RPC.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func updateMe<Result>(
-        request: GRPCCore.ClientRequest<Reflectionread_V1_UpdateMeRequest>,
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_UpdateMeResponse>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        try await self.updateMe(
-            request: request,
-            serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_UpdateMeRequest>(),
-            deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_UpdateMeResponse>(),
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
     /// Call the "DeleteMe" method.
     ///
     /// - Parameters:
@@ -584,31 +368,6 @@ extension Reflectionread_V1_MeService.ClientProtocol {
             request: request,
             serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_DeleteMeRequest>(),
             deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_DeleteMeResponse>(),
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
-    /// Call the "InitAvatarUpload" method.
-    ///
-    /// - Parameters:
-    ///   - request: A request containing a single `Reflectionread_V1_InitAvatarUploadRequest` message.
-    ///   - options: Options to apply to this RPC.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func initAvatarUpload<Result>(
-        request: GRPCCore.ClientRequest<Reflectionread_V1_InitAvatarUploadRequest>,
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_InitAvatarUploadResponse>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        try await self.initAvatarUpload(
-            request: request,
-            serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_InitAvatarUploadRequest>(),
-            deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_InitAvatarUploadResponse>(),
             options: options,
             onResponse: handleResponse
         )
@@ -663,31 +422,6 @@ extension Reflectionread_V1_MeService.ClientProtocol {
             onResponse: handleResponse
         )
     }
-
-    /// Call the "ExportMyData" method.
-    ///
-    /// - Parameters:
-    ///   - request: A request containing a single `Reflectionread_V1_ExportMyDataRequest` message.
-    ///   - options: Options to apply to this RPC.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func exportMyData<Result>(
-        request: GRPCCore.ClientRequest<Reflectionread_V1_ExportMyDataRequest>,
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_ExportMyDataResponse>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        try await self.exportMyData(
-            request: request,
-            serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_ExportMyDataRequest>(),
-            deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_ExportMyDataResponse>(),
-            options: options,
-            onResponse: handleResponse
-        )
-    }
 }
 
 // Helpers providing sugared APIs for 'ClientProtocol' methods.
@@ -722,35 +456,6 @@ extension Reflectionread_V1_MeService.ClientProtocol {
         )
     }
 
-    /// Call the "UpdateMe" method.
-    ///
-    /// - Parameters:
-    ///   - message: request message to send.
-    ///   - metadata: Additional metadata to send, defaults to empty.
-    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func updateMe<Result>(
-        _ message: Reflectionread_V1_UpdateMeRequest,
-        metadata: GRPCCore.Metadata = [:],
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_UpdateMeResponse>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        let request = GRPCCore.ClientRequest<Reflectionread_V1_UpdateMeRequest>(
-            message: message,
-            metadata: metadata
-        )
-        return try await self.updateMe(
-            request: request,
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
     /// Call the "DeleteMe" method.
     ///
     /// - Parameters:
@@ -774,35 +479,6 @@ extension Reflectionread_V1_MeService.ClientProtocol {
             metadata: metadata
         )
         return try await self.deleteMe(
-            request: request,
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
-    /// Call the "InitAvatarUpload" method.
-    ///
-    /// - Parameters:
-    ///   - message: request message to send.
-    ///   - metadata: Additional metadata to send, defaults to empty.
-    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func initAvatarUpload<Result>(
-        _ message: Reflectionread_V1_InitAvatarUploadRequest,
-        metadata: GRPCCore.Metadata = [:],
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_InitAvatarUploadResponse>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        let request = GRPCCore.ClientRequest<Reflectionread_V1_InitAvatarUploadRequest>(
-            message: message,
-            metadata: metadata
-        )
-        return try await self.initAvatarUpload(
             request: request,
             options: options,
             onResponse: handleResponse
@@ -861,35 +537,6 @@ extension Reflectionread_V1_MeService.ClientProtocol {
             metadata: metadata
         )
         return try await self.revokeAiConsent(
-            request: request,
-            options: options,
-            onResponse: handleResponse
-        )
-    }
-
-    /// Call the "ExportMyData" method.
-    ///
-    /// - Parameters:
-    ///   - message: request message to send.
-    ///   - metadata: Additional metadata to send, defaults to empty.
-    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
-    ///   - handleResponse: A closure which handles the response and returns its result to
-    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
-    ///       already finished.
-    /// - Returns: The result of `handleResponse`.
-    public func exportMyData<Result>(
-        _ message: Reflectionread_V1_ExportMyDataRequest,
-        metadata: GRPCCore.Metadata = [:],
-        options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_ExportMyDataResponse>) async throws -> Result = { response in
-            try response.message
-        }
-    ) async throws -> Result where Result: Sendable {
-        let request = GRPCCore.ClientRequest<Reflectionread_V1_ExportMyDataRequest>(
-            message: message,
-            metadata: metadata
-        )
-        return try await self.exportMyData(
             request: request,
             options: options,
             onResponse: handleResponse

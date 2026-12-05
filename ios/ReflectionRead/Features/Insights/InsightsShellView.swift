@@ -22,15 +22,12 @@ struct InsightsShellView: View {
     )
     private var activeSnapshots: [LocalInsightSnapshot]
 
-    @Query private var syncStates: [LocalSyncState]
-
     let syncCoordinator: AppSyncCoordinator?
     let hasAIConsent: Bool
     let onRequestAIConsent: () -> Void
 
     @State private var selectedPeriod: InsightsPeriodSelection = .year
     @State private var navigationPath: [InsightsRoute]
-    @State private var remoteByPeriod: [InsightsPeriodValue: InsightsOverviewDTO] = [:]
     @State private var isRefreshingInsight = false
     @State private var errorMessage: String?
 
@@ -58,32 +55,14 @@ struct InsightsShellView: View {
         activeSnapshots.first { $0.period == selectedPeriod.apiPeriod }
     }
 
-    private var preferLocalAnalytics: Bool {
-        syncCoordinator == nil
-            || (syncStates.first?.cursor ?? 0) > 0
-            || (syncCoordinator?.pendingOutboxCount ?? 0) > 0
-            || !activeBooks.isEmpty
-            || !activeActions.isEmpty
-    }
-
     private var displayedOverview: InsightsOverviewDTO {
-        let local = InsightsLocalCalculator.compute(
+        InsightsLocalCalculator.compute(
             books: activeBooks,
             actions: activeActions,
             snapshot: activeLocalSnapshot,
             period: selectedPeriod.apiPeriod,
             year: currentYear
         )
-        return InsightsLocalCalculator.merge(
-            remote: remoteByPeriod[selectedPeriod.apiPeriod],
-            local: local,
-            preferLocalAnalytics: preferLocalAnalytics
-        )
-    }
-
-    private var shouldPollInsight: Bool {
-        guard hasAIConsent, let status = displayedOverview.snapshot?.status else { return false }
-        return status == .queued || status == .processing
     }
 
     var body: some View {
@@ -120,7 +99,6 @@ struct InsightsShellView: View {
             .scrollIndicators(.hidden)
             .refreshable {
                 await syncCoordinator?.syncNow(ignoreBackoff: true)
-                await loadRemoteInsights(for: selectedPeriod.apiPeriod)
             }
             .background(palette.canvas.ignoresSafeArea())
             .toolbarVisibility(.hidden, for: .navigationBar)
@@ -128,21 +106,6 @@ struct InsightsShellView: View {
                 switch route {
                 case .timeline:
                     ReadingTimelineView(syncCoordinator: syncCoordinator)
-                }
-            }
-            .task(id: selectedPeriod) {
-                await loadRemoteInsights(for: selectedPeriod.apiPeriod)
-            }
-            .task(id: shouldPollInsight) {
-                guard shouldPollInsight else { return }
-                while !Task.isCancelled {
-                    do {
-                        try await Task.sleep(for: .seconds(4))
-                    } catch {
-                        break
-                    }
-                    guard !Task.isCancelled else { break }
-                    await loadRemoteInsights(for: selectedPeriod.apiPeriod)
                 }
             }
         }
@@ -398,23 +361,6 @@ struct InsightsShellView: View {
         .buttonStyle(.plain)
     }
 
-    private func loadRemoteInsights(for period: InsightsPeriodValue) async {
-        guard let syncCoordinator else { return }
-        do {
-            let overview = try await syncCoordinator.fetchInsights(
-                period: period,
-                year: period == .year ? currentYear : nil
-            )
-            remoteByPeriod[period] = overview
-            errorMessage = nil
-        } catch .cancelled {
-            return
-        } catch {
-            // Keep offline SwiftData metrics visible when network is unavailable.
-            return
-        }
-    }
-
     private func triggerInsightRefresh() async {
         guard !isRefreshingInsight, let syncCoordinator else { return }
         if !hasAIConsent {
@@ -427,18 +373,7 @@ struct InsightsShellView: View {
         defer { isRefreshingInsight = false }
 
         do {
-            let result = try await syncCoordinator.refreshInsights(period: selectedPeriod.apiPeriod)
-            if let snapshot = result.snapshot {
-                let existing = remoteByPeriod[selectedPeriod.apiPeriod]
-                remoteByPeriod[selectedPeriod.apiPeriod] = InsightsOverviewDTO(
-                    period: selectedPeriod.apiPeriod,
-                    year: existing?.year ?? currentYear,
-                    totals: existing?.totals ?? displayedOverview.totals,
-                    themes: existing?.themes ?? displayedOverview.themes,
-                    timeline: existing?.timeline ?? displayedOverview.timeline,
-                    snapshot: snapshot
-                )
-            }
+            _ = try await syncCoordinator.refreshInsights(period: selectedPeriod.apiPeriod)
         } catch .consentRequired {
             onRequestAIConsent()
         } catch {

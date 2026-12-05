@@ -2,8 +2,7 @@ public protocol AuthClientProtocol: Sendable {
     func signInWithApple(
         idToken: String,
         authorizationCode: String,
-        rawNonce: String,
-        displayName: String?
+        rawNonce: String
     ) async throws(AuthError) -> AuthSessionResult
 
     func signInWithGoogle(

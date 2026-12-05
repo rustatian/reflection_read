@@ -15,7 +15,6 @@ import (
 
 	"github.com/rustatian/reflection_read/backend/internal/auth"
 	"github.com/rustatian/reflection_read/backend/internal/db"
-	"github.com/rustatian/reflection_read/backend/internal/envelope"
 )
 
 // ErrInvalidWebhook indicates a malformed RevenueCat webhook payload (HTTP 400).
@@ -34,7 +33,6 @@ type ServiceConfig struct {
 	EntitlementID        string
 	EntitlementLookupKey string
 	WebhookSecret        string
-	EnvelopeCipher       *envelope.Cipher
 	QuotaLimits          auth.QuotaLimits
 	Now                  func() time.Time
 	Logger               *slog.Logger
@@ -47,7 +45,6 @@ type Service struct {
 	entitlementID        string
 	entitlementLookupKey string
 	webhookSecret        string
-	envelopeCipher       *envelope.Cipher
 	quotaLimits          auth.QuotaLimits
 	now                  func() time.Time
 	logger               *slog.Logger
@@ -69,7 +66,6 @@ func NewService(cfg *ServiceConfig) *Service {
 		entitlementID:        strings.TrimSpace(cfg.EntitlementID),
 		entitlementLookupKey: cmp.Or(strings.TrimSpace(cfg.EntitlementLookupKey), DefaultEntitlementLookupKey),
 		webhookSecret:        strings.TrimSpace(cfg.WebhookSecret),
-		envelopeCipher:       cfg.EnvelopeCipher,
 		quotaLimits:          cfg.QuotaLimits.Normalize(),
 		now:                  nowFn,
 		logger:               cmp.Or(cfg.Logger, slog.Default()),
@@ -127,7 +123,7 @@ func (s *Service) SyncBilling(ctx context.Context, userID uuid.UUID) (*SyncBilli
 			}
 		}
 
-		profile, err := auth.LoadProfileTx(ctx, tx, userID, now, s.quotaLimits, s.envelopeCipher)
+		profile, err := auth.LoadProfileTx(ctx, tx, userID, now, s.quotaLimits)
 		if err != nil {
 			return err
 		}

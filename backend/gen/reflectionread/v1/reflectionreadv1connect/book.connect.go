@@ -35,15 +35,11 @@ const (
 const (
 	// BookServiceSearchBooksProcedure is the fully-qualified name of the BookService's SearchBooks RPC.
 	BookServiceSearchBooksProcedure = "/reflectionread.v1.BookService/SearchBooks"
-	// BookServiceSuggestSkillsProcedure is the fully-qualified name of the BookService's SuggestSkills
-	// RPC.
-	BookServiceSuggestSkillsProcedure = "/reflectionread.v1.BookService/SuggestSkills"
 )
 
 // BookServiceClient is a client for the reflectionread.v1.BookService service.
 type BookServiceClient interface {
 	SearchBooks(context.Context, *connect.Request[v1.SearchBooksRequest]) (*connect.Response[v1.SearchBooksResponse], error)
-	SuggestSkills(context.Context, *connect.Request[v1.SuggestSkillsRequest]) (*connect.Response[v1.SuggestSkillsResponse], error)
 }
 
 // NewBookServiceClient constructs a client for the reflectionread.v1.BookService service. By
@@ -63,19 +59,12 @@ func NewBookServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(bookServiceMethods.ByName("SearchBooks")),
 			connect.WithClientOptions(opts...),
 		),
-		suggestSkills: connect.NewClient[v1.SuggestSkillsRequest, v1.SuggestSkillsResponse](
-			httpClient,
-			baseURL+BookServiceSuggestSkillsProcedure,
-			connect.WithSchema(bookServiceMethods.ByName("SuggestSkills")),
-			connect.WithClientOptions(opts...),
-		),
 	}
 }
 
 // bookServiceClient implements BookServiceClient.
 type bookServiceClient struct {
-	searchBooks   *connect.Client[v1.SearchBooksRequest, v1.SearchBooksResponse]
-	suggestSkills *connect.Client[v1.SuggestSkillsRequest, v1.SuggestSkillsResponse]
+	searchBooks *connect.Client[v1.SearchBooksRequest, v1.SearchBooksResponse]
 }
 
 // SearchBooks calls reflectionread.v1.BookService.SearchBooks.
@@ -83,15 +72,9 @@ func (c *bookServiceClient) SearchBooks(ctx context.Context, req *connect.Reques
 	return c.searchBooks.CallUnary(ctx, req)
 }
 
-// SuggestSkills calls reflectionread.v1.BookService.SuggestSkills.
-func (c *bookServiceClient) SuggestSkills(ctx context.Context, req *connect.Request[v1.SuggestSkillsRequest]) (*connect.Response[v1.SuggestSkillsResponse], error) {
-	return c.suggestSkills.CallUnary(ctx, req)
-}
-
 // BookServiceHandler is an implementation of the reflectionread.v1.BookService service.
 type BookServiceHandler interface {
 	SearchBooks(context.Context, *connect.Request[v1.SearchBooksRequest]) (*connect.Response[v1.SearchBooksResponse], error)
-	SuggestSkills(context.Context, *connect.Request[v1.SuggestSkillsRequest]) (*connect.Response[v1.SuggestSkillsResponse], error)
 }
 
 // NewBookServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -107,18 +90,10 @@ func NewBookServiceHandler(svc BookServiceHandler, opts ...connect.HandlerOption
 		connect.WithSchema(bookServiceMethods.ByName("SearchBooks")),
 		connect.WithHandlerOptions(opts...),
 	)
-	bookServiceSuggestSkillsHandler := connect.NewUnaryHandler(
-		BookServiceSuggestSkillsProcedure,
-		svc.SuggestSkills,
-		connect.WithSchema(bookServiceMethods.ByName("SuggestSkills")),
-		connect.WithHandlerOptions(opts...),
-	)
 	return "/reflectionread.v1.BookService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case BookServiceSearchBooksProcedure:
 			bookServiceSearchBooksHandler.ServeHTTP(w, r)
-		case BookServiceSuggestSkillsProcedure:
-			bookServiceSuggestSkillsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -130,8 +105,4 @@ type UnimplementedBookServiceHandler struct{}
 
 func (UnimplementedBookServiceHandler) SearchBooks(context.Context, *connect.Request[v1.SearchBooksRequest]) (*connect.Response[v1.SearchBooksResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("reflectionread.v1.BookService.SearchBooks is not implemented"))
-}
-
-func (UnimplementedBookServiceHandler) SuggestSkills(context.Context, *connect.Request[v1.SuggestSkillsRequest]) (*connect.Response[v1.SuggestSkillsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("reflectionread.v1.BookService.SuggestSkills is not implemented"))
 }

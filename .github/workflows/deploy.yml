@@ -24,16 +24,12 @@ env:
   API_SERVICE_URL: https://reflection-read-api-isx25dxi2a-ez.a.run.app
   MIGRATE_JOB_NAME: reflection-read-migrate
   MIGRATOR_SERVICE_ACCOUNT: reflection-read-migrator@reflection-read.iam.gserviceaccount.com
-  TASKS_INVOKER_SERVICE_ACCOUNT: reflection-read-tasks-invoker@reflection-read.iam.gserviceaccount.com
   VPC_NETWORK: reflection-read-vpc
   VPC_SUBNET: reflection-read-cloud-run
   DB_PRIVATE_IP: 10.20.0.3
   DB_NAME: reflection_read
   USER_MEDIA_BUCKET: reflection-read-user-media
   CATALOG_COVERS_BUCKET: reflection-read-catalog-covers
-  CLOUD_KMS_KEY_NAME: projects/reflection-read/locations/europe-west4/keyRings/reflection-read-keyring/cryptoKeys/user-dek-kek
-  CLOUD_TASKS_LOCATION: europe-west1
-  CLOUD_TASKS_QUEUE: reflection-jobs
   APPLE_CLIENT_ID: com.rustatian.reflectionread
   APPLE_TEAM_ID: TBPK9C57CU
   APPLE_KEY_ID: SR8SAPCZLL
@@ -96,7 +92,6 @@ jobs:
           API_ENV_VARS="${API_ENV_VARS},DB_NAME=${DB_NAME}"
           API_ENV_VARS="${API_ENV_VARS},DB_USER=app_user"
           API_ENV_VARS="${API_ENV_VARS},DB_SSLMODE=require"
-          API_ENV_VARS="${API_ENV_VARS},CLOUD_KMS_KEY_NAME=${CLOUD_KMS_KEY_NAME}"
           API_ENV_VARS="${API_ENV_VARS},APPLE_CLIENT_ID=${APPLE_CLIENT_ID}"
           API_ENV_VARS="${API_ENV_VARS},APPLE_TEAM_ID=${APPLE_TEAM_ID}"
           API_ENV_VARS="${API_ENV_VARS},APPLE_KEY_ID=${APPLE_KEY_ID}"
@@ -106,10 +101,6 @@ jobs:
           API_ENV_VARS="${API_ENV_VARS},CATALOG_COVERS_BUCKET=${CATALOG_COVERS_BUCKET}"
           API_ENV_VARS="${API_ENV_VARS},GOOGLE_CLOUD_PROJECT=${PROJECT_ID}"
           API_ENV_VARS="${API_ENV_VARS},GOOGLE_CLOUD_LOCATION=eu"
-          API_ENV_VARS="${API_ENV_VARS},CLOUD_TASKS_LOCATION=${CLOUD_TASKS_LOCATION}"
-          API_ENV_VARS="${API_ENV_VARS},CLOUD_TASKS_QUEUE=${CLOUD_TASKS_QUEUE}"
-          API_ENV_VARS="${API_ENV_VARS},CLOUD_TASKS_TARGET_URL=${API_SERVICE_URL}"
-          API_ENV_VARS="${API_ENV_VARS},CLOUD_TASKS_INVOKER_EMAIL=${TASKS_INVOKER_SERVICE_ACCOUNT}"
           API_ENV_VARS="${API_ENV_VARS},REVENUECAT_PROJECT_ID=${REVENUECAT_PROJECT_ID}"
           API_ENV_VARS="${API_ENV_VARS},REVENUECAT_ENTITLEMENT_ID=${REVENUECAT_ENTITLEMENT_ID}"
           API_ENV_VARS="${API_ENV_VARS},REVENUECAT_ENTITLEMENT_LOOKUP_KEY=${REVENUECAT_ENTITLEMENT_LOOKUP_KEY}"

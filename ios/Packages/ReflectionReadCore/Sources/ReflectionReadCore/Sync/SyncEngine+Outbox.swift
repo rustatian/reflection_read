@@ -2,6 +2,46 @@ import Foundation
 import SwiftData
 
 extension SyncEngine {
+    private static let maxPushBatchSize = 100
+    private static let maxPushBatchBytes = 3 * 1024 * 1024
+    private static let maxConflictRetriesPerRecord = 3
+    private static let minEncryptedBlobBytes: Int64 = 41
+    private static let maxEncryptedBlobBytes: Int64 = 10 * 1024 * 1024
+
+    func enqueueRecordUpsert(
+        entityType: EncryptedRecordType,
+        recordID: String,
+        timestamp: Date
+    ) throws(APIError) {
+        let outboxType = entityType.outboxEntityType
+        try prunePendingOutbox(entityType: outboxType, entityID: recordID)
+        try enqueueOutbox(
+            entityType: outboxType,
+            entityID: recordID,
+            operation: .upsertRecord(entityType: entityType, recordID: recordID),
+            timestamp: timestamp
+        )
+    }
+
+    func scheduleBlobDeletion(blobID: String, timestamp: Date) throws(APIError) {
+        let trimmed = blobID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        let blobKey = entityKey(.blob, id: trimmed)
+        let isBlobInFlight = inFlightOutboxEntityKeys.contains(blobKey)
+        let hadUnstartedUpload = try prunePendingBlobUploads(blobID: trimmed)
+        if hadUnstartedUpload && !isBlobInFlight {
+            return
+        }
+
+        try enqueueOutbox(
+            entityType: .blob,
+            entityID: trimmed,
+            operation: .deleteBlob(blobID: trimmed),
+            timestamp: timestamp
+        )
+    }
+
     func enqueueOutbox(
         entityType: OutboxEntityType,
         entityID: String,
@@ -36,54 +76,26 @@ extension SyncEngine {
         modelContext.insert(entry)
     }
 
-    func pendingVoiceUploadEntry(noteID: String) throws(APIError) -> (LocalOutboxEntry, VoiceNoteUploadMutation)? {
-        let typeRaw = OutboxEntityType.note.rawValue
-        let targetID = noteID
-        let pendingRaw = OutboxStatus.pending.rawValue
-        let awaitingRaw = OutboxStatus.awaitingConsent.rawValue
-        let failedRaw = OutboxStatus.failedPermanent.rawValue
-        let descriptor = FetchDescriptor<LocalOutboxEntry>(
-            predicate: #Predicate {
-                $0.entityTypeRaw == typeRaw
-                    && $0.entityID == targetID
-                    && ($0.statusRaw == pendingRaw || $0.statusRaw == awaitingRaw || $0.statusRaw == failedRaw)
-            },
-            sortBy: [SortDescriptor(\LocalOutboxEntry.sequenceOrder, order: .forward)]
-        )
-        let entries: [LocalOutboxEntry]
-        do {
-            entries = try modelContext.fetch(descriptor)
-        } catch {
-            throw .localStorageFailed("Could not inspect pending voice note uploads.")
-        }
-        for entry in entries where entry.id != inFlightOutboxEntryID {
-            if let op = try? JSONDecoder().decode(OutboxOperation.self, from: entry.operationData),
-               case let .uploadVoiceNote(payload) = op {
-                return (entry, payload)
-            }
-        }
-        return nil
-    }
-
     func flushOutbox(
         apiClient: any APIClientProtocol,
         mediaClient: any MediaTransferClientProtocol,
+        credentials: VaultSyncCredentials,
         ignoreBackoff: Bool,
         generation: UInt64
     ) async throws(APIError) -> Int {
         let pendingRaw = OutboxStatus.pending.rawValue
-        let awaitingRaw = OutboxStatus.awaitingConsent.rawValue
         let descriptor = FetchDescriptor<LocalOutboxEntry>(
-            predicate: #Predicate { $0.statusRaw == pendingRaw || $0.statusRaw == awaitingRaw },
+            predicate: #Predicate { $0.statusRaw == pendingRaw },
             sortBy: [SortDescriptor(\LocalOutboxEntry.sequenceOrder, order: .forward)]
         )
 
         var flushedCount = 0
         var blockedEntityKeys: Set<String> = []
+        var conflictRetries: [String: Int] = [:]
         let currentNow = now()
 
-        // Drain newly queued mutations (including edits or deletes added while an RPC was in flight) before pulling deltas.
         while true {
+            try ensureActiveGeneration(generation)
             let entries: [LocalOutboxEntry]
             do {
                 entries = try modelContext.fetch(descriptor)
@@ -91,10 +103,10 @@ extension SyncEngine {
                 throw .localStorageFailed("Could not load outbox queue.")
             }
 
-            var passFlushedCount = 0
-            for entry in entries {
-                try ensureActiveGeneration(generation)
+            var blobEntries: [(LocalOutboxEntry, OutboxOperation)] = []
+            var recordEntries: [(LocalOutboxEntry, OutboxOperation)] = []
 
+            for entry in entries {
                 let operation: OutboxOperation
                 do {
                     operation = try JSONDecoder().decode(OutboxOperation.self, from: entry.operationData)
@@ -107,80 +119,94 @@ extension SyncEngine {
                 }
 
                 let entryKey = entityKey(for: entry)
-                let dependencyKeys = parentEntityKeys(for: operation)
-
-                if entry.status == .awaitingConsent && !ignoreBackoff {
-                    blockedEntityKeys.insert(entryKey)
-                    continue
-                }
                 if !ignoreBackoff, let nextRetryAt = entry.nextRetryAt, nextRetryAt > currentNow {
-                    blockedEntityKeys.insert(entryKey)
+                    blockKeys(for: entry, operation: operation, into: &blockedEntityKeys)
                     continue
                 }
-                if blockedEntityKeys.contains(entryKey) || dependencyKeys.contains(where: blockedEntityKeys.contains) {
-                    blockedEntityKeys.insert(entryKey)
+                if blockedEntityKeys.contains(entryKey) {
+                    blockKeys(for: entry, operation: operation, into: &blockedEntityKeys)
                     continue
                 }
 
-                inFlightOutboxEntryID = entry.id
-                inFlightOutboxEntityKey = entryKey
+                switch operation {
+                case .uploadEncryptedBlob, .deleteBlob:
+                    blobEntries.append((entry, operation))
+                case .upsertRecord, .deleteRecord:
+                    recordEntries.append((entry, operation))
+                }
+            }
+
+            var passProgress = 0
+
+            for (entry, operation) in blobEntries {
+                try ensureActiveGeneration(generation)
+                let entryKey = entityKey(for: entry)
+                if blockedEntityKeys.contains(entryKey) {
+                    blockKeys(for: entry, operation: operation, into: &blockedEntityKeys)
+                    continue
+                }
+
+                inFlightOutboxEntryIDs.insert(entry.id)
+                inFlightOutboxEntityKeys.insert(entryKey)
                 defer {
-                    inFlightOutboxEntryID = nil
-                    inFlightOutboxEntityKey = nil
+                    inFlightOutboxEntryIDs.remove(entry.id)
+                    inFlightOutboxEntityKeys.remove(entryKey)
                 }
 
                 do {
-                    try await executeOutboxEntry(
+                    try await executeBlobOutboxEntry(
                         entry,
                         operation: operation,
                         apiClient: apiClient,
                         mediaClient: mediaClient,
+                        credentials: credentials,
                         generation: generation
                     )
                     try ensureActiveGeneration(generation)
                     modelContext.delete(entry)
                     try saveContext()
                     flushedCount += 1
-                    passFlushedCount += 1
+                    passProgress += 1
                 } catch .unauthenticated {
                     throw .unauthenticated
                 } catch .cancelled {
                     throw .cancelled
-                } catch .consentRequired {
-                    try ensureActiveGeneration(generation)
-                    entry.status = .awaitingConsent
-                    entry.lastError = APIError.consentRequired.localizedDescription
-                    entry.updatedAt = now()
-                    try saveContext()
-                    blockedEntityKeys.insert(entryKey)
                 } catch let error where error.isRetryable {
                     try ensureActiveGeneration(generation)
-                    entry.attemptCount += 1
-                    entry.lastError = error.localizedDescription
-                    let backoffSeconds = min(300.0, pow(2.0, Double(min(entry.attemptCount, 8))))
-                    entry.nextRetryAt = now().addingTimeInterval(backoffSeconds)
-                    entry.updatedAt = now()
+                    markEntryRetryable(entry, error: error)
                     try saveContext()
-                    blockedEntityKeys.insert(entryKey)
+                    blockKeys(for: entry, operation: operation, into: &blockedEntityKeys)
                 } catch let error {
                     try ensureActiveGeneration(generation)
-                    if isBenignIdempotentError(error, for: operation) {
+                    if case .deleteBlob = operation, case .notFound = error {
                         modelContext.delete(entry)
                         try saveContext()
                         flushedCount += 1
-                        passFlushedCount += 1
+                        passProgress += 1
                         continue
                     }
                     entry.status = .failedPermanent
                     entry.lastError = error.localizedDescription
                     entry.updatedAt = now()
-                    try markVoiceNoteFailedIfApplicable(operation: operation, error: error)
                     try saveContext()
-                    blockedEntityKeys.insert(entryKey)
+                    blockKeys(for: entry, operation: operation, into: &blockedEntityKeys)
                 }
             }
 
-            if passFlushedCount == 0 {
+            if !recordEntries.isEmpty {
+                let batchResult = try await flushRecordBatch(
+                    entries: recordEntries,
+                    apiClient: apiClient,
+                    credentials: credentials,
+                    blockedEntityKeys: &blockedEntityKeys,
+                    conflictRetries: &conflictRetries,
+                    generation: generation
+                )
+                flushedCount += batchResult.flushedCount
+                passProgress += batchResult.progressCount
+            }
+
+            if passProgress == 0 {
                 break
             }
         }
@@ -188,288 +214,742 @@ extension SyncEngine {
         return flushedCount
     }
 
-    private func executeOutboxEntry(
+    private struct PreparedRecordPush {
+        let entityType: EncryptedRecordType
+        let recordID: String
+        let entityKey: String
+        let coveredEntries: [LocalOutboxEntry]
+        let item: PushRecordItemDTO
+        let localUpdatedAt: Date
+        let localDeletedAt: Date?
+    }
+
+    private func flushRecordBatch(
+        entries: [(LocalOutboxEntry, OutboxOperation)],
+        apiClient: any APIClientProtocol,
+        credentials: VaultSyncCredentials,
+        blockedEntityKeys: inout Set<String>,
+        conflictRetries: inout [String: Int],
+        generation: UInt64
+    ) async throws(APIError) -> (flushedCount: Int, progressCount: Int) {
+        var preparedByRecordID: [String: PreparedRecordPush] = [:]
+        var orderedRecordIDs: [String] = []
+        var skippedAndRemoved = 0
+        var mutatedEntries = false
+        var batchCiphertextBytes = 0
+
+        for (entry, operation) in entries {
+            let entityType: EncryptedRecordType
+            let rawRecordID: String
+            let isDelete: Bool
+            switch operation {
+            case let .upsertRecord(type, id):
+                entityType = type
+                rawRecordID = id
+                isDelete = false
+            case let .deleteRecord(type, id):
+                entityType = type
+                rawRecordID = id
+                isDelete = true
+            case .uploadEncryptedBlob, .deleteBlob:
+                continue
+            }
+
+            let recordID = entityType == .profile ? credentials.userID : rawRecordID
+            let resolvedKey = entityKey(entityType.outboxEntityType, id: recordID)
+            if blockedEntityKeys.contains(resolvedKey)
+                || blockedEntityKeys.contains(entityKey(for: entry))
+                || (entityType == .profile && blockedEntityKeys.contains(entityKey(.profile, id: "me"))) {
+                continue
+            }
+            let normalizedID = recordID.lowercased()
+
+            if var existing = preparedByRecordID[normalizedID] {
+                var covered = existing.coveredEntries
+                covered.append(entry)
+                existing = PreparedRecordPush(
+                    entityType: entityType,
+                    recordID: recordID,
+                    entityKey: resolvedKey,
+                    coveredEntries: covered,
+                    item: existing.item,
+                    localUpdatedAt: existing.localUpdatedAt,
+                    localDeletedAt: existing.localDeletedAt
+                )
+                preparedByRecordID[normalizedID] = existing
+                continue
+            }
+
+            if orderedRecordIDs.count >= Self.maxPushBatchSize {
+                break
+            }
+
+            do {
+                guard let built = try buildPushItem(
+                    entityType: entityType,
+                    recordID: recordID,
+                    isDelete: isDelete,
+                    credentials: credentials
+                ) else {
+                    modelContext.delete(entry)
+                    skippedAndRemoved += 1
+                    mutatedEntries = true
+                    continue
+                }
+                let itemBytes = built.item.ciphertext.count
+                if !orderedRecordIDs.isEmpty && batchCiphertextBytes + itemBytes > Self.maxPushBatchBytes {
+                    break
+                }
+                preparedByRecordID[normalizedID] = PreparedRecordPush(
+                    entityType: entityType,
+                    recordID: recordID,
+                    entityKey: resolvedKey,
+                    coveredEntries: [entry],
+                    item: built.item,
+                    localUpdatedAt: built.updatedAt,
+                    localDeletedAt: built.deletedAt
+                )
+                orderedRecordIDs.append(normalizedID)
+                batchCiphertextBytes += itemBytes
+            } catch let error {
+                entry.status = .failedPermanent
+                entry.lastError = error.localizedDescription
+                entry.updatedAt = now()
+                mutatedEntries = true
+                blockedEntityKeys.insert(resolvedKey)
+                blockedEntityKeys.insert(entityKey(for: entry))
+            }
+        }
+
+        if mutatedEntries {
+            try saveContext()
+        }
+
+        let batch = orderedRecordIDs.compactMap { preparedByRecordID[$0] }
+        guard !batch.isEmpty else {
+            return (0, skippedAndRemoved)
+        }
+
+        // Re-encode any record whose latest coalesced entry changed intent (for example upsert followed by delete).
+        var finalBatch: [PreparedRecordPush] = []
+        finalBatch.reserveCapacity(batch.count)
+        for prepared in batch {
+            if prepared.coveredEntries.count > 1,
+               let lastEntry = prepared.coveredEntries.last,
+               let lastOp = try? JSONDecoder().decode(OutboxOperation.self, from: lastEntry.operationData) {
+                let lastIsDelete: Bool
+                if case .deleteRecord = lastOp { lastIsDelete = true } else { lastIsDelete = false }
+                if lastIsDelete != prepared.item.deleted {
+                    if let rebuilt = try? buildPushItem(
+                        entityType: prepared.entityType,
+                        recordID: prepared.recordID,
+                        isDelete: lastIsDelete,
+                        credentials: credentials
+                    ) {
+                        finalBatch.append(
+                            PreparedRecordPush(
+                                entityType: prepared.entityType,
+                                recordID: prepared.recordID,
+                                entityKey: prepared.entityKey,
+                                coveredEntries: prepared.coveredEntries,
+                                item: rebuilt.item,
+                                localUpdatedAt: rebuilt.updatedAt,
+                                localDeletedAt: rebuilt.deletedAt
+                            )
+                        )
+                        continue
+                    }
+                }
+            }
+            finalBatch.append(prepared)
+        }
+
+        let batchEntryIDs = finalBatch.flatMap { $0.coveredEntries.map(\.id) }
+        let batchEntityKeys = finalBatch.map(\.entityKey)
+        for id in batchEntryIDs { inFlightOutboxEntryIDs.insert(id) }
+        for key in batchEntityKeys { inFlightOutboxEntityKeys.insert(key) }
+        defer {
+            for id in batchEntryIDs { inFlightOutboxEntryIDs.remove(id) }
+            for key in batchEntityKeys { inFlightOutboxEntityKeys.remove(key) }
+        }
+
+        let response: PushRecordsResultDTO
+        do {
+            response = try await apiClient.pushRecords(finalBatch.map(\.item))
+        } catch .unauthenticated {
+            throw .unauthenticated
+        } catch .cancelled {
+            throw .cancelled
+        } catch let error where error.isRetryable {
+            try ensureActiveGeneration(generation)
+            for prepared in finalBatch {
+                for entry in prepared.coveredEntries {
+                    markEntryRetryable(entry, error: error)
+                }
+                blockedEntityKeys.insert(prepared.entityKey)
+            }
+            try saveContext()
+            return (0, skippedAndRemoved)
+        } catch let error {
+            try ensureActiveGeneration(generation)
+            for prepared in finalBatch {
+                for entry in prepared.coveredEntries {
+                    entry.status = .failedPermanent
+                    entry.lastError = error.localizedDescription
+                    entry.updatedAt = now()
+                }
+                blockedEntityKeys.insert(prepared.entityKey)
+            }
+            try saveContext()
+            return (0, skippedAndRemoved)
+        }
+
+        try ensureActiveGeneration(generation)
+
+        let preparedMap = Dictionary(uniqueKeysWithValues: finalBatch.map { ($0.recordID.lowercased(), $0) })
+        var committedCount = 0
+        var conflictProgress = 0
+        var handledIDs: Set<String> = []
+
+        for committed in response.committed {
+            let key = committed.recordID.lowercased()
+            handledIDs.insert(key)
+            guard let prepared = preparedMap[key] else { continue }
+            try updateLocalRecordVersion(
+                entityType: prepared.entityType,
+                recordID: prepared.recordID,
+                version: committed.version,
+                syncSeq: committed.syncSeq
+            )
+            for entry in prepared.coveredEntries {
+                modelContext.delete(entry)
+            }
+            committedCount += 1
+        }
+
+        for conflict in response.conflicts {
+            let key = conflict.recordID.lowercased()
+            handledIDs.insert(key)
+            guard let prepared = preparedMap[key] else { continue }
+            let resolved = try resolveRecordConflict(
+                prepared: prepared,
+                conflict: conflict,
+                credentials: credentials,
+                conflictRetries: &conflictRetries,
+                blockedEntityKeys: &blockedEntityKeys
+            )
+            if resolved.flushed {
+                committedCount += 1
+            }
+            if resolved.retryImmediately || resolved.flushed {
+                conflictProgress += 1
+            }
+        }
+
+        // Guard against any prepared record omitted from both committed and conflicts by blocking it for retry.
+        for prepared in finalBatch where !handledIDs.contains(prepared.recordID.lowercased()) {
+            blockedEntityKeys.insert(prepared.entityKey)
+        }
+
+        try saveContext()
+        return (committedCount, skippedAndRemoved + committedCount + conflictProgress)
+    }
+
+    private func resolveRecordConflict(
+        prepared: PreparedRecordPush,
+        conflict: RecordConflictDTO,
+        credentials: VaultSyncCredentials,
+        conflictRetries: inout [String: Int],
+        blockedEntityKeys: inout Set<String>
+    ) throws(APIError) -> (flushed: Bool, retryImmediately: Bool) {
+        let serverRecord = conflict.serverRecord
+        let serverEnvelope = try EncryptedRecordEnvelope.decrypt(
+            serverRecord.ciphertext,
+            masterKey: credentials.masterKey,
+            userID: credentials.userID,
+            recordID: serverRecord.recordID,
+            version: serverRecord.version
+        )
+
+        try updateLocalRecordVersion(
+            entityType: prepared.entityType,
+            recordID: prepared.recordID,
+            version: serverRecord.version,
+            syncSeq: serverRecord.syncSeq
+        )
+
+        let serverDeleted = serverRecord.deletedAt != nil || serverEnvelope.deletedAt != nil
+        let coveredIDs = Set(prepared.coveredEntries.map(\.id))
+        let newerPendingKeys = try activePendingEntityKeys(excludingEntryIDs: coveredIDs)
+        let hasNewerPending = newerPendingKeys.contains(prepared.entityKey)
+            || (prepared.entityType == .profile && newerPendingKeys.contains(entityKey(.profile, id: "me")))
+
+        if serverDeleted || hasNewerPending {
+            let effectivePendingKeys = serverDeleted ? Set<String>() : newerPendingKeys
+            if let touchedBookID = try applyDecryptedEnvelope(
+                serverEnvelope,
+                record: serverRecord,
+                userID: credentials.userID,
+                pendingEntityKeys: effectivePendingKeys
+            ) {
+                try recomputeBookNotesCount(bookID: touchedBookID)
+            }
+            for entry in prepared.coveredEntries {
+                modelContext.delete(entry)
+            }
+            return (flushed: true, retryImmediately: false)
+        }
+
+        let localDeleted = prepared.localDeletedAt != nil
+        let localWins: Bool
+        if localDeleted {
+            localWins = prepared.localUpdatedAt >= serverEnvelope.updatedAt
+        } else {
+            localWins = prepared.localUpdatedAt > serverEnvelope.updatedAt
+        }
+
+        if !localWins {
+            if let touchedBookID = try applyDecryptedEnvelope(
+                serverEnvelope,
+                record: serverRecord,
+                userID: credentials.userID,
+                pendingEntityKeys: []
+            ) {
+                try recomputeBookNotesCount(bookID: touchedBookID)
+            }
+            for entry in prepared.coveredEntries {
+                modelContext.delete(entry)
+            }
+            return (flushed: true, retryImmediately: false)
+        }
+
+        let key = prepared.recordID.lowercased()
+        let attempts = (conflictRetries[key] ?? 0) + 1
+        conflictRetries[key] = attempts
+        if attempts >= Self.maxConflictRetriesPerRecord {
+            for entry in prepared.coveredEntries {
+                markEntryRetryable(entry, error: .unavailable("Sync conflict persisted; will retry shortly."))
+            }
+            blockedEntityKeys.insert(prepared.entityKey)
+            return (flushed: false, retryImmediately: false)
+        }
+
+        return (flushed: false, retryImmediately: true)
+    }
+
+    private func executeBlobOutboxEntry(
         _ entry: LocalOutboxEntry,
         operation: OutboxOperation,
         apiClient: any APIClientProtocol,
         mediaClient: any MediaTransferClientProtocol,
+        credentials: VaultSyncCredentials,
         generation: UInt64
     ) async throws(APIError) {
         switch operation {
-        case let .addBook(mutation):
-            let book = try await apiClient.addBook(mutation, idempotencyKey: entry.idempotencyKey)
-            try ensureActiveGeneration(generation)
-            let pending = try activePendingEntityKeys(excludingEntryID: entry.id)
-            try applyRemoteBook(book, pendingEntityKeys: pending, isOutboxResponse: true)
-
-        case let .updateBook(mutation):
-            let book = try await apiClient.updateBook(mutation, idempotencyKey: entry.idempotencyKey)
-            try ensureActiveGeneration(generation)
-            let pending = try activePendingEntityKeys(excludingEntryID: entry.id)
-            try applyRemoteBook(book, pendingEntityKeys: pending, isOutboxResponse: true)
-
-        case let .deleteBook(bookID):
-            try await apiClient.deleteBook(id: bookID, idempotencyKey: entry.idempotencyKey)
-
-        case var .uploadBookCover(payload):
-            try await executeBookCoverUpload(
+        case var .uploadEncryptedBlob(payload):
+            try await executeEncryptedBlobUpload(
                 entry: entry,
                 payload: &payload,
                 apiClient: apiClient,
                 mediaClient: mediaClient,
+                credentials: credentials,
                 generation: generation
             )
-
-        case let .createTextNote(mutation):
-            let note = try await apiClient.createTextNote(mutation, idempotencyKey: entry.idempotencyKey)
-            try ensureActiveGeneration(generation)
-            let pending = try activePendingEntityKeys(excludingEntryID: entry.id)
-            try applyRemoteNote(note, pendingEntityKeys: pending, isOutboxResponse: true)
-            try recomputeBookNotesCount(bookID: note.userBookID)
-
-        case var .uploadVoiceNote(payload):
-            try await executeVoiceNoteUpload(
-                entry: entry,
-                payload: &payload,
-                apiClient: apiClient,
-                mediaClient: mediaClient,
-                generation: generation
-            )
-
-        case let .enqueueVoiceTranscription(noteID):
-            let transcribedNote = try await apiClient.enqueueNoteTranscription(
-                noteID: noteID,
-                idempotencyKey: entry.idempotencyKey
-            )
-            try ensureActiveGeneration(generation)
-            let pending = try activePendingEntityKeys(excludingEntryID: entry.id)
-            try applyRemoteNote(transcribedNote, pendingEntityKeys: pending, isOutboxResponse: true)
-            try recomputeBookNotesCount(bookID: transcribedNote.userBookID)
-
-        case let .updateNote(noteID, content):
-            let note = try await apiClient.updateNote(id: noteID, content: content, idempotencyKey: entry.idempotencyKey)
-            try ensureActiveGeneration(generation)
-            let pending = try activePendingEntityKeys(excludingEntryID: entry.id)
-            try applyRemoteNote(note, pendingEntityKeys: pending, isOutboxResponse: true)
-
-        case let .deleteNote(noteID):
-            try await apiClient.deleteNote(id: noteID, idempotencyKey: entry.idempotencyKey)
-
-        case let .createBookAction(mutation):
-            let action = try await apiClient.createBookAction(mutation, idempotencyKey: entry.idempotencyKey)
-            try ensureActiveGeneration(generation)
-            let pending = try activePendingEntityKeys(excludingEntryID: entry.id)
-            try applyRemoteAction(action, pendingEntityKeys: pending, isOutboxResponse: true)
-
-        case let .updateAction(mutation):
-            let action = try await apiClient.updateAction(mutation, idempotencyKey: entry.idempotencyKey)
-            try ensureActiveGeneration(generation)
-            let pending = try activePendingEntityKeys(excludingEntryID: entry.id)
-            try applyRemoteAction(action, pendingEntityKeys: pending, isOutboxResponse: true)
-
-        case let .deleteAction(actionID):
-            try await apiClient.deleteAction(id: actionID, idempotencyKey: entry.idempotencyKey)
-
-        case let .updateMe(mutation):
-            let profile = try await apiClient.updateMe(mutation)
-            try ensureActiveGeneration(generation)
-            let pending = try activePendingEntityKeys(excludingEntryID: entry.id)
-            try upsertProfile(profile, pendingEntityKeys: pending, isOutboxResponse: true)
+        case let .deleteBlob(blobID):
+            try await apiClient.deleteBlob(blobID: blobID)
+        case .upsertRecord, .deleteRecord:
+            break
         }
     }
 
-    private func executeBookCoverUpload(
+    private func executeEncryptedBlobUpload(
         entry: LocalOutboxEntry,
-        payload: inout BookCoverUploadMutation,
+        payload: inout EncryptedBlobUploadPayload,
         apiClient: any APIClientProtocol,
         mediaClient: any MediaTransferClientProtocol,
+        credentials: VaultSyncCredentials,
         generation: UInt64
     ) async throws(APIError) {
-        if !payload.coverUploaded {
-            let uploadInfo: SignedUploadInfo
-            if let existing = payload.signedUpload, existing.expiresAt > now().addingTimeInterval(15) {
-                uploadInfo = existing
-            } else {
-                let initKey = payload.signedURLRefreshCount == 0
-                    ? entry.idempotencyKey
-                    : UUIDv7.generate(now: now())
-                let minted = try await apiClient.initBookCoverUpload(
-                    userBookID: payload.userBookID,
-                    contentType: payload.contentType,
-                    sizeBytes: payload.sizeBytes,
-                    idempotencyKey: initKey
-                )
-                try ensureActiveGeneration(generation)
-                payload.signedUpload = minted
-                try persistCoverPayload(payload, into: entry)
-                try saveContext()
-                uploadInfo = minted
-            }
-
-            let localURL = URL(fileURLWithPath: payload.localFilePath)
-            do {
-                try await mediaClient.uploadFile(from: localURL, to: uploadInfo)
-            } catch .mediaTransferFailed(403) where payload.signedURLRefreshCount < 2 {
-                // Signed GCS PUT URL may have expired mid-transfer; clear cached URL and re-mint up to twice.
-                try ensureActiveGeneration(generation)
-                payload.signedUpload = nil
-                payload.signedURLRefreshCount += 1
-                try persistCoverPayload(payload, into: entry)
-                try saveContext()
-                throw .unavailable("Book cover upload URL expired; retrying.")
-            }
-
-            try ensureActiveGeneration(generation)
-            payload.coverUploaded = true
-            try persistCoverPayload(payload, into: entry)
-            try saveContext()
+        let localURL = URL(fileURLWithPath: payload.localFilePath)
+        guard FileManager.default.fileExists(atPath: localURL.path) else {
+            throw .notFound("Local media file is missing.")
         }
 
-        guard let objectKey = payload.signedUpload?.objectKey else {
-            throw .invalidArgument("Missing uploaded book cover object key.")
-        }
+        let tempEncURL = FileManager.default.temporaryDirectory
+            .appending(path: "enc-upload-\(payload.blobID)-\(UUIDv7.generate()).enc")
+        defer { try? FileManager.default.removeItem(at: tempEncURL) }
 
-        let updatedBook = try await apiClient.updateBook(
-            UpdateBookMutation(
-                id: payload.userBookID,
-                customCoverGCSKey: .set(objectKey)
-            ),
-            idempotencyKey: payload.updateBookIdempotencyKey
-        )
-        try ensureActiveGeneration(generation)
-        let pending = try activePendingEntityKeys(excludingEntryID: entry.id)
-        try applyRemoteBook(updatedBook, pendingEntityKeys: pending, isOutboxResponse: true)
-    }
-
-    private func persistCoverPayload(
-        _ payload: BookCoverUploadMutation,
-        into entry: LocalOutboxEntry
-    ) throws(APIError) {
         do {
-            entry.operationData = try JSONEncoder().encode(OutboxOperation.uploadBookCover(payload))
-            entry.updatedAt = now()
-        } catch {
-            throw .localStorageFailed("Could not update book cover upload progress in outbox.")
-        }
-    }
-
-    private func executeVoiceNoteUpload(
-        entry: LocalOutboxEntry,
-        payload: inout VoiceNoteUploadMutation,
-        apiClient: any APIClientProtocol,
-        mediaClient: any MediaTransferClientProtocol,
-        generation: UInt64
-    ) async throws(APIError) {
-        if !payload.audioUploaded {
-            let uploadInfo: SignedUploadInfo
-            if let existing = payload.signedUpload, existing.expiresAt > now().addingTimeInterval(15) {
-                uploadInfo = existing
-            } else {
-                let initResult = try await apiClient.initVoiceNote(payload, idempotencyKey: entry.idempotencyKey)
-                try ensureActiveGeneration(generation)
-                payload.signedUpload = initResult.upload
-                try persistVoicePayload(payload, into: entry)
-                var pending = try activePendingEntityKeys(excludingEntryID: entry.id)
-                let hasLocalTranscript = !(payload.localTranscript?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-                if hasLocalTranscript {
-                    // Preserve the local transcript and ready status until the subsequent updateNote finishes.
-                    pending.insert(entityKey(for: entry))
-                }
-                try applyRemoteNote(initResult.note, pendingEntityKeys: pending, isOutboxResponse: true)
-                try saveContext()
-                uploadInfo = initResult.upload
-            }
-
-            let localURL = URL(fileURLWithPath: payload.localAudioPath)
-            do {
-                try await mediaClient.uploadFile(from: localURL, to: uploadInfo)
-            } catch .mediaTransferFailed(403) where payload.signedURLRefreshCount < 2 {
-                // Signed GCS PUT URL may have expired mid-transfer; clear cached URL and retry via InitVoiceNote up to twice.
-                try ensureActiveGeneration(generation)
-                payload.signedUpload = nil
-                payload.signedURLRefreshCount += 1
-                try persistVoicePayload(payload, into: entry)
-                try saveContext()
-                throw .unavailable("Voice upload URL expired; retrying.")
-            }
-
-            try ensureActiveGeneration(generation)
-            payload.audioUploaded = true
-            try persistVoicePayload(payload, into: entry)
-            try saveContext()
-        }
-
-        let trimmedTranscript = payload.localTranscript?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let transcribedNote: NoteDTO
-        if !trimmedTranscript.isEmpty {
-            transcribedNote = try await apiClient.updateNote(
-                id: payload.id,
-                content: trimmedTranscript,
-                idempotencyKey: payload.transcribeIdempotencyKey
+            try VaultCrypto.encryptBlobFile(
+                from: localURL,
+                to: tempEncURL,
+                masterKey: credentials.masterKey,
+                userID: credentials.userID,
+                blobID: payload.blobID
             )
+        } catch {
+            throw .failedPrecondition("Could not encrypt media file for upload.")
+        }
+
+        let encryptedSizeBytes: Int64
+        do {
+            let attrs = try FileManager.default.attributesOfItem(atPath: tempEncURL.path)
+            guard let sizeNumber = attrs[.size] as? NSNumber else {
+                throw APIError.localStorageFailed("Could not determine encrypted blob size.")
+            }
+            encryptedSizeBytes = sizeNumber.int64Value
+        } catch let apiError as APIError {
+            throw apiError
+        } catch {
+            throw .localStorageFailed("Could not inspect encrypted media file.")
+        }
+
+        guard encryptedSizeBytes >= Self.minEncryptedBlobBytes && encryptedSizeBytes <= Self.maxEncryptedBlobBytes else {
+            throw .invalidArgument("Encrypted media file exceeds the 10 MiB blob limit.")
+        }
+
+        let uploadInfo: SignedUploadInfo
+        if let existing = payload.signedUpload,
+           existing.expiresAt > now().addingTimeInterval(15),
+           existing.maxBytes == encryptedSizeBytes {
+            uploadInfo = existing
         } else {
-            transcribedNote = try await apiClient.enqueueNoteTranscription(
-                noteID: payload.id,
-                idempotencyKey: payload.transcribeIdempotencyKey
+            let minted = try await apiClient.initBlobUpload(
+                blobID: payload.blobID,
+                sizeBytes: encryptedSizeBytes
             )
+            try ensureActiveGeneration(generation)
+            payload.signedUpload = minted
+            try persistBlobPayload(payload, into: entry)
+            try saveContext()
+            uploadInfo = minted
         }
-        try ensureActiveGeneration(generation)
-        let pending = try activePendingEntityKeys(excludingEntryID: entry.id)
-        try applyRemoteNote(transcribedNote, pendingEntityKeys: pending, isOutboxResponse: true)
-        try recomputeBookNotesCount(bookID: transcribedNote.userBookID)
+
+        do {
+            try await mediaClient.uploadFile(from: tempEncURL, to: uploadInfo)
+        } catch .mediaTransferFailed(403) where payload.signedURLRefreshCount < 2 {
+            try ensureActiveGeneration(generation)
+            payload.signedUpload = nil
+            payload.signedURLRefreshCount += 1
+            try persistBlobPayload(payload, into: entry)
+            try saveContext()
+            throw .unavailable("Encrypted upload URL expired; retrying.")
+        }
     }
 
-    func persistVoicePayload(
-        _ payload: VoiceNoteUploadMutation,
+    private func buildPushItem(
+        entityType: EncryptedRecordType,
+        recordID: String,
+        isDelete: Bool,
+        credentials: VaultSyncCredentials
+    ) throws(APIError) -> (item: PushRecordItemDTO, updatedAt: Date, deletedAt: Date?)? {
+        let envelope: EncryptedRecordEnvelope
+        let currentVersion: Int64
+        let updatedAt: Date
+        let deletedAt: Date?
+
+        switch entityType {
+        case .book:
+            guard let book = try fetchBook(id: recordID) else { return nil }
+            currentVersion = book.recordVersion
+            updatedAt = book.updatedAt
+            deletedAt = book.deletedAt
+            if isDelete || book.deletedAt != nil {
+                envelope = .tombstone(entityType: .book, deletedAt: book.deletedAt ?? book.updatedAt, updatedAt: book.updatedAt)
+            } else {
+                envelope = EncryptedRecordEnvelope(
+                    entityType: .book,
+                    updatedAt: book.updatedAt,
+                    payload: .book(
+                        BookRecordPayload(
+                            id: book.id,
+                            catalogBookID: book.catalogBookID,
+                            title: book.title,
+                            author: book.author,
+                            publishedYear: book.publishedYear,
+                            pageCount: book.pageCount,
+                            currentPage: book.currentPage,
+                            progressPercent: book.progressPercent,
+                            statusRaw: book.statusRaw,
+                            coverURLString: book.coverURLString,
+                            customCoverBlobID: book.customCoverBlobID,
+                            skillNames: book.skillNames,
+                            startedAt: book.startedAt,
+                            finishedAt: book.finishedAt,
+                            createdAt: book.createdAt
+                        )
+                    )
+                )
+            }
+
+        case .note:
+            guard let note = try fetchNote(id: recordID) else { return nil }
+            currentVersion = note.recordVersion
+            updatedAt = note.updatedAt
+            deletedAt = note.deletedAt
+            if isDelete || note.deletedAt != nil {
+                envelope = .tombstone(entityType: .note, deletedAt: note.deletedAt ?? note.updatedAt, updatedAt: note.updatedAt)
+            } else {
+                envelope = EncryptedRecordEnvelope(
+                    entityType: .note,
+                    updatedAt: note.updatedAt,
+                    payload: .note(
+                        NoteRecordPayload(
+                            id: note.id,
+                            userBookID: note.userBookID,
+                            kindRaw: note.kindRaw,
+                            content: note.content,
+                            waveformPeaks: note.waveformPeaks,
+                            audioDurationSec: note.audioDurationSec,
+                            audioSizeBytes: note.audioSizeBytes,
+                            audioBlobID: note.audioBlobID,
+                            transcriptionStatusRaw: note.transcriptionStatusRaw,
+                            transcriptionError: note.transcriptionError,
+                            createdAt: note.createdAt
+                        )
+                    )
+                )
+            }
+
+        case .reflection:
+            guard let reflection = try fetchReflection(id: recordID) else { return nil }
+            currentVersion = reflection.recordVersion
+            updatedAt = reflection.updatedAt
+            deletedAt = reflection.deletedAt
+            if isDelete || reflection.deletedAt != nil {
+                envelope = .tombstone(entityType: .reflection, deletedAt: reflection.deletedAt ?? reflection.updatedAt, updatedAt: reflection.updatedAt)
+            } else {
+                envelope = EncryptedRecordEnvelope(
+                    entityType: .reflection,
+                    updatedAt: reflection.updatedAt,
+                    payload: .reflection(
+                        ReflectionRecordPayload(
+                            id: reflection.id,
+                            userBookID: reflection.userBookID,
+                            version: reflection.version,
+                            statusRaw: reflection.statusRaw,
+                            whatStayed: reflection.whatStayed,
+                            whereStuck: reflection.whereStuck,
+                            ahaMoments: reflection.ahaMoments,
+                            personalConnections: reflection.personalConnections,
+                            summaryShort: reflection.summaryShort,
+                            generatedAt: reflection.generatedAt
+                        )
+                    )
+                )
+            }
+
+        case .action:
+            guard let action = try fetchAction(id: recordID) else { return nil }
+            currentVersion = action.recordVersion
+            updatedAt = action.updatedAt
+            deletedAt = action.deletedAt
+            if isDelete || action.deletedAt != nil {
+                envelope = .tombstone(entityType: .action, deletedAt: action.deletedAt ?? action.updatedAt, updatedAt: action.updatedAt)
+            } else {
+                envelope = EncryptedRecordEnvelope(
+                    entityType: .action,
+                    updatedAt: action.updatedAt,
+                    payload: .action(
+                        ActionRecordPayload(
+                            id: action.id,
+                            userBookID: action.userBookID,
+                            reflectionID: action.reflectionID,
+                            text: action.text,
+                            isCompleted: action.isCompleted,
+                            completedAt: action.completedAt,
+                            isUserEdited: action.isUserEdited,
+                            sortOrder: action.sortOrder
+                        )
+                    )
+                )
+            }
+
+        case .insightSnapshot:
+            guard let snapshot = try fetchInsightSnapshot(id: recordID) else { return nil }
+            currentVersion = snapshot.recordVersion
+            updatedAt = snapshot.updatedAt
+            deletedAt = snapshot.deletedAt
+            if isDelete || snapshot.deletedAt != nil {
+                envelope = .tombstone(entityType: .insightSnapshot, deletedAt: snapshot.deletedAt ?? snapshot.updatedAt, updatedAt: snapshot.updatedAt)
+            } else {
+                envelope = EncryptedRecordEnvelope(
+                    entityType: .insightSnapshot,
+                    updatedAt: snapshot.updatedAt,
+                    payload: .insightSnapshot(
+                        InsightSnapshotRecordPayload(
+                            id: snapshot.id,
+                            periodRaw: snapshot.periodRaw,
+                            statusRaw: snapshot.statusRaw,
+                            keyInsight: snapshot.keyInsight,
+                            generatedAt: snapshot.generatedAt
+                        )
+                    )
+                )
+            }
+
+        case .profile:
+            guard let profile = try fetchProfileOrFirst(id: recordID) else { return nil }
+            if profile.id != credentials.userID {
+                profile.id = credentials.userID
+            }
+            currentVersion = profile.recordVersion
+            updatedAt = profile.updatedAt
+            deletedAt = nil
+            envelope = EncryptedRecordEnvelope(
+                entityType: .profile,
+                updatedAt: profile.updatedAt,
+                payload: .profile(
+                    ProfileRecordPayload(
+                        displayName: profile.displayName,
+                        roleHeadline: profile.roleHeadline,
+                        bio: profile.bio,
+                        avatarBlobID: profile.avatarBlobID,
+                        focusSkillNames: profile.focusSkillNames
+                    )
+                )
+            )
+
+        case .skill:
+            guard let skill = try fetchSkill(id: recordID) else { return nil }
+            currentVersion = skill.recordVersion
+            updatedAt = skill.updatedAt
+            deletedAt = skill.deletedAt
+            if isDelete || skill.deletedAt != nil {
+                envelope = .tombstone(entityType: .skill, deletedAt: skill.deletedAt ?? skill.updatedAt, updatedAt: skill.updatedAt)
+            } else {
+                envelope = EncryptedRecordEnvelope(
+                    entityType: .skill,
+                    updatedAt: skill.updatedAt,
+                    payload: .skill(
+                        SkillRecordPayload(
+                            id: skill.id,
+                            name: skill.name
+                        )
+                    )
+                )
+            }
+        }
+
+        let expectedVersion = UInt64(max(0, currentVersion))
+        let nextVersion = expectedVersion + 1
+        let ciphertext = try envelope.encrypt(
+            masterKey: credentials.masterKey,
+            userID: credentials.userID,
+            recordID: recordID,
+            version: nextVersion
+        )
+        let item = PushRecordItemDTO(
+            recordID: recordID,
+            expectedVersion: expectedVersion,
+            version: nextVersion,
+            ciphertext: ciphertext,
+            deleted: envelope.deletedAt != nil
+        )
+        return (item, updatedAt, deletedAt)
+    }
+
+    private func updateLocalRecordVersion(
+        entityType: EncryptedRecordType,
+        recordID: String,
+        version: UInt64,
+        syncSeq: Int64
+    ) throws(APIError) {
+        let nextVersion = Int64(version)
+        switch entityType {
+        case .book:
+            if let book = try fetchBook(id: recordID) {
+                book.recordVersion = max(book.recordVersion, nextVersion)
+                book.syncSeq = max(book.syncSeq, syncSeq)
+            }
+        case .note:
+            if let note = try fetchNote(id: recordID) {
+                note.recordVersion = max(note.recordVersion, nextVersion)
+                note.syncSeq = max(note.syncSeq, syncSeq)
+            }
+        case .reflection:
+            if let reflection = try fetchReflection(id: recordID) {
+                reflection.recordVersion = max(reflection.recordVersion, nextVersion)
+                reflection.syncSeq = max(reflection.syncSeq, syncSeq)
+            }
+        case .action:
+            if let action = try fetchAction(id: recordID) {
+                action.recordVersion = max(action.recordVersion, nextVersion)
+                action.syncSeq = max(action.syncSeq, syncSeq)
+            }
+        case .insightSnapshot:
+            if let snapshot = try fetchInsightSnapshot(id: recordID) {
+                snapshot.recordVersion = max(snapshot.recordVersion, nextVersion)
+                snapshot.syncSeq = max(snapshot.syncSeq, syncSeq)
+            }
+        case .profile:
+            if let profile = try fetchProfileOrFirst(id: recordID) {
+                profile.recordVersion = max(profile.recordVersion, nextVersion)
+                profile.syncSeq = max(profile.syncSeq, syncSeq)
+            }
+        case .skill:
+            if let skill = try fetchSkill(id: recordID) {
+                skill.recordVersion = max(skill.recordVersion, nextVersion)
+                skill.syncSeq = max(skill.syncSeq, syncSeq)
+            }
+        }
+    }
+
+    private func persistBlobPayload(
+        _ payload: EncryptedBlobUploadPayload,
         into entry: LocalOutboxEntry
     ) throws(APIError) {
         do {
-            entry.operationData = try JSONEncoder().encode(OutboxOperation.uploadVoiceNote(payload))
+            entry.operationData = try JSONEncoder().encode(OutboxOperation.uploadEncryptedBlob(payload))
             entry.updatedAt = now()
         } catch {
-            throw .localStorageFailed("Could not update voice upload progress in outbox.")
+            throw .localStorageFailed("Could not update blob upload progress in outbox.")
         }
     }
 
-    private func parentEntityKeys(for operation: OutboxOperation) -> [String] {
-        switch operation {
-        case let .createTextNote(mutation):
-            [entityKey(.book, id: mutation.userBookID)]
-        case let .uploadVoiceNote(mutation):
-            [entityKey(.book, id: mutation.userBookID)]
-        case let .createBookAction(mutation):
-            [entityKey(.book, id: mutation.userBookID)]
-        case .addBook, .updateBook, .deleteBook, .uploadBookCover, .enqueueVoiceTranscription, .updateNote, .deleteNote, .updateAction, .deleteAction, .updateMe:
-            []
-        }
+    private func markEntryRetryable(_ entry: LocalOutboxEntry, error: APIError) {
+        entry.attemptCount += 1
+        entry.lastError = error.localizedDescription
+        let backoffSeconds = min(300.0, pow(2.0, Double(min(entry.attemptCount, 8))))
+        entry.nextRetryAt = now().addingTimeInterval(backoffSeconds)
+        entry.updatedAt = now()
     }
 
-    private func markVoiceNoteFailedIfApplicable(
+    func prunePendingBlobUploads(blobID: String) throws(APIError) -> Bool {
+        let typeRaw = OutboxEntityType.blob.rawValue
+        let targetID = blobID
+        let descriptor = FetchDescriptor<LocalOutboxEntry>(
+            predicate: #Predicate { $0.entityTypeRaw == typeRaw && $0.entityID == targetID }
+        )
+        let matching: [LocalOutboxEntry]
+        do {
+            matching = try modelContext.fetch(descriptor)
+        } catch {
+            throw .localStorageFailed("Could not inspect pending blob uploads.")
+        }
+
+        var removedUpload = false
+        for entry in matching where !inFlightOutboxEntryIDs.contains(entry.id) {
+            if let op = try? JSONDecoder().decode(OutboxOperation.self, from: entry.operationData),
+               case .uploadEncryptedBlob = op {
+                modelContext.delete(entry)
+                removedUpload = true
+            }
+        }
+        return removedUpload
+    }
+
+    private func blockKeys(
+        for entry: LocalOutboxEntry,
         operation: OutboxOperation,
-        error: APIError
-    ) throws(APIError) {
-        let targetNoteID: String? = switch operation {
-        case let .uploadVoiceNote(payload):
-            payload.id
-        case let .enqueueVoiceTranscription(noteID):
-            noteID
-        default:
-            nil
-        }
-        guard let targetNoteID, let note = try fetchNote(id: targetNoteID), note.deletedAt == nil else {
-            return
-        }
-        note.transcriptionStatus = .failed
-        note.transcriptionError = error.localizedDescription
-        note.updatedAt = now()
-    }
-
-    private func isBenignIdempotentError(_ error: APIError, for operation: OutboxOperation) -> Bool {
-        switch (error, operation) {
-        case (.notFound, .deleteBook), (.notFound, .deleteNote), (.notFound, .deleteAction):
-            true
-        default:
-            false
+        into blockedEntityKeys: inout Set<String>
+    ) {
+        blockedEntityKeys.insert(entityKey(for: entry))
+        if case let .uploadEncryptedBlob(payload) = operation {
+            blockedEntityKeys.insert(entityKey(payload.targetEntityType.outboxEntityType, id: payload.targetEntityID))
+            if payload.targetEntityType == .profile {
+                blockedEntityKeys.insert(entityKey(.profile, id: "me"))
+            }
         }
     }
 

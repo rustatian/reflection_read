@@ -23,6 +23,7 @@ final class AuthSessionStore {
     private let authClient: any AuthClientProtocol
     private let tokenCoordinator: SessionTokenCoordinator
     private let onClearLocalData: (@Sendable () async -> Void)?
+    var onSeedInitialProfile: (@MainActor (String, String?) async -> Void)?
 
     init(
         authClient: any AuthClientProtocol,
@@ -67,12 +68,14 @@ final class AuthSessionStore {
     }
 
     func signInWithApple(_ payload: AppleSignInPayload) async {
-        await performSignIn { () async throws(AuthError) in
+        let localDisplayName = payload.displayName
+        await performSignIn(onAuthenticated: { profile in
+            await self.onSeedInitialProfile?(profile.id, localDisplayName)
+        }) { () async throws(AuthError) in
             try await self.authClient.signInWithApple(
                 idToken: payload.idToken,
                 authorizationCode: payload.authorizationCode,
-                rawNonce: payload.rawNonce,
-                displayName: payload.displayName
+                rawNonce: payload.rawNonce
             )
         }
     }
@@ -188,11 +191,6 @@ final class AuthSessionStore {
         state = .signedIn(
             ReaderProfile(
                 id: current.id,
-                displayName: current.displayName,
-                roleHeadline: current.roleHeadline,
-                bio: current.bio,
-                avatarURL: current.avatarURL,
-                focusSkills: current.focusSkills,
                 aiConsentAt: current.aiConsentAt,
                 entitlement: result.entitlement,
                 quota: result.quota,
@@ -249,6 +247,7 @@ final class AuthSessionStore {
     }
 
     private func performSignIn(
+        onAuthenticated: (@MainActor (ReaderProfile) async -> Void)? = nil,
         _ action: () async throws(AuthError) -> AuthSessionResult
     ) async {
         guard !isAuthenticating else { return }
@@ -259,6 +258,7 @@ final class AuthSessionStore {
         do {
             let result = try await action()
             try await tokenCoordinator.storeSession(result.tokens)
+            await onAuthenticated?(result.profile)
             hasDeferredConsentThisSession = false
             applySignedIn(result.profile)
         } catch AuthError.cancelled {

@@ -34,18 +34,6 @@ mock_provider "google" {
     }
   }
 
-  mock_resource "google_kms_key_ring" {
-    defaults = {
-      id = "projects/reflection-read/locations/europe-west4/keyRings/reflection-read-keyring"
-    }
-  }
-
-  mock_resource "google_kms_crypto_key" {
-    defaults = {
-      id = "projects/reflection-read/locations/europe-west4/keyRings/reflection-read-keyring/cryptoKeys/user-dek-kek"
-    }
-  }
-
   mock_resource "google_iam_workload_identity_pool" {
     defaults = {
       name = "projects/475346654586/locations/global/workloadIdentityPools/github-actions"
@@ -59,14 +47,7 @@ mock_provider "google" {
   }
 }
 
-mock_provider "google-beta" {
-  mock_resource "google_project_service_identity" {
-    defaults = {
-      email  = "service-475346654586@gcp-sa-aiplatform.iam.gserviceaccount.com"
-      member = "serviceAccount:service-475346654586@gcp-sa-aiplatform.iam.gserviceaccount.com"
-    }
-  }
-}
+mock_provider "google-beta" {}
 
 variables {
   billing_account_id = "01D972-69650B-05A959"
@@ -169,18 +150,6 @@ run "rejects_invalid_budget_thresholds" {
   ]
 }
 
-run "rejects_unsupported_cloud_tasks_location" {
-  command = plan
-
-  variables {
-    cloud_tasks_location = "europe-west4"
-  }
-
-  expect_failures = [
-    var.cloud_tasks_location,
-  ]
-}
-
 run "rejects_invalid_github_repository" {
   command = plan
 
@@ -202,18 +171,6 @@ run "rejects_invalid_github_repository_id" {
 
   expect_failures = [
     var.github_repository_id,
-  ]
-}
-
-run "rejects_invalid_kms_rotation_period" {
-  command = plan
-
-  variables {
-    kms_rotation_period = "100s"
-  }
-
-  expect_failures = [
-    var.kms_rotation_period,
   ]
 }
 
@@ -310,13 +267,13 @@ run "enforces_bucket_security_and_vertex_ai_audio_scope" {
   }
 
   assert {
-    condition     = google_storage_bucket_iam_member.aiplatform_audio_viewer.role == "roles/storage.objectViewer" && google_storage_bucket_iam_member.aiplatform_audio_viewer.member == "serviceAccount:service-475346654586@gcp-sa-aiplatform.iam.gserviceaccount.com"
-    error_message = "Vertex AI service agent must receive read-only storage access."
+    condition     = !contains(keys(google_project_service.apis), "cloudkms.googleapis.com") && !contains(keys(google_project_service.apis), "cloudtasks.googleapis.com")
+    error_message = "Zero-knowledge architecture must not enable Cloud KMS or Cloud Tasks APIs."
   }
 
   assert {
-    condition     = strcontains(google_storage_bucket_iam_member.aiplatform_audio_viewer.condition[0].expression, "projects/_/buckets/reflection-read-user-media/objects/users/") && strcontains(google_storage_bucket_iam_member.aiplatform_audio_viewer.condition[0].expression, ".m4a")
-    error_message = "Vertex AI storage access must be scoped to .m4a audio objects under users/."
+    condition     = google_project_iam_member.api_aiplatform_user.role == "roles/aiplatform.user"
+    error_message = "API service account must retain roles/aiplatform.user for stateless EU AiService calls."
   }
 }
 
@@ -367,13 +324,8 @@ run "scopes_secrets_and_iam_with_least_privilege" {
   }
 }
 
-run "configures_tasks_artifact_registry_and_billing_budget" {
+run "configures_artifact_registry_and_billing_budget" {
   command = apply
-
-  assert {
-    condition     = google_cloud_tasks_queue.ai_jobs.location == "europe-west1" && output.cloud_tasks_location == "europe-west1"
-    error_message = "Cloud Tasks queue must be in europe-west1."
-  }
 
   assert {
     condition     = google_artifact_registry_repository.backend.format == "DOCKER" && google_artifact_registry_repository.backend.location == "europe-west4"
@@ -476,39 +428,5 @@ run "configures_github_wif_for_master_deploy_only" {
   assert {
     condition     = google_compute_subnetwork_iam_member.github_deployer_subnet_user.role == "roles/compute.networkUser"
     error_message = "GitHub deployer service account must have networkUser on the Cloud Run subnet for Direct VPC Egress."
-  }
-}
-
-run "provisions_kms_keyring_and_least_privilege_iam" {
-  command = apply
-
-  assert {
-    condition     = contains(keys(google_project_service.apis), "cloudkms.googleapis.com")
-    error_message = "Cloud KMS API must be enabled."
-  }
-
-  assert {
-    condition     = google_kms_key_ring.main.name == "reflection-read-keyring" && google_kms_key_ring.main.location == "europe-west4"
-    error_message = "Cloud KMS key ring must be named reflection-read-keyring in europe-west4."
-  }
-
-  assert {
-    condition     = google_kms_crypto_key.user_dek.name == "user-dek-kek" && google_kms_crypto_key.user_dek.purpose == "ENCRYPT_DECRYPT" && google_kms_crypto_key.user_dek.rotation_period == "7776000s"
-    error_message = "Cloud KMS user DEK key must use ENCRYPT_DECRYPT with a 90-day rotation period."
-  }
-
-  assert {
-    condition     = google_kms_crypto_key.user_dek.version_template[0].algorithm == "GOOGLE_SYMMETRIC_ENCRYPTION" && google_kms_crypto_key.user_dek.version_template[0].protection_level == "SOFTWARE"
-    error_message = "Cloud KMS user DEK key must use software symmetric encryption."
-  }
-
-  assert {
-    condition     = google_kms_crypto_key_iam_member.api_user_dek.role == "roles/cloudkms.cryptoKeyEncrypterDecrypter" && google_kms_crypto_key_iam_member.api_user_dek.member == google_service_account.api.member && google_kms_crypto_key_iam_member.api_user_dek.crypto_key_id == google_kms_crypto_key.user_dek.id
-    error_message = "API service account must have cryptoKeyEncrypterDecrypter on the user DEK key."
-  }
-
-  assert {
-    condition     = output.kms_user_dek_key_id == "projects/reflection-read/locations/europe-west4/keyRings/reflection-read-keyring/cryptoKeys/user-dek-kek"
-    error_message = "Output kms_user_dek_key_id must expose the Cloud KMS crypto key resource ID."
   }
 }

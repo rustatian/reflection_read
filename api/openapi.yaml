@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Reflection Read HTTP Endpoints
   version: 1.0.0
-  summary: Strictly HTTP REST/JSON endpoints for Cloud Run probes, RevenueCat webhooks, and Cloud Tasks targets.
+  summary: Strictly HTTP REST/JSON endpoints for Cloud Run probes and RevenueCat webhooks.
   description: >-
     HTTP contract for endpoints that external platforms invoke over HTTP/JSON. All mobile app RPCs are defined in
     proto/reflectionread/v1/*.proto and served over ConnectRPC and gRPC on the same Cloud Run HTTP/2 service.
@@ -24,8 +24,6 @@ tags:
     description: Liveness and readiness probes for Cloud Run.
   - name: Webhooks
     description: Third-party HTTP webhooks delivered to the Go backend.
-  - name: InternalTasks
-    description: OIDC-authenticated Cloud Tasks HTTP worker endpoints.
 
 paths:
   /health:
@@ -96,89 +94,6 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
 
-  /internal/tasks/transcribe:
-    post:
-      tags: [InternalTasks]
-      operationId: runTranscribeTask
-      summary: Execute voice note transcription task
-      description: >-
-        OIDC-authenticated Cloud Tasks target that transcribes a private GCS M4A voice note with Gemini
-        and updates the tenant note row.
-      security:
-        - CloudTasksOidcAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/TranscribeTaskRequest"
-      responses:
-        "204":
-          description: Transcription task completed or already processed.
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
-
-  /internal/tasks/reflect:
-    post:
-      tags: [InternalTasks]
-      operationId: runReflectTask
-      summary: Execute book reflection generation task
-      description: >-
-        OIDC-authenticated Cloud Tasks target that generates a structured book reflection with Gemini
-        and preserves completed or user-edited actions.
-      security:
-        - CloudTasksOidcAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ReflectTaskRequest"
-      responses:
-        "204":
-          description: Reflection task completed or already processed.
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
-
-  /internal/tasks/insight:
-    post:
-      tags: [InternalTasks]
-      operationId: runInsightTask
-      summary: Execute reading insight generation task
-      description: >-
-        OIDC-authenticated Cloud Tasks target that generates a period key insight snapshot with Gemini.
-      security:
-        - CloudTasksOidcAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/InsightTaskRequest"
-      responses:
-        "204":
-          description: Insight task completed or already processed.
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
-
 components:
   securitySchemes:
     RevenueCatWebhookAuth:
@@ -186,11 +101,6 @@ components:
       in: header
       name: Authorization
       description: Shared RevenueCat webhook authorization secret stored in Secret Manager.
-    CloudTasksOidcAuth:
-      type: http
-      scheme: bearer
-      bearerFormat: JWT
-      description: Google-signed OIDC ID token issued for the reflection-read-tasks-invoker service account.
 
   responses:
     BadRequest:
@@ -205,32 +115,14 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
-    Forbidden:
-      description: Caller identity is not permitted to invoke this internal task endpoint.
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/ErrorResponse"
     MethodNotAllowed:
       description: HTTP method is not allowed for this route.
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
-    ServiceUnavailable:
-      description: Upstream dependency or spend circuit breaker temporarily unavailable.
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/ErrorResponse"
 
   schemas:
-    UUIDv7:
-      type: string
-      format: uuid
-      pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-      description: Lowercase RFC 9562 UUIDv7 identifier.
-
     ProbeStatusResponse:
       type: object
       required: [status]
@@ -318,50 +210,3 @@ components:
           const: ok
         duplicate:
           type: boolean
-
-    TranscribeTaskRequest:
-      type: object
-      required: [user_id, note_id, idempotency_key]
-      additionalProperties: false
-      properties:
-        user_id:
-          $ref: "#/components/schemas/UUIDv7"
-        note_id:
-          $ref: "#/components/schemas/UUIDv7"
-        idempotency_key:
-          type: string
-          minLength: 1
-          maxLength: 128
-
-    ReflectTaskRequest:
-      type: object
-      required: [user_id, user_book_id, reflection_id, idempotency_key]
-      additionalProperties: false
-      properties:
-        user_id:
-          $ref: "#/components/schemas/UUIDv7"
-        user_book_id:
-          $ref: "#/components/schemas/UUIDv7"
-        reflection_id:
-          $ref: "#/components/schemas/UUIDv7"
-        idempotency_key:
-          type: string
-          minLength: 1
-          maxLength: 128
-
-    InsightTaskRequest:
-      type: object
-      required: [user_id, snapshot_id, period, idempotency_key]
-      additionalProperties: false
-      properties:
-        user_id:
-          $ref: "#/components/schemas/UUIDv7"
-        snapshot_id:
-          $ref: "#/components/schemas/UUIDv7"
-        period:
-          type: string
-          enum: [3m, year, all]
-        idempotency_key:
-          type: string
-          minLength: 1
-          maxLength: 128

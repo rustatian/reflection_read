@@ -6,15 +6,10 @@ import Testing
 
 struct ProtoMapperTests {
     @Test
-    func mapsAuthSessionAndProfileFields() throws {
+    func mapsAuthSessionAndAccountMetadataProfileFields() throws {
         let receivedAt = Date(timeIntervalSince1970: 1_800_000_000)
         let consentAt = Date(timeIntervalSince1970: 1_799_000_000)
         let expiresAt = Date(timeIntervalSince1970: 1_802_000_000)
-
-        var skill = Reflectionread_V1_UserSkill()
-        skill.id = "01950000-0000-7000-8000-000000000010"
-        skill.name = "Leadership"
-        skill.syncSeq = 42
 
         var entitlement = Reflectionread_V1_EntitlementSummary()
         entitlement.tier = .pro
@@ -30,14 +25,10 @@ struct ProtoMapperTests {
 
         var profile = Reflectionread_V1_UserProfile()
         profile.id = "01950000-0000-7000-8000-000000000001"
-        profile.displayName = "Olga"
-        profile.roleHeadline = "HR leader"
-        profile.bio = "I read non-fiction books."
-        profile.avatarURL = "https://storage.googleapis.com/example/avatar.jpg"
-        profile.focusSkills = [skill]
         profile.aiConsentAt = Google_Protobuf_Timestamp(date: consentAt)
         profile.entitlement = entitlement
         profile.quota = quota
+        profile.updatedAt = Google_Protobuf_Timestamp(date: receivedAt)
 
         var session = Reflectionread_V1_AuthSession()
         session.accessToken = "jwt-access-token"
@@ -51,17 +42,14 @@ struct ProtoMapperTests {
         #expect(mapped.tokens.refreshToken == "opaque-refresh-token-123456")
         #expect(mapped.tokens.accessTokenExpiresAt == receivedAt.addingTimeInterval(900))
         #expect(mapped.profile.id == "01950000-0000-7000-8000-000000000001")
-        #expect(mapped.profile.displayName == "Olga")
-        #expect(mapped.profile.roleHeadline == "HR leader")
-        #expect(mapped.profile.bio == "I read non-fiction books.")
-        #expect(mapped.profile.avatarURL == URL(string: "https://storage.googleapis.com/example/avatar.jpg"))
-        #expect(mapped.profile.focusSkills.map(\.name) == ["Leadership"])
         #expect(mapped.profile.hasAIConsent == true)
+        #expect(mapped.profile.aiConsentAt == consentAt)
         #expect(mapped.profile.entitlement.isActivePro(at: receivedAt) == true)
         #expect(mapped.profile.quota.voiceMinutesUsed == 4.5)
         #expect(mapped.profile.quota.voiceMinutesLimit == 300)
         #expect(mapped.profile.quota.reflectionsUsed == 7)
         #expect(mapped.profile.quota.reflectionsLimit == 150)
+        #expect(mapped.profile.updatedAt == receivedAt)
     }
 
     @Test
@@ -76,37 +64,64 @@ struct ProtoMapperTests {
     }
 
     @Test
-    func mapsDataExportResponseAndFallsBackWhenFilenameBlank() throws {
-        let exportedAt = Date(timeIntervalSince1970: 1_800_000_123)
-        let payload = Data(#"{"schema_version":"2026-12-v1"}"#.utf8)
+    func mapsPushAndPullEncryptedRecordResponses() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_200)
+        let ciphertext = Data(repeating: 0xAB, count: 64)
 
-        var full = Reflectionread_V1_ExportMyDataResponse()
-        full.jsonData = payload
-        full.filename = "reflection-read-export-2026-12-04.json"
-        full.exportedAt = Google_Protobuf_Timestamp(date: exportedAt)
-        full.schemaVersion = "2026-12-v1"
+        var record = Reflectionread_V1_EncryptedRecord()
+        record.recordID = "01950000-0000-7000-8000-000000000010"
+        record.version = 3
+        record.ciphertext = ciphertext
+        record.updatedAt = Google_Protobuf_Timestamp(date: now)
+        record.syncSeq = 91
 
-        let mapped = try ProtoMapper.mapDataExport(full)
-        #expect(mapped.jsonData == payload)
-        #expect(mapped.filename == "reflection-read-export-2026-12-04.json")
-        #expect(mapped.exportedAt == exportedAt)
-        #expect(mapped.schemaVersion == "2026-12-v1")
+        var conflict = Reflectionread_V1_RecordConflict()
+        conflict.recordID = "01950000-0000-7000-8000-000000000011"
+        conflict.serverRecord = record
 
-        var blankName = Reflectionread_V1_ExportMyDataResponse()
-        blankName.jsonData = payload
-        blankName.filename = "   "
-        blankName.exportedAt = Google_Protobuf_Timestamp(date: exportedAt)
+        var pushResp = Reflectionread_V1_PushRecordsResponse()
+        pushResp.nextCursor = 91
+        pushResp.committed = [record]
+        pushResp.conflicts = [conflict]
+        pushResp.serverTime = Google_Protobuf_Timestamp(date: now)
 
-        let fallback = try ProtoMapper.mapDataExport(blankName)
-        #expect(fallback.filename == "reflection-read-export.json")
+        let mappedPush = try SyncProtoMapper.mapPushRecordsResponse(pushResp)
+        #expect(mappedPush.nextCursor == 91)
+        #expect(mappedPush.committed.count == 1)
+        #expect(mappedPush.committed[0].version == 3)
+        #expect(mappedPush.committed[0].ciphertext == ciphertext)
+        #expect(mappedPush.conflicts.count == 1)
+        #expect(mappedPush.conflicts[0].recordID == "01950000-0000-7000-8000-000000000011")
+
+        var pullResp = Reflectionread_V1_PullRecordsResponse()
+        pullResp.nextCursor = 91
+        pullResp.hasMore_p = true
+        pullResp.serverTime = Google_Protobuf_Timestamp(date: now)
+        pullResp.records = [record]
+
+        let mappedPull = SyncProtoMapper.mapPullRecordsResponse(pullResp)
+        #expect(mappedPull.nextCursor == 91)
+        #expect(mappedPull.hasMore == true)
+        #expect(mappedPull.records.count == 1)
+        #expect(mappedPull.records[0].syncSeq == 91)
     }
 
     @Test
-    func rejectsEmptyDataExportPayload() {
-        let empty = Reflectionread_V1_ExportMyDataResponse()
+    func mapsBlobDownloadURLAndRejectsMalformedURL() throws {
+        let expiresAt = Date(timeIntervalSince1970: 1_800_000_900)
+        var valid = Reflectionread_V1_GetBlobDownloadURLResponse()
+        valid.downloadURL = "https://storage.googleapis.com/bucket/users/u1/blobs/b1.enc?sig=1"
+        valid.expiresAt = Google_Protobuf_Timestamp(date: expiresAt)
+
+        let mapped = try SyncProtoMapper.mapBlobDownloadURL(valid)
+        #expect(mapped.downloadURL.absoluteString == valid.downloadURL)
+        #expect(mapped.expiresAt == expiresAt)
+
+        var invalid = Reflectionread_V1_GetBlobDownloadURLResponse()
+        invalid.downloadURL = ""
         let error = #expect(throws: APIError.self) {
-            _ = try ProtoMapper.mapDataExport(empty)
+            _ = try SyncProtoMapper.mapBlobDownloadURL(invalid)
         }
-        #expect(error == .unavailable("Received an empty data export from the server."))
+        #expect(error == .unavailable("Received an invalid download URL from the server."))
     }
 }

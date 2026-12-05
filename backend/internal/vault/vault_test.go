@@ -257,7 +257,7 @@ func seedUser(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
 	t.Helper()
 	uid := uuid.NewV7()
 	if err := db.WithTenantTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `INSERT INTO users (id, display_name) VALUES ($1, 'Vault Test')`, uid.String())
+		_, err := tx.Exec(t.Context(), `INSERT INTO users (id) VALUES ($1)`, uid.String())
 		return err
 	}); err != nil {
 		t.Fatalf("seed user: %v", err)

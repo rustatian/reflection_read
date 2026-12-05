@@ -103,11 +103,6 @@ struct LocalDataExportBuilderTests {
 
         let fallback = ReaderProfile(
             id: "user-1",
-            displayName: "Fallback",
-            roleHeadline: nil,
-            bio: nil,
-            avatarURL: nil,
-            focusSkills: [],
             aiConsentAt: nil,
             entitlement: EntitlementInfo(tier: .free, status: .active, expiresAt: nil, willRenew: false, updatedAt: fixedDate),
             quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 10, reflectionsUsed: 0, reflectionsLimit: 2, periodResetsAt: fixedDate),
@@ -140,7 +135,7 @@ struct LocalDataExportBuilderTests {
         #expect(exportedInsights.count == 1)
     }
 
-    @Test("Uses fallbackProfile cleanly when SwiftData store is empty")
+    @Test("Uses account-only fallbackProfile with empty identity defaults when SwiftData store is empty")
     func exportsFallbackProfileWhenStoreIsEmpty() throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let context = ModelContext(container)
@@ -148,11 +143,6 @@ struct LocalDataExportBuilderTests {
 
         let fallback = ReaderProfile(
             id: "user-empty",
-            displayName: "Marek",
-            roleHeadline: "Principal Engineer",
-            bio: "Distributed systems reader.",
-            avatarURL: nil,
-            focusSkills: [UserSkillInfo(id: "s-1", name: "Systems", updatedAt: fixedDate, deletedAt: nil)],
             aiConsentAt: fixedDate,
             entitlement: EntitlementInfo(tier: .pro, status: .active, expiresAt: nil, willRenew: true, updatedAt: fixedDate),
             quota: QuotaInfo(voiceMinutesUsed: 3, voiceMinutesLimit: 120, reflectionsUsed: 1, reflectionsLimit: 50, periodResetsAt: fixedDate),
@@ -163,14 +153,14 @@ struct LocalDataExportBuilderTests {
         let decoded = try #require(try JSONSerialization.jsonObject(with: archive.jsonData) as? [String: Any])
         let profile = try #require(decoded["profile"] as? [String: Any])
         #expect(profile["id"] as? String == "user-empty")
-        #expect(profile["display_name"] as? String == "Marek")
-        #expect(profile["role_headline"] as? String == "Principal Engineer")
-        #expect(profile["bio"] as? String == "Distributed systems reader.")
-        #expect((profile["focus_skills"] as? [String]) == ["Systems"])
+        #expect(profile["display_name"] as? String == "")
+        #expect(profile["role_headline"] == nil)
+        #expect(profile["bio"] == nil)
+        #expect((profile["focus_skills"] as? [String]) == [])
         #expect(profile["ai_consent_at"] as? String != nil)
     }
 
-    @Test("Does not resurrect cleared profile fields or consent from stale fallbackProfile")
+    @Test("Does not resurrect cleared profile consent from stale fallbackProfile")
     func preservesClearedLocalProfileFieldsAndLocalAudioTombstones() throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let context = ModelContext(container)
@@ -217,11 +207,6 @@ struct LocalDataExportBuilderTests {
 
         let staleFallback = ReaderProfile(
             id: "user-1",
-            displayName: "Old Name",
-            roleHeadline: "Stale Headline",
-            bio: "Stale bio",
-            avatarURL: nil,
-            focusSkills: [UserSkillInfo(id: "s-1", name: "Old Skill", updatedAt: fixedDate, deletedAt: nil)],
             aiConsentAt: fixedDate,
             entitlement: EntitlementInfo(tier: .free, status: .active, expiresAt: nil, willRenew: false, updatedAt: fixedDate),
             quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 10, reflectionsUsed: 0, reflectionsLimit: 2, periodResetsAt: fixedDate),

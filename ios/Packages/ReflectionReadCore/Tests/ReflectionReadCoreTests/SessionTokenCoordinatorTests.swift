@@ -7,7 +7,7 @@ struct SessionTokenCoordinatorTests {
     private static let fixedNow = Date(timeIntervalSince1970: 1_800_000_000)
 
     private static func sampleProfile() -> ReaderProfile {
-        ReaderProfile(id: "01950000-0000-7000-8000-000000000001", displayName: "Olga")
+        ReaderProfile(id: "01950000-0000-7000-8000-000000000001")
     }
 
     @Test

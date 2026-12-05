@@ -35,32 +35,22 @@ const (
 const (
 	// MeServiceGetMeProcedure is the fully-qualified name of the MeService's GetMe RPC.
 	MeServiceGetMeProcedure = "/reflectionread.v1.MeService/GetMe"
-	// MeServiceUpdateMeProcedure is the fully-qualified name of the MeService's UpdateMe RPC.
-	MeServiceUpdateMeProcedure = "/reflectionread.v1.MeService/UpdateMe"
 	// MeServiceDeleteMeProcedure is the fully-qualified name of the MeService's DeleteMe RPC.
 	MeServiceDeleteMeProcedure = "/reflectionread.v1.MeService/DeleteMe"
-	// MeServiceInitAvatarUploadProcedure is the fully-qualified name of the MeService's
-	// InitAvatarUpload RPC.
-	MeServiceInitAvatarUploadProcedure = "/reflectionread.v1.MeService/InitAvatarUpload"
 	// MeServiceRecordAiConsentProcedure is the fully-qualified name of the MeService's RecordAiConsent
 	// RPC.
 	MeServiceRecordAiConsentProcedure = "/reflectionread.v1.MeService/RecordAiConsent"
 	// MeServiceRevokeAiConsentProcedure is the fully-qualified name of the MeService's RevokeAiConsent
 	// RPC.
 	MeServiceRevokeAiConsentProcedure = "/reflectionread.v1.MeService/RevokeAiConsent"
-	// MeServiceExportMyDataProcedure is the fully-qualified name of the MeService's ExportMyData RPC.
-	MeServiceExportMyDataProcedure = "/reflectionread.v1.MeService/ExportMyData"
 )
 
 // MeServiceClient is a client for the reflectionread.v1.MeService service.
 type MeServiceClient interface {
 	GetMe(context.Context, *connect.Request[v1.GetMeRequest]) (*connect.Response[v1.GetMeResponse], error)
-	UpdateMe(context.Context, *connect.Request[v1.UpdateMeRequest]) (*connect.Response[v1.UpdateMeResponse], error)
 	DeleteMe(context.Context, *connect.Request[v1.DeleteMeRequest]) (*connect.Response[v1.DeleteMeResponse], error)
-	InitAvatarUpload(context.Context, *connect.Request[v1.InitAvatarUploadRequest]) (*connect.Response[v1.InitAvatarUploadResponse], error)
 	RecordAiConsent(context.Context, *connect.Request[v1.RecordAiConsentRequest]) (*connect.Response[v1.RecordAiConsentResponse], error)
 	RevokeAiConsent(context.Context, *connect.Request[v1.RevokeAiConsentRequest]) (*connect.Response[v1.RevokeAiConsentResponse], error)
-	ExportMyData(context.Context, *connect.Request[v1.ExportMyDataRequest]) (*connect.Response[v1.ExportMyDataResponse], error)
 }
 
 // NewMeServiceClient constructs a client for the reflectionread.v1.MeService service. By default,
@@ -80,22 +70,10 @@ func NewMeServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...c
 			connect.WithSchema(meServiceMethods.ByName("GetMe")),
 			connect.WithClientOptions(opts...),
 		),
-		updateMe: connect.NewClient[v1.UpdateMeRequest, v1.UpdateMeResponse](
-			httpClient,
-			baseURL+MeServiceUpdateMeProcedure,
-			connect.WithSchema(meServiceMethods.ByName("UpdateMe")),
-			connect.WithClientOptions(opts...),
-		),
 		deleteMe: connect.NewClient[v1.DeleteMeRequest, v1.DeleteMeResponse](
 			httpClient,
 			baseURL+MeServiceDeleteMeProcedure,
 			connect.WithSchema(meServiceMethods.ByName("DeleteMe")),
-			connect.WithClientOptions(opts...),
-		),
-		initAvatarUpload: connect.NewClient[v1.InitAvatarUploadRequest, v1.InitAvatarUploadResponse](
-			httpClient,
-			baseURL+MeServiceInitAvatarUploadProcedure,
-			connect.WithSchema(meServiceMethods.ByName("InitAvatarUpload")),
 			connect.WithClientOptions(opts...),
 		),
 		recordAiConsent: connect.NewClient[v1.RecordAiConsentRequest, v1.RecordAiConsentResponse](
@@ -110,24 +88,15 @@ func NewMeServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...c
 			connect.WithSchema(meServiceMethods.ByName("RevokeAiConsent")),
 			connect.WithClientOptions(opts...),
 		),
-		exportMyData: connect.NewClient[v1.ExportMyDataRequest, v1.ExportMyDataResponse](
-			httpClient,
-			baseURL+MeServiceExportMyDataProcedure,
-			connect.WithSchema(meServiceMethods.ByName("ExportMyData")),
-			connect.WithClientOptions(opts...),
-		),
 	}
 }
 
 // meServiceClient implements MeServiceClient.
 type meServiceClient struct {
-	getMe            *connect.Client[v1.GetMeRequest, v1.GetMeResponse]
-	updateMe         *connect.Client[v1.UpdateMeRequest, v1.UpdateMeResponse]
-	deleteMe         *connect.Client[v1.DeleteMeRequest, v1.DeleteMeResponse]
-	initAvatarUpload *connect.Client[v1.InitAvatarUploadRequest, v1.InitAvatarUploadResponse]
-	recordAiConsent  *connect.Client[v1.RecordAiConsentRequest, v1.RecordAiConsentResponse]
-	revokeAiConsent  *connect.Client[v1.RevokeAiConsentRequest, v1.RevokeAiConsentResponse]
-	exportMyData     *connect.Client[v1.ExportMyDataRequest, v1.ExportMyDataResponse]
+	getMe           *connect.Client[v1.GetMeRequest, v1.GetMeResponse]
+	deleteMe        *connect.Client[v1.DeleteMeRequest, v1.DeleteMeResponse]
+	recordAiConsent *connect.Client[v1.RecordAiConsentRequest, v1.RecordAiConsentResponse]
+	revokeAiConsent *connect.Client[v1.RevokeAiConsentRequest, v1.RevokeAiConsentResponse]
 }
 
 // GetMe calls reflectionread.v1.MeService.GetMe.
@@ -135,19 +104,9 @@ func (c *meServiceClient) GetMe(ctx context.Context, req *connect.Request[v1.Get
 	return c.getMe.CallUnary(ctx, req)
 }
 
-// UpdateMe calls reflectionread.v1.MeService.UpdateMe.
-func (c *meServiceClient) UpdateMe(ctx context.Context, req *connect.Request[v1.UpdateMeRequest]) (*connect.Response[v1.UpdateMeResponse], error) {
-	return c.updateMe.CallUnary(ctx, req)
-}
-
 // DeleteMe calls reflectionread.v1.MeService.DeleteMe.
 func (c *meServiceClient) DeleteMe(ctx context.Context, req *connect.Request[v1.DeleteMeRequest]) (*connect.Response[v1.DeleteMeResponse], error) {
 	return c.deleteMe.CallUnary(ctx, req)
-}
-
-// InitAvatarUpload calls reflectionread.v1.MeService.InitAvatarUpload.
-func (c *meServiceClient) InitAvatarUpload(ctx context.Context, req *connect.Request[v1.InitAvatarUploadRequest]) (*connect.Response[v1.InitAvatarUploadResponse], error) {
-	return c.initAvatarUpload.CallUnary(ctx, req)
 }
 
 // RecordAiConsent calls reflectionread.v1.MeService.RecordAiConsent.
@@ -160,20 +119,12 @@ func (c *meServiceClient) RevokeAiConsent(ctx context.Context, req *connect.Requ
 	return c.revokeAiConsent.CallUnary(ctx, req)
 }
 
-// ExportMyData calls reflectionread.v1.MeService.ExportMyData.
-func (c *meServiceClient) ExportMyData(ctx context.Context, req *connect.Request[v1.ExportMyDataRequest]) (*connect.Response[v1.ExportMyDataResponse], error) {
-	return c.exportMyData.CallUnary(ctx, req)
-}
-
 // MeServiceHandler is an implementation of the reflectionread.v1.MeService service.
 type MeServiceHandler interface {
 	GetMe(context.Context, *connect.Request[v1.GetMeRequest]) (*connect.Response[v1.GetMeResponse], error)
-	UpdateMe(context.Context, *connect.Request[v1.UpdateMeRequest]) (*connect.Response[v1.UpdateMeResponse], error)
 	DeleteMe(context.Context, *connect.Request[v1.DeleteMeRequest]) (*connect.Response[v1.DeleteMeResponse], error)
-	InitAvatarUpload(context.Context, *connect.Request[v1.InitAvatarUploadRequest]) (*connect.Response[v1.InitAvatarUploadResponse], error)
 	RecordAiConsent(context.Context, *connect.Request[v1.RecordAiConsentRequest]) (*connect.Response[v1.RecordAiConsentResponse], error)
 	RevokeAiConsent(context.Context, *connect.Request[v1.RevokeAiConsentRequest]) (*connect.Response[v1.RevokeAiConsentResponse], error)
-	ExportMyData(context.Context, *connect.Request[v1.ExportMyDataRequest]) (*connect.Response[v1.ExportMyDataResponse], error)
 }
 
 // NewMeServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -189,22 +140,10 @@ func NewMeServiceHandler(svc MeServiceHandler, opts ...connect.HandlerOption) (s
 		connect.WithSchema(meServiceMethods.ByName("GetMe")),
 		connect.WithHandlerOptions(opts...),
 	)
-	meServiceUpdateMeHandler := connect.NewUnaryHandler(
-		MeServiceUpdateMeProcedure,
-		svc.UpdateMe,
-		connect.WithSchema(meServiceMethods.ByName("UpdateMe")),
-		connect.WithHandlerOptions(opts...),
-	)
 	meServiceDeleteMeHandler := connect.NewUnaryHandler(
 		MeServiceDeleteMeProcedure,
 		svc.DeleteMe,
 		connect.WithSchema(meServiceMethods.ByName("DeleteMe")),
-		connect.WithHandlerOptions(opts...),
-	)
-	meServiceInitAvatarUploadHandler := connect.NewUnaryHandler(
-		MeServiceInitAvatarUploadProcedure,
-		svc.InitAvatarUpload,
-		connect.WithSchema(meServiceMethods.ByName("InitAvatarUpload")),
 		connect.WithHandlerOptions(opts...),
 	)
 	meServiceRecordAiConsentHandler := connect.NewUnaryHandler(
@@ -219,28 +158,16 @@ func NewMeServiceHandler(svc MeServiceHandler, opts ...connect.HandlerOption) (s
 		connect.WithSchema(meServiceMethods.ByName("RevokeAiConsent")),
 		connect.WithHandlerOptions(opts...),
 	)
-	meServiceExportMyDataHandler := connect.NewUnaryHandler(
-		MeServiceExportMyDataProcedure,
-		svc.ExportMyData,
-		connect.WithSchema(meServiceMethods.ByName("ExportMyData")),
-		connect.WithHandlerOptions(opts...),
-	)
 	return "/reflectionread.v1.MeService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case MeServiceGetMeProcedure:
 			meServiceGetMeHandler.ServeHTTP(w, r)
-		case MeServiceUpdateMeProcedure:
-			meServiceUpdateMeHandler.ServeHTTP(w, r)
 		case MeServiceDeleteMeProcedure:
 			meServiceDeleteMeHandler.ServeHTTP(w, r)
-		case MeServiceInitAvatarUploadProcedure:
-			meServiceInitAvatarUploadHandler.ServeHTTP(w, r)
 		case MeServiceRecordAiConsentProcedure:
 			meServiceRecordAiConsentHandler.ServeHTTP(w, r)
 		case MeServiceRevokeAiConsentProcedure:
 			meServiceRevokeAiConsentHandler.ServeHTTP(w, r)
-		case MeServiceExportMyDataProcedure:
-			meServiceExportMyDataHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -254,16 +181,8 @@ func (UnimplementedMeServiceHandler) GetMe(context.Context, *connect.Request[v1.
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("reflectionread.v1.MeService.GetMe is not implemented"))
 }
 
-func (UnimplementedMeServiceHandler) UpdateMe(context.Context, *connect.Request[v1.UpdateMeRequest]) (*connect.Response[v1.UpdateMeResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("reflectionread.v1.MeService.UpdateMe is not implemented"))
-}
-
 func (UnimplementedMeServiceHandler) DeleteMe(context.Context, *connect.Request[v1.DeleteMeRequest]) (*connect.Response[v1.DeleteMeResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("reflectionread.v1.MeService.DeleteMe is not implemented"))
-}
-
-func (UnimplementedMeServiceHandler) InitAvatarUpload(context.Context, *connect.Request[v1.InitAvatarUploadRequest]) (*connect.Response[v1.InitAvatarUploadResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("reflectionread.v1.MeService.InitAvatarUpload is not implemented"))
 }
 
 func (UnimplementedMeServiceHandler) RecordAiConsent(context.Context, *connect.Request[v1.RecordAiConsentRequest]) (*connect.Response[v1.RecordAiConsentResponse], error) {
@@ -272,8 +191,4 @@ func (UnimplementedMeServiceHandler) RecordAiConsent(context.Context, *connect.R
 
 func (UnimplementedMeServiceHandler) RevokeAiConsent(context.Context, *connect.Request[v1.RevokeAiConsentRequest]) (*connect.Response[v1.RevokeAiConsentResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("reflectionread.v1.MeService.RevokeAiConsent is not implemented"))
-}
-
-func (UnimplementedMeServiceHandler) ExportMyData(context.Context, *connect.Request[v1.ExportMyDataRequest]) (*connect.Response[v1.ExportMyDataResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("reflectionread.v1.MeService.ExportMyData is not implemented"))
 }

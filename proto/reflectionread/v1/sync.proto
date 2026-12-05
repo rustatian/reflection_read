@@ -5,26 +5,84 @@ package reflectionread.v1;
 import "google/protobuf/timestamp.proto";
 import "reflectionread/v1/common.proto";
 
-// SyncService streams cursor-paginated tenant deltas and tombstones for offline-first clients.
+// SyncService relays opaque client-side encrypted records and encrypted binary blobs.
 service SyncService {
-  rpc PullDelta(PullDeltaRequest) returns (PullDeltaResponse);
+  rpc PushRecords(PushRecordsRequest) returns (PushRecordsResponse);
+  rpc PullRecords(PullRecordsRequest) returns (PullRecordsResponse);
+  rpc InitBlobUpload(InitBlobUploadRequest) returns (InitBlobUploadResponse);
+  rpc GetBlobDownloadURL(GetBlobDownloadURLRequest) returns (GetBlobDownloadURLResponse);
+  rpc DeleteBlob(DeleteBlobRequest) returns (DeleteBlobResponse);
 }
 
-message PullDeltaRequest {
+message EncryptedRecord {
+  string record_id = 1;
+  uint64 version = 2;
+  bytes ciphertext = 3;
+  google.protobuf.Timestamp updated_at = 4;
+  google.protobuf.Timestamp deleted_at = 5;
+  int64 sync_seq = 6;
+}
+
+message PushRecordItem {
+  string record_id = 1;
+  // Expected server version (0 for a newly created record).
+  uint64 expected_version = 2;
+  // Client version bound inside ciphertext AAD (must equal expected_version + 1).
+  uint64 version = 3;
+  bytes ciphertext = 4;
+  bool deleted = 5;
+}
+
+message RecordConflict {
+  string record_id = 1;
+  EncryptedRecord server_record = 2;
+}
+
+message PushRecordsRequest {
+  repeated PushRecordItem records = 1;
+}
+
+message PushRecordsResponse {
+  int64 next_cursor = 1;
+  repeated EncryptedRecord committed = 2;
+  repeated RecordConflict conflicts = 3;
+  google.protobuf.Timestamp server_time = 4;
+}
+
+message PullRecordsRequest {
   int64 cursor = 1;
   int32 limit = 2;
 }
 
-message PullDeltaResponse {
+message PullRecordsResponse {
   int64 next_cursor = 1;
   bool has_more = 2;
   google.protobuf.Timestamp server_time = 3;
-  repeated UserBook books = 4;
-  repeated UserSkill skills = 5;
-  repeated Note notes = 6;
-  repeated Reflection reflections = 7;
-  repeated ReflectionAction actions = 8;
-  repeated InsightSnapshot insight_snapshots = 9;
-  UserProfile profile = 10;
-  EntitlementSummary entitlement = 11;
+  repeated EncryptedRecord records = 4;
+  UserProfile profile = 5;
+  EntitlementSummary entitlement = 6;
 }
+
+message InitBlobUploadRequest {
+  string blob_id = 1;
+  int64 size_bytes = 2;
+}
+
+message InitBlobUploadResponse {
+  SignedUpload upload = 1;
+}
+
+message GetBlobDownloadURLRequest {
+  string blob_id = 1;
+}
+
+message GetBlobDownloadURLResponse {
+  string download_url = 1;
+  google.protobuf.Timestamp expires_at = 2;
+}
+
+message DeleteBlobRequest {
+  string blob_id = 1;
+}
+
+message DeleteBlobResponse {}

@@ -388,20 +388,17 @@ func TestStatelessQuotaEnforcementAndNonContentLedger(t *testing.T) {
 		t.Fatalf("second GenerateReflection error = %v, want ErrQuotaExceeded", err)
 	}
 
-	// Verify zero rows were written to notes or reflections tables (stateless guarantee).
+	// Verify zero rows were written to encrypted_records and non-content usage_ledger recorded 2 rows.
 	err := db.WithTenantTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
-		var notesCount, reflectionsCount, ledgerCount int
-		if err := tx.QueryRow(t.Context(), `SELECT COUNT(*) FROM notes WHERE user_id = $1`, uid.String()).Scan(&notesCount); err != nil {
-			return err
-		}
-		if err := tx.QueryRow(t.Context(), `SELECT COUNT(*) FROM reflections WHERE user_id = $1`, uid.String()).Scan(&reflectionsCount); err != nil {
+		var recordsCount, ledgerCount int
+		if err := tx.QueryRow(t.Context(), `SELECT COUNT(*) FROM encrypted_records WHERE user_id = $1`, uid.String()).Scan(&recordsCount); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(t.Context(), `SELECT COUNT(*) FROM usage_ledger WHERE user_id = $1`, uid.String()).Scan(&ledgerCount); err != nil {
 			return err
 		}
-		if notesCount != 0 || reflectionsCount != 0 {
-			t.Fatalf("expected 0 notes and 0 reflections persisted by stateless AiService, got %d / %d", notesCount, reflectionsCount)
+		if recordsCount != 0 {
+			t.Fatalf("expected 0 encrypted_records persisted by stateless AiService, got %d", recordsCount)
 		}
 		if ledgerCount != 2 {
 			t.Fatalf("usage_ledger count = %d, want 2", ledgerCount)
@@ -431,7 +428,7 @@ func seedUser(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
 	t.Helper()
 	uid := uuid.NewV7()
 	if err := db.WithTenantTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `INSERT INTO users (id, display_name) VALUES ($1, 'AI Test')`, uid.String())
+		_, err := tx.Exec(t.Context(), `INSERT INTO users (id) VALUES ($1)`, uid.String())
 		return err
 	}); err != nil {
 		t.Fatalf("seed user: %v", err)

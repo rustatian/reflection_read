@@ -8,6 +8,9 @@ import Testing
 
 @MainActor
 struct VoiceNotesFlowTests {
+    private static let testUserID = "01950000-0000-7000-8000-000000000001"
+    private static let testMasterKey = Data((0..<32).map(UInt8.init))
+
     @Test
     func textNoteCreateEditAndDeletePersistOfflineAndQueueOutbox() async throws {
         let tempDir = FileManager.default.temporaryDirectory.appending(path: "notes-flow-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -53,13 +56,22 @@ struct VoiceNotesFlowTests {
     }
 
     @Test
-    func secondaryDeviceDownloadCachesAudioFileLocallyAndUpdatesSwiftData() async throws {
+    func secondaryDeviceDownloadDecryptsEncryptedBlobCachesAudioLocallyAndUpdatesSwiftData() async throws {
         let tempDir = FileManager.default.temporaryDirectory.appending(path: "notes-download-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let bookID = "01950000-0000-7000-8000-000000000811"
         let noteID = "01950000-0000-7000-8000-000000000812"
+        let blobID = "01950000-0000-7000-8000-000000000813"
+        let expectedPlaintextAudio = Data([0x00, 0x01, 0x02, 0x03, 0x04, 0x05])
+        let encryptedBlob = try VaultCrypto.encryptBlob(
+            expectedPlaintextAudio,
+            masterKey: Self.testMasterKey,
+            userID: Self.testUserID,
+            blobID: blobID
+        )
+
         let seedContext = ModelContext(container)
         seedContext.insert(LocalBook(id: bookID, title: "Give and Take", author: "Adam Grant", syncSeq: 10))
         seedContext.insert(
@@ -70,8 +82,9 @@ struct VoiceNotesFlowTests {
                 content: "Synced from another device",
                 waveformPeaks: Array(repeating: 0.5, count: 40),
                 audioDurationSec: 20,
-                audioSizeBytes: 6400,
+                audioSizeBytes: expectedPlaintextAudio.count,
                 localAudioPath: nil,
+                audioBlobID: blobID,
                 transcriptionStatus: .ready,
                 syncSeq: 20
             )
@@ -86,26 +99,31 @@ struct VoiceNotesFlowTests {
                 at: destinationURL.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
-            try Data([0x00, 0x01, 0x02, 0x03]).write(to: destinationURL)
+            try encryptedBlob.write(to: destinationURL)
         })
         let apiClient = NotesStubAPIClient(
-            audioURLHandler: { id in
-                SignedAudioURL(
-                    audioURL: URL(string: "https://storage.googleapis.com/reflection-read-user-media/users/u1/audio/\(id).m4a?sig=ok")!,
+            blobURLHandler: { requestedBlobID in
+                #expect(requestedBlobID == blobID)
+                return SignedBlobDownloadURL(
+                    downloadURL: URL(string: "https://storage.googleapis.com/reflection-read-user-media/users/u1/blobs/\(requestedBlobID).enc?sig=ok")!,
                     expiresAt: Date().addingTimeInterval(900)
                 )
             }
         )
+        let keyStore = VoiceTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
             apiClient: apiClient,
             mediaClient: mediaClient,
+            vaultKeyStore: keyStore,
+            initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: audioStore
         )
 
         let cachedURL = try await coordinator.downloadVoiceNoteAudio(noteID: noteID)
         #expect(FileManager.default.fileExists(atPath: cachedURL.path))
+        #expect(try Data(contentsOf: cachedURL) == expectedPlaintextAudio)
         #expect(downloadedURLs.withLock { $0.count } == 1)
 
         let readContext = ModelContext(container)
@@ -182,7 +200,7 @@ struct VoiceNotesFlowTests {
     }
 
     @Test
-    func downloadVoiceNoteAudioRemovesFileWhenNoteIsAlreadyDeleted() async throws {
+    func downloadVoiceNoteAudioFailsCleanlyWhenNoteIsAlreadyDeleted() async throws {
         let tempDir = FileManager.default.temporaryDirectory.appending(path: "deleted-download-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -191,18 +209,13 @@ struct VoiceNotesFlowTests {
         let audioStore = VoiceAudioFileStore(baseDirectory: tempDir)
         let expectedPath = try audioStore.audioFileURL(noteID: noteID).path
 
+        let keyStore = VoiceTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
-            apiClient: NotesStubAPIClient(audioURLHandler: { id in
-                SignedAudioURL(
-                    audioURL: URL(string: "https://storage.googleapis.com/reflection-read-user-media/users/u1/audio/\(id).m4a?sig=ok")!,
-                    expiresAt: Date().addingTimeInterval(900)
-                )
-            }),
-            mediaClient: NotesStubMediaClient(downloadHandler: { _, destinationURL in
-                try FileManager.default.createDirectory(at: destinationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try Data([0xAA, 0xBB]).write(to: destinationURL)
-            }),
+            apiClient: NotesStubAPIClient(),
+            mediaClient: NotesStubMediaClient(),
+            vaultKeyStore: keyStore,
+            initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: audioStore
         )
@@ -236,6 +249,19 @@ struct VoiceNotesFlowTests {
     }
 }
 
+private struct VoiceTestVaultKeyStore: VaultKeyStore {
+    let userID: String
+    let masterKey: Data
+
+    func loadKey(for userID: String) throws(VaultError) -> VaultStoredKey? {
+        guard userID.lowercased() == self.userID.lowercased() else { return nil }
+        return VaultStoredKey(masterKeyData: masterKey, isSyncedToICloud: false)
+    }
+
+    func saveKey(_ masterKeyData: Data, for userID: String, syncToICloud: Bool) throws(VaultError) {}
+    func deleteKey(for userID: String, includeICloud: Bool) throws(VaultError) {}
+}
+
 private actor PlaybackTestGate {
     private var started = false
     private var resumed = false
@@ -263,33 +289,17 @@ private actor PlaybackTestGate {
 }
 
 private struct NotesStubAPIClient: APIClientProtocol {
-    var audioURLHandler: @Sendable (String) async throws(APIError) -> SignedAudioURL = { _ throws(APIError) in
+    var blobURLHandler: @Sendable (String) async throws(APIError) -> SignedBlobDownloadURL = { _ throws(APIError) in
         throw .unavailable("offline")
     }
 
-    func pullDelta(cursor: Int64, limit: Int) async throws(APIError) -> DeltaPageDTO { throw .unavailable("offline") }
-    func addBook(_ mutation: AddBookMutation, idempotencyKey: String) async throws(APIError) -> UserBookDTO { throw .unavailable("offline") }
-    func updateBook(_ mutation: UpdateBookMutation, idempotencyKey: String) async throws(APIError) -> UserBookDTO { throw .unavailable("offline") }
-    func deleteBook(id: String, idempotencyKey: String) async throws(APIError) { throw .unavailable("offline") }
-    func initBookCoverUpload(userBookID: String, contentType: String, sizeBytes: Int64, idempotencyKey: String) async throws(APIError) -> SignedUploadInfo { throw .unavailable("offline") }
-    func createTextNote(_ mutation: CreateTextNoteMutation, idempotencyKey: String) async throws(APIError) -> NoteDTO { throw .unavailable("offline") }
-    func initVoiceNote(_ mutation: VoiceNoteUploadMutation, idempotencyKey: String) async throws(APIError) -> VoiceNoteInitResult { throw .unavailable("offline") }
-    func updateNote(id: String, content: String, idempotencyKey: String) async throws(APIError) -> NoteDTO { throw .unavailable("offline") }
-    func deleteNote(id: String, idempotencyKey: String) async throws(APIError) { throw .unavailable("offline") }
-    func enqueueNoteTranscription(noteID: String, idempotencyKey: String) async throws(APIError) -> NoteDTO { throw .unavailable("offline") }
-    func getNoteAudioURL(noteID: String) async throws(APIError) -> SignedAudioURL { try await audioURLHandler(noteID) }
-    func generateBookReflection(userBookID: String, idempotencyKey: String) async throws(APIError) -> GenerateReflectionResult { throw .unavailable("offline") }
-    func createBookAction(_ mutation: CreateBookActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO { throw .unavailable("offline") }
-    func updateAction(_ mutation: UpdateActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO { throw .unavailable("offline") }
-    func deleteAction(id: String, idempotencyKey: String) async throws(APIError) { throw .unavailable("offline") }
+    func pushRecords(_ records: [PushRecordItemDTO]) async throws(APIError) -> PushRecordsResultDTO { throw .unavailable("offline") }
+    func pullRecords(cursor: Int64, limit: Int) async throws(APIError) -> PullRecordsPageDTO { throw .unavailable("offline") }
+    func initBlobUpload(blobID: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unavailable("offline") }
+    func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL { try await blobURLHandler(blobID) }
+    func deleteBlob(blobID: String) async throws(APIError) { throw .unavailable("offline") }
     func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { throw .unavailable("offline") }
-    func suggestSkills(catalogBookID: String?, title: String, author: String, subjects: [String]) async throws(APIError) -> [String] { throw .unavailable("offline") }
-    func getInsights(period: InsightsPeriodValue, year: Int?) async throws(APIError) -> InsightsOverviewDTO { throw .unavailable("offline") }
-    func refreshInsights(period: InsightsPeriodValue) async throws(APIError) -> RefreshInsightsResult { throw .unavailable("offline") }
-    func updateMe(_ mutation: UpdateMeMutation) async throws(APIError) -> ReaderProfile { throw .unavailable("offline") }
-    func initAvatarUpload(contentType: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unavailable("offline") }
     func deleteMe() async throws(APIError) { throw .unavailable("offline") }
-    func exportMyData() async throws(APIError) -> DataExportArchive { throw .unavailable("offline") }
     func syncBilling() async throws(APIError) -> BillingSyncResult { throw .unavailable("offline") }
 }
 

@@ -63,19 +63,12 @@ struct BookReflectionTabView: View {
         guard let latestReflection, latestReflection.status == .ready else { return false }
         if latestReflection.stale { return true }
 
-        let maxSyncedNoteSeq = bookNotes.map(\.syncSeq).max() ?? 0
-        if maxSyncedNoteSeq > latestReflection.sourceNotesWatermark {
-            return true
+        guard let generatedAt = latestReflection.generatedAt else { return false }
+        return bookNotes.contains { note in
+            note.deletedAt == nil
+                && !note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && note.updatedAt > generatedAt
         }
-        if let generatedAt = latestReflection.generatedAt {
-            return bookNotes.contains { $0.syncSeq == 0 && $0.updatedAt > generatedAt }
-        }
-        return false
-    }
-
-    private var shouldPollReflection: Bool {
-        guard hasAIConsent, let latestReflection else { return false }
-        return latestReflection.status == .queued || latestReflection.status == .processing
     }
 
     var body: some View {
@@ -89,7 +82,9 @@ struct BookReflectionTabView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if let reflection = latestReflection {
+            if isGenerating {
+                generatingCard(palette: palette)
+            } else if let reflection = latestReflection {
                 switch reflection.status {
                 case .queued, .processing:
                     generatingCard(palette: palette)
@@ -109,18 +104,6 @@ struct BookReflectionTabView: View {
 
             if latestReflection != nil || !actions.isEmpty {
                 actionsCard(palette: palette)
-            }
-        }
-        .task(id: shouldPollReflection) {
-            guard shouldPollReflection, let syncCoordinator else { return }
-            while !Task.isCancelled {
-                do {
-                    try await Task.sleep(for: .seconds(4))
-                } catch {
-                    break
-                }
-                guard !Task.isCancelled else { break }
-                await syncCoordinator.syncNow(ignoreBackoff: false)
             }
         }
         .sheet(isPresented: $showAddActionSheet) {

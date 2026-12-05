@@ -1,11 +1,11 @@
 package db_test
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -130,10 +130,7 @@ func TestWithTenantTxBehavior(t *testing.T) {
 				errBoom := errors.New("abort tx")
 
 				err := db.WithTenantTx(t.Context(), appPool, tenantID, func(tx pgx.Tx) error {
-					if _, err := tx.Exec(t.Context(),
-						"INSERT INTO users (id, display_name) VALUES ($1, $2)",
-						tenantID.String(), "Rollback User",
-					); err != nil {
+					if _, err := tx.Exec(t.Context(), "INSERT INTO users (id) VALUES ($1)", tenantID.String()); err != nil {
 						return err
 					}
 					return errBoom
@@ -161,10 +158,7 @@ func TestWithTenantTxBehavior(t *testing.T) {
 				reqCtx, cancel := context.WithCancel(t.Context())
 
 				err := db.WithTenantTx(reqCtx, appPool, tenantID, func(tx pgx.Tx) error {
-					if _, err := tx.Exec(reqCtx,
-						"INSERT INTO users (id, display_name) VALUES ($1, $2)",
-						tenantID.String(), "Canceled User",
-					); err != nil {
+					if _, err := tx.Exec(reqCtx, "INSERT INTO users (id) VALUES ($1)", tenantID.String()); err != nil {
 						return err
 					}
 					cancel()
@@ -193,30 +187,30 @@ func TestWithTenantTxBehavior(t *testing.T) {
 				ctx := t.Context()
 
 				err := db.WithTenantSnapshotTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
-					_, execErr := tx.Exec(ctx, "UPDATE users SET display_name = 'forbidden' WHERE id = $1", f.userID.String())
+					_, execErr := tx.Exec(ctx, "UPDATE users SET ai_consent_version = 'forbidden' WHERE id = $1", f.userID.String())
 					return execErr
 				})
 				assertPGCode(t, err, "25006")
 
 				// A read-only REPEATABLE READ snapshot must not see writes committed after its first query.
-				var beforeName, afterName string
+				var beforeVer, afterVer *string
 				err = db.WithTenantSnapshotTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
-					if err := tx.QueryRow(ctx, "SELECT display_name FROM users WHERE id = $1", f.userID.String()).Scan(&beforeName); err != nil {
+					if err := tx.QueryRow(ctx, "SELECT ai_consent_version FROM users WHERE id = $1", f.userID.String()).Scan(&beforeVer); err != nil {
 						return err
 					}
 					if err := db.WithTenantWriteTx(ctx, appPool, f.userID, func(wtx pgx.Tx) error {
-						_, execErr := wtx.Exec(ctx, "UPDATE users SET display_name = 'updated-concurrently' WHERE id = $1", f.userID.String())
+						_, execErr := wtx.Exec(ctx, "UPDATE users SET ai_consent_version = 'updated-concurrently' WHERE id = $1", f.userID.String())
 						return execErr
 					}); err != nil {
 						return err
 					}
-					return tx.QueryRow(ctx, "SELECT display_name FROM users WHERE id = $1", f.userID.String()).Scan(&afterName)
+					return tx.QueryRow(ctx, "SELECT ai_consent_version FROM users WHERE id = $1", f.userID.String()).Scan(&afterVer)
 				})
 				if err != nil {
 					t.Fatalf("verify repeatable read snapshot: %v", err)
 				}
-				if beforeName != "snapshot-iso" || afterName != "snapshot-iso" {
-					t.Fatalf("snapshot read names = (%q, %q), want (%q, %q)", beforeName, afterName, "snapshot-iso", "snapshot-iso")
+				if beforeVer == nil || afterVer == nil || *beforeVer != "snapshot-iso" || *afterVer != "snapshot-iso" {
+					t.Fatalf("snapshot read versions = (%v, %v), want (%q, %q)", beforeVer, afterVer, "snapshot-iso", "snapshot-iso")
 				}
 			},
 		},
@@ -228,27 +222,23 @@ func TestWithTenantTxBehavior(t *testing.T) {
 }
 
 type tenantFixture struct {
-	userID       uuid.UUID
-	bookID       uuid.UUID
-	skillID      uuid.UUID
-	noteID       uuid.UUID
-	reflectionID uuid.UUID
-	actionID     uuid.UUID
-	snapshotID   uuid.UUID
+	userID   uuid.UUID
+	recordID uuid.UUID
+	blobID   uuid.UUID
 }
 
 func seedTenantFixture(t *testing.T, pool *pgxpool.Pool, label string) tenantFixture {
 	t.Helper()
 
 	f := tenantFixture{
-		userID:       uuid.NewV7(),
-		bookID:       uuid.NewV7(),
-		skillID:      uuid.NewV7(),
-		noteID:       uuid.NewV7(),
-		reflectionID: uuid.NewV7(),
-		actionID:     uuid.NewV7(),
-		snapshotID:   uuid.NewV7(),
+		userID:   uuid.NewV7(),
+		recordID: uuid.NewV7(),
+		blobID:   uuid.NewV7(),
 	}
+
+	salt := bytes.Repeat([]byte{0x11}, 32)
+	wrappedKey := bytes.Repeat([]byte{0x22}, 61)
+	recordCT := bytes.Repeat([]byte{0x33}, 80)
 
 	err := db.WithTenantTx(t.Context(), pool, f.userID, func(tx pgx.Tx) error {
 		ctx := t.Context()
@@ -257,7 +247,7 @@ func seedTenantFixture(t *testing.T, pool *pgxpool.Pool, label string) tenantFix
 			args []any
 		}{
 			{
-				sql:  "INSERT INTO users (id, display_name) VALUES ($1, $2)",
+				sql:  "INSERT INTO users (id, ai_consent_version) VALUES ($1, $2)",
 				args: []any{f.userID.String(), label},
 			},
 			{
@@ -269,36 +259,16 @@ func seedTenantFixture(t *testing.T, pool *pgxpool.Pool, label string) tenantFix
 				args: []any{uuid.NewV7().String(), f.userID.String(), uuid.NewV7().String(), []byte("hash-" + f.userID.String()), time.Now().Add(time.Hour)},
 			},
 			{
-				sql:  "INSERT INTO user_books (id, user_id, title, author, status) VALUES ($1, $2, $3, 'Adam Grant', 'reading')",
-				args: []any{f.bookID.String(), f.userID.String(), "Book " + label},
+				sql:  "INSERT INTO user_vaults (user_id, vault_version, kdf_id, recovery_salt, wrapped_master_key, recovery_key_version) VALUES ($1, 1, 'hkdf-sha256-v1', $2, $3, 1)",
+				args: []any{f.userID.String(), salt, wrappedKey},
 			},
 			{
-				sql:  "INSERT INTO user_skills (id, user_id, name) VALUES ($1, $2, 'Leadership')",
-				args: []any{f.skillID.String(), f.userID.String()},
+				sql:  "INSERT INTO encrypted_records (user_id, record_id, version, ciphertext) VALUES ($1, $2, 1, $3)",
+				args: []any{f.userID.String(), f.recordID.String(), recordCT},
 			},
 			{
-				sql:  "INSERT INTO user_book_skills (user_id, user_book_id, user_skill_id) VALUES ($1, $2, $3)",
-				args: []any{f.userID.String(), f.bookID.String(), f.skillID.String()},
-			},
-			{
-				sql:  "INSERT INTO user_focus_skills (user_id, user_skill_id) VALUES ($1, $2)",
-				args: []any{f.userID.String(), f.skillID.String()},
-			},
-			{
-				sql:  "INSERT INTO notes (id, user_id, user_book_id, kind, content) VALUES ($1, $2, $3, 'text', $4)",
-				args: []any{f.noteID.String(), f.userID.String(), f.bookID.String(), "Note " + label},
-			},
-			{
-				sql:  "INSERT INTO reflections (id, user_id, user_book_id, version, status, summary_short) VALUES ($1, $2, $3, 1, 'ready', $4)",
-				args: []any{f.reflectionID.String(), f.userID.String(), f.bookID.String(), "Summary " + label},
-			},
-			{
-				sql:  "INSERT INTO reflection_actions (id, user_id, user_book_id, reflection_id, text) VALUES ($1, $2, $3, $4, $5)",
-				args: []any{f.actionID.String(), f.userID.String(), f.bookID.String(), f.reflectionID.String(), "Action " + label},
-			},
-			{
-				sql:  "INSERT INTO insight_snapshots (id, user_id, period, status, key_insight) VALUES ($1, $2, 'year', 'ready', $3)",
-				args: []any{f.snapshotID.String(), f.userID.String(), "Insight " + label},
+				sql:  "INSERT INTO encrypted_blobs (user_id, blob_id, object_key, size_bytes, status) VALUES ($1, $2, $3, 256, 'ready')",
+				args: []any{f.userID.String(), f.blobID.String(), "users/" + f.userID.String() + "/blobs/" + f.blobID.String() + ".enc"},
 			},
 			{
 				sql:  "INSERT INTO entitlements (user_id, tier, status) VALUES ($1, 'free', 'active')",
@@ -311,14 +281,6 @@ func seedTenantFixture(t *testing.T, pool *pgxpool.Pool, label string) tenantFix
 			{
 				sql:  "INSERT INTO usage_ledger (id, user_id, idempotency_key, operation, model) VALUES ($1, $2, $3, 'reflect', 'gemini-4-hydrogen')",
 				args: []any{uuid.NewV7().String(), f.userID.String(), "ledger-" + f.userID.String()},
-			},
-			{
-				sql:  "INSERT INTO idempotency_keys (user_id, idempotency_key, procedure, request_hash, response_payload, expires_at) VALUES ($1, $2, '/reflectionread.v1.LibraryService/AddBook', $3, $4, $5)",
-				args: []any{f.userID.String(), "idem-key-" + f.userID.String(), []byte("reqhash"), []byte("resp-" + label), time.Now().Add(time.Hour)},
-			},
-			{
-				sql:  "INSERT INTO user_keys (user_id, wrapped_dek, kms_key_version) VALUES ($1, $2, 'v1')",
-				args: []any{f.userID.String(), []byte("wrapped-dek-" + label)},
 			},
 			{
 				sql:  "INSERT INTO user_consent_events (id, user_id, consent_type, action, consent_version) VALUES ($1, $2, 'ai_processing', 'granted', '2026-12-v1')",
@@ -355,17 +317,9 @@ func TestRowLevelSecurityIsolation(t *testing.T) {
 	tenantA := seedTenantFixture(t, appPool, "tenant-a")
 	tenantB := seedTenantFixture(t, appPool, "tenant-b")
 
-	// Verify composite tenant foreign keys block Tenant A from referencing Tenant B's rows under its own user_id.
-	t.Run("composite foreign keys reject cross-tenant parent references", func(t *testing.T) {
-		err := db.WithTenantTx(t.Context(), appPool, tenantA.userID, func(tx pgx.Tx) error {
-			_, execErr := tx.Exec(t.Context(),
-				"INSERT INTO notes (id, user_id, user_book_id, kind, content) VALUES ($1, $2, $3, 'text', 'cross-link')",
-				uuid.NewV7().String(), tenantA.userID.String(), tenantB.bookID.String(),
-			)
-			return execErr
-		})
-		assertPGCode(t, err, "23503")
-	})
+	forgedSalt := bytes.Repeat([]byte{0x99}, 32)
+	forgedKey := bytes.Repeat([]byte{0x88}, 61)
+	forgedCT := bytes.Repeat([]byte{0x77}, 80)
 
 	// Table covers every tenant-owned table for read, cross-tenant insert, update, and delete without WHERE user_id.
 	tests := []struct {
@@ -386,26 +340,6 @@ func TestRowLevelSecurityIsolation(t *testing.T) {
 			unfilteredDelete:   "DELETE FROM user_consent_events",
 			checkTenantBIntact: "SELECT consent_version FROM user_consent_events",
 			wantBValue:         "2026-12-v1",
-		},
-		{
-			name:               "user_keys",
-			table:              "user_keys",
-			crossInsertSQL:     "INSERT INTO user_keys (user_id, wrapped_dek, kms_key_version) VALUES ($1, $2, 'forged')",
-			crossInsertArgs:    []any{tenantB.userID.String(), []byte("forged-dek")},
-			unfilteredUpdate:   "UPDATE user_keys SET kms_key_version = 'hijacked'",
-			unfilteredDelete:   "DELETE FROM user_keys",
-			checkTenantBIntact: "SELECT kms_key_version FROM user_keys",
-			wantBValue:         "v1",
-		},
-		{
-			name:               "idempotency_keys",
-			table:              "idempotency_keys",
-			crossInsertSQL:     "INSERT INTO idempotency_keys (user_id, idempotency_key, procedure, request_hash, response_payload, expires_at) VALUES ($1, $2, '/reflectionread.v1.LibraryService/AddBook', $3, $4, now())",
-			crossInsertArgs:    []any{tenantB.userID.String(), "forged-key-" + uuid.NewV7().String(), []byte("h"), []byte("p")},
-			unfilteredUpdate:   "UPDATE idempotency_keys SET procedure = '/hijacked'",
-			unfilteredDelete:   "DELETE FROM idempotency_keys",
-			checkTenantBIntact: "SELECT procedure FROM idempotency_keys",
-			wantBValue:         "/reflectionread.v1.LibraryService/AddBook",
 		},
 		{
 			name:               "usage_ledger",
@@ -438,82 +372,34 @@ func TestRowLevelSecurityIsolation(t *testing.T) {
 			wantBValue:         "free",
 		},
 		{
-			name:               "insight_snapshots",
-			table:              "insight_snapshots",
-			crossInsertSQL:     "INSERT INTO insight_snapshots (id, user_id, period, status) VALUES ($1, $2, '3m', 'ready')",
-			crossInsertArgs:    []any{uuid.NewV7().String(), tenantB.userID.String()},
-			unfilteredUpdate:   "UPDATE insight_snapshots SET key_insight = 'hijacked'",
-			unfilteredDelete:   "DELETE FROM insight_snapshots",
-			checkTenantBIntact: "SELECT key_insight FROM insight_snapshots",
-			wantBValue:         "Insight tenant-b",
+			name:               "encrypted_blobs",
+			table:              "encrypted_blobs",
+			crossInsertSQL:     "INSERT INTO encrypted_blobs (user_id, blob_id, object_key, size_bytes, status) VALUES ($1, $2, 'users/forged/blobs/x.enc', 128, 'ready')",
+			crossInsertArgs:    []any{tenantB.userID.String(), uuid.NewV7().String()},
+			unfilteredUpdate:   "UPDATE encrypted_blobs SET status = 'pending'",
+			unfilteredDelete:   "DELETE FROM encrypted_blobs",
+			checkTenantBIntact: "SELECT status FROM encrypted_blobs",
+			wantBValue:         "ready",
 		},
 		{
-			name:               "reflection_actions",
-			table:              "reflection_actions",
-			crossInsertSQL:     "INSERT INTO reflection_actions (id, user_id, user_book_id, text) VALUES ($1, $2, $3, 'forged')",
-			crossInsertArgs:    []any{uuid.NewV7().String(), tenantB.userID.String(), tenantB.bookID.String()},
-			unfilteredUpdate:   "UPDATE reflection_actions SET text = 'hijacked'",
-			unfilteredDelete:   "DELETE FROM reflection_actions",
-			checkTenantBIntact: "SELECT text FROM reflection_actions",
-			wantBValue:         "Action tenant-b",
-		},
-		{
-			name:               "reflections",
-			table:              "reflections",
-			crossInsertSQL:     "INSERT INTO reflections (id, user_id, user_book_id, version, status) VALUES ($1, $2, $3, 2, 'ready')",
-			crossInsertArgs:    []any{uuid.NewV7().String(), tenantB.userID.String(), tenantB.bookID.String()},
-			unfilteredUpdate:   "UPDATE reflections SET summary_short = 'hijacked'",
-			unfilteredDelete:   "DELETE FROM reflections",
-			checkTenantBIntact: "SELECT summary_short FROM reflections",
-			wantBValue:         "Summary tenant-b",
-		},
-		{
-			name:               "notes",
-			table:              "notes",
-			crossInsertSQL:     "INSERT INTO notes (id, user_id, user_book_id, kind, content) VALUES ($1, $2, $3, 'text', 'forged')",
-			crossInsertArgs:    []any{uuid.NewV7().String(), tenantB.userID.String(), tenantB.bookID.String()},
-			unfilteredUpdate:   "UPDATE notes SET content = 'hijacked'",
-			unfilteredDelete:   "DELETE FROM notes",
-			checkTenantBIntact: "SELECT content FROM notes",
-			wantBValue:         "Note tenant-b",
-		},
-		{
-			name:               "user_focus_skills",
-			table:              "user_focus_skills",
-			crossInsertSQL:     "INSERT INTO user_focus_skills (user_id, user_skill_id) VALUES ($1, $2)",
-			crossInsertArgs:    []any{tenantB.userID.String(), tenantB.skillID.String()},
-			unfilteredDelete:   "DELETE FROM user_focus_skills",
-			checkTenantBIntact: "SELECT count(*)::text FROM user_focus_skills",
+			name:               "encrypted_records",
+			table:              "encrypted_records",
+			crossInsertSQL:     "INSERT INTO encrypted_records (user_id, record_id, version, ciphertext) VALUES ($1, $2, 1, $3)",
+			crossInsertArgs:    []any{tenantB.userID.String(), uuid.NewV7().String(), forgedCT},
+			unfilteredUpdate:   "UPDATE encrypted_records SET version = 99",
+			unfilteredDelete:   "DELETE FROM encrypted_records",
+			checkTenantBIntact: "SELECT version::text FROM encrypted_records",
 			wantBValue:         "1",
 		},
 		{
-			name:               "user_book_skills",
-			table:              "user_book_skills",
-			crossInsertSQL:     "INSERT INTO user_book_skills (user_id, user_book_id, user_skill_id) VALUES ($1, $2, $3)",
-			crossInsertArgs:    []any{tenantB.userID.String(), tenantB.bookID.String(), tenantB.skillID.String()},
-			unfilteredDelete:   "DELETE FROM user_book_skills",
-			checkTenantBIntact: "SELECT count(*)::text FROM user_book_skills",
+			name:               "user_vaults",
+			table:              "user_vaults",
+			crossInsertSQL:     "INSERT INTO user_vaults (user_id, vault_version, kdf_id, recovery_salt, wrapped_master_key, recovery_key_version) VALUES ($1, 1, 'hkdf-sha256-v1', $2, $3, 1)",
+			crossInsertArgs:    []any{tenantB.userID.String(), forgedSalt, forgedKey},
+			unfilteredUpdate:   "UPDATE user_vaults SET recovery_key_version = 9",
+			unfilteredDelete:   "DELETE FROM user_vaults",
+			checkTenantBIntact: "SELECT recovery_key_version::text FROM user_vaults",
 			wantBValue:         "1",
-		},
-		{
-			name:               "user_skills",
-			table:              "user_skills",
-			crossInsertSQL:     "INSERT INTO user_skills (id, user_id, name) VALUES ($1, $2, 'Forged')",
-			crossInsertArgs:    []any{uuid.NewV7().String(), tenantB.userID.String()},
-			unfilteredUpdate:   "UPDATE user_skills SET name = 'Hijacked'",
-			unfilteredDelete:   "DELETE FROM user_skills",
-			checkTenantBIntact: "SELECT name FROM user_skills",
-			wantBValue:         "Leadership",
-		},
-		{
-			name:               "user_books",
-			table:              "user_books",
-			crossInsertSQL:     "INSERT INTO user_books (id, user_id, title, author, status) VALUES ($1, $2, 'Forged', 'Author', 'reading')",
-			crossInsertArgs:    []any{uuid.NewV7().String(), tenantB.userID.String()},
-			unfilteredUpdate:   "UPDATE user_books SET title = 'Hijacked'",
-			unfilteredDelete:   "DELETE FROM user_books",
-			checkTenantBIntact: "SELECT title FROM user_books",
-			wantBValue:         "Book tenant-b",
 		},
 		{
 			name:               "user_sessions",
@@ -530,19 +416,19 @@ func TestRowLevelSecurityIsolation(t *testing.T) {
 			table:              "user_identities",
 			crossInsertSQL:     "INSERT INTO user_identities (id, user_id, provider, provider_sub) VALUES ($1, $2, 'google', $3)",
 			crossInsertArgs:    []any{uuid.NewV7().String(), tenantB.userID.String(), "forged-" + uuid.NewV7().String()},
-			unfilteredUpdate:   "UPDATE user_identities SET email = 'hijacked@example.com'",
+			unfilteredUpdate:   "UPDATE user_identities SET encrypted_apple_refresh_token = E'\\\\xdeadbeef'",
 			unfilteredDelete:   "DELETE FROM user_identities",
-			checkTenantBIntact: "SELECT coalesce(email, 'none') FROM user_identities",
-			wantBValue:         "none",
+			checkTenantBIntact: "SELECT provider FROM user_identities",
+			wantBValue:         "apple",
 		},
 		{
 			name:               "users",
 			table:              "users",
-			crossInsertSQL:     "INSERT INTO users (id, display_name) VALUES ($1, 'Forged')",
+			crossInsertSQL:     "INSERT INTO users (id, ai_consent_version) VALUES ($1, 'forged')",
 			crossInsertArgs:    []any{uuid.NewV7().String()},
-			unfilteredUpdate:   "UPDATE users SET display_name = 'Hijacked'",
+			unfilteredUpdate:   "UPDATE users SET ai_consent_version = 'hijacked'",
 			unfilteredDelete:   "DELETE FROM users",
-			checkTenantBIntact: "SELECT display_name FROM users",
+			checkTenantBIntact: "SELECT ai_consent_version FROM users",
 			wantBValue:         "tenant-b",
 		},
 	}
@@ -627,267 +513,133 @@ func TestRowLevelSecurityIsolation(t *testing.T) {
 func TestSyncSequenceAndSchemaConstraints(t *testing.T) {
 	appPool := openAppPoolWithMigrations(t)
 
-	syncTables := []struct {
-		name      string
-		selectSQL string
-		updateSQL string
-		deleteSQL string
-		id        func(tenantFixture) uuid.UUID
-	}{
-		{
-			name:      "user_books sync trigger",
-			selectSQL: "SELECT sync_seq, updated_at FROM user_books WHERE id = $1",
-			updateSQL: "UPDATE user_books SET current_page = 42 WHERE id = $1 RETURNING sync_seq, updated_at",
-			deleteSQL: "UPDATE user_books SET deleted_at = now() WHERE id = $1 RETURNING sync_seq",
-			id:        func(f tenantFixture) uuid.UUID { return f.bookID },
-		},
-		{
-			name:      "user_skills sync trigger",
-			selectSQL: "SELECT sync_seq, updated_at FROM user_skills WHERE id = $1",
-			updateSQL: "UPDATE user_skills SET name = 'Strategy' WHERE id = $1 RETURNING sync_seq, updated_at",
-			deleteSQL: "UPDATE user_skills SET deleted_at = now() WHERE id = $1 RETURNING sync_seq",
-			id:        func(f tenantFixture) uuid.UUID { return f.skillID },
-		},
-		{
-			name:      "notes sync trigger",
-			selectSQL: "SELECT sync_seq, updated_at FROM notes WHERE id = $1",
-			updateSQL: "UPDATE notes SET content = 'Updated note' WHERE id = $1 RETURNING sync_seq, updated_at",
-			deleteSQL: "UPDATE notes SET deleted_at = now() WHERE id = $1 RETURNING sync_seq",
-			id:        func(f tenantFixture) uuid.UUID { return f.noteID },
-		},
-		{
-			name:      "reflections sync trigger",
-			selectSQL: "SELECT sync_seq, updated_at FROM reflections WHERE id = $1",
-			updateSQL: "UPDATE reflections SET summary_short = 'Updated' WHERE id = $1 RETURNING sync_seq, updated_at",
-			deleteSQL: "UPDATE reflections SET deleted_at = now() WHERE id = $1 RETURNING sync_seq",
-			id:        func(f tenantFixture) uuid.UUID { return f.reflectionID },
-		},
-		{
-			name:      "reflection_actions sync trigger",
-			selectSQL: "SELECT sync_seq, updated_at FROM reflection_actions WHERE id = $1",
-			updateSQL: "UPDATE reflection_actions SET is_completed = true WHERE id = $1 RETURNING sync_seq, updated_at",
-			deleteSQL: "UPDATE reflection_actions SET deleted_at = now() WHERE id = $1 RETURNING sync_seq",
-			id:        func(f tenantFixture) uuid.UUID { return f.actionID },
-		},
-		{
-			name:      "insight_snapshots sync trigger",
-			selectSQL: "SELECT sync_seq, updated_at FROM insight_snapshots WHERE id = $1",
-			updateSQL: "UPDATE insight_snapshots SET key_insight = 'Updated' WHERE id = $1 RETURNING sync_seq, updated_at",
-			deleteSQL: "UPDATE insight_snapshots SET deleted_at = now() WHERE id = $1 RETURNING sync_seq",
-			id:        func(f tenantFixture) uuid.UUID { return f.snapshotID },
-		},
-	}
+	t.Run("encrypted_records sync trigger advances sync_seq on update and tombstone", func(t *testing.T) {
+		f := seedTenantFixture(t, appPool, "sync-trigger")
+		ctx := t.Context()
 
-	for _, tc := range syncTables {
-		t.Run(tc.name, func(t *testing.T) {
-			f := seedTenantFixture(t, appPool, tc.name)
-			ctx := t.Context()
-			rowID := tc.id(f).String()
+		var seq1, seq2, seq3 int64
+		var upd1, upd2 time.Time
+		if err := db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx,
+				"SELECT sync_seq, updated_at FROM encrypted_records WHERE record_id = $1",
+				f.recordID.String(),
+			).Scan(&seq1, &upd1)
+		}); err != nil {
+			t.Fatalf("read initial sync_seq: %v", err)
+		}
 
-			var seq1, seq2, seq3 int64
-			var upd1, upd2 time.Time
+		if err := db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx,
+				"UPDATE encrypted_records SET version = 2, ciphertext = $2 WHERE record_id = $1 RETURNING sync_seq, updated_at",
+				f.recordID.String(), bytes.Repeat([]byte{0x44}, 96),
+			).Scan(&seq2, &upd2)
+		}); err != nil {
+			t.Fatalf("update encrypted_records: %v", err)
+		}
+		if seq2 <= seq1 {
+			t.Fatalf("sync_seq after update = %d, want > %d", seq2, seq1)
+		}
+		if upd2.Before(upd1) {
+			t.Fatalf("updated_at moved backward: %v < %v", upd2, upd1)
+		}
 
-			err := db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
-				return tx.QueryRow(ctx, tc.selectSQL, rowID).Scan(&seq1, &upd1)
-			})
-			if err != nil {
-				t.Fatalf("read initial sync_seq: %v", err)
-			}
+		if err := db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx,
+				"UPDATE encrypted_records SET version = 3, deleted_at = now() WHERE record_id = $1 RETURNING sync_seq",
+				f.recordID.String(),
+			).Scan(&seq3)
+		}); err != nil {
+			t.Fatalf("tombstone encrypted_records: %v", err)
+		}
+		if seq3 <= seq2 {
+			t.Fatalf("sync_seq after tombstone = %d, want > %d", seq3, seq2)
+		}
+	})
 
-			err = db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
-				return tx.QueryRow(ctx, tc.updateSQL, rowID).Scan(&seq2, &upd2)
-			})
-			if err != nil {
-				t.Fatalf("update row: %v", err)
-			}
-			if seq2 <= seq1 {
-				t.Fatalf("sync_seq after update = %d, want > %d", seq2, seq1)
-			}
-			if upd2.Before(upd1) {
-				t.Fatalf("updated_at moved backward: %v < %v", upd2, upd1)
-			}
+	t.Run("encrypted_records and encrypted_blobs enforce ciphertext and size bounds", func(t *testing.T) {
+		f := seedTenantFixture(t, appPool, "bounds")
+		ctx := t.Context()
 
-			err = db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
-				return tx.QueryRow(ctx, tc.deleteSQL, rowID).Scan(&seq3)
-			})
-			if err != nil {
-				t.Fatalf("soft-delete row: %v", err)
-			}
-			if seq3 <= seq2 {
-				t.Fatalf("sync_seq after soft delete = %d, want > %d", seq3, seq2)
-			}
+		err := db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
+			_, execErr := tx.Exec(ctx,
+				"INSERT INTO encrypted_records (user_id, record_id, version, ciphertext) VALUES ($1, $2, 1, $3)",
+				f.userID.String(), uuid.NewV7().String(), []byte("too-short"),
+			)
+			return execErr
 		})
-	}
+		assertPGCode(t, err, "23514")
 
-	constraintCases := []struct {
-		name string
-		run  func(t *testing.T)
-	}{
-		{
-			name: "book skill changes advance user_books.sync_seq",
-			run: func(t *testing.T) {
-				f := seedTenantFixture(t, appPool, "book-skills-sync")
-				ctx := t.Context()
+		err = db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
+			_, execErr := tx.Exec(ctx,
+				"INSERT INTO encrypted_blobs (user_id, blob_id, object_key, size_bytes, status) VALUES ($1, $2, 'users/x/blobs/y.enc', 10, 'pending')",
+				f.userID.String(), uuid.NewV7().String(),
+			)
+			return execErr
+		})
+		assertPGCode(t, err, "23514")
+	})
 
-				var beforeSeq, afterSeq int64
-				err := db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
-					if err := tx.QueryRow(ctx, "SELECT sync_seq FROM user_books WHERE id = $1", f.bookID.String()).Scan(&beforeSeq); err != nil {
-						return err
-					}
-					if _, err := tx.Exec(ctx, "DELETE FROM user_book_skills WHERE user_book_id = $1 AND user_skill_id = $2", f.bookID.String(), f.skillID.String()); err != nil {
-						return err
-					}
-					return tx.QueryRow(ctx, "SELECT sync_seq FROM user_books WHERE id = $1", f.bookID.String()).Scan(&afterSeq)
-				})
-				if err != nil {
-					t.Fatalf("verify book skill sync bump: %v", err)
-				}
-				if afterSeq <= beforeSeq {
-					t.Fatalf("user_books.sync_seq = %d after skill removal, want > %d", afterSeq, beforeSeq)
-				}
-			},
-		},
-		{
-			name: "enforces case-insensitive unique active skill names while allowing re-creation after soft delete",
-			run: func(t *testing.T) {
-				f := seedTenantFixture(t, appPool, "skills-uniq")
-				ctx := t.Context()
+	t.Run("supports pg_trgm search on shared books_catalog", func(t *testing.T) {
+		ctx := t.Context()
+		catalogID := uuid.NewV7()
+		t.Cleanup(func() {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = appPool.Exec(cleanupCtx, "DELETE FROM books_catalog WHERE id = $1", catalogID.String())
+		})
 
-				err := db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
-					_, execErr := tx.Exec(ctx,
-						"INSERT INTO user_skills (id, user_id, name) VALUES ($1, $2, 'leadership')",
-						uuid.NewV7().String(), f.userID.String(),
-					)
-					return execErr
-				})
-				assertPGCode(t, err, "23505")
+		_, err := appPool.Exec(ctx,
+			"INSERT INTO books_catalog (id, title, author, suggested_skills) VALUES ($1, 'Give and Take', 'Adam Grant', ARRAY['Leadership', 'Collaboration'])",
+			catalogID.String(),
+		)
+		if err != nil {
+			t.Fatalf("insert books_catalog: %v", err)
+		}
 
-				// Soft-deleting the original skill lets an offline client create a new UUIDv7 row with the same name.
-				err = db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
-					if _, err := tx.Exec(ctx, "UPDATE user_skills SET deleted_at = now() WHERE id = $1", f.skillID.String()); err != nil {
-						return err
-					}
-					_, err := tx.Exec(ctx,
-						"INSERT INTO user_skills (id, user_id, name) VALUES ($1, $2, 'leadership')",
-						uuid.NewV7().String(), f.userID.String(),
-					)
+		var matchedTitle string
+		err = appPool.QueryRow(ctx,
+			"SELECT title FROM books_catalog WHERE title % 'Give and Tak' AND id = $1",
+			catalogID.String(),
+		).Scan(&matchedTitle)
+		if err != nil {
+			t.Fatalf("pg_trgm search on books_catalog: %v", err)
+		}
+		if matchedTitle != "Give and Take" {
+			t.Fatalf("matchedTitle = %q, want %q", matchedTitle, "Give and Take")
+		}
+	})
+
+	t.Run("hard deleting users cascades to all child tenant tables", func(t *testing.T) {
+		f := seedTenantFixture(t, appPool, "cascade-delete")
+		ctx := t.Context()
+
+		err := db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "DELETE FROM users"); err != nil {
+				return err
+			}
+			for _, tbl := range []string{
+				"user_identities",
+				"user_sessions",
+				"user_vaults",
+				"encrypted_records",
+				"encrypted_blobs",
+				"entitlements",
+				"iap_events",
+				"usage_ledger",
+				"user_consent_events",
+			} {
+				var n int
+				if err := tx.QueryRow(ctx, "SELECT count(*) FROM "+tbl).Scan(&n); err != nil {
 					return err
-				})
-				if err != nil {
-					t.Fatalf("re-create soft-deleted skill failed: %v", err)
 				}
-			},
-		},
-		{
-			name: "deleting a reflection clears reflection_id on actions without dropping the action",
-			run: func(t *testing.T) {
-				f := seedTenantFixture(t, appPool, "action-preserve")
-				ctx := t.Context()
-
-				var refID *string
-				err := db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
-					if _, err := tx.Exec(ctx, "DELETE FROM reflections WHERE id = $1", f.reflectionID.String()); err != nil {
-						return err
-					}
-					return tx.QueryRow(ctx, "SELECT reflection_id::text FROM reflection_actions WHERE id = $1", f.actionID.String()).Scan(&refID)
-				})
-				if err != nil {
-					t.Fatalf("delete reflection and inspect preserved action: %v", err)
+				if n != 0 {
+					t.Fatalf("%s count = %d after user delete, want 0", tbl, n)
 				}
-				if refID != nil {
-					t.Fatalf("reflection_id = %q, want nil after reflection delete", *refID)
-				}
-			},
-		},
-		{
-			name: "supports pg_trgm search on shared books_catalog",
-			run: func(t *testing.T) {
-				ctx := t.Context()
-				catalogID := uuid.NewV7()
-				t.Cleanup(func() {
-					cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-					defer cancel()
-					_, _ = appPool.Exec(cleanupCtx, "DELETE FROM books_catalog WHERE id = $1", catalogID.String())
-				})
-
-				_, err := appPool.Exec(ctx,
-					"INSERT INTO books_catalog (id, title, author, suggested_skills) VALUES ($1, 'Give and Take', 'Adam Grant', ARRAY['Leadership', 'Collaboration'])",
-					catalogID.String(),
-				)
-				if err != nil {
-					t.Fatalf("insert books_catalog: %v", err)
-				}
-
-				var matchedTitle string
-				err = appPool.QueryRow(ctx,
-					"SELECT title FROM books_catalog WHERE title % 'Give and Tak' AND id = $1",
-					catalogID.String(),
-				).Scan(&matchedTitle)
-				if err != nil {
-					t.Fatalf("pg_trgm search on books_catalog: %v", err)
-				}
-				if matchedTitle != "Give and Take" {
-					t.Fatalf("matchedTitle = %q, want %q", matchedTitle, "Give and Take")
-				}
-			},
-		},
-		{
-			name: "reflection_actions text accepts ciphertext over 500 characters while rejecting blank text",
-			run: func(t *testing.T) {
-				f := seedTenantFixture(t, appPool, "action-ciphertext-len")
-				ctx := t.Context()
-
-				longCiphertext := "enc:v1:" + strings.Repeat("a", 900)
-				err := db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
-					_, execErr := tx.Exec(ctx,
-						"INSERT INTO reflection_actions (id, user_id, user_book_id, text) VALUES ($1, $2, $3, $4)",
-						uuid.NewV7().String(), f.userID.String(), f.bookID.String(), longCiphertext,
-					)
-					return execErr
-				})
-				if err != nil {
-					t.Fatalf("insert long encrypted reflection action: %v", err)
-				}
-
-				err = db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
-					_, execErr := tx.Exec(ctx,
-						"INSERT INTO reflection_actions (id, user_id, user_book_id, text) VALUES ($1, $2, $3, '   ')",
-						uuid.NewV7().String(), f.userID.String(), f.bookID.String(),
-					)
-					return execErr
-				})
-				assertPGCode(t, err, "23514")
-			},
-		},
-		{
-			name: "hard deleting users cascades to child tenant tables",
-			run: func(t *testing.T) {
-				f := seedTenantFixture(t, appPool, "cascade-delete")
-				ctx := t.Context()
-
-				err := db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
-					if _, err := tx.Exec(ctx, "DELETE FROM users"); err != nil {
-						return err
-					}
-					for _, tbl := range []string{"user_keys", "user_books", "notes", "reflections", "reflection_actions", "entitlements", "usage_ledger", "idempotency_keys"} {
-						var n int
-						if err := tx.QueryRow(ctx, "SELECT count(*) FROM "+tbl).Scan(&n); err != nil {
-							return err
-						}
-						if n != 0 {
-							t.Fatalf("%s count = %d after user delete, want 0", tbl, n)
-						}
-					}
-					return nil
-				})
-				if err != nil {
-					t.Fatalf("cascade delete check: %v", err)
-				}
-			},
-		},
-	}
-
-	for _, tc := range constraintCases {
-		t.Run(tc.name, tc.run)
-	}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("cascade delete check: %v", err)
+		}
+	})
 }

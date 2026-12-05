@@ -168,7 +168,7 @@ struct BillingCoordinatorTests {
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
 
-        let profile = ReaderProfile(id: "01950000-0000-7000-8000-000000000001", displayName: "Olga")
+        let profile = ReaderProfile(id: "01950000-0000-7000-8000-000000000001")
         let tokenStore = AppTestTokenStore()
         let authClient = AppMockAuthClient()
         let sessionStore = AuthSessionStore(
@@ -601,29 +601,13 @@ private actor BillingStubAPIClient: APIClientProtocol {
         return syncResult
     }
 
-    func pullDelta(cursor: Int64, limit: Int) async throws(APIError) -> DeltaPageDTO { DeltaPageDTO(nextCursor: cursor, hasMore: false, serverTime: Date()) }
-    func addBook(_ mutation: AddBookMutation, idempotencyKey: String) async throws(APIError) -> UserBookDTO { throw .unavailable("unused") }
-    func updateBook(_ mutation: UpdateBookMutation, idempotencyKey: String) async throws(APIError) -> UserBookDTO { throw .unavailable("unused") }
-    func deleteBook(id: String, idempotencyKey: String) async throws(APIError) {}
-    func initBookCoverUpload(userBookID: String, contentType: String, sizeBytes: Int64, idempotencyKey: String) async throws(APIError) -> SignedUploadInfo { throw .unavailable("unused") }
-    func createTextNote(_ mutation: CreateTextNoteMutation, idempotencyKey: String) async throws(APIError) -> NoteDTO { throw .unavailable("unused") }
-    func initVoiceNote(_ mutation: VoiceNoteUploadMutation, idempotencyKey: String) async throws(APIError) -> VoiceNoteInitResult { throw .unavailable("unused") }
-    func updateNote(id: String, content: String, idempotencyKey: String) async throws(APIError) -> NoteDTO { throw .unavailable("unused") }
-    func deleteNote(id: String, idempotencyKey: String) async throws(APIError) {}
-    func enqueueNoteTranscription(noteID: String, idempotencyKey: String) async throws(APIError) -> NoteDTO { throw .unavailable("unused") }
-    func getNoteAudioURL(noteID: String) async throws(APIError) -> SignedAudioURL { throw .unavailable("unused") }
-    func generateBookReflection(userBookID: String, idempotencyKey: String) async throws(APIError) -> GenerateReflectionResult { throw .unavailable("unused") }
-    func createBookAction(_ mutation: CreateBookActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO { throw .unavailable("unused") }
-    func updateAction(_ mutation: UpdateActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO { throw .unavailable("unused") }
-    func deleteAction(id: String, idempotencyKey: String) async throws(APIError) {}
+    func pushRecords(_ records: [PushRecordItemDTO]) async throws(APIError) -> PushRecordsResultDTO { throw .unavailable("unused") }
+    func pullRecords(cursor: Int64, limit: Int) async throws(APIError) -> PullRecordsPageDTO { PullRecordsPageDTO(nextCursor: cursor, hasMore: false, serverTime: Date()) }
+    func initBlobUpload(blobID: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unavailable("unused") }
+    func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL { throw .unavailable("unused") }
+    func deleteBlob(blobID: String) async throws(APIError) {}
     func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { [] }
-    func suggestSkills(catalogBookID: String?, title: String, author: String, subjects: [String]) async throws(APIError) -> [String] { [] }
-    func getInsights(period: InsightsPeriodValue, year: Int?) async throws(APIError) -> InsightsOverviewDTO { throw .unavailable("unused") }
-    func refreshInsights(period: InsightsPeriodValue) async throws(APIError) -> RefreshInsightsResult { throw .unavailable("unused") }
-    func updateMe(_ mutation: UpdateMeMutation) async throws(APIError) -> ReaderProfile { throw .unavailable("unused") }
-    func initAvatarUpload(contentType: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unavailable("unused") }
     func deleteMe() async throws(APIError) {}
-    func exportMyData() async throws(APIError) -> DataExportArchive { throw .unavailable("unused") }
 }
 
 private struct NoopBillingMediaClient: MediaTransferClientProtocol {

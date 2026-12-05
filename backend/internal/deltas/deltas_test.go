@@ -1,6 +1,7 @@
 package deltas_test
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/ed25519"
@@ -11,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,15 +20,13 @@ import (
 	"connectrpc.com/connect"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	reflectionreadv1 "github.com/rustatian/reflection_read/backend/gen/reflectionread/v1"
 	"github.com/rustatian/reflection_read/backend/gen/reflectionread/v1/reflectionreadv1connect"
 	"github.com/rustatian/reflection_read/backend/internal/auth"
 	"github.com/rustatian/reflection_read/backend/internal/db"
 	"github.com/rustatian/reflection_read/backend/internal/deltas"
-	"github.com/rustatian/reflection_read/backend/internal/library"
-	"github.com/rustatian/reflection_read/backend/internal/me"
+	"github.com/rustatian/reflection_read/backend/internal/media"
 	"github.com/rustatian/reflection_read/backend/internal/server"
 )
 
@@ -63,9 +61,7 @@ func newH2CClient() *http.Client {
 	protocols := new(http.Protocols)
 	protocols.SetUnencryptedHTTP2(true)
 	return &http.Client{
-		Transport: &http.Transport{
-			Protocols: protocols,
-		},
+		Transport: &http.Transport{Protocols: protocols},
 	}
 }
 
@@ -83,557 +79,420 @@ func generateEd25519PEM(t *testing.T) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
 }
 
-type fakeMediaStore struct{}
+type fakeBlobMediaStore struct {
+	mu      sync.Mutex
+	objects map[string]int64
+	deleted []string
+}
 
-func (fakeMediaStore) SignPutURL(_ context.Context, objectKey, contentType string, maxBytes int64, _ time.Time) (string, map[string]string, error) {
+func newFakeBlobMediaStore() *fakeBlobMediaStore {
+	return &fakeBlobMediaStore{objects: make(map[string]int64)}
+}
+
+func (f *fakeBlobMediaStore) put(objectKey string, size int64) {
+	f.mu.Lock()
+	f.objects[objectKey] = size
+	f.mu.Unlock()
+}
+
+func (f *fakeBlobMediaStore) SignPutURL(_ context.Context, objectKey, contentType string, maxBytes int64, _ time.Time) (string, map[string]string, error) {
 	return "https://storage.googleapis.com/private-bucket/" + objectKey + "?sig=put", map[string]string{
 		"Content-Type":                contentType,
 		"x-goog-content-length-range": fmt.Sprintf("1,%d", maxBytes),
 	}, nil
 }
 
-func (fakeMediaStore) SignGetURL(_ context.Context, objectKey string, expiresAt time.Time) (string, error) {
+func (f *fakeBlobMediaStore) SignGetURL(_ context.Context, objectKey string, expiresAt time.Time) (string, error) {
 	return fmt.Sprintf("https://storage.googleapis.com/private-bucket/%s?sig=get&exp=%d", objectKey, expiresAt.Unix()), nil
 }
 
-type fakeCatalogCoverURLer struct{}
+func (f *fakeBlobMediaStore) ObjectSize(_ context.Context, objectKey string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	sz, ok := f.objects[objectKey]
+	if !ok {
+		return 0, media.ErrObjectNotFound
+	}
+	return sz, nil
+}
 
-func (fakeCatalogCoverURLer) PublicURL(objectKey string) string {
-	return "https://storage.googleapis.com/catalog-bucket/" + objectKey
+func (f *fakeBlobMediaStore) DeleteObject(_ context.Context, objectKey string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.objects, objectKey)
+	f.deleted = append(f.deleted, objectKey)
+	return nil
 }
 
 type testHarness struct {
 	pool    *pgxpool.Pool
 	signer  *auth.TokenSigner
+	media   *fakeBlobMediaStore
 	syncCli reflectionreadv1connect.SyncServiceClient
-	libCli  reflectionreadv1connect.LibraryServiceClient
-	meCli   reflectionreadv1connect.MeServiceClient
+	nowMu   sync.RWMutex
 	now     time.Time
 }
 
-func newHarness(t *testing.T) *testHarness {
+func (h *testHarness) currentNow() time.Time {
+	h.nowMu.RLock()
+	defer h.nowMu.RUnlock()
+	return h.now
+}
+
+func (h *testHarness) advanceNow(d time.Duration) {
+	h.nowMu.Lock()
+	h.now = h.now.Add(d)
+	h.nowMu.Unlock()
+}
+
+func newHarness(t *testing.T, blobQuotaBytes int64) *testHarness {
 	t.Helper()
 
 	pool := openAppPool(t)
-	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	h := &testHarness{
+		pool:  pool,
+		media: newFakeBlobMediaStore(),
+		now:   time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC),
+	}
 
-	signer, err := auth.NewTokenSigner(generateEd25519PEM(t), "reflection-read", "reflection-read-ios", time.Hour, func() time.Time { return now })
+	signer, err := auth.NewTokenSigner(generateEd25519PEM(t), "reflection-read", "reflection-read-ios", time.Hour, h.currentNow)
 	if err != nil {
 		t.Fatalf("new token signer: %v", err)
 	}
+	h.signer = signer
 
-	mediaStore := fakeMediaStore{}
-	meSvc := me.NewService(&me.ServiceConfig{
-		Pool: pool,
-		Now:  func() time.Time { return now },
-	})
-	libSvc := library.NewService(&library.ServiceConfig{
-		Pool:          pool,
-		Media:         mediaStore,
-		CatalogCovers: fakeCatalogCoverURLer{},
-		Now:           func() time.Time { return now },
-	})
 	syncSvc := deltas.NewService(&deltas.ServiceConfig{
-		Pool:          pool,
-		Media:         mediaStore,
-		CatalogCovers: fakeCatalogCoverURLer{},
-		Now:           func() time.Time { return now },
+		Pool:           pool,
+		Media:          h.media,
+		BlobQuotaBytes: blobQuotaBytes,
+		Now:            h.currentNow,
 	})
 
-	h := server.NewHandler(pool.Ping, func(mux *http.ServeMux) {
-		me.RegisterConnectRoutes(mux, meSvc, signer)
-		library.RegisterConnectRoutes(mux, libSvc, signer, meSvc, nil)
+	handler := server.NewHandler(pool.Ping, func(mux *http.ServeMux) {
 		deltas.RegisterConnectRoutes(mux, syncSvc, signer)
 	})
-	ts := httptest.NewUnstartedServer(h)
+	ts := httptest.NewUnstartedServer(handler)
 	ts.Config.Protocols = server.NewProtocols()
 	ts.Start()
 	t.Cleanup(ts.Close)
 
-	httpCli := newH2CClient()
-	return &testHarness{
-		pool:    pool,
-		signer:  signer,
-		syncCli: reflectionreadv1connect.NewSyncServiceClient(httpCli, ts.URL, connect.WithGRPC()),
-		libCli:  reflectionreadv1connect.NewLibraryServiceClient(httpCli, ts.URL, connect.WithGRPC()),
-		meCli:   reflectionreadv1connect.NewMeServiceClient(httpCli, ts.URL, connect.WithGRPC()),
-		now:     now,
-	}
+	h.syncCli = reflectionreadv1connect.NewSyncServiceClient(newH2CClient(), ts.URL)
+	return h
 }
 
-func (h *testHarness) createUser(t *testing.T, withAvatar bool) (uuid.UUID, string) {
+func (h *testHarness) seedUser(t *testing.T) (uuid.UUID, string) {
 	t.Helper()
 
 	uid := uuid.NewV7()
-	err := db.WithTenantTx(t.Context(), h.pool, uid, func(tx pgx.Tx) error {
-		var avatarKey *string
-		if withAvatar {
-			avatarKey = new("users/" + uid.String() + "/avatars/" + uuid.NewV7().String() + ".jpg")
-		}
-		if _, err := tx.Exec(t.Context(),
-			"INSERT INTO users (id, display_name, avatar_gcs_key) VALUES ($1, 'Sync User', $2)",
-			uid.String(), avatarKey,
-		); err != nil {
+	if err := db.WithTenantTx(t.Context(), h.pool, uid, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), "INSERT INTO users (id) VALUES ($1)", uid.String()); err != nil {
 			return err
 		}
-		_, err := tx.Exec(t.Context(), "INSERT INTO entitlements (user_id, tier, status) VALUES ($1, 'pro', 'active')", uid.String())
+		_, err := tx.Exec(t.Context(), "INSERT INTO entitlements (user_id) VALUES ($1)", uid.String())
 		return err
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("seed user: %v", err)
 	}
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = db.WithTenantTx(ctx, h.pool, uid, func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, "DELETE FROM users WHERE id = $1", uid.String())
-			return err
+		_ = db.WithTenantTx(cleanCtx, h.pool, uid, func(tx pgx.Tx) error {
+			_, _ = tx.Exec(cleanCtx, "DELETE FROM users WHERE id = $1", uid.String())
+			return nil
 		})
 	})
 
-	token, err := h.signer.Issue(uid)
+	tok, err := h.signer.Issue(uid)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}
-	return uid, token
+	return uid, tok
 }
 
-func authReq[T any](token string, msg *T) *connect.Request[T] {
-	req := connect.NewRequest(msg)
-	if token != "" {
-		req.Header().Set("Authorization", "Bearer "+token)
-	}
-	return req
+func makeCiphertext(tag byte, size int) []byte {
+	buf := bytes.Repeat([]byte{tag}, size)
+	buf[0] = 0x01
+	return buf
 }
 
-func TestPullDeltaCreatesUpdatesTombstonesPaginationAndIsolation(t *testing.T) {
-	h := newHarness(t)
-	ctx := t.Context()
-	userA, tokenA := h.createUser(t, true)
-	_, tokenB := h.createUser(t, false)
+func TestPushPullRecordsConflictAndTenantIsolation(t *testing.T) {
+	h := newHarness(t, deltas.DefaultBlobQuotaBytes)
+	_, tokA := h.seedUser(t)
+	_, tokB := h.seedUser(t)
 
-	// Tenant B writes a book that must never appear in Tenant A's sync stream.
-	if _, err := h.libCli.AddBook(ctx, authReq(tokenB, &reflectionreadv1.AddBookRequest{
-		Id:     uuid.NewV7().String(),
-		Title:  "Tenant B Secret Book",
-		Author: "Secret",
-		Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
-	})); err != nil {
-		t.Fatalf("seed tenant B book: %v", err)
-	}
+	rec1 := uuid.NewV7().String()
+	rec2 := uuid.NewV7().String()
+	ct1 := makeCiphertext(0xA1, 96)
+	ct2 := makeCiphertext(0xB2, 128)
 
-	// Tenant A creates entities across all 6 synced tables: book, skill, note, reflection, action, insight_snapshot.
-	bookID := uuid.NewV7().String()
-	if _, err := h.libCli.AddBook(ctx, authReq(tokenA, &reflectionreadv1.AddBookRequest{
-		Id:     bookID,
-		Title:  "Clean Architecture",
-		Author: "Robert C. Martin",
-		Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
-		Skills: []string{"Architecture"},
-	})); err != nil {
-		t.Fatalf("AddBook failed: %v", err)
-	}
-
-	noteID := uuid.NewV7().String()
-	noteResp, err := h.libCli.CreateTextNote(ctx, authReq(tokenA, &reflectionreadv1.CreateTextNoteRequest{
-		Id:         noteID,
-		UserBookId: bookID,
-		Content:    "Depend toward stable policies.",
-	}))
+	// 1. Push two new records for User A.
+	pushReq := connect.NewRequest(&reflectionreadv1.PushRecordsRequest{
+		Records: []*reflectionreadv1.PushRecordItem{
+			{RecordId: rec1, ExpectedVersion: 0, Version: 1, Ciphertext: ct1},
+			{RecordId: rec2, ExpectedVersion: 0, Version: 1, Ciphertext: ct2},
+		},
+	})
+	pushReq.Header().Set("Authorization", "Bearer "+tokA)
+	pushResp, err := h.syncCli.PushRecords(t.Context(), pushReq)
 	if err != nil {
-		t.Fatalf("CreateTextNote failed: %v", err)
+		t.Fatalf("PushRecords: %v", err)
+	}
+	if len(pushResp.Msg.GetCommitted()) != 2 || len(pushResp.Msg.GetConflicts()) != 0 {
+		t.Fatalf("committed=%d conflicts=%d, want 2 and 0", len(pushResp.Msg.GetCommitted()), len(pushResp.Msg.GetConflicts()))
+	}
+	if pushResp.Msg.GetNextCursor() <= 0 {
+		t.Fatalf("next_cursor = %d, want > 0", pushResp.Msg.GetNextCursor())
 	}
 
-	refID := uuid.NewV7().String()
-	snapID := uuid.NewV7().String()
-	if err := db.WithTenantWriteTx(ctx, h.pool, userA, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO reflections (id, user_id, user_book_id, version, status, summary_short, source_notes_watermark, generated_at)
-			 VALUES ($1, $2, $3, 1, 'ready', 'Architecture summary', $4, $5)`,
-			refID, userA.String(), bookID, noteResp.Msg.GetNote().GetSyncSeq(), h.now,
-		); err != nil {
+	// 2. User B must see zero records from User A (FORCE RLS).
+	pullB := connect.NewRequest(&reflectionreadv1.PullRecordsRequest{Cursor: 0, Limit: 50})
+	pullB.Header().Set("Authorization", "Bearer "+tokB)
+	pullBResp, err := h.syncCli.PullRecords(t.Context(), pullB)
+	if err != nil {
+		t.Fatalf("PullRecords(userB): %v", err)
+	}
+	if len(pullBResp.Msg.GetRecords()) != 0 {
+		t.Fatalf("user B saw %d records from user A, want 0", len(pullBResp.Msg.GetRecords()))
+	}
+
+	// 3. Cursor pagination with limit=1 returns rec1 then rec2 strictly ordered by sync_seq.
+	page1Req := connect.NewRequest(&reflectionreadv1.PullRecordsRequest{Cursor: 0, Limit: 1})
+	page1Req.Header().Set("Authorization", "Bearer "+tokA)
+	page1, err := h.syncCli.PullRecords(t.Context(), page1Req)
+	if err != nil {
+		t.Fatalf("PullRecords page 1: %v", err)
+	}
+	if !page1.Msg.GetHasMore() || len(page1.Msg.GetRecords()) != 1 || page1.Msg.GetRecords()[0].GetRecordId() != rec1 {
+		t.Fatalf("unexpected page 1: hasMore=%v count=%d", page1.Msg.GetHasMore(), len(page1.Msg.GetRecords()))
+	}
+	if !bytes.Equal(page1.Msg.GetRecords()[0].GetCiphertext(), ct1) {
+		t.Fatal("pulled ciphertext for rec1 did not match pushed bytes")
+	}
+
+	page2Req := connect.NewRequest(&reflectionreadv1.PullRecordsRequest{Cursor: page1.Msg.GetNextCursor(), Limit: 1})
+	page2Req.Header().Set("Authorization", "Bearer "+tokA)
+	page2, err := h.syncCli.PullRecords(t.Context(), page2Req)
+	if err != nil {
+		t.Fatalf("PullRecords page 2: %v", err)
+	}
+	if page2.Msg.GetHasMore() || len(page2.Msg.GetRecords()) != 1 || page2.Msg.GetRecords()[0].GetRecordId() != rec2 {
+		t.Fatalf("unexpected page 2: hasMore=%v count=%d", page2.Msg.GetHasMore(), len(page2.Msg.GetRecords()))
+	}
+
+	// 4. Optimistic concurrency conflict: pushing rec1 with expected_version=0 returns authoritative server record (version=1).
+	conflictReq := connect.NewRequest(&reflectionreadv1.PushRecordsRequest{
+		Records: []*reflectionreadv1.PushRecordItem{
+			{RecordId: rec1, ExpectedVersion: 0, Version: 1, Ciphertext: makeCiphertext(0xCC, 80)},
+		},
+	})
+	conflictReq.Header().Set("Authorization", "Bearer "+tokA)
+	conflictResp, err := h.syncCli.PushRecords(t.Context(), conflictReq)
+	if err != nil {
+		t.Fatalf("PushRecords conflict: %v", err)
+	}
+	if len(conflictResp.Msg.GetCommitted()) != 0 || len(conflictResp.Msg.GetConflicts()) != 1 {
+		t.Fatalf("committed=%d conflicts=%d, want 0 and 1", len(conflictResp.Msg.GetCommitted()), len(conflictResp.Msg.GetConflicts()))
+	}
+	srvRec := conflictResp.Msg.GetConflicts()[0].GetServerRecord()
+	if srvRec.GetVersion() != 1 || !bytes.Equal(srvRec.GetCiphertext(), ct1) {
+		t.Fatalf("conflict server record version=%d, want 1 with original ciphertext", srvRec.GetVersion())
+	}
+	if conflictResp.Msg.GetNextCursor() < pushResp.Msg.GetNextCursor() {
+		t.Fatalf("conflict-only next_cursor = %d, want >= %d", conflictResp.Msg.GetNextCursor(), pushResp.Msg.GetNextCursor())
+	}
+
+	// 5. Updating rec1 to version=2 with deleted=true commits a tombstone with deleted_at set.
+	ct1Deleted := makeCiphertext(0xDD, 80)
+	delReq := connect.NewRequest(&reflectionreadv1.PushRecordsRequest{
+		Records: []*reflectionreadv1.PushRecordItem{
+			{RecordId: rec1, ExpectedVersion: 1, Version: 2, Ciphertext: ct1Deleted, Deleted: true},
+		},
+	})
+	delReq.Header().Set("Authorization", "Bearer "+tokA)
+	delResp, err := h.syncCli.PushRecords(t.Context(), delReq)
+	if err != nil {
+		t.Fatalf("PushRecords tombstone: %v", err)
+	}
+	if len(delResp.Msg.GetCommitted()) != 1 || delResp.Msg.GetCommitted()[0].GetDeletedAt() == nil || delResp.Msg.GetCommitted()[0].GetVersion() != 2 {
+		t.Fatalf("expected version 2 tombstone with deleted_at set: %+v", delResp.Msg.GetCommitted())
+	}
+}
+
+func TestEncryptedBlobLifecycleAndQuota(t *testing.T) {
+	h := newHarness(t, 1024)
+	uid, tok := h.seedUser(t)
+
+	blob1 := uuid.NewV7().String()
+	blob2 := uuid.NewV7().String()
+
+	// 1. InitBlobUpload mints V4 Signed PUT URL locked to application/octet-stream and exact size.
+	initReq := connect.NewRequest(&reflectionreadv1.InitBlobUploadRequest{
+		BlobId:    blob1,
+		SizeBytes: 600,
+	})
+	initReq.Header().Set("Authorization", "Bearer "+tok)
+	initResp, err := h.syncCli.InitBlobUpload(t.Context(), initReq)
+	if err != nil {
+		t.Fatalf("InitBlobUpload(blob1): %v", err)
+	}
+	wantKey := fmt.Sprintf("users/%s/blobs/%s.enc", uid.String(), blob1)
+	if initResp.Msg.GetUpload().GetObjectKey() != wantKey {
+		t.Fatalf("object_key = %q, want %q", initResp.Msg.GetUpload().GetObjectKey(), wantKey)
+	}
+	if initResp.Msg.GetUpload().GetUploadHeaders()["Content-Type"] != "application/octet-stream" {
+		t.Fatalf("Content-Type header = %q, want application/octet-stream", initResp.Msg.GetUpload().GetUploadHeaders()["Content-Type"])
+	}
+
+	// 2. GetBlobDownloadURL returns CodeNotFound until the object actually exists in GCS.
+	dlReq := connect.NewRequest(&reflectionreadv1.GetBlobDownloadURLRequest{BlobId: blob1})
+	dlReq.Header().Set("Authorization", "Bearer "+tok)
+	if _, err := h.syncCli.GetBlobDownloadURL(t.Context(), dlReq); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("GetBlobDownloadURL before upload code = %v, want CodeNotFound", connect.CodeOf(err))
+	}
+
+	// 3. Once uploaded to GCS, GetBlobDownloadURL succeeds and returns signed GET URL.
+	h.media.put(wantKey, 600)
+	dlResp, err := h.syncCli.GetBlobDownloadURL(t.Context(), dlReq)
+	if err != nil {
+		t.Fatalf("GetBlobDownloadURL after upload: %v", err)
+	}
+	if dlResp.Msg.GetDownloadUrl() == "" {
+		t.Fatal("expected non-empty signed download URL")
+	}
+
+	// 4. Second blob exceeding 1024-byte test quota fails with CodeResourceExhausted.
+	quotaReq := connect.NewRequest(&reflectionreadv1.InitBlobUploadRequest{
+		BlobId:    blob2,
+		SizeBytes: 600,
+	})
+	quotaReq.Header().Set("Authorization", "Bearer "+tok)
+	if _, err := h.syncCli.InitBlobUpload(t.Context(), quotaReq); connect.CodeOf(err) != connect.CodeResourceExhausted {
+		t.Fatalf("InitBlobUpload over quota code = %v, want CodeResourceExhausted", connect.CodeOf(err))
+	}
+
+	// 5. DeleteBlob removes GCS object and reclaims quota so blob2 succeeds.
+	delReq := connect.NewRequest(&reflectionreadv1.DeleteBlobRequest{BlobId: blob1})
+	delReq.Header().Set("Authorization", "Bearer "+tok)
+	if _, err := h.syncCli.DeleteBlob(t.Context(), delReq); err != nil {
+		t.Fatalf("DeleteBlob: %v", err)
+	}
+	if _, err := h.syncCli.InitBlobUpload(t.Context(), quotaReq); err != nil {
+		t.Fatalf("InitBlobUpload(blob2) after delete: %v", err)
+	}
+}
+
+func TestStalePendingBlobReconciliationPreservesUploadedAndEvictsAbandoned(t *testing.T) {
+	h := newHarness(t, 1024)
+	uid, tok := h.seedUser(t)
+
+	uploadedID := uuid.NewV7().String()
+	abandonedID := uuid.NewV7().String()
+	newID := uuid.NewV7().String()
+	overQuotaID := uuid.NewV7().String()
+
+	// 1. Register two pending blobs totaling 1000 bytes; upload only the first to GCS.
+	reqUploaded := connect.NewRequest(&reflectionreadv1.InitBlobUploadRequest{BlobId: uploadedID, SizeBytes: 600})
+	reqUploaded.Header().Set("Authorization", "Bearer "+tok)
+	uploadedResp, err := h.syncCli.InitBlobUpload(t.Context(), reqUploaded)
+	if err != nil {
+		t.Fatalf("InitBlobUpload(uploaded): %v", err)
+	}
+	h.media.put(uploadedResp.Msg.GetUpload().GetObjectKey(), 600)
+
+	reqAbandoned := connect.NewRequest(&reflectionreadv1.InitBlobUploadRequest{BlobId: abandonedID, SizeBytes: 400})
+	reqAbandoned.Header().Set("Authorization", "Bearer "+tok)
+	if _, err := h.syncCli.InitBlobUpload(t.Context(), reqAbandoned); err != nil {
+		t.Fatalf("InitBlobUpload(abandoned): %v", err)
+	}
+
+	// 2. Advance past the 24h stale pending threshold and mint a fresh token.
+	h.advanceNow(25 * time.Hour)
+	tok, err = h.signer.Issue(uid)
+	if err != nil {
+		t.Fatalf("re-issue token after clock advance: %v", err)
+	}
+
+	// 3. Requesting 400 bytes triggers GCS verification: abandoned row is evicted, uploaded row is promoted to ready.
+	reqNew := connect.NewRequest(&reflectionreadv1.InitBlobUploadRequest{BlobId: newID, SizeBytes: 400})
+	reqNew.Header().Set("Authorization", "Bearer "+tok)
+	if _, err := h.syncCli.InitBlobUpload(t.Context(), reqNew); err != nil {
+		t.Fatalf("InitBlobUpload(new) after stale reconciliation: %v", err)
+	}
+
+	// 4. Verify uploaded blob was preserved and promoted to ready, while abandoned blob was deleted.
+	var uploadedStatus string
+	var abandonedCount int
+	if err := db.WithTenantSnapshotTx(t.Context(), h.pool, uid, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(t.Context(),
+			"SELECT status FROM encrypted_blobs WHERE user_id = $1 AND blob_id = $2",
+			uid.String(), uploadedID,
+		).Scan(&uploadedStatus); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx,
-			`INSERT INTO insight_snapshots (id, user_id, period, status, key_insight, generated_at)
-			 VALUES ($1, $2, 'all', 'ready', 'Strong architecture focus.', $3)`,
-			snapID, userA.String(), h.now,
-		)
-		return err
+		return tx.QueryRow(t.Context(),
+			"SELECT count(*) FROM encrypted_blobs WHERE user_id = $1 AND blob_id = $2",
+			uid.String(), abandonedID,
+		).Scan(&abandonedCount)
 	}); err != nil {
-		t.Fatalf("seed reflection & snapshot: %v", err)
+		t.Fatalf("inspect reconciled encrypted_blobs: %v", err)
+	}
+	if uploadedStatus != "ready" {
+		t.Fatalf("uploaded blob status = %q, want ready", uploadedStatus)
+	}
+	if abandonedCount != 0 {
+		t.Fatalf("abandoned blob row count = %d, want 0", abandonedCount)
 	}
 
-	actID := uuid.NewV7().String()
-	if _, err := h.libCli.CreateBookAction(ctx, authReq(tokenA, &reflectionreadv1.CreateBookActionRequest{
-		Id:           actID,
-		UserBookId:   bookID,
-		ReflectionId: new(refID),
-		Text:         "Isolate domain core from HTTP handlers",
-	})); err != nil {
-		t.Fatalf("CreateBookAction failed: %v", err)
+	// 5. Verify uploaded blob remains downloadable and still counts against quota.
+	dlReq := connect.NewRequest(&reflectionreadv1.GetBlobDownloadURLRequest{BlobId: uploadedID})
+	dlReq.Header().Set("Authorization", "Bearer "+tok)
+	if _, err := h.syncCli.GetBlobDownloadURL(t.Context(), dlReq); err != nil {
+		t.Fatalf("GetBlobDownloadURL(uploaded) failed after reconciliation: %v", err)
 	}
 
-	// Pull all 6 entities across paginated cursor calls with limit = 2.
-	var (
-		cursor      int64
-		pages       int
-		seenBooks   = map[string]*reflectionreadv1.UserBook{}
-		seenSkills  = map[string]*reflectionreadv1.UserSkill{}
-		seenNotes   = map[string]*reflectionreadv1.Note{}
-		seenRefs    = map[string]*reflectionreadv1.Reflection{}
-		seenActions = map[string]*reflectionreadv1.ReflectionAction{}
-		seenSnaps   = map[string]*reflectionreadv1.InsightSnapshot{}
-		lastProfile *reflectionreadv1.UserProfile
-		lastEntitle *reflectionreadv1.EntitlementSummary
-	)
-
-	for {
-		resp, err := h.syncCli.PullDelta(ctx, authReq(tokenA, &reflectionreadv1.PullDeltaRequest{
-			Cursor: cursor,
-			Limit:  2,
-		}))
-		if err != nil {
-			t.Fatalf("PullDelta page %d failed: %v", pages, err)
-		}
-		pages++
-		msg := resp.Msg
-		if msg.GetNextCursor() <= cursor {
-			t.Fatalf("next_cursor = %d, want > %d", msg.GetNextCursor(), cursor)
-		}
-		if !msg.GetServerTime().AsTime().Equal(h.now) {
-			t.Fatalf("server_time = %v, want %v", msg.GetServerTime().AsTime(), h.now)
-		}
-		lastProfile = msg.GetProfile()
-		lastEntitle = msg.GetEntitlement()
-
-		for _, b := range msg.GetBooks() {
-			seenBooks[b.GetId()] = b
-		}
-		for _, s := range msg.GetSkills() {
-			seenSkills[s.GetId()] = s
-		}
-		for _, n := range msg.GetNotes() {
-			seenNotes[n.GetId()] = n
-		}
-		for _, r := range msg.GetReflections() {
-			seenRefs[r.GetId()] = r
-		}
-		for _, a := range msg.GetActions() {
-			seenActions[a.GetId()] = a
-		}
-		for _, sn := range msg.GetInsightSnapshots() {
-			seenSnaps[sn.GetId()] = sn
-		}
-
-		cursor = msg.GetNextCursor()
-		if !msg.GetHasMore() {
-			break
-		}
-	}
-
-	if pages != 3 {
-		t.Fatalf("pages = %d, want 3 for 6 entities at limit 2", pages)
-	}
-	if len(seenBooks) != 1 || seenBooks[bookID] == nil {
-		t.Fatalf("seenBooks = %+v, want only %s", seenBooks, bookID)
-	}
-	if len(seenSkills) != 1 || len(seenNotes) != 1 || len(seenRefs) != 1 || len(seenActions) != 1 || len(seenSnaps) != 1 {
-		t.Fatalf("entity counts = skills:%d notes:%d refs:%d actions:%d snaps:%d, want all 1",
-			len(seenSkills), len(seenNotes), len(seenRefs), len(seenActions), len(seenSnaps))
-	}
-	if seenRefs[refID].GetStale() {
-		t.Fatal("reflection should not be stale before note edits")
-	}
-	if lastProfile == nil || !strings.Contains(lastProfile.GetAvatarUrl(), "sig=get") {
-		t.Fatalf("profile = %+v, want signed avatar_url", lastProfile)
-	}
-	if lastEntitle == nil || lastEntitle.GetTier() != reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_PRO {
-		t.Fatalf("entitlement = %+v, want PRO", lastEntitle)
-	}
-
-	// Pulling again with current cursor returns empty delta and unchanged next_cursor.
-	idle, err := h.syncCli.PullDelta(ctx, authReq(tokenA, &reflectionreadv1.PullDeltaRequest{Cursor: cursor}))
-	if err != nil {
-		t.Fatalf("idle PullDelta failed: %v", err)
-	}
-	if idle.Msg.GetNextCursor() != cursor || idle.Msg.GetHasMore() || len(idle.Msg.GetBooks()) != 0 {
-		t.Fatalf("idle PullDelta = %+v, want empty at cursor %d", idle.Msg, cursor)
-	}
-
-	// Update book and soft-delete note; incremental PullDelta delivers both the update and the tombstone.
-	if _, err := h.libCli.UpdateBook(ctx, authReq(tokenA, &reflectionreadv1.UpdateBookRequest{
-		Id:          bookID,
-		CurrentPage: new(int32(42)),
-		UpdateMask:  &fieldmaskpb.FieldMask{Paths: []string{"current_page"}},
-	})); err != nil {
-		t.Fatalf("UpdateBook failed: %v", err)
-	}
-	if _, err := h.libCli.DeleteNote(ctx, authReq(tokenA, &reflectionreadv1.DeleteNoteRequest{Id: noteID})); err != nil {
-		t.Fatalf("DeleteNote failed: %v", err)
-	}
-
-	inc, err := h.syncCli.PullDelta(ctx, authReq(tokenA, &reflectionreadv1.PullDeltaRequest{Cursor: cursor}))
-	if err != nil {
-		t.Fatalf("incremental PullDelta failed: %v", err)
-	}
-	if len(inc.Msg.GetBooks()) != 1 || inc.Msg.GetBooks()[0].GetCurrentPage() != 42 {
-		t.Fatalf("incremental books = %+v, want updated current_page 42", inc.Msg.GetBooks())
-	}
-	if len(inc.Msg.GetNotes()) != 1 || inc.Msg.GetNotes()[0].GetId() != noteID || inc.Msg.GetNotes()[0].GetDeletedAt() == nil {
-		t.Fatalf("incremental notes = %+v, want soft-deleted tombstone for %s", inc.Msg.GetNotes(), noteID)
-	}
-	cursor = inc.Msg.GetNextCursor()
-
-	// Replacing book skills via UpdateBook and updating focus_skills via MeService both advance sync_seq cleanly.
-	if _, err := h.libCli.UpdateBook(ctx, authReq(tokenA, &reflectionreadv1.UpdateBookRequest{
-		Id:         bookID,
-		Skills:     []string{"Systems Design"},
-		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"skills"}},
-	})); err != nil {
-		t.Fatalf("UpdateBook skills failed: %v", err)
-	}
-	if _, err := h.meCli.UpdateMe(ctx, authReq(tokenA, &reflectionreadv1.UpdateMeRequest{
-		FocusSkills: []string{"Product Strategy"},
-		UpdateMask:  &fieldmaskpb.FieldMask{Paths: []string{"focus_skills"}},
-	})); err != nil {
-		t.Fatalf("UpdateMe focus_skills failed: %v", err)
-	}
-
-	skillDelta, err := h.syncCli.PullDelta(ctx, authReq(tokenA, &reflectionreadv1.PullDeltaRequest{Cursor: cursor}))
-	if err != nil {
-		t.Fatalf("PullDelta after skill updates failed: %v", err)
-	}
-	if len(skillDelta.Msg.GetBooks()) != 1 || len(skillDelta.Msg.GetBooks()[0].GetSkills()) != 1 || skillDelta.Msg.GetBooks()[0].GetSkills()[0].GetName() != "Systems Design" {
-		t.Fatalf("skill delta books = %+v, want [Systems Design]", skillDelta.Msg.GetBooks())
-	}
-	if len(skillDelta.Msg.GetSkills()) != 2 {
-		t.Fatalf("skill delta skills = %d, want 2 (Systems Design + Product Strategy)", len(skillDelta.Msg.GetSkills()))
-	}
-	cursor = skillDelta.Msg.GetNextCursor()
-
-	// Soft-deleting the book delivers book, reflection, and action tombstones with nil CoverUrl.
-	if _, err := h.libCli.DeleteBook(ctx, authReq(tokenA, &reflectionreadv1.DeleteBookRequest{Id: bookID})); err != nil {
-		t.Fatalf("DeleteBook failed: %v", err)
-	}
-	tombDelta, err := h.syncCli.PullDelta(ctx, authReq(tokenA, &reflectionreadv1.PullDeltaRequest{Cursor: cursor}))
-	if err != nil {
-		t.Fatalf("PullDelta after DeleteBook failed: %v", err)
-	}
-	if len(tombDelta.Msg.GetBooks()) != 1 || tombDelta.Msg.GetBooks()[0].GetDeletedAt() == nil || tombDelta.Msg.GetBooks()[0].CoverUrl != nil {
-		t.Fatalf("book tombstone = %+v, want deleted_at set and nil CoverUrl", tombDelta.Msg.GetBooks())
-	}
-	if len(tombDelta.Msg.GetReflections()) != 1 || tombDelta.Msg.GetReflections()[0].GetDeletedAt() == nil {
-		t.Fatalf("reflection tombstone = %+v, want deleted_at set", tombDelta.Msg.GetReflections())
-	}
-	if len(tombDelta.Msg.GetActions()) != 1 || tombDelta.Msg.GetActions()[0].GetDeletedAt() == nil {
-		t.Fatalf("action tombstone = %+v, want deleted_at set", tombDelta.Msg.GetActions())
+	reqOver := connect.NewRequest(&reflectionreadv1.InitBlobUploadRequest{BlobId: overQuotaID, SizeBytes: 100})
+	reqOver.Header().Set("Authorization", "Bearer "+tok)
+	if _, err := h.syncCli.InitBlobUpload(t.Context(), reqOver); connect.CodeOf(err) != connect.CodeResourceExhausted {
+		t.Fatalf("InitBlobUpload(overQuota) code = %v, want CodeResourceExhausted", connect.CodeOf(err))
 	}
 }
 
-func TestPullDeltaDoesNotMissConcurrentWrites(t *testing.T) {
-	h := newHarness(t)
-	ctx := t.Context()
-	_, token := h.createUser(t, false)
+func TestPushRecordsValidation(t *testing.T) {
+	h := newHarness(t, deltas.DefaultBlobQuotaBytes)
+	_, tok := h.seedUser(t)
+	id := uuid.NewV7().String()
 
-	// Seed one parent book for concurrent note and action writes.
-	parentBookID := uuid.NewV7().String()
-	if _, err := h.libCli.AddBook(ctx, authReq(token, &reflectionreadv1.AddBookRequest{
-		Id:     parentBookID,
-		Title:  "Concurrent Parent",
-		Author: "Author",
-		Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
-	})); err != nil {
-		t.Fatalf("seed parent book: %v", err)
-	}
-
-	const (
-		writerCount = 6
-		itemsEach   = 5
-	)
-
-	var (
-		expectedBooks   = sync.Map{}
-		expectedNotes   = sync.Map{}
-		expectedDeleted = sync.Map{}
-		writeErrMu      sync.Mutex
-		writeErrs       []error
-		writersDone     = make(chan struct{})
-		wg              sync.WaitGroup
-	)
-	expectedBooks.Store(parentBookID, struct{}{})
-
-	recordErr := func(err error) {
-		writeErrMu.Lock()
-		defer writeErrMu.Unlock()
-		writeErrs = append(writeErrs, err)
-	}
-
-	for w := range writerCount {
-		wg.Go(func() {
-			for i := range itemsEach {
-				bID := uuid.NewV7().String()
-				if _, err := h.libCli.AddBook(ctx, authReq(token, &reflectionreadv1.AddBookRequest{
-					Id:     bID,
-					Title:  fmt.Sprintf("Concurrent Book %d-%d", w, i),
-					Author: "Writer",
-					Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
-				})); err != nil {
-					recordErr(fmt.Errorf("AddBook %d-%d: %w", w, i, err))
-					return
-				}
-				expectedBooks.Store(bID, struct{}{})
-
-				nID := uuid.NewV7().String()
-				if _, err := h.libCli.CreateTextNote(ctx, authReq(token, &reflectionreadv1.CreateTextNoteRequest{
-					Id:         nID,
-					UserBookId: parentBookID,
-					Content:    fmt.Sprintf("Concurrent Note %d-%d", w, i),
-				})); err != nil {
-					recordErr(fmt.Errorf("CreateTextNote %d-%d: %w", w, i, err))
-					return
-				}
-				expectedNotes.Store(nID, struct{}{})
-
-				if i%2 == 0 {
-					if _, err := h.libCli.DeleteNote(ctx, authReq(token, &reflectionreadv1.DeleteNoteRequest{Id: nID})); err != nil {
-						recordErr(fmt.Errorf("DeleteNote %d-%d: %w", w, i, err))
-						return
-					}
-					expectedDeleted.Store(nID, struct{}{})
-				}
-			}
-		})
-	}
-
-	go func() {
-		wg.Wait()
-		close(writersDone)
-	}()
-
-	// Continuously drain PullDelta with small page size while writers are concurrently mutating the tenant.
-	var (
-		cursor      int64
-		syncedBooks = map[string]struct{}{}
-		syncedNotes = map[string]*reflectionreadv1.Note{}
-	)
-
-	drainOnce := func() bool {
-		resp, err := h.syncCli.PullDelta(ctx, authReq(token, &reflectionreadv1.PullDeltaRequest{
-			Cursor: cursor,
-			Limit:  3,
-		}))
-		if err != nil {
-			t.Fatalf("concurrent PullDelta failed: %v", err)
-		}
-		msg := resp.Msg
-		if msg.GetNextCursor() < cursor {
-			t.Fatalf("cursor moved backward: %d < %d", msg.GetNextCursor(), cursor)
-		}
-		for _, b := range msg.GetBooks() {
-			syncedBooks[b.GetId()] = struct{}{}
-		}
-		for _, n := range msg.GetNotes() {
-			syncedNotes[n.GetId()] = n
-		}
-		cursor = msg.GetNextCursor()
-		return msg.GetHasMore()
-	}
-
-	for {
-		select {
-		case <-writersDone:
-			goto finalDrain
-		default:
-			drainOnce()
-		}
-	}
-
-finalDrain:
-	// Drain all remaining pages until has_more is false.
-	for drainOnce() {
-	}
-
-	if len(writeErrs) > 0 {
-		t.Fatalf("concurrent writers failed: %v", writeErrs)
-	}
-
-	expectedBooks.Range(func(k, _ any) bool {
-		id := k.(string)
-		if _, ok := syncedBooks[id]; !ok {
-			t.Errorf("missed book %s during concurrent PullDelta", id)
-		}
-		return true
-	})
-	expectedNotes.Range(func(k, _ any) bool {
-		id := k.(string)
-		if _, ok := syncedNotes[id]; !ok {
-			t.Errorf("missed note %s during concurrent PullDelta", id)
-		}
-		return true
-	})
-	expectedDeleted.Range(func(k, _ any) bool {
-		id := k.(string)
-		n, ok := syncedNotes[id]
-		if !ok || n.GetDeletedAt() == nil {
-			t.Errorf("missed tombstone deleted_at for note %s during concurrent PullDelta", id)
-		}
-		return true
-	})
-}
-
-func TestPullDeltaValidation(t *testing.T) {
-	h := newHarness(t)
-	ctx := t.Context()
-	_, token := h.createUser(t, false)
-
-	tests := []struct {
-		name     string
-		call     func() error
-		wantCode connect.Code
+	cases := []struct {
+		name  string
+		items []*reflectionreadv1.PushRecordItem
 	}{
 		{
-			name: "rejects unauthenticated PullDelta",
-			call: func() error {
-				_, err := h.syncCli.PullDelta(ctx, authReq("", &reflectionreadv1.PullDeltaRequest{}))
-				return err
-			},
-			wantCode: connect.CodeUnauthenticated,
+			name:  "invalid uuid",
+			items: []*reflectionreadv1.PushRecordItem{{RecordId: "not-a-uuid", ExpectedVersion: 0, Version: 1, Ciphertext: makeCiphertext(1, 64)}},
 		},
 		{
-			name: "rejects negative cursor",
-			call: func() error {
-				_, err := h.syncCli.PullDelta(ctx, authReq(token, &reflectionreadv1.PullDeltaRequest{Cursor: -1}))
-				return err
-			},
-			wantCode: connect.CodeInvalidArgument,
+			name:  "version mismatch",
+			items: []*reflectionreadv1.PushRecordItem{{RecordId: id, ExpectedVersion: 0, Version: 2, Ciphertext: makeCiphertext(1, 64)}},
 		},
 		{
-			name: "rejects negative limit",
-			call: func() error {
-				_, err := h.syncCli.PullDelta(ctx, authReq(token, &reflectionreadv1.PullDeltaRequest{Limit: -5}))
-				return err
-			},
-			wantCode: connect.CodeInvalidArgument,
+			name:  "ciphertext too short",
+			items: []*reflectionreadv1.PushRecordItem{{RecordId: id, ExpectedVersion: 0, Version: 1, Ciphertext: []byte("short")}},
 		},
 		{
-			name: "rejects limit above 500",
-			call: func() error {
-				_, err := h.syncCli.PullDelta(ctx, authReq(token, &reflectionreadv1.PullDeltaRequest{Limit: 501}))
-				return err
+			name: "duplicate record id",
+			items: []*reflectionreadv1.PushRecordItem{
+				{RecordId: id, ExpectedVersion: 0, Version: 1, Ciphertext: makeCiphertext(1, 64)},
+				{RecordId: id, ExpectedVersion: 0, Version: 1, Ciphertext: makeCiphertext(2, 64)},
 			},
-			wantCode: connect.CodeInvalidArgument,
 		},
 	}
 
-	for _, tc := range tests {
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := tc.call()
-			if err == nil {
-				t.Fatalf("expected error %v, got nil", tc.wantCode)
-			}
-			if got := connect.CodeOf(err); got != tc.wantCode {
-				t.Fatalf("code = %v, want %v (err: %v)", got, tc.wantCode, err)
+			req := connect.NewRequest(&reflectionreadv1.PushRecordsRequest{Records: tc.items})
+			req.Header().Set("Authorization", "Bearer "+tok)
+			if _, err := h.syncCli.PushRecords(t.Context(), req); connect.CodeOf(err) != connect.CodeInvalidArgument {
+				t.Fatalf("PushRecords(%s) code = %v, want CodeInvalidArgument", tc.name, connect.CodeOf(err))
 			}
 		})
 	}

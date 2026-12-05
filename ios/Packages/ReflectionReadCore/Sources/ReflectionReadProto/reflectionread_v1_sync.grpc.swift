@@ -20,22 +20,78 @@ public enum Reflectionread_V1_SyncService: Sendable {
     public static let descriptor = GRPCCore.ServiceDescriptor(fullyQualifiedService: "reflectionread.v1.SyncService")
     /// Namespace for method metadata.
     public enum Method: Sendable {
-        /// Namespace for "PullDelta" metadata.
-        public enum PullDelta: Sendable {
-            /// Request type for "PullDelta".
-            public typealias Input = Reflectionread_V1_PullDeltaRequest
-            /// Response type for "PullDelta".
-            public typealias Output = Reflectionread_V1_PullDeltaResponse
-            /// Descriptor for "PullDelta".
+        /// Namespace for "PushRecords" metadata.
+        public enum PushRecords: Sendable {
+            /// Request type for "PushRecords".
+            public typealias Input = Reflectionread_V1_PushRecordsRequest
+            /// Response type for "PushRecords".
+            public typealias Output = Reflectionread_V1_PushRecordsResponse
+            /// Descriptor for "PushRecords".
             public static let descriptor = GRPCCore.MethodDescriptor(
                 service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "reflectionread.v1.SyncService"),
-                method: "PullDelta",
+                method: "PushRecords",
+                type: .unary
+            )
+        }
+        /// Namespace for "PullRecords" metadata.
+        public enum PullRecords: Sendable {
+            /// Request type for "PullRecords".
+            public typealias Input = Reflectionread_V1_PullRecordsRequest
+            /// Response type for "PullRecords".
+            public typealias Output = Reflectionread_V1_PullRecordsResponse
+            /// Descriptor for "PullRecords".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "reflectionread.v1.SyncService"),
+                method: "PullRecords",
+                type: .unary
+            )
+        }
+        /// Namespace for "InitBlobUpload" metadata.
+        public enum InitBlobUpload: Sendable {
+            /// Request type for "InitBlobUpload".
+            public typealias Input = Reflectionread_V1_InitBlobUploadRequest
+            /// Response type for "InitBlobUpload".
+            public typealias Output = Reflectionread_V1_InitBlobUploadResponse
+            /// Descriptor for "InitBlobUpload".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "reflectionread.v1.SyncService"),
+                method: "InitBlobUpload",
+                type: .unary
+            )
+        }
+        /// Namespace for "GetBlobDownloadURL" metadata.
+        public enum GetBlobDownloadURL: Sendable {
+            /// Request type for "GetBlobDownloadURL".
+            public typealias Input = Reflectionread_V1_GetBlobDownloadURLRequest
+            /// Response type for "GetBlobDownloadURL".
+            public typealias Output = Reflectionread_V1_GetBlobDownloadURLResponse
+            /// Descriptor for "GetBlobDownloadURL".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "reflectionread.v1.SyncService"),
+                method: "GetBlobDownloadURL",
+                type: .unary
+            )
+        }
+        /// Namespace for "DeleteBlob" metadata.
+        public enum DeleteBlob: Sendable {
+            /// Request type for "DeleteBlob".
+            public typealias Input = Reflectionread_V1_DeleteBlobRequest
+            /// Response type for "DeleteBlob".
+            public typealias Output = Reflectionread_V1_DeleteBlobResponse
+            /// Descriptor for "DeleteBlob".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "reflectionread.v1.SyncService"),
+                method: "DeleteBlob",
                 type: .unary
             )
         }
         /// Descriptors for all methods in the "reflectionread.v1.SyncService" service.
         public static let descriptors: [GRPCCore.MethodDescriptor] = [
-            PullDelta.descriptor
+            PushRecords.descriptor,
+            PullRecords.descriptor,
+            InitBlobUpload.descriptor,
+            GetBlobDownloadURL.descriptor,
+            DeleteBlob.descriptor
         ]
     }
 }
@@ -57,25 +113,101 @@ extension Reflectionread_V1_SyncService {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > SyncService streams cursor-paginated tenant deltas and tombstones for offline-first clients.
+    /// > SyncService relays opaque client-side encrypted records and encrypted binary blobs.
     public protocol ClientProtocol: Sendable {
-        /// Call the "PullDelta" method.
+        /// Call the "PushRecords" method.
         ///
         /// - Parameters:
-        ///   - request: A request containing a single `Reflectionread_V1_PullDeltaRequest` message.
-        ///   - serializer: A serializer for `Reflectionread_V1_PullDeltaRequest` messages.
-        ///   - deserializer: A deserializer for `Reflectionread_V1_PullDeltaResponse` messages.
+        ///   - request: A request containing a single `Reflectionread_V1_PushRecordsRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_PushRecordsRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_PushRecordsResponse` messages.
         ///   - options: Options to apply to this RPC.
         ///   - handleResponse: A closure which handles the response and returns its result to
         ///       the caller. Returning from the closure will cancel the RPC if it hasn't
         ///       already finished.
         /// - Returns: The result of `handleResponse`.
-        func pullDelta<Result>(
-            request: GRPCCore.ClientRequest<Reflectionread_V1_PullDeltaRequest>,
-            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_PullDeltaRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_PullDeltaResponse>,
+        func pushRecords<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_PushRecordsRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_PushRecordsRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_PushRecordsResponse>,
             options: GRPCCore.CallOptions,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_PullDeltaResponse>) async throws -> Result
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_PushRecordsResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "PullRecords" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_PullRecordsRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_PullRecordsRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_PullRecordsResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func pullRecords<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_PullRecordsRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_PullRecordsRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_PullRecordsResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_PullRecordsResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "InitBlobUpload" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_InitBlobUploadRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_InitBlobUploadRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_InitBlobUploadResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func initBlobUpload<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_InitBlobUploadRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_InitBlobUploadRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_InitBlobUploadResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_InitBlobUploadResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "GetBlobDownloadURL" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_GetBlobDownloadURLRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_GetBlobDownloadURLRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_GetBlobDownloadURLResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func getBlobDownloadURL<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_GetBlobDownloadURLRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_GetBlobDownloadURLRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_GetBlobDownloadURLResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_GetBlobDownloadURLResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "DeleteBlob" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_DeleteBlobRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_DeleteBlobRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_DeleteBlobResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func deleteBlob<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_DeleteBlobRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_DeleteBlobRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_DeleteBlobResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_DeleteBlobResponse>) async throws -> Result
         ) async throws -> Result where Result: Sendable
     }
 
@@ -87,7 +219,7 @@ extension Reflectionread_V1_SyncService {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > SyncService streams cursor-paginated tenant deltas and tombstones for offline-first clients.
+    /// > SyncService relays opaque client-side encrypted records and encrypted binary blobs.
     public struct Client<Transport>: ClientProtocol where Transport: GRPCCore.ClientTransport {
         private let client: GRPCCore.GRPCClient<Transport>
 
@@ -99,29 +231,149 @@ extension Reflectionread_V1_SyncService {
             self.client = client
         }
 
-        /// Call the "PullDelta" method.
+        /// Call the "PushRecords" method.
         ///
         /// - Parameters:
-        ///   - request: A request containing a single `Reflectionread_V1_PullDeltaRequest` message.
-        ///   - serializer: A serializer for `Reflectionread_V1_PullDeltaRequest` messages.
-        ///   - deserializer: A deserializer for `Reflectionread_V1_PullDeltaResponse` messages.
+        ///   - request: A request containing a single `Reflectionread_V1_PushRecordsRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_PushRecordsRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_PushRecordsResponse` messages.
         ///   - options: Options to apply to this RPC.
         ///   - handleResponse: A closure which handles the response and returns its result to
         ///       the caller. Returning from the closure will cancel the RPC if it hasn't
         ///       already finished.
         /// - Returns: The result of `handleResponse`.
-        public func pullDelta<Result>(
-            request: GRPCCore.ClientRequest<Reflectionread_V1_PullDeltaRequest>,
-            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_PullDeltaRequest>,
-            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_PullDeltaResponse>,
+        public func pushRecords<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_PushRecordsRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_PushRecordsRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_PushRecordsResponse>,
             options: GRPCCore.CallOptions = .defaults,
-            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_PullDeltaResponse>) async throws -> Result = { response in
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_PushRecordsResponse>) async throws -> Result = { response in
                 try response.message
             }
         ) async throws -> Result where Result: Sendable {
             try await self.client.unary(
                 request: request,
-                descriptor: Reflectionread_V1_SyncService.Method.PullDelta.descriptor,
+                descriptor: Reflectionread_V1_SyncService.Method.PushRecords.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "PullRecords" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_PullRecordsRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_PullRecordsRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_PullRecordsResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func pullRecords<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_PullRecordsRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_PullRecordsRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_PullRecordsResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_PullRecordsResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Reflectionread_V1_SyncService.Method.PullRecords.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "InitBlobUpload" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_InitBlobUploadRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_InitBlobUploadRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_InitBlobUploadResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func initBlobUpload<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_InitBlobUploadRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_InitBlobUploadRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_InitBlobUploadResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_InitBlobUploadResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Reflectionread_V1_SyncService.Method.InitBlobUpload.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "GetBlobDownloadURL" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_GetBlobDownloadURLRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_GetBlobDownloadURLRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_GetBlobDownloadURLResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func getBlobDownloadURL<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_GetBlobDownloadURLRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_GetBlobDownloadURLRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_GetBlobDownloadURLResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_GetBlobDownloadURLResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Reflectionread_V1_SyncService.Method.GetBlobDownloadURL.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "DeleteBlob" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_DeleteBlobRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_DeleteBlobRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_DeleteBlobResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func deleteBlob<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_DeleteBlobRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_DeleteBlobRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_DeleteBlobResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_DeleteBlobResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Reflectionread_V1_SyncService.Method.DeleteBlob.descriptor,
                 serializer: serializer,
                 deserializer: deserializer,
                 options: options,
@@ -134,26 +386,126 @@ extension Reflectionread_V1_SyncService {
 // Helpers providing default arguments to 'ClientProtocol' methods.
 @available(macOS 15.0, iOS 18.0, watchOS 11.0, tvOS 18.0, visionOS 2.0, *)
 extension Reflectionread_V1_SyncService.ClientProtocol {
-    /// Call the "PullDelta" method.
+    /// Call the "PushRecords" method.
     ///
     /// - Parameters:
-    ///   - request: A request containing a single `Reflectionread_V1_PullDeltaRequest` message.
+    ///   - request: A request containing a single `Reflectionread_V1_PushRecordsRequest` message.
     ///   - options: Options to apply to this RPC.
     ///   - handleResponse: A closure which handles the response and returns its result to
     ///       the caller. Returning from the closure will cancel the RPC if it hasn't
     ///       already finished.
     /// - Returns: The result of `handleResponse`.
-    public func pullDelta<Result>(
-        request: GRPCCore.ClientRequest<Reflectionread_V1_PullDeltaRequest>,
+    public func pushRecords<Result>(
+        request: GRPCCore.ClientRequest<Reflectionread_V1_PushRecordsRequest>,
         options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_PullDeltaResponse>) async throws -> Result = { response in
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_PushRecordsResponse>) async throws -> Result = { response in
             try response.message
         }
     ) async throws -> Result where Result: Sendable {
-        try await self.pullDelta(
+        try await self.pushRecords(
             request: request,
-            serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_PullDeltaRequest>(),
-            deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_PullDeltaResponse>(),
+            serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_PushRecordsRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_PushRecordsResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "PullRecords" method.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Reflectionread_V1_PullRecordsRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func pullRecords<Result>(
+        request: GRPCCore.ClientRequest<Reflectionread_V1_PullRecordsRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_PullRecordsResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.pullRecords(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_PullRecordsRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_PullRecordsResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "InitBlobUpload" method.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Reflectionread_V1_InitBlobUploadRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func initBlobUpload<Result>(
+        request: GRPCCore.ClientRequest<Reflectionread_V1_InitBlobUploadRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_InitBlobUploadResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.initBlobUpload(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_InitBlobUploadRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_InitBlobUploadResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "GetBlobDownloadURL" method.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Reflectionread_V1_GetBlobDownloadURLRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func getBlobDownloadURL<Result>(
+        request: GRPCCore.ClientRequest<Reflectionread_V1_GetBlobDownloadURLRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_GetBlobDownloadURLResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.getBlobDownloadURL(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_GetBlobDownloadURLRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_GetBlobDownloadURLResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "DeleteBlob" method.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Reflectionread_V1_DeleteBlobRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func deleteBlob<Result>(
+        request: GRPCCore.ClientRequest<Reflectionread_V1_DeleteBlobRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_DeleteBlobResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.deleteBlob(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_DeleteBlobRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_DeleteBlobResponse>(),
             options: options,
             onResponse: handleResponse
         )
@@ -163,7 +515,7 @@ extension Reflectionread_V1_SyncService.ClientProtocol {
 // Helpers providing sugared APIs for 'ClientProtocol' methods.
 @available(macOS 15.0, iOS 18.0, watchOS 11.0, tvOS 18.0, visionOS 2.0, *)
 extension Reflectionread_V1_SyncService.ClientProtocol {
-    /// Call the "PullDelta" method.
+    /// Call the "PushRecords" method.
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -173,19 +525,135 @@ extension Reflectionread_V1_SyncService.ClientProtocol {
     ///       the caller. Returning from the closure will cancel the RPC if it hasn't
     ///       already finished.
     /// - Returns: The result of `handleResponse`.
-    public func pullDelta<Result>(
-        _ message: Reflectionread_V1_PullDeltaRequest,
+    public func pushRecords<Result>(
+        _ message: Reflectionread_V1_PushRecordsRequest,
         metadata: GRPCCore.Metadata = [:],
         options: GRPCCore.CallOptions = .defaults,
-        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_PullDeltaResponse>) async throws -> Result = { response in
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_PushRecordsResponse>) async throws -> Result = { response in
             try response.message
         }
     ) async throws -> Result where Result: Sendable {
-        let request = GRPCCore.ClientRequest<Reflectionread_V1_PullDeltaRequest>(
+        let request = GRPCCore.ClientRequest<Reflectionread_V1_PushRecordsRequest>(
             message: message,
             metadata: metadata
         )
-        return try await self.pullDelta(
+        return try await self.pushRecords(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "PullRecords" method.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func pullRecords<Result>(
+        _ message: Reflectionread_V1_PullRecordsRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_PullRecordsResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Reflectionread_V1_PullRecordsRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.pullRecords(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "InitBlobUpload" method.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func initBlobUpload<Result>(
+        _ message: Reflectionread_V1_InitBlobUploadRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_InitBlobUploadResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Reflectionread_V1_InitBlobUploadRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.initBlobUpload(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "GetBlobDownloadURL" method.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func getBlobDownloadURL<Result>(
+        _ message: Reflectionread_V1_GetBlobDownloadURLRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_GetBlobDownloadURLResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Reflectionread_V1_GetBlobDownloadURLRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.getBlobDownloadURL(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "DeleteBlob" method.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func deleteBlob<Result>(
+        _ message: Reflectionread_V1_DeleteBlobRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_DeleteBlobResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Reflectionread_V1_DeleteBlobRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.deleteBlob(
             request: request,
             options: options,
             onResponse: handleResponse

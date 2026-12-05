@@ -61,20 +61,9 @@ public nonisolated struct Reflectionread_V1_SignInWithAppleRequest: Sendable {
   /// Raw nonce preimage whose lowercase hex SHA-256 hash was sent to Apple Sign-In.
   public var nonce: String = String()
 
-  public var displayName: String {
-    get {_displayName ?? String()}
-    set {_displayName = newValue}
-  }
-  /// Returns true if `displayName` has been explicitly set.
-  public var hasDisplayName: Bool {self._displayName != nil}
-  /// Clears the value of `displayName`. Subsequent reads from it will return its default value.
-  public mutating func clearDisplayName() {self._displayName = nil}
-
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
-
-  fileprivate var _displayName: String? = nil
 }
 
 public nonisolated struct Reflectionread_V1_SignInWithAppleResponse: Sendable {
@@ -249,7 +238,7 @@ nonisolated extension Reflectionread_V1_AuthSession: SwiftProtobuf.Message, Swif
 
 nonisolated extension Reflectionread_V1_SignInWithAppleRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SignInWithAppleRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}id_token\0\u{3}authorization_code\0\u{1}nonce\0\u{3}display_name\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}id_token\0\u{3}authorization_code\0\u{1}nonce\0\u{c}\u{4}\u{1}")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -260,17 +249,12 @@ nonisolated extension Reflectionread_V1_SignInWithAppleRequest: SwiftProtobuf.Me
       case 1: try { try decoder.decodeSingularStringField(value: &self.idToken) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.authorizationCode) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self.nonce) }()
-      case 4: try { try decoder.decodeSingularStringField(value: &self._displayName) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.idToken.isEmpty {
       try visitor.visitSingularStringField(value: self.idToken, fieldNumber: 1)
     }
@@ -280,9 +264,6 @@ nonisolated extension Reflectionread_V1_SignInWithAppleRequest: SwiftProtobuf.Me
     if !self.nonce.isEmpty {
       try visitor.visitSingularStringField(value: self.nonce, fieldNumber: 3)
     }
-    try { if let v = self._displayName {
-      try visitor.visitSingularStringField(value: v, fieldNumber: 4)
-    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -290,7 +271,6 @@ nonisolated extension Reflectionread_V1_SignInWithAppleRequest: SwiftProtobuf.Me
     if lhs.idToken != rhs.idToken {return false}
     if lhs.authorizationCode != rhs.authorizationCode {return false}
     if lhs.nonce != rhs.nonce {return false}
-    if lhs._displayName != rhs._displayName {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

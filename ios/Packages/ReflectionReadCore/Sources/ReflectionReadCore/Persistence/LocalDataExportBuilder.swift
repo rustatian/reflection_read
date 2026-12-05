@@ -269,10 +269,10 @@ public enum LocalDataExportBuilder {
             } else {
                 profilePayload = ProfilePayload(
                     id: fallbackProfile.id,
-                    displayName: fallbackProfile.displayName,
-                    roleHeadline: fallbackProfile.roleHeadline,
-                    bio: fallbackProfile.bio,
-                    focusSkills: fallbackProfile.focusSkills.filter { $0.deletedAt == nil }.map(\.name),
+                    displayName: "",
+                    roleHeadline: nil,
+                    bio: nil,
+                    focusSkills: [],
                     aiConsentAt: fallbackProfile.aiConsentAt,
                     updatedAt: fallbackProfile.updatedAt
                 )

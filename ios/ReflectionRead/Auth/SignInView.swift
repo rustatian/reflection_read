@@ -135,7 +135,7 @@ struct SignInView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("No passwords stored. Your tokens stay in your iPhone Keychain, and cloud AI requires your explicit GDPR consent after sign-in.")
+                    Text("No passwords stored. Your library syncs end-to-end encrypted, and optional cloud AI requires your explicit consent.")
                         .font(AppTypography.footnote)
                         .foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -175,7 +175,7 @@ struct SignInView: View {
         do {
             let nonce = try OIDCNonce.generate()
             pendingAppleRawNonce = nonce.rawValue
-            request.requestedScopes = [.fullName, .email]
+            request.requestedScopes = [.fullName]
             request.nonce = nonce.sha256Hex
         } catch {
             pendingAppleRawNonce = nil

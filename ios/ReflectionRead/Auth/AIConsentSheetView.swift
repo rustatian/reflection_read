@@ -31,7 +31,7 @@ struct AIConsentSheetView: View {
                         .font(AppTypography.sectionTitle)
                         .foregroundStyle(palette.textPrimary)
 
-                    Text("Reflection Read uses cloud AI only when you ask to transcribe a voice thought, generate a book reflection, or refresh reading insights.")
+                    Text("Your library syncs end-to-end encrypted. Reflection Read sends content to EU Vertex AI only when you ask to transcribe a voice thought, generate a book reflection, or refresh reading insights.")
                         .font(AppTypography.subheadline)
                         .foregroundStyle(palette.textSecondary)
                 }
@@ -39,8 +39,8 @@ struct AIConsentSheetView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     ConsentPointRow(
                         systemImage: "waveform",
-                        title: "What is sent to Google Cloud Vertex AI (Gemini)",
-                        detail: "Only the voice recordings, book notes, and reading profile context required to create your transcripts, structured reflections, and insights."
+                        title: "Ephemeral EU AI processing (Vertex AI Gemini)",
+                        detail: "Audio and note context are processed in RAM in the European Union without server storage, logging, or model training. You can also turn on optional on-device voice transcription in Me."
                     )
 
                     Divider()
@@ -48,8 +48,8 @@ struct AIConsentSheetView: View {
 
                     ConsentPointRow(
                         systemImage: "lock.shield",
-                        title: "Private to your account",
-                        detail: "Your reading data stays isolated in your account in the EU and is not used to train public models."
+                        title: "Zero-knowledge encrypted storage",
+                        detail: "Your books, notes, reflections, covers, and voice recordings are encrypted on your device before sync. Only your Recovery Key can decrypt them."
                     )
 
                     Divider()
@@ -58,7 +58,7 @@ struct AIConsentSheetView: View {
                     ConsentPointRow(
                         systemImage: "hand.raised",
                         title: "Always your choice (GDPR)",
-                        detail: "You can continue without AI and still manage your library and text notes. You can allow or withdraw AI consent, export your data, or delete your account anytime in Me."
+                        detail: "You can continue without cloud AI and still manage your library and text notes. You can allow or withdraw AI consent, export your data offline, or delete your account anytime in Me -> Privacy & Data."
                     )
                 }
                 .padding(16)

@@ -165,19 +165,12 @@ struct BookNoteCardView: View {
                 }
 
         case .pendingUpload, .unspecified:
-            HStack(spacing: 5) {
-                if hasAIConsent {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(palette.accent)
-                }
-                Text(hasAIConsent ? "Uploading" : "Saved offline")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(palette.textSecondary)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(palette.surfaceSecondary, in: Capsule())
+            Text("Saved offline")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.textSecondary)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(palette.surfaceSecondary, in: Capsule())
 
         case .processing:
             HStack(spacing: 5) {
@@ -239,8 +232,8 @@ struct BookNoteCardView: View {
 
         case .pendingUpload, .processing, .unspecified:
             Text(hasAIConsent
-                ? "Audio saved on device. Your transcript will appear here once processing completes."
-                : "Audio saved on device. Enable AI consent to transcribe voice notes automatically.")
+                ? "Audio saved on device. Your transcript will appear here once transcription completes."
+                : "Audio saved on device. Enable AI consent or on-device speech to transcribe voice notes.")
                 .font(AppTypography.footnote)
                 .foregroundStyle(palette.textSecondary)
                 .italic()

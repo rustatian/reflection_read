@@ -71,10 +71,12 @@ struct ReflectionReadApp: App {
 
         let apiClient = GRPCAPIClient(endpoint: configuration.endpoint, tokenCoordinator: tokenCoordinator)
         let mediaClient = URLSessionMediaClient()
+        let vaultKeyStore = KeychainVaultKeyStore()
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
             apiClient: apiClient,
-            mediaClient: mediaClient
+            mediaClient: mediaClient,
+            vaultKeyStore: vaultKeyStore
         )
         self.syncCoordinator = coordinator
 
@@ -85,6 +87,9 @@ struct ReflectionReadApp: App {
                 await coordinator.wipeLocalData()
             }
         )
+        sessionStore.onSeedInitialProfile = { userID, displayName in
+            await coordinator.seedInitialProfile(userID: userID, displayName: displayName)
+        }
         coordinator.onUnauthenticated = { [weak sessionStore] in
             await sessionStore?.handleUnauthenticatedSession()
         }
@@ -112,14 +117,20 @@ struct ReflectionReadApp: App {
             observeEntitlementUpdates: true
         )
 
+        let vaultCoordinator = VaultCoordinator(
+            apiClient: apiClient,
+            keyStore: vaultKeyStore
+        )
+        vaultCoordinator.onVaultCreated = { userID in
+            await coordinator.handleVaultCreated(userID: userID)
+        }
+        vaultCoordinator.onVaultUnlocked = { userID in
+            await coordinator.handleVaultUnlocked(userID: userID)
+        }
+
         _sessionStore = State(initialValue: sessionStore)
         _billingCoordinator = State(initialValue: billingCoordinator)
-        _vaultCoordinator = State(
-            initialValue: VaultCoordinator(
-                apiClient: apiClient,
-                keyStore: KeychainVaultKeyStore()
-            )
-        )
+        _vaultCoordinator = State(initialValue: vaultCoordinator)
         _selectedTab = State(initialValue: .library)
     }
 

@@ -9,8 +9,6 @@ package reflectionreadv1
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
-	fieldmaskpb "google.golang.org/protobuf/types/known/fieldmaskpb"
-	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -103,136 +101,6 @@ func (x *GetMeResponse) GetProfile() *UserProfile {
 	return nil
 }
 
-// UpdateMeRequest requires update_mask with proto snake_case field paths.
-// An included path whose field is unset clears a nullable column or empties repeated focus_skills.
-type UpdateMeRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	DisplayName   *string                `protobuf:"bytes,1,opt,name=display_name,json=displayName,proto3,oneof" json:"display_name,omitempty"`
-	RoleHeadline  *string                `protobuf:"bytes,2,opt,name=role_headline,json=roleHeadline,proto3,oneof" json:"role_headline,omitempty"`
-	Bio           *string                `protobuf:"bytes,3,opt,name=bio,proto3,oneof" json:"bio,omitempty"`
-	AvatarGcsKey  *string                `protobuf:"bytes,4,opt,name=avatar_gcs_key,json=avatarGcsKey,proto3,oneof" json:"avatar_gcs_key,omitempty"`
-	FocusSkills   []string               `protobuf:"bytes,5,rep,name=focus_skills,json=focusSkills,proto3" json:"focus_skills,omitempty"`
-	UpdateMask    *fieldmaskpb.FieldMask `protobuf:"bytes,6,opt,name=update_mask,json=updateMask,proto3" json:"update_mask,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UpdateMeRequest) Reset() {
-	*x = UpdateMeRequest{}
-	mi := &file_reflectionread_v1_me_proto_msgTypes[2]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UpdateMeRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*UpdateMeRequest) ProtoMessage() {}
-
-func (x *UpdateMeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_me_proto_msgTypes[2]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UpdateMeRequest.ProtoReflect.Descriptor instead.
-func (*UpdateMeRequest) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_me_proto_rawDescGZIP(), []int{2}
-}
-
-func (x *UpdateMeRequest) GetDisplayName() string {
-	if x != nil && x.DisplayName != nil {
-		return *x.DisplayName
-	}
-	return ""
-}
-
-func (x *UpdateMeRequest) GetRoleHeadline() string {
-	if x != nil && x.RoleHeadline != nil {
-		return *x.RoleHeadline
-	}
-	return ""
-}
-
-func (x *UpdateMeRequest) GetBio() string {
-	if x != nil && x.Bio != nil {
-		return *x.Bio
-	}
-	return ""
-}
-
-func (x *UpdateMeRequest) GetAvatarGcsKey() string {
-	if x != nil && x.AvatarGcsKey != nil {
-		return *x.AvatarGcsKey
-	}
-	return ""
-}
-
-func (x *UpdateMeRequest) GetFocusSkills() []string {
-	if x != nil {
-		return x.FocusSkills
-	}
-	return nil
-}
-
-func (x *UpdateMeRequest) GetUpdateMask() *fieldmaskpb.FieldMask {
-	if x != nil {
-		return x.UpdateMask
-	}
-	return nil
-}
-
-type UpdateMeResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Profile       *UserProfile           `protobuf:"bytes,1,opt,name=profile,proto3" json:"profile,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UpdateMeResponse) Reset() {
-	*x = UpdateMeResponse{}
-	mi := &file_reflectionread_v1_me_proto_msgTypes[3]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UpdateMeResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*UpdateMeResponse) ProtoMessage() {}
-
-func (x *UpdateMeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_me_proto_msgTypes[3]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UpdateMeResponse.ProtoReflect.Descriptor instead.
-func (*UpdateMeResponse) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_me_proto_rawDescGZIP(), []int{3}
-}
-
-func (x *UpdateMeResponse) GetProfile() *UserProfile {
-	if x != nil {
-		return x.Profile
-	}
-	return nil
-}
-
 type DeleteMeRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -241,7 +109,7 @@ type DeleteMeRequest struct {
 
 func (x *DeleteMeRequest) Reset() {
 	*x = DeleteMeRequest{}
-	mi := &file_reflectionread_v1_me_proto_msgTypes[4]
+	mi := &file_reflectionread_v1_me_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -253,7 +121,7 @@ func (x *DeleteMeRequest) String() string {
 func (*DeleteMeRequest) ProtoMessage() {}
 
 func (x *DeleteMeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_me_proto_msgTypes[4]
+	mi := &file_reflectionread_v1_me_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -266,7 +134,7 @@ func (x *DeleteMeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteMeRequest.ProtoReflect.Descriptor instead.
 func (*DeleteMeRequest) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_me_proto_rawDescGZIP(), []int{4}
+	return file_reflectionread_v1_me_proto_rawDescGZIP(), []int{2}
 }
 
 type DeleteMeResponse struct {
@@ -277,7 +145,7 @@ type DeleteMeResponse struct {
 
 func (x *DeleteMeResponse) Reset() {
 	*x = DeleteMeResponse{}
-	mi := &file_reflectionread_v1_me_proto_msgTypes[5]
+	mi := &file_reflectionread_v1_me_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -289,7 +157,7 @@ func (x *DeleteMeResponse) String() string {
 func (*DeleteMeResponse) ProtoMessage() {}
 
 func (x *DeleteMeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_me_proto_msgTypes[5]
+	mi := &file_reflectionread_v1_me_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -302,103 +170,7 @@ func (x *DeleteMeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteMeResponse.ProtoReflect.Descriptor instead.
 func (*DeleteMeResponse) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_me_proto_rawDescGZIP(), []int{5}
-}
-
-type InitAvatarUploadRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ContentType   string                 `protobuf:"bytes,1,opt,name=content_type,json=contentType,proto3" json:"content_type,omitempty"`
-	SizeBytes     int64                  `protobuf:"varint,2,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *InitAvatarUploadRequest) Reset() {
-	*x = InitAvatarUploadRequest{}
-	mi := &file_reflectionread_v1_me_proto_msgTypes[6]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *InitAvatarUploadRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*InitAvatarUploadRequest) ProtoMessage() {}
-
-func (x *InitAvatarUploadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_me_proto_msgTypes[6]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use InitAvatarUploadRequest.ProtoReflect.Descriptor instead.
-func (*InitAvatarUploadRequest) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_me_proto_rawDescGZIP(), []int{6}
-}
-
-func (x *InitAvatarUploadRequest) GetContentType() string {
-	if x != nil {
-		return x.ContentType
-	}
-	return ""
-}
-
-func (x *InitAvatarUploadRequest) GetSizeBytes() int64 {
-	if x != nil {
-		return x.SizeBytes
-	}
-	return 0
-}
-
-type InitAvatarUploadResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Upload        *SignedUpload          `protobuf:"bytes,1,opt,name=upload,proto3" json:"upload,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *InitAvatarUploadResponse) Reset() {
-	*x = InitAvatarUploadResponse{}
-	mi := &file_reflectionread_v1_me_proto_msgTypes[7]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *InitAvatarUploadResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*InitAvatarUploadResponse) ProtoMessage() {}
-
-func (x *InitAvatarUploadResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_me_proto_msgTypes[7]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use InitAvatarUploadResponse.ProtoReflect.Descriptor instead.
-func (*InitAvatarUploadResponse) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_me_proto_rawDescGZIP(), []int{7}
-}
-
-func (x *InitAvatarUploadResponse) GetUpload() *SignedUpload {
-	if x != nil {
-		return x.Upload
-	}
-	return nil
+	return file_reflectionread_v1_me_proto_rawDescGZIP(), []int{3}
 }
 
 type RecordAiConsentRequest struct {
@@ -410,7 +182,7 @@ type RecordAiConsentRequest struct {
 
 func (x *RecordAiConsentRequest) Reset() {
 	*x = RecordAiConsentRequest{}
-	mi := &file_reflectionread_v1_me_proto_msgTypes[8]
+	mi := &file_reflectionread_v1_me_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -422,7 +194,7 @@ func (x *RecordAiConsentRequest) String() string {
 func (*RecordAiConsentRequest) ProtoMessage() {}
 
 func (x *RecordAiConsentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_me_proto_msgTypes[8]
+	mi := &file_reflectionread_v1_me_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -435,7 +207,7 @@ func (x *RecordAiConsentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecordAiConsentRequest.ProtoReflect.Descriptor instead.
 func (*RecordAiConsentRequest) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_me_proto_rawDescGZIP(), []int{8}
+	return file_reflectionread_v1_me_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *RecordAiConsentRequest) GetConsentVersion() string {
@@ -454,7 +226,7 @@ type RecordAiConsentResponse struct {
 
 func (x *RecordAiConsentResponse) Reset() {
 	*x = RecordAiConsentResponse{}
-	mi := &file_reflectionread_v1_me_proto_msgTypes[9]
+	mi := &file_reflectionread_v1_me_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -466,7 +238,7 @@ func (x *RecordAiConsentResponse) String() string {
 func (*RecordAiConsentResponse) ProtoMessage() {}
 
 func (x *RecordAiConsentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_me_proto_msgTypes[9]
+	mi := &file_reflectionread_v1_me_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -479,7 +251,7 @@ func (x *RecordAiConsentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecordAiConsentResponse.ProtoReflect.Descriptor instead.
 func (*RecordAiConsentResponse) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_me_proto_rawDescGZIP(), []int{9}
+	return file_reflectionread_v1_me_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *RecordAiConsentResponse) GetProfile() *UserProfile {
@@ -497,7 +269,7 @@ type RevokeAiConsentRequest struct {
 
 func (x *RevokeAiConsentRequest) Reset() {
 	*x = RevokeAiConsentRequest{}
-	mi := &file_reflectionread_v1_me_proto_msgTypes[10]
+	mi := &file_reflectionread_v1_me_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -509,7 +281,7 @@ func (x *RevokeAiConsentRequest) String() string {
 func (*RevokeAiConsentRequest) ProtoMessage() {}
 
 func (x *RevokeAiConsentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_me_proto_msgTypes[10]
+	mi := &file_reflectionread_v1_me_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -522,7 +294,7 @@ func (x *RevokeAiConsentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeAiConsentRequest.ProtoReflect.Descriptor instead.
 func (*RevokeAiConsentRequest) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_me_proto_rawDescGZIP(), []int{10}
+	return file_reflectionread_v1_me_proto_rawDescGZIP(), []int{6}
 }
 
 type RevokeAiConsentResponse struct {
@@ -534,7 +306,7 @@ type RevokeAiConsentResponse struct {
 
 func (x *RevokeAiConsentResponse) Reset() {
 	*x = RevokeAiConsentResponse{}
-	mi := &file_reflectionread_v1_me_proto_msgTypes[11]
+	mi := &file_reflectionread_v1_me_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -546,7 +318,7 @@ func (x *RevokeAiConsentResponse) String() string {
 func (*RevokeAiConsentResponse) ProtoMessage() {}
 
 func (x *RevokeAiConsentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_me_proto_msgTypes[11]
+	mi := &file_reflectionread_v1_me_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -559,7 +331,7 @@ func (x *RevokeAiConsentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeAiConsentResponse.ProtoReflect.Descriptor instead.
 func (*RevokeAiConsentResponse) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_me_proto_rawDescGZIP(), []int{11}
+	return file_reflectionread_v1_me_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *RevokeAiConsentResponse) GetProfile() *UserProfile {
@@ -569,162 +341,28 @@ func (x *RevokeAiConsentResponse) GetProfile() *UserProfile {
 	return nil
 }
 
-type ExportMyDataRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ExportMyDataRequest) Reset() {
-	*x = ExportMyDataRequest{}
-	mi := &file_reflectionread_v1_me_proto_msgTypes[12]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ExportMyDataRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ExportMyDataRequest) ProtoMessage() {}
-
-func (x *ExportMyDataRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_me_proto_msgTypes[12]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ExportMyDataRequest.ProtoReflect.Descriptor instead.
-func (*ExportMyDataRequest) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_me_proto_rawDescGZIP(), []int{12}
-}
-
-type ExportMyDataResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	JsonData      []byte                 `protobuf:"bytes,1,opt,name=json_data,json=jsonData,proto3" json:"json_data,omitempty"`
-	Filename      string                 `protobuf:"bytes,2,opt,name=filename,proto3" json:"filename,omitempty"`
-	ExportedAt    *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=exported_at,json=exportedAt,proto3" json:"exported_at,omitempty"`
-	SchemaVersion string                 `protobuf:"bytes,4,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ExportMyDataResponse) Reset() {
-	*x = ExportMyDataResponse{}
-	mi := &file_reflectionread_v1_me_proto_msgTypes[13]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ExportMyDataResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ExportMyDataResponse) ProtoMessage() {}
-
-func (x *ExportMyDataResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_reflectionread_v1_me_proto_msgTypes[13]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ExportMyDataResponse.ProtoReflect.Descriptor instead.
-func (*ExportMyDataResponse) Descriptor() ([]byte, []int) {
-	return file_reflectionread_v1_me_proto_rawDescGZIP(), []int{13}
-}
-
-func (x *ExportMyDataResponse) GetJsonData() []byte {
-	if x != nil {
-		return x.JsonData
-	}
-	return nil
-}
-
-func (x *ExportMyDataResponse) GetFilename() string {
-	if x != nil {
-		return x.Filename
-	}
-	return ""
-}
-
-func (x *ExportMyDataResponse) GetExportedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.ExportedAt
-	}
-	return nil
-}
-
-func (x *ExportMyDataResponse) GetSchemaVersion() string {
-	if x != nil {
-		return x.SchemaVersion
-	}
-	return ""
-}
-
 var File_reflectionread_v1_me_proto protoreflect.FileDescriptor
 
 const file_reflectionread_v1_me_proto_rawDesc = "" +
 	"\n" +
-	"\x1areflectionread/v1/me.proto\x12\x11reflectionread.v1\x1a google/protobuf/field_mask.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1ereflectionread/v1/common.proto\"\x0e\n" +
+	"\x1areflectionread/v1/me.proto\x12\x11reflectionread.v1\x1a\x1ereflectionread/v1/common.proto\"\x0e\n" +
 	"\fGetMeRequest\"I\n" +
 	"\rGetMeResponse\x128\n" +
-	"\aprofile\x18\x01 \x01(\v2\x1e.reflectionread.v1.UserProfileR\aprofile\"\xc3\x02\n" +
-	"\x0fUpdateMeRequest\x12&\n" +
-	"\fdisplay_name\x18\x01 \x01(\tH\x00R\vdisplayName\x88\x01\x01\x12(\n" +
-	"\rrole_headline\x18\x02 \x01(\tH\x01R\froleHeadline\x88\x01\x01\x12\x15\n" +
-	"\x03bio\x18\x03 \x01(\tH\x02R\x03bio\x88\x01\x01\x12)\n" +
-	"\x0eavatar_gcs_key\x18\x04 \x01(\tH\x03R\favatarGcsKey\x88\x01\x01\x12!\n" +
-	"\ffocus_skills\x18\x05 \x03(\tR\vfocusSkills\x12;\n" +
-	"\vupdate_mask\x18\x06 \x01(\v2\x1a.google.protobuf.FieldMaskR\n" +
-	"updateMaskB\x0f\n" +
-	"\r_display_nameB\x10\n" +
-	"\x0e_role_headlineB\x06\n" +
-	"\x04_bioB\x11\n" +
-	"\x0f_avatar_gcs_key\"L\n" +
-	"\x10UpdateMeResponse\x128\n" +
 	"\aprofile\x18\x01 \x01(\v2\x1e.reflectionread.v1.UserProfileR\aprofile\"\x11\n" +
 	"\x0fDeleteMeRequest\"\x12\n" +
-	"\x10DeleteMeResponse\"[\n" +
-	"\x17InitAvatarUploadRequest\x12!\n" +
-	"\fcontent_type\x18\x01 \x01(\tR\vcontentType\x12\x1d\n" +
-	"\n" +
-	"size_bytes\x18\x02 \x01(\x03R\tsizeBytes\"S\n" +
-	"\x18InitAvatarUploadResponse\x127\n" +
-	"\x06upload\x18\x01 \x01(\v2\x1f.reflectionread.v1.SignedUploadR\x06upload\"A\n" +
+	"\x10DeleteMeResponse\"A\n" +
 	"\x16RecordAiConsentRequest\x12'\n" +
 	"\x0fconsent_version\x18\x01 \x01(\tR\x0econsentVersion\"S\n" +
 	"\x17RecordAiConsentResponse\x128\n" +
 	"\aprofile\x18\x01 \x01(\v2\x1e.reflectionread.v1.UserProfileR\aprofile\"\x18\n" +
 	"\x16RevokeAiConsentRequest\"S\n" +
 	"\x17RevokeAiConsentResponse\x128\n" +
-	"\aprofile\x18\x01 \x01(\v2\x1e.reflectionread.v1.UserProfileR\aprofile\"\x15\n" +
-	"\x13ExportMyDataRequest\"\xb3\x01\n" +
-	"\x14ExportMyDataResponse\x12\x1b\n" +
-	"\tjson_data\x18\x01 \x01(\fR\bjsonData\x12\x1a\n" +
-	"\bfilename\x18\x02 \x01(\tR\bfilename\x12;\n" +
-	"\vexported_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"exportedAt\x12%\n" +
-	"\x0eschema_version\x18\x04 \x01(\tR\rschemaVersion2\xa3\x05\n" +
+	"\aprofile\x18\x01 \x01(\v2\x1e.reflectionread.v1.UserProfileR\aprofile2\x80\x03\n" +
 	"\tMeService\x12J\n" +
 	"\x05GetMe\x12\x1f.reflectionread.v1.GetMeRequest\x1a .reflectionread.v1.GetMeResponse\x12S\n" +
-	"\bUpdateMe\x12\".reflectionread.v1.UpdateMeRequest\x1a#.reflectionread.v1.UpdateMeResponse\x12S\n" +
-	"\bDeleteMe\x12\".reflectionread.v1.DeleteMeRequest\x1a#.reflectionread.v1.DeleteMeResponse\x12k\n" +
-	"\x10InitAvatarUpload\x12*.reflectionread.v1.InitAvatarUploadRequest\x1a+.reflectionread.v1.InitAvatarUploadResponse\x12h\n" +
+	"\bDeleteMe\x12\".reflectionread.v1.DeleteMeRequest\x1a#.reflectionread.v1.DeleteMeResponse\x12h\n" +
 	"\x0fRecordAiConsent\x12).reflectionread.v1.RecordAiConsentRequest\x1a*.reflectionread.v1.RecordAiConsentResponse\x12h\n" +
-	"\x0fRevokeAiConsent\x12).reflectionread.v1.RevokeAiConsentRequest\x1a*.reflectionread.v1.RevokeAiConsentResponse\x12_\n" +
-	"\fExportMyData\x12&.reflectionread.v1.ExportMyDataRequest\x1a'.reflectionread.v1.ExportMyDataResponseB\xda\x01\n" +
+	"\x0fRevokeAiConsent\x12).reflectionread.v1.RevokeAiConsentRequest\x1a*.reflectionread.v1.RevokeAiConsentResponseB\xda\x01\n" +
 	"\x15com.reflectionread.v1B\aMeProtoP\x01ZSgithub.com/rustatian/reflection_read/backend/gen/reflectionread/v1;reflectionreadv1\xa2\x02\x03RXX\xaa\x02\x11Reflectionread.V1\xca\x02\x11Reflectionread\\V1\xe2\x02\x1dReflectionread\\V1\\GPBMetadata\xea\x02\x12Reflectionread::V1b\x06proto3"
 
 var (
@@ -739,54 +377,35 @@ func file_reflectionread_v1_me_proto_rawDescGZIP() []byte {
 	return file_reflectionread_v1_me_proto_rawDescData
 }
 
-var file_reflectionread_v1_me_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_reflectionread_v1_me_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_reflectionread_v1_me_proto_goTypes = []any{
-	(*GetMeRequest)(nil),             // 0: reflectionread.v1.GetMeRequest
-	(*GetMeResponse)(nil),            // 1: reflectionread.v1.GetMeResponse
-	(*UpdateMeRequest)(nil),          // 2: reflectionread.v1.UpdateMeRequest
-	(*UpdateMeResponse)(nil),         // 3: reflectionread.v1.UpdateMeResponse
-	(*DeleteMeRequest)(nil),          // 4: reflectionread.v1.DeleteMeRequest
-	(*DeleteMeResponse)(nil),         // 5: reflectionread.v1.DeleteMeResponse
-	(*InitAvatarUploadRequest)(nil),  // 6: reflectionread.v1.InitAvatarUploadRequest
-	(*InitAvatarUploadResponse)(nil), // 7: reflectionread.v1.InitAvatarUploadResponse
-	(*RecordAiConsentRequest)(nil),   // 8: reflectionread.v1.RecordAiConsentRequest
-	(*RecordAiConsentResponse)(nil),  // 9: reflectionread.v1.RecordAiConsentResponse
-	(*RevokeAiConsentRequest)(nil),   // 10: reflectionread.v1.RevokeAiConsentRequest
-	(*RevokeAiConsentResponse)(nil),  // 11: reflectionread.v1.RevokeAiConsentResponse
-	(*ExportMyDataRequest)(nil),      // 12: reflectionread.v1.ExportMyDataRequest
-	(*ExportMyDataResponse)(nil),     // 13: reflectionread.v1.ExportMyDataResponse
-	(*UserProfile)(nil),              // 14: reflectionread.v1.UserProfile
-	(*fieldmaskpb.FieldMask)(nil),    // 15: google.protobuf.FieldMask
-	(*SignedUpload)(nil),             // 16: reflectionread.v1.SignedUpload
-	(*timestamppb.Timestamp)(nil),    // 17: google.protobuf.Timestamp
+	(*GetMeRequest)(nil),            // 0: reflectionread.v1.GetMeRequest
+	(*GetMeResponse)(nil),           // 1: reflectionread.v1.GetMeResponse
+	(*DeleteMeRequest)(nil),         // 2: reflectionread.v1.DeleteMeRequest
+	(*DeleteMeResponse)(nil),        // 3: reflectionread.v1.DeleteMeResponse
+	(*RecordAiConsentRequest)(nil),  // 4: reflectionread.v1.RecordAiConsentRequest
+	(*RecordAiConsentResponse)(nil), // 5: reflectionread.v1.RecordAiConsentResponse
+	(*RevokeAiConsentRequest)(nil),  // 6: reflectionread.v1.RevokeAiConsentRequest
+	(*RevokeAiConsentResponse)(nil), // 7: reflectionread.v1.RevokeAiConsentResponse
+	(*UserProfile)(nil),             // 8: reflectionread.v1.UserProfile
 }
 var file_reflectionread_v1_me_proto_depIdxs = []int32{
-	14, // 0: reflectionread.v1.GetMeResponse.profile:type_name -> reflectionread.v1.UserProfile
-	15, // 1: reflectionread.v1.UpdateMeRequest.update_mask:type_name -> google.protobuf.FieldMask
-	14, // 2: reflectionread.v1.UpdateMeResponse.profile:type_name -> reflectionread.v1.UserProfile
-	16, // 3: reflectionread.v1.InitAvatarUploadResponse.upload:type_name -> reflectionread.v1.SignedUpload
-	14, // 4: reflectionread.v1.RecordAiConsentResponse.profile:type_name -> reflectionread.v1.UserProfile
-	14, // 5: reflectionread.v1.RevokeAiConsentResponse.profile:type_name -> reflectionread.v1.UserProfile
-	17, // 6: reflectionread.v1.ExportMyDataResponse.exported_at:type_name -> google.protobuf.Timestamp
-	0,  // 7: reflectionread.v1.MeService.GetMe:input_type -> reflectionread.v1.GetMeRequest
-	2,  // 8: reflectionread.v1.MeService.UpdateMe:input_type -> reflectionread.v1.UpdateMeRequest
-	4,  // 9: reflectionread.v1.MeService.DeleteMe:input_type -> reflectionread.v1.DeleteMeRequest
-	6,  // 10: reflectionread.v1.MeService.InitAvatarUpload:input_type -> reflectionread.v1.InitAvatarUploadRequest
-	8,  // 11: reflectionread.v1.MeService.RecordAiConsent:input_type -> reflectionread.v1.RecordAiConsentRequest
-	10, // 12: reflectionread.v1.MeService.RevokeAiConsent:input_type -> reflectionread.v1.RevokeAiConsentRequest
-	12, // 13: reflectionread.v1.MeService.ExportMyData:input_type -> reflectionread.v1.ExportMyDataRequest
-	1,  // 14: reflectionread.v1.MeService.GetMe:output_type -> reflectionread.v1.GetMeResponse
-	3,  // 15: reflectionread.v1.MeService.UpdateMe:output_type -> reflectionread.v1.UpdateMeResponse
-	5,  // 16: reflectionread.v1.MeService.DeleteMe:output_type -> reflectionread.v1.DeleteMeResponse
-	7,  // 17: reflectionread.v1.MeService.InitAvatarUpload:output_type -> reflectionread.v1.InitAvatarUploadResponse
-	9,  // 18: reflectionread.v1.MeService.RecordAiConsent:output_type -> reflectionread.v1.RecordAiConsentResponse
-	11, // 19: reflectionread.v1.MeService.RevokeAiConsent:output_type -> reflectionread.v1.RevokeAiConsentResponse
-	13, // 20: reflectionread.v1.MeService.ExportMyData:output_type -> reflectionread.v1.ExportMyDataResponse
-	14, // [14:21] is the sub-list for method output_type
-	7,  // [7:14] is the sub-list for method input_type
-	7,  // [7:7] is the sub-list for extension type_name
-	7,  // [7:7] is the sub-list for extension extendee
-	0,  // [0:7] is the sub-list for field type_name
+	8, // 0: reflectionread.v1.GetMeResponse.profile:type_name -> reflectionread.v1.UserProfile
+	8, // 1: reflectionread.v1.RecordAiConsentResponse.profile:type_name -> reflectionread.v1.UserProfile
+	8, // 2: reflectionread.v1.RevokeAiConsentResponse.profile:type_name -> reflectionread.v1.UserProfile
+	0, // 3: reflectionread.v1.MeService.GetMe:input_type -> reflectionread.v1.GetMeRequest
+	2, // 4: reflectionread.v1.MeService.DeleteMe:input_type -> reflectionread.v1.DeleteMeRequest
+	4, // 5: reflectionread.v1.MeService.RecordAiConsent:input_type -> reflectionread.v1.RecordAiConsentRequest
+	6, // 6: reflectionread.v1.MeService.RevokeAiConsent:input_type -> reflectionread.v1.RevokeAiConsentRequest
+	1, // 7: reflectionread.v1.MeService.GetMe:output_type -> reflectionread.v1.GetMeResponse
+	3, // 8: reflectionread.v1.MeService.DeleteMe:output_type -> reflectionread.v1.DeleteMeResponse
+	5, // 9: reflectionread.v1.MeService.RecordAiConsent:output_type -> reflectionread.v1.RecordAiConsentResponse
+	7, // 10: reflectionread.v1.MeService.RevokeAiConsent:output_type -> reflectionread.v1.RevokeAiConsentResponse
+	7, // [7:11] is the sub-list for method output_type
+	3, // [3:7] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_reflectionread_v1_me_proto_init() }
@@ -795,14 +414,13 @@ func file_reflectionread_v1_me_proto_init() {
 		return
 	}
 	file_reflectionread_v1_common_proto_init()
-	file_reflectionread_v1_me_proto_msgTypes[2].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_reflectionread_v1_me_proto_rawDesc), len(file_reflectionread_v1_me_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   14,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -26,25 +26,10 @@ public enum ProtoMapper: Sendable {
     public static func mapProfile(_ proto: Reflectionread_V1_UserProfile) -> ReaderProfile {
         ReaderProfile(
             id: proto.id,
-            displayName: proto.displayName,
-            roleHeadline: proto.hasRoleHeadline ? proto.roleHeadline : nil,
-            bio: proto.hasBio ? proto.bio : nil,
-            avatarURL: proto.hasAvatarURL ? URL(string: proto.avatarURL) : nil,
-            focusSkills: proto.focusSkills.map(mapSkill),
             aiConsentAt: proto.hasAiConsentAt ? proto.aiConsentAt.date : nil,
             entitlement: mapEntitlement(proto.entitlement),
             quota: mapQuota(proto.quota),
             updatedAt: proto.hasUpdatedAt ? proto.updatedAt.date : .distantPast
-        )
-    }
-
-    public static func mapSkill(_ proto: Reflectionread_V1_UserSkill) -> UserSkillInfo {
-        UserSkillInfo(
-            id: proto.id,
-            name: proto.name,
-            updatedAt: proto.hasUpdatedAt ? proto.updatedAt.date : .distantPast,
-            deletedAt: proto.hasDeletedAt ? proto.deletedAt.date : nil,
-            syncSeq: proto.syncSeq
         )
     }
 
@@ -65,22 +50,6 @@ public enum ProtoMapper: Sendable {
             reflectionsUsed: Int(proto.reflectionsUsed),
             reflectionsLimit: Int(proto.reflectionsLimit),
             periodResetsAt: proto.hasPeriodResetsAt ? proto.periodResetsAt.date : .distantFuture
-        )
-    }
-
-    public static func mapDataExport(
-        _ proto: Reflectionread_V1_ExportMyDataResponse
-    ) throws(APIError) -> DataExportArchive {
-        guard !proto.jsonData.isEmpty else {
-            throw .unavailable("Received an empty data export from the server.")
-        }
-        let trimmedFilename = proto.filename.trimmingCharacters(in: .whitespacesAndNewlines)
-        let filename = trimmedFilename.isEmpty ? "reflection-read-export.json" : trimmedFilename
-        return DataExportArchive(
-            jsonData: proto.jsonData,
-            filename: filename,
-            exportedAt: proto.hasExportedAt ? proto.exportedAt.date : Date(),
-            schemaVersion: proto.schemaVersion
         )
     }
 

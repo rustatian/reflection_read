@@ -10,7 +10,6 @@ import (
 
 	"github.com/rustatian/reflection_read/backend/internal/auth"
 	"github.com/rustatian/reflection_read/backend/internal/db"
-	"github.com/rustatian/reflection_read/backend/internal/envelope"
 )
 
 type apiConfig struct {
@@ -20,7 +19,6 @@ type apiConfig struct {
 	JWTIssuer                      string
 	JWTAudience                    string
 	TokenEncryptionKeyB64          string
-	CloudKMSKeyName                string
 	AppleClientID                  string
 	AppleTeamID                    string
 	AppleKeyID                     string
@@ -34,11 +32,6 @@ type apiConfig struct {
 	GCPLocation                    string
 	GeminiSkillModel               string
 	GeminiAIModel                  string
-	CloudTasksLocation             string
-	CloudTasksQueue                string
-	CloudTasksTargetURL            string
-	CloudTasksInvokerEmail         string
-	CloudTasksAudience             string
 	RevenueCatAPIKey               string
 	RevenueCatProjectID            string
 	RevenueCatWebhookSecret        string
@@ -73,7 +66,6 @@ func loadAPIConfig(lookup func(string) string) (*apiConfig, error) {
 		JWTIssuer:                      cmp.Or(strings.TrimSpace(lookup("JWT_ISSUER")), defaultJWTIssuer),
 		JWTAudience:                    cmp.Or(strings.TrimSpace(lookup("JWT_AUDIENCE")), defaultJWTAudience),
 		TokenEncryptionKeyB64:          strings.TrimSpace(lookup("TOKEN_ENCRYPTION_KEY_BASE64")),
-		CloudKMSKeyName:                strings.TrimSpace(lookup("CLOUD_KMS_KEY_NAME")),
 		AppleClientID:                  strings.TrimSpace(lookup("APPLE_CLIENT_ID")),
 		AppleTeamID:                    strings.TrimSpace(lookup("APPLE_TEAM_ID")),
 		AppleKeyID:                     strings.TrimSpace(lookup("APPLE_KEY_ID")),
@@ -87,11 +79,6 @@ func loadAPIConfig(lookup func(string) string) (*apiConfig, error) {
 		GCPLocation:                    strings.TrimSpace(lookup("GOOGLE_CLOUD_LOCATION")),
 		GeminiSkillModel:               strings.TrimSpace(lookup("GEMINI_SKILL_MODEL")),
 		GeminiAIModel:                  strings.TrimSpace(lookup("GEMINI_AI_MODEL")),
-		CloudTasksLocation:             strings.TrimSpace(lookup("CLOUD_TASKS_LOCATION")),
-		CloudTasksQueue:                strings.TrimSpace(lookup("CLOUD_TASKS_QUEUE")),
-		CloudTasksTargetURL:            strings.TrimSpace(lookup("CLOUD_TASKS_TARGET_URL")),
-		CloudTasksInvokerEmail:         strings.TrimSpace(lookup("CLOUD_TASKS_INVOKER_EMAIL")),
-		CloudTasksAudience:             strings.TrimSpace(lookup("CLOUD_TASKS_AUDIENCE")),
 		RevenueCatAPIKey:               strings.TrimSpace(lookup("REVENUECAT_API_KEY")),
 		RevenueCatProjectID:            strings.TrimSpace(lookup("REVENUECAT_PROJECT_ID")),
 		RevenueCatWebhookSecret:        strings.TrimSpace(lookup("REVENUECAT_WEBHOOK_SECRET")),
@@ -105,23 +92,17 @@ func loadAPIConfig(lookup func(string) string) (*apiConfig, error) {
 	}, nil
 }
 
-func (c *apiConfig) hasCloudTasksConfig() bool {
-	return c.CloudTasksTargetURL != "" || c.CloudTasksInvokerEmail != ""
-}
-
 func (c *apiConfig) hasBillingConfig() bool {
 	return c.RevenueCatAPIKey != "" || c.RevenueCatProjectID != "" || c.RevenueCatWebhookSecret != ""
 }
 
 func (c *apiConfig) hasDependentFeatureConfig() bool {
 	return c.TokenEncryptionKeyB64 != "" ||
-		c.CloudKMSKeyName != "" ||
 		c.AppleClientID != "" ||
 		c.GoogleClientID != "" ||
 		c.UserMediaBucket != "" ||
 		c.CatalogCoversBucket != "" ||
 		c.ISBNdbAPIKey != "" ||
-		c.hasCloudTasksConfig() ||
 		c.hasBillingConfig()
 }
 
@@ -166,7 +147,7 @@ func (c *apiConfig) validate(hasPool bool) error {
 	}
 	if c.JWTKeyPEM == "" {
 		if c.hasDependentFeatureConfig() {
-			return errors.New("JWT_SIGNING_KEY_PEM is required when auth, media, catalog, billing, or task settings are configured")
+			return errors.New("JWT_SIGNING_KEY_PEM is required when auth, media, catalog, or billing settings are configured")
 		}
 		return nil
 	}
@@ -175,17 +156,6 @@ func (c *apiConfig) validate(hasPool bool) error {
 	}
 	if c.AppleClientID != "" && c.TokenEncryptionKeyB64 == "" {
 		return errors.New("TOKEN_ENCRYPTION_KEY_BASE64 is required when APPLE_CLIENT_ID is configured")
-	}
-	if (c.AppleClientID != "" || c.GoogleClientID != "") && c.CloudKMSKeyName == "" {
-		return errors.New("CLOUD_KMS_KEY_NAME is required when OIDC authentication is configured")
-	}
-	if c.CloudKMSKeyName != "" {
-		if err := envelope.ValidateKMSKeyName(c.CloudKMSKeyName); err != nil {
-			return fmt.Errorf("CLOUD_KMS_KEY_NAME: %w", err)
-		}
-	}
-	if c.hasCloudTasksConfig() && c.UserMediaBucket == "" {
-		return errors.New("USER_MEDIA_BUCKET is required when Cloud Tasks settings are configured")
 	}
 	if c.RevenueCatAPIKey != "" && c.RevenueCatProjectID == "" {
 		return errors.New("REVENUECAT_PROJECT_ID is required when REVENUECAT_API_KEY is configured")

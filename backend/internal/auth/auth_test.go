@@ -361,12 +361,11 @@ func TestRemoteOIDCVerifier(t *testing.T) {
 	now := time.Now()
 
 	cases := []struct {
-		name      string
-		token     string
-		nonce     string
-		wantSub   string
-		wantEmail string
-		wantErr   bool
+		name    string
+		token   string
+		nonce   string
+		wantSub string
+		wantErr bool
 	}{
 		{
 			name: "verifies valid token with matching issuer, audience, expiry, and nonce",
@@ -380,9 +379,8 @@ func TestRemoteOIDCVerifier(t *testing.T) {
 				"iat":   now.Unix(),
 				"exp":   now.Add(10 * time.Minute).Unix(),
 			}),
-			nonce:     rawNonce,
-			wantSub:   "oidc-user-1",
-			wantEmail: "olga@example.com",
+			nonce:   rawNonce,
+			wantSub: "oidc-user-1",
 		},
 		{
 			name: "rejects expired token",
@@ -475,8 +473,8 @@ func TestRemoteOIDCVerifier(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Verify failed: %v", err)
 			}
-			if claims.Subject != tc.wantSub || claims.Email != tc.wantEmail {
-				t.Fatalf("claims = %+v, want sub=%q email=%q", claims, tc.wantSub, tc.wantEmail)
+			if claims.Subject != tc.wantSub {
+				t.Fatalf("claims = %+v, want sub=%q", claims, tc.wantSub)
 			}
 		})
 	}
@@ -815,7 +813,7 @@ func TestAuthGRPCAndConnectFlows(t *testing.T) {
 		t.Fatalf("NewTokenCipher: %v", err)
 	}
 
-	svc := auth.NewService(auth.ServiceConfig{
+	svc := auth.NewService(&auth.ServiceConfig{
 		Pool:           appPool,
 		AppleVerifier:  auth.NewRemoteOIDCVerifier(t.Context(), "https://appleid.apple.com", appleJWKS.URL, "com.rustatian.reflectionread", appleJWKS.Client()),
 		GoogleVerifier: auth.NewRemoteOIDCVerifier(t.Context(), "https://accounts.google.com", googleJWKS.URL, "google-ios-client-id", googleJWKS.Client()),
@@ -867,7 +865,6 @@ func TestAuthGRPCAndConnectFlows(t *testing.T) {
 			IdToken:           idToken,
 			AuthorizationCode: "code-1",
 			Nonce:             rawNonce,
-			DisplayName:       new("Olga"),
 		}))
 		if err != nil {
 			t.Fatalf("SignInWithApple failed: %v", err)
@@ -878,7 +875,7 @@ func TestAuthGRPCAndConnectFlows(t *testing.T) {
 		if first.GetTokenType() != "Bearer" || first.GetExpiresIn() != 900 || first.GetRefreshToken() == "" {
 			t.Fatalf("unexpected token fields: %+v", first)
 		}
-		if first.GetUser().GetDisplayName() != "Olga" ||
+		if first.GetUser().GetId() == "" ||
 			first.GetUser().GetEntitlement().GetTier() != reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_FREE ||
 			first.GetUser().GetEntitlement().GetStatus() != reflectionreadv1.EntitlementStatus_ENTITLEMENT_STATUS_ACTIVE ||
 			first.GetUser().GetQuota().GetVoiceMinutesLimit() != 10 ||
@@ -1039,19 +1036,6 @@ func TestAuthGRPCAndConnectFlows(t *testing.T) {
 				wantCode: connect.CodeInvalidArgument,
 			},
 			{
-				name: "apple rejects display name over 120 runes",
-				call: func(ctx context.Context) error {
-					_, err := grpcClient.SignInWithApple(ctx, connect.NewRequest(&reflectionreadv1.SignInWithAppleRequest{
-						IdToken:           "abc",
-						AuthorizationCode: "code-1",
-						Nonce:             "nonce-12345678",
-						DisplayName:       new(strings.Repeat("a", 121)),
-					}))
-					return err
-				},
-				wantCode: connect.CodeInvalidArgument,
-			},
-			{
 				name: "google rejects empty id token",
 				call: func(ctx context.Context) error {
 					_, err := grpcClient.SignInWithGoogle(ctx, connect.NewRequest(&reflectionreadv1.SignInWithGoogleRequest{
@@ -1166,7 +1150,7 @@ func TestAuthGRPCAndConnectFlows(t *testing.T) {
 
 	t.Run("expired refresh token is rejected", func(t *testing.T) {
 		current := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
-		clockSvc := auth.NewService(auth.ServiceConfig{
+		clockSvc := auth.NewService(&auth.ServiceConfig{
 			Pool:           appPool,
 			GoogleVerifier: auth.NewRemoteOIDCVerifier(t.Context(), "https://accounts.google.com", googleJWKS.URL, "google-ios-client-id", googleJWKS.Client()),
 			TokenSigner:    signer,
@@ -1193,67 +1177,6 @@ func TestAuthGRPCAndConnectFlows(t *testing.T) {
 		current = current.Add(25 * time.Hour)
 		if _, err := clockSvc.Refresh(t.Context(), resp.RefreshToken); !errors.Is(err, auth.ErrInvalidToken) {
 			t.Fatalf("expired Refresh err = %v, want %v", err, auth.ErrInvalidToken)
-		}
-	})
-
-	t.Run("signs avatar_url when avatar_gcs_key is set and degrades gracefully on signing failure", func(t *testing.T) {
-		var failSign bool
-		avatarSvc := auth.NewService(auth.ServiceConfig{
-			Pool:           appPool,
-			GoogleVerifier: auth.NewRemoteOIDCVerifier(t.Context(), "https://accounts.google.com", googleJWKS.URL, "google-ios-client-id", googleJWKS.Client()),
-			TokenSigner:    signer,
-			SignAvatarURL: func(_ context.Context, objectKey string) (string, error) {
-				if failSign {
-					return "", errors.New("iam signBlob unavailable")
-				}
-				return "https://storage.googleapis.com/reflection-read-user-media/" + objectKey + "?signed=1", nil
-			},
-		})
-
-		rawNonce := "google-avatar-nonce-123"
-		idToken := signRSAIDToken(t, googleRSA, "google-1", jwt.MapClaims{
-			"iss":   "https://accounts.google.com",
-			"aud":   "google-ios-client-id",
-			"sub":   "google-avatar-" + uuid.NewV7().String(),
-			"nonce": sha256Hex(rawNonce),
-			"iat":   time.Now().Unix(),
-			"exp":   time.Now().Add(10 * time.Minute).Unix(),
-		})
-
-		signedIn, err := avatarSvc.SignInWithGoogle(t.Context(), idToken, rawNonce)
-		if err != nil {
-			t.Fatalf("SignInWithGoogle: %v", err)
-		}
-		cleanupUser(signedIn.User.ID)
-
-		uid, err := uuid.Parse(signedIn.User.ID)
-		if err != nil {
-			t.Fatalf("parse user id: %v", err)
-		}
-		avatarKey := "users/" + uid.String() + "/avatars/pic.webp"
-		if err := db.WithTenantTx(t.Context(), appPool, uid, func(tx pgx.Tx) error {
-			_, execErr := tx.Exec(t.Context(), "UPDATE users SET avatar_gcs_key = $2 WHERE id = $1", uid.String(), avatarKey)
-			return execErr
-		}); err != nil {
-			t.Fatalf("set avatar_gcs_key: %v", err)
-		}
-
-		refreshed, err := avatarSvc.Refresh(t.Context(), signedIn.RefreshToken)
-		if err != nil {
-			t.Fatalf("Refresh with avatar: %v", err)
-		}
-		wantURL := "https://storage.googleapis.com/reflection-read-user-media/" + avatarKey + "?signed=1"
-		if refreshed.User.AvatarURL == nil || *refreshed.User.AvatarURL != wantURL {
-			t.Fatalf("AvatarURL = %v, want %q", refreshed.User.AvatarURL, wantURL)
-		}
-
-		failSign = true
-		degraded, err := avatarSvc.Refresh(t.Context(), refreshed.RefreshToken)
-		if err != nil {
-			t.Fatalf("Refresh should succeed when avatar signing fails: %v", err)
-		}
-		if degraded.User.AvatarURL != nil {
-			t.Fatalf("AvatarURL = %v, want nil on signing failure", degraded.User.AvatarURL)
 		}
 	})
 }

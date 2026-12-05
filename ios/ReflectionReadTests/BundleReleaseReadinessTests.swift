@@ -36,8 +36,6 @@ struct BundleReleaseReadinessTests {
 
     private static let collectedDataTypeCases: [CollectedDataTypeCase] = [
         CollectedDataTypeCase(name: "User ID", dataType: "NSPrivacyCollectedDataTypeUserID"),
-        CollectedDataTypeCase(name: "Email Address", dataType: "NSPrivacyCollectedDataTypeEmailAddress"),
-        CollectedDataTypeCase(name: "Name", dataType: "NSPrivacyCollectedDataTypeName"),
         CollectedDataTypeCase(name: "Audio Data", dataType: "NSPrivacyCollectedDataTypeAudioData"),
         CollectedDataTypeCase(name: "Photos or Videos", dataType: "NSPrivacyCollectedDataTypePhotosorVideos"),
         CollectedDataTypeCase(name: "Other User Content", dataType: "NSPrivacyCollectedDataTypeOtherUserContent"),
@@ -110,6 +108,16 @@ struct BundleReleaseReadinessTests {
         #expect(linked == true)
         #expect(tracking == false)
         #expect(purposes.contains("NSPrivacyCollectedDataTypePurposeAppFunctionality"))
+    }
+
+    @Test
+    func privacyManifestOmitsEmailAndNameInZeroKnowledgeMode() throws {
+        let manifest = try loadPrivacyManifest()
+        let dataTypes = try #require(manifest["NSPrivacyCollectedDataTypes"] as? [[String: Any]])
+        let declared = Set(dataTypes.compactMap { $0["NSPrivacyCollectedDataType"] as? String })
+
+        #expect(declared.contains("NSPrivacyCollectedDataTypeEmailAddress") == false)
+        #expect(declared.contains("NSPrivacyCollectedDataTypeName") == false)
     }
 
     @Test
