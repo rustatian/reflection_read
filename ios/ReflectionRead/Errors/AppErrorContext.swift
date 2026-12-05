@@ -1,0 +1,47 @@
+import Foundation
+
+enum AppErrorContext: Sendable, Equatable {
+    case generateReflection
+    case generateInsight
+    case transcribeVoice
+    case recordVoice
+    case playAudio
+    case saveNote
+    case deleteNote
+    case saveAction
+    case updateBook
+    case deleteBook
+    case addBook
+    case searchBooks
+    case updateProfile
+    case exportData
+    case updateConsent
+    case deleteAccount
+    case signIn
+    case billing
+    case vault
+
+    var defaultTitle: String {
+        switch self {
+        case .generateReflection: "Could Not Generate Reflection"
+        case .generateInsight: "Could Not Refresh Insights"
+        case .transcribeVoice: "Could Not Transcribe Voice Note"
+        case .recordVoice: "Could Not Record Voice Note"
+        case .playAudio: "Could Not Play Voice Note"
+        case .saveNote: "Could Not Save Note"
+        case .deleteNote: "Could Not Delete Note"
+        case .saveAction: "Could Not Save Action"
+        case .updateBook: "Could Not Update Book"
+        case .deleteBook: "Could Not Delete Book"
+        case .addBook: "Could Not Add Book"
+        case .searchBooks: "Could Not Search Books"
+        case .updateProfile: "Could Not Update Profile"
+        case .exportData: "Could Not Export Data"
+        case .updateConsent: "Could Not Update AI Setting"
+        case .deleteAccount: "Could Not Delete Account"
+        case .signIn: "Could Not Sign In"
+        case .billing: "Subscription Unavailable"
+        case .vault: "Encryption Vault Unavailable"
+        }
+    }
+}
