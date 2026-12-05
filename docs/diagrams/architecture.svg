@@ -148,7 +148,7 @@
   <text x="770" y="298" class="sans card-title" fill="#1b6e42">Google Cloud Storage (GCS)</text>
   <text x="1038" y="298" text-anchor="end" class="mono" font-size="9.5" fill="#1b6e42">europe-west4</text>
   <text x="770" y="326" class="mono code-b">reflection-read-user-media (private)</text>
-  <text x="770" y="342" class="sans muted">Opaque RRE1 .enc blobs only (5 GiB cap)</text>
+  <text x="770" y="342" class="sans muted">Pro E2EE RRE1 .enc blobs (5 GiB cap)</text>
   <text x="770" y="360" class="mono code-b">reflection-read-catalog-covers (public)</text>
   <text x="770" y="375" class="sans muted">Static public catalog cover URLs</text>
 
