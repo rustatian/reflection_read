@@ -84,6 +84,25 @@ public enum ProtoMapper: Sendable {
         )
     }
 
+    public static func mapVault(_ proto: Reflectionread_V1_UserVault) throws(APIError) -> UserVaultInfo {
+        guard proto.vaultVersion >= 1,
+              proto.recoveryKeyVersion >= 1,
+              !proto.kdfID.isEmpty,
+              proto.recoverySalt.count == VaultCrypto.saltByteCount,
+              !proto.wrappedMasterKey.isEmpty else {
+            throw .unavailable("Received incomplete vault metadata from the server.")
+        }
+        return UserVaultInfo(
+            vaultVersion: proto.vaultVersion,
+            kdfID: proto.kdfID,
+            recoverySalt: proto.recoverySalt,
+            wrappedMasterKey: proto.wrappedMasterKey,
+            recoveryKeyVersion: proto.recoveryKeyVersion,
+            createdAt: proto.hasCreatedAt ? proto.createdAt.date : .distantPast,
+            updatedAt: proto.hasUpdatedAt ? proto.updatedAt.date : .distantPast
+        )
+    }
+
     private static func mapTier(_ proto: Reflectionread_V1_SubscriptionTier) -> SubscriptionTier {
         switch proto {
         case .free: .free

@@ -26,6 +26,7 @@ import (
 	"github.com/rustatian/reflection_read/backend/internal/media"
 	"github.com/rustatian/reflection_read/backend/internal/server"
 	"github.com/rustatian/reflection_read/backend/internal/tasks"
+	"github.com/rustatian/reflection_read/backend/internal/vault"
 )
 
 type apiApp struct {
@@ -37,6 +38,7 @@ type apiApp struct {
 	insightSvc       *insights.Service
 	syncSvc          *deltas.Service
 	billingSvc       *billing.Service
+	vaultSvc         *vault.Service
 	taskOIDCVerifier tasks.OIDCVerifier
 	transcribeWorker *tasks.TranscribeWorker
 	reflectWorker    *tasks.ReflectWorker
@@ -53,6 +55,7 @@ type appDeps struct {
 	insights       insights.ServiceConfig
 	sync           deltas.ServiceConfig
 	billing        billing.ServiceConfig
+	vault          vault.ServiceConfig
 	mediaStore     *media.GCSStore
 	envelopeCipher *envelope.Cipher
 }
@@ -98,6 +101,10 @@ func newAppDeps(pool *pgxpool.Pool, logger *slog.Logger, limits apiLimits) *appD
 			Pool:        pool,
 			QuotaLimits: limits.quota,
 			Logger:      logger,
+		},
+		vault: vault.ServiceConfig{
+			Pool:   pool,
+			Logger: logger,
 		},
 	}
 }
@@ -155,6 +162,7 @@ func newAPIApp(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, logger *
 	app.insightSvc = insights.NewService(&deps.insights)
 	app.syncSvc = deltas.NewService(&deps.sync)
 	app.billingSvc = billing.NewService(&deps.billing)
+	app.vaultSvc = vault.NewService(&deps.vault)
 
 	ok = true
 	return app, nil
@@ -172,6 +180,7 @@ func (a *apiApp) Handler(pinger func(context.Context) error) http.Handler {
 		insights.RegisterConnectRoutes(mux, a.insightSvc, a.signer, a.meSvc, a.logger)
 		deltas.RegisterConnectRoutes(mux, a.syncSvc, a.signer)
 		billing.RegisterConnectRoutes(mux, a.billingSvc, a.signer)
+		vault.RegisterConnectRoutes(mux, a.vaultSvc, a.signer)
 		if a.billingSvc != nil && a.billingSvc.HasWebhookSecret() {
 			billing.RegisterWebhookRoute(mux, a.billingSvc, a.logger)
 		}

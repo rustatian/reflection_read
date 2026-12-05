@@ -51,7 +51,7 @@
   <text x="310" y="124" text-anchor="end" class="mono" font-size="9.5" fill="#1b6e42">gRPC / h2c</text>
   <text x="42" y="153" class="sans body">Library, Book Notes, Reflection, Insights, Me</text>
   <text x="42" y="172" class="mono code">SwiftData + Outbox (UUIDv7, Idempotency)</text>
-  <text x="42" y="191" class="mono code">32 kbps AAC/M4A voice (&lt;=5m, &lt;=2 MiB)</text>
+  <text x="42" y="191" class="mono code">CryptoKit E2EE Vault + 32 kbps AAC voice</text>
   <text x="42" y="210" class="sans body">Direct GCS V4 Signed PUT / GET for media</text>
   <rect x="42" y="224" width="98" height="18" rx="4" fill="#e7f5ed" stroke="#96c7b1" stroke-width="0.9"/>
   <text x="91" y="236.5" text-anchor="middle" class="mono" font-size="9.2" font-weight="700" fill="#1b6e42">iOS Core Sync</text>
@@ -87,23 +87,25 @@
   <rect x="392" y="116" width="296" height="196" rx="10" fill="#ffffff" stroke="#185c56" stroke-width="1.6"/>
   <path d="M 392 126 Q 392 116 402 116 L 678 116 Q 688 116 688 126 L 688 144 L 392 144 Z" fill="#e4f1ef"/>
   <text x="406" y="134" class="sans card-title" fill="#185c56">ConnectRPC Services (cmd/api)</text>
-  <text x="674" y="134" text-anchor="end" class="mono" font-size="9.5" fill="#185c56">7 services</text>
+  <text x="674" y="134" text-anchor="end" class="mono" font-size="9.5" fill="#185c56">8 services</text>
 
-  <text x="406" y="162" class="mono code-b">AuthService</text>
-  <text x="504" y="162" class="sans muted">OIDC sign-in, refresh, logout</text>
-  <text x="406" y="180" class="mono code-b">MeService</text>
-  <text x="504" y="180" class="sans muted">profile, consent, export, delete</text>
-  <text x="406" y="198" class="mono code-b">BookService</text>
-  <text x="504" y="198" class="sans muted">search, covers, skill tags</text>
-  <text x="406" y="216" class="mono code-b">LibraryService</text>
-  <text x="504" y="216" class="sans muted">books, notes, voice, reflect</text>
-  <text x="406" y="234" class="mono code-b">InsightService</text>
-  <text x="504" y="234" class="sans muted">totals, themes, refresh</text>
-  <text x="406" y="252" class="mono code-b">SyncService</text>
-  <text x="504" y="252" class="sans muted">PullDelta (MVCC cursor)</text>
-  <text x="406" y="270" class="mono code-b">BillingService</text>
-  <text x="504" y="270" class="sans muted">SyncBilling (RevenueCat)</text>
-  <text x="406" y="294" class="sans muted">Probes: /health, /ready; Legal: /privacy, /support</text>
+  <text x="406" y="160" class="mono code-b">AuthService</text>
+  <text x="504" y="160" class="sans muted">OIDC sign-in, refresh, logout</text>
+  <text x="406" y="176" class="mono code-b">MeService</text>
+  <text x="504" y="176" class="sans muted">profile, consent, export, delete</text>
+  <text x="406" y="192" class="mono code-b">VaultService</text>
+  <text x="504" y="192" class="sans muted">E2EE vault wrap, key rotation</text>
+  <text x="406" y="208" class="mono code-b">BookService</text>
+  <text x="504" y="208" class="sans muted">search, covers, skill tags</text>
+  <text x="406" y="224" class="mono code-b">LibraryService</text>
+  <text x="504" y="224" class="sans muted">books, notes, voice, reflect</text>
+  <text x="406" y="240" class="mono code-b">InsightService</text>
+  <text x="504" y="240" class="sans muted">totals, themes, refresh</text>
+  <text x="406" y="256" class="mono code-b">SyncService</text>
+  <text x="504" y="256" class="sans muted">PullDelta (MVCC cursor)</text>
+  <text x="406" y="272" class="mono code-b">BillingService</text>
+  <text x="504" y="272" class="sans muted">SyncBilling (RevenueCat)</text>
+  <text x="406" y="296" class="sans muted">Probes: /health, /ready; Legal: /privacy, /support</text>
 
   <!-- Card 2B: Async AI Workers, Webhooks & Cost Guards -->
   <rect x="392" y="324" width="296" height="130" rx="10" fill="#ffffff" stroke="#ddb775" stroke-width="1.6"/>
@@ -126,7 +128,7 @@
   <path d="M 392 476 Q 392 466 402 466 L 678 466 Q 688 466 688 476 L 688 492 L 392 492 Z" fill="#e7f0fb"/>
   <text x="406" y="483" class="sans card-title" fill="#1c559c">Migration Job (cmd/migrate)</text>
   <text x="674" y="483" text-anchor="end" class="mono" font-size="9.5" fill="#1c559c">Goose SQL</text>
-  <text x="406" y="508" class="sans muted">Separate migrator role, 00001..00008, advisory lock</text>
+  <text x="406" y="508" class="sans muted">Separate migrator role, 00001..00009, advisory lock</text>
 
   <!-- ================= COLUMN 3: GCP DATA, STORAGE & EXTERNAL ================= -->
   <rect x="756" y="78" width="212" height="20" rx="10" fill="#e7f0fb" stroke="#9bbbe6" stroke-width="1"/>
@@ -139,8 +141,8 @@
   <text x="1038" y="124" text-anchor="end" class="mono" font-size="9.5" fill="#1c559c">Private IP</text>
   <text x="770" y="152" class="mono code">Direct VPC Egress (10.10.0.0/24 -&gt; .3)</text>
   <text x="770" y="170" class="mono code">app_user (NOBYPASSRLS) + FORCE RLS</text>
-  <text x="770" y="188" class="mono code">17 tenant tables + 2 catalog (pg_trgm)</text>
-  <text x="770" y="206" class="mono code">user_keys (Cloud KMS DEK, crypto-shred)</text>
+  <text x="770" y="188" class="mono code">18 tenant tables + 2 catalog (pg_trgm)</text>
+  <text x="770" y="206" class="mono code">user_vaults (E2EE wrap) + user_keys</text>
   <text x="770" y="224" class="mono code">entitlements, iap_events, usage_ledger</text>
   <text x="770" y="246" class="sans muted">TLS ENCRYPTED_ONLY; no public database IP</text>
 

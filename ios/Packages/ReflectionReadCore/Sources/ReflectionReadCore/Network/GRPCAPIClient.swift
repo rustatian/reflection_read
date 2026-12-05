@@ -5,7 +5,7 @@ import GRPCProtobuf
 import ReflectionReadProto
 import SwiftProtobuf
 
-public struct GRPCAPIClient: APIClientProtocol {
+public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol {
     public let endpoint: APIEndpoint
     private let tokenCoordinator: SessionTokenCoordinator
     private let timeout: Duration
@@ -358,6 +358,64 @@ public struct GRPCAPIClient: APIClientProtocol {
             entitlement: ProtoMapper.mapEntitlement(response.entitlement),
             quota: ProtoMapper.mapQuota(response.quota)
         )
+    }
+
+    public func getVault() async throws(APIError) -> UserVaultInfo {
+        let options = callOptions()
+        let response = try await runAuthenticatedRPC { grpcClient in
+            let client = Reflectionread_V1_VaultService.Client(wrapping: grpcClient)
+            return try await client.getVault(Reflectionread_V1_GetVaultRequest(), options: options)
+        }
+        guard response.hasVault else {
+            throw .unavailable("Received empty vault response from the server.")
+        }
+        return try ProtoMapper.mapVault(response.vault)
+    }
+
+    public func createVault(
+        vaultVersion: UInt32,
+        kdfID: String,
+        recoverySalt: Data,
+        wrappedMasterKey: Data
+    ) async throws(APIError) -> UserVaultInfo {
+        let request = Reflectionread_V1_CreateVaultRequest.with {
+            $0.vaultVersion = vaultVersion
+            $0.kdfID = kdfID
+            $0.recoverySalt = recoverySalt
+            $0.wrappedMasterKey = wrappedMasterKey
+        }
+        let options = callOptions()
+        let response = try await runAuthenticatedRPC { grpcClient in
+            let client = Reflectionread_V1_VaultService.Client(wrapping: grpcClient)
+            return try await client.createVault(request, options: options)
+        }
+        guard response.hasVault else {
+            throw .unavailable("Received empty vault response from the server.")
+        }
+        return try ProtoMapper.mapVault(response.vault)
+    }
+
+    public func rotateRecoveryKey(
+        expectedRecoveryKeyVersion: UInt32,
+        kdfID: String,
+        recoverySalt: Data,
+        wrappedMasterKey: Data
+    ) async throws(APIError) -> UserVaultInfo {
+        let request = Reflectionread_V1_RotateRecoveryKeyRequest.with {
+            $0.expectedRecoveryKeyVersion = expectedRecoveryKeyVersion
+            $0.kdfID = kdfID
+            $0.recoverySalt = recoverySalt
+            $0.wrappedMasterKey = wrappedMasterKey
+        }
+        let options = callOptions()
+        let response = try await runAuthenticatedRPC { grpcClient in
+            let client = Reflectionread_V1_VaultService.Client(wrapping: grpcClient)
+            return try await client.rotateRecoveryKey(request, options: options)
+        }
+        guard response.hasVault else {
+            throw .unavailable("Received empty vault response from the server.")
+        }
+        return try ProtoMapper.mapVault(response.vault)
     }
 
     private func idempotencyMetadata(_ key: String) -> Metadata {

@@ -6,6 +6,7 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Bindable var sessionStore: AuthSessionStore
     @Bindable var billingCoordinator: BillingCoordinator
+    @Bindable var vaultCoordinator: VaultCoordinator
     let syncCoordinator: AppSyncCoordinator?
     let googleClientID: String
     var previewLibraryRoute: LibraryRoute?
@@ -38,6 +39,7 @@ struct RootView: View {
                     profile: profile,
                     sessionStore: sessionStore,
                     billingCoordinator: billingCoordinator,
+                    vaultCoordinator: vaultCoordinator,
                     syncCoordinator: syncCoordinator,
                     previewLibraryRoute: previewLibraryRoute,
                     previewOpensTimeline: previewOpensTimeline,
@@ -48,7 +50,10 @@ struct RootView: View {
         }
         .sheet(
             isPresented: $sessionStore.showAIConsentSheet,
-            onDismiss: { sessionStore.handleConsentSheetDismissed() }
+            onDismiss: {
+                sessionStore.handleConsentSheetDismissed()
+                vaultCoordinator.presentUnlockIfNeeded()
+            }
         ) {
             AIConsentSheetView(sessionStore: sessionStore)
                 .presentationDetents([.large])
@@ -60,6 +65,24 @@ struct RootView: View {
         ) {
             ProPaywallSheetView(billingCoordinator: billingCoordinator)
                 .presentationDetents([.large])
+        }
+        .sheet(
+            item: $vaultCoordinator.activeSheet,
+            onDismiss: { vaultCoordinator.clearPendingRecoveryKey() }
+        ) { sheet in
+            if case let .signedIn(profile) = sessionStore.state {
+                switch sheet {
+                case .setup:
+                    VaultSetupSheetView(userID: profile.id, coordinator: vaultCoordinator)
+                        .presentationDetents([.large])
+                case .unlock:
+                    VaultUnlockSheetView(userID: profile.id, coordinator: vaultCoordinator)
+                        .presentationDetents([.large])
+                case .rotate:
+                    VaultRotateKeySheetView(userID: profile.id, coordinator: vaultCoordinator)
+                        .presentationDetents([.large])
+                }
+            }
         }
         .task {
             await sessionStore.restoreSession()
@@ -75,6 +98,10 @@ struct RootView: View {
                     Task {
                         await billingCoordinator.identifyUser(userID: newProfile.id)
                     }
+                    vaultCoordinator.startRefresh(
+                        userID: newProfile.id,
+                        allowAutoPresentUnlock: !sessionStore.showAIConsentSheet
+                    )
                 }
                 guard let syncCoordinator else { return }
                 syncCoordinator.startMonitoring()
@@ -89,7 +116,8 @@ struct RootView: View {
                     }
                 }
             } else {
-                if case .signedIn = oldState {
+                if case let .signedIn(oldProfile) = oldState {
+                    vaultCoordinator.handleSignOut(userID: oldProfile.id)
                     Task {
                         await billingCoordinator.resetUser()
                     }
