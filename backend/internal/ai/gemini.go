@@ -20,14 +20,10 @@ const (
 	// DefaultGeminiLocation is the EU Vertex AI endpoint location.
 	DefaultGeminiLocation = "eu"
 
-	defaultAIInputMicrosPerMillion     int64 = 300_000
-	defaultAIOutputMicrosPerMillion    int64 = 2_500_000
+	defaultAIInputMicrosPerMillion     int64 = 1_500_000
+	defaultAIOutputMicrosPerMillion    int64 = 7_500_000
 	defaultSkillInputMicrosPerMillion  int64 = 100_000
 	defaultSkillOutputMicrosPerMillion int64 = 400_000
-
-	defaultTranscribeThinkingBudget int32 = 0
-	defaultReflectThinkingBudget    int32 = 512
-	defaultInsightThinkingBudget    int32 = 512
 
 	maxTranscriptRunes       = 20_000
 	maxSectionTextRunes      = 4_000
@@ -127,7 +123,7 @@ func NewGeminiClient(ctx context.Context, cfg *GeminiConfig) (*GeminiClient, err
 	}, nil
 }
 
-// TranscribeAudio sends inline audio bytes to Vertex AI with ThinkingBudget=0 and returns the transcript.
+// TranscribeAudio sends inline audio bytes to Vertex AI with LOW thinking level and returns the transcript.
 func (g *GeminiClient) TranscribeAudio(ctx context.Context, in *TranscribeInput) (*TranscribeResult, error) {
 	var prompt strings.Builder
 	prompt.WriteString("Transcribe this reader's voice note accurately into clean text.\n")
@@ -152,8 +148,7 @@ func (g *GeminiClient) TranscribeAudio(ctx context.Context, in *TranscribeInput)
 		g.aiModel,
 		[]*genai.Content{content},
 		&genai.GenerateContentConfig{
-			Temperature:    new(float32(0.0)),
-			ThinkingConfig: &genai.ThinkingConfig{ThinkingBudget: new(defaultTranscribeThinkingBudget)},
+			ThinkingConfig: &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow},
 		},
 	)
 	if err != nil {
@@ -180,13 +175,12 @@ type structuredReflectionJSON struct {
 	SummaryShort        string   `json:"summary_short"`
 }
 
-// GenerateReflection synthesizes a structured book reflection with bounded thinking budget.
+// GenerateReflection synthesizes a structured book reflection with MaxOutputTokens=4096 and LOW thinking level.
 func (g *GeminiClient) GenerateReflection(ctx context.Context, in *ReflectInput) (*ReflectResult, error) {
 	prompt := buildReflectionPrompt(in)
 	genCfg := &genai.GenerateContentConfig{
-		Temperature:      new(float32(0.3)),
 		MaxOutputTokens:  4096,
-		ThinkingConfig:   &genai.ThinkingConfig{ThinkingBudget: new(defaultReflectThinkingBudget)},
+		ThinkingConfig:   &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow},
 		ResponseMIMEType: "application/json",
 		ResponseSchema:   reflectionResponseSchema(),
 	}
@@ -235,13 +229,12 @@ type structuredInsightJSON struct {
 	KeyInsight string `json:"key_insight"`
 }
 
-// GenerateInsight synthesizes a period reading insight with MaxOutputTokens=4096 and bounded thinking.
+// GenerateInsight synthesizes a period reading insight with MaxOutputTokens=4096 and LOW thinking level.
 func (g *GeminiClient) GenerateInsight(ctx context.Context, in *InsightInput) (*InsightResult, error) {
 	prompt := buildInsightPrompt(in)
 	genCfg := &genai.GenerateContentConfig{
-		Temperature:      new(float32(0.3)),
 		MaxOutputTokens:  4096,
-		ThinkingConfig:   &genai.ThinkingConfig{ThinkingBudget: new(defaultInsightThinkingBudget)},
+		ThinkingConfig:   &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow},
 		ResponseMIMEType: "application/json",
 		ResponseSchema: &genai.Schema{
 			Type: genai.TypeObject,
@@ -297,8 +290,7 @@ func (g *GeminiClient) SuggestBookSkills(ctx context.Context, in *SkillsInput) (
 	}
 
 	genCfg := &genai.GenerateContentConfig{
-		Temperature:      new(float32(0.2)),
-		MaxOutputTokens:  128,
+		MaxOutputTokens:  256,
 		ResponseMIMEType: "application/json",
 		ResponseSchema: &genai.Schema{
 			Type: genai.TypeObject,

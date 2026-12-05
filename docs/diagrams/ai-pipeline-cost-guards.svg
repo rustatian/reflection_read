@@ -66,7 +66,7 @@
   <text x="568" y="122" class="sans card-title" fill="#8f5a0d">3. Stateless EU Fallback</text>
   <text x="568" y="149" class="mono code">AiService.TranscribeAudio</text>
   <text x="568" y="166" class="sans body">Polish &amp; 100+ locales in RAM</text>
-  <text x="568" y="185" class="sans muted">ThinkingBudget=0; 0 DB/log writes</text>
+  <text x="568" y="185" class="sans muted">ThinkingLevel=LOW; 0 DB/log writes</text>
 
   <line x1="788" y1="154" x2="816" y2="154" stroke="#1b6e42" stroke-width="1.6" marker-end="url(#arr-green)"/>
 
@@ -134,7 +134,7 @@
   <path d="M 868 269 Q 868 260 877 260 L 1043 260 Q 1052 260 1052 269 L 1052 284 L 868 284 Z" fill="#e7f5ed"/>
   <text x="880" y="276" class="sans card-title" fill="#1b6e42">5. EU Vertex AI</text>
   <text x="880" y="303" class="mono code">gemini-4-hydrogen (eu)</text>
-  <text x="880" y="320" class="mono code">Budget=512, Max=4096</text>
+  <text x="880" y="320" class="mono code">Level=LOW, Max=4096</text>
   <text x="880" y="337" class="sans body">Strict JSON -> client</text>
   <text x="880" y="356" class="sans muted">iOS encrypts &amp; saves</text>
 

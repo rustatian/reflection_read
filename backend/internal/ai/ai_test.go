@@ -7,8 +7,10 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json/v2"
 	"encoding/pem"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -139,9 +141,175 @@ func TestUsageFromResponseCountsThoughtsTokens(t *testing.T) {
 	if u.OutputTokens != 1000 {
 		t.Fatalf("output tokens = %d, want 1000 (200 candidates + 800 thoughts)", u.OutputTokens)
 	}
-	// 1000 * 0.3 + 1000 * 2.5 = 2800 micros.
-	if u.CostMicros != 2800 {
-		t.Fatalf("cost micros = %d, want 2800", u.CostMicros)
+	// 1000 * 1.5 + 1000 * 7.5 = 9000 micros (gemini-4-hydrogen Standard pricing).
+	if u.CostMicros != 9000 {
+		t.Fatalf("cost micros = %d, want 9000", u.CostMicros)
+	}
+}
+
+func TestGeminiClientWireGenerationConfig(t *testing.T) {
+	t.Parallel()
+
+	type wireRequest struct {
+		GenerationConfig struct {
+			Temperature     *float64 `json:"temperature"`
+			MaxOutputTokens *int32   `json:"maxOutputTokens"`
+			ThinkingConfig  *struct {
+				ThinkingBudget *int32 `json:"thinkingBudget"`
+				ThinkingLevel  string `json:"thinkingLevel"`
+			} `json:"thinkingConfig"`
+		} `json:"generationConfig"`
+	}
+
+	tests := []struct {
+		name            string
+		responseText    string
+		call            func(context.Context, *GeminiClient) error
+		wantModel       string
+		wantLevel       string
+		wantMaxOutToken int32
+	}{
+		{
+			name:         "transcribe audio sends LOW thinkingLevel without thinkingBudget or temperature",
+			responseText: "Clean reader transcript.",
+			call: func(ctx context.Context, c *GeminiClient) error {
+				_, err := c.TranscribeAudio(ctx, &TranscribeInput{
+					AudioData:       []byte("fake-m4a"),
+					ContentType:     "audio/mp4",
+					DurationSeconds: 10,
+					BookTitle:       "DDIA",
+					BookAuthor:      "Martin Kleppmann",
+				})
+				return err
+			},
+			wantModel: DefaultAIModel,
+			wantLevel: string(genai.ThinkingLevelLow),
+		},
+		{
+			name:         "generate reflection sends LOW thinkingLevel without thinkingBudget or temperature",
+			responseText: `{"what_stayed":"A","where_stuck":"B","aha_moments":"C","personal_connections":"D","suggested_actions":["E"],"summary_short":"F"}`,
+			call: func(ctx context.Context, c *GeminiClient) error {
+				_, err := c.GenerateReflection(ctx, &ReflectInput{
+					BookTitle:  "DDIA",
+					BookAuthor: "Martin Kleppmann",
+					Notes:      []NoteInput{{Kind: "text", Content: "WAL ensures durability."}},
+				})
+				return err
+			},
+			wantModel:       DefaultAIModel,
+			wantLevel:       string(genai.ThinkingLevelLow),
+			wantMaxOutToken: 4096,
+		},
+		{
+			name:         "generate insight sends LOW thinkingLevel without thinkingBudget or temperature",
+			responseText: `{"key_insight":"Consistent focus on distributed reliability."}`,
+			call: func(ctx context.Context, c *GeminiClient) error {
+				_, err := c.GenerateInsight(ctx, &InsightInput{
+					Period:    "year",
+					BooksRead: 5,
+				})
+				return err
+			},
+			wantModel:       DefaultAIModel,
+			wantLevel:       string(genai.ThinkingLevelLow),
+			wantMaxOutToken: 4096,
+		},
+		{
+			name:         "suggest book skills omits thinkingBudget and temperature with 256 maxOutputTokens",
+			responseText: `{"skills":["Distributed Systems","Storage Engines","Data Engineering"]}`,
+			call: func(ctx context.Context, c *GeminiClient) error {
+				_, err := c.SuggestBookSkills(ctx, &SkillsInput{
+					Title:  "DDIA",
+					Author: "Martin Kleppmann",
+				})
+				return err
+			},
+			wantModel:       DefaultSkillModel,
+			wantMaxOutToken: 256,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				gotPath string
+				gotBody []byte
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotPath = r.URL.Path
+				body, readErr := io.ReadAll(r.Body)
+				if readErr != nil {
+					http.Error(w, readErr.Error(), http.StatusInternalServerError)
+					return
+				}
+				gotBody = body
+				resp := map[string]any{
+					"candidates": []map[string]any{
+						{
+							"content": map[string]any{
+								"role":  "model",
+								"parts": []map[string]any{{"text": tc.responseText}},
+							},
+						},
+					},
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.MarshalWrite(w, resp)
+			}))
+			t.Cleanup(srv.Close)
+
+			sdkClient, err := genai.NewClient(t.Context(), &genai.ClientConfig{
+				Backend:     genai.BackendVertexAI,
+				Project:     "test-project",
+				Location:    DefaultGeminiLocation,
+				HTTPClient:  srv.Client(),
+				HTTPOptions: genai.HTTPOptions{BaseURL: srv.URL},
+			})
+			if err != nil {
+				t.Fatalf("genai.NewClient: %v", err)
+			}
+
+			client := &GeminiClient{
+				client:     sdkClient,
+				aiModel:    DefaultAIModel,
+				skillModel: DefaultSkillModel,
+			}
+			if err := tc.call(t.Context(), client); err != nil {
+				t.Fatalf("GeminiClient call failed: %v", err)
+			}
+
+			if !strings.Contains(gotPath, "/models/"+tc.wantModel+":generateContent") {
+				t.Fatalf("request path = %q, want model %q", gotPath, tc.wantModel)
+			}
+
+			var req wireRequest
+			if err := json.Unmarshal(gotBody, &req); err != nil {
+				t.Fatalf("unmarshal captured wire body: %v (body=%s)", err, string(gotBody))
+			}
+
+			if req.GenerationConfig.ThinkingConfig != nil && req.GenerationConfig.ThinkingConfig.ThinkingBudget != nil {
+				t.Errorf("generationConfig.thinkingConfig.thinkingBudget = %d, want omitted", *req.GenerationConfig.ThinkingConfig.ThinkingBudget)
+			}
+			if tc.wantLevel != "" {
+				if req.GenerationConfig.ThinkingConfig == nil || req.GenerationConfig.ThinkingConfig.ThinkingLevel != tc.wantLevel {
+					t.Errorf("generationConfig.thinkingConfig = %+v, want thinkingLevel %q", req.GenerationConfig.ThinkingConfig, tc.wantLevel)
+				}
+			} else if req.GenerationConfig.ThinkingConfig != nil {
+				t.Errorf("generationConfig.thinkingConfig = %+v, want omitted", req.GenerationConfig.ThinkingConfig)
+			}
+			if req.GenerationConfig.Temperature != nil {
+				t.Errorf("generationConfig.temperature = %v, want omitted", *req.GenerationConfig.Temperature)
+			}
+			if tc.wantMaxOutToken > 0 {
+				if req.GenerationConfig.MaxOutputTokens == nil || *req.GenerationConfig.MaxOutputTokens != tc.wantMaxOutToken {
+					t.Errorf("generationConfig.maxOutputTokens = %v, want %d", req.GenerationConfig.MaxOutputTokens, tc.wantMaxOutToken)
+				}
+			} else if req.GenerationConfig.MaxOutputTokens != nil {
+				t.Errorf("generationConfig.maxOutputTokens = %d, want omitted", *req.GenerationConfig.MaxOutputTokens)
+			}
+		})
 	}
 }
 
