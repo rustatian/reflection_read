@@ -43,17 +43,15 @@ struct BundleReleaseReadinessTests {
     ]
 
     @Test
-    func exportComplianceConfigAvoidsFalseExemptionAndMissingCode() throws {
-        let usesNonExempt = Bundle.main.object(forInfoDictionaryKey: "ITSAppUsesNonExemptEncryption") as? Bool
-        let complianceCode = (Bundle.main.object(forInfoDictionaryKey: "ITSEncryptionExportComplianceCode") as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    func exportComplianceConfigDeclaresAppleOSOnlyExemption() throws {
+        let usesNonExempt = try #require(
+            Bundle.main.object(forInfoDictionaryKey: "ITSAppUsesNonExemptEncryption") as? Bool
+        )
+        let complianceCode = Bundle.main.object(forInfoDictionaryKey: "ITSEncryptionExportComplianceCode") as? String
 
-        // Client-side E2EE is non-exempt: omit until Apple issues an ITSEncryptionExportComplianceCode (avoids ITMS-90592).
-        #expect(usesNonExempt != false)
-        if usesNonExempt == true {
-            let code = try #require(complianceCode)
-            #expect(code.isEmpty == false)
-        }
+        // All encryption calls stay inside Apple OS frameworks (CryptoKit, Security, Network, URLSession), so App Store Connect requires no export compliance document upload: https://developer.apple.com/documentation/bundleresources/information-property-list/itsappusesnonexemptencryption
+        #expect(usesNonExempt == false)
+        #expect(complianceCode == nil)
     }
 
     @Test
