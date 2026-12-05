@@ -11,21 +11,29 @@ public actor SyncEngine {
 
     var apiClient: (any APIClientProtocol)?
     var mediaClient: (any MediaTransferClientProtocol)?
+    var vaultCredentialsProvider: @Sendable () async -> VaultSyncCredentials? = { nil }
     var now: @Sendable () -> Date = { Date() }
     var dataGeneration: UInt64 = 0
-    var inFlightOutboxEntryID: String?
-    var inFlightOutboxEntityKey: String?
-    private var inFlightSync: Task<SyncReport, Error>?
+    var inFlightOutboxEntryIDs: Set<String> = []
+    var inFlightOutboxEntityKeys: Set<String> = []
+    private var inFlightSyncToken: UInt64 = 0
+    private var inFlightSync: (token: UInt64, task: Task<SyncReport, Error>)?
 
     public static func create(
         modelContainer: ModelContainer,
         apiClient: any APIClientProtocol,
         mediaClient: any MediaTransferClientProtocol,
+        vaultCredentialsProvider: @escaping @Sendable () async -> VaultSyncCredentials? = { nil },
         now: @escaping @Sendable () -> Date = { Date() }
     ) async -> SyncEngine {
         await Task.detached {
             let engine = SyncEngine(modelContainer: modelContainer)
-            await engine.configure(apiClient: apiClient, mediaClient: mediaClient, now: now)
+            await engine.configure(
+                apiClient: apiClient,
+                mediaClient: mediaClient,
+                vaultCredentialsProvider: vaultCredentialsProvider,
+                now: now
+            )
             return engine
         }.value
     }
@@ -33,10 +41,12 @@ public actor SyncEngine {
     private func configure(
         apiClient: any APIClientProtocol,
         mediaClient: any MediaTransferClientProtocol,
+        vaultCredentialsProvider: @escaping @Sendable () async -> VaultSyncCredentials?,
         now: @escaping @Sendable () -> Date
     ) {
         self.apiClient = apiClient
         self.mediaClient = mediaClient
+        self.vaultCredentialsProvider = vaultCredentialsProvider
         self.now = now
     }
 
@@ -49,6 +59,8 @@ public actor SyncEngine {
     ) throws(APIError) -> String {
         let timestamp = now()
         let resolvedLocalCoverPath = coverUpload?.localFilePath ?? customCoverLocalPath
+        let newCoverBlobID = coverUpload != nil ? UUIDv7.generate(now: timestamp) : nil
+
         let book = try fetchBook(id: mutation.id) ?? {
             let created = LocalBook(
                 id: mutation.id,
@@ -66,6 +78,7 @@ public actor SyncEngine {
                 status: mutation.status,
                 coverURLString: coverURLString,
                 customCoverLocalPath: resolvedLocalCoverPath,
+                customCoverBlobID: newCoverBlobID,
                 skillNames: mutation.skills,
                 startedAt: mutation.startedAt,
                 finishedAt: mutation.finishedAt,
@@ -76,6 +89,7 @@ public actor SyncEngine {
             return created
         }()
 
+        let previousCoverBlobID = book.customCoverBlobID
         book.catalogBookID = mutation.catalogBookID
         book.title = mutation.title
         book.author = mutation.author
@@ -94,47 +108,78 @@ public actor SyncEngine {
         if let resolvedLocalCoverPath {
             book.customCoverLocalPath = resolvedLocalCoverPath
         }
+        if let newCoverBlobID {
+            book.customCoverBlobID = newCoverBlobID
+        }
         book.skillNames = mutation.skills
         book.startedAt = mutation.startedAt
         book.finishedAt = mutation.finishedAt
         book.deletedAt = nil
         book.updatedAt = timestamp
 
-        try enqueueOutbox(
-            entityType: .book,
-            entityID: mutation.id,
-            operation: .addBook(mutation),
-            timestamp: timestamp
-        )
-        if let coverUpload {
+        if let coverUpload, let newCoverBlobID {
+            if let previousCoverBlobID, previousCoverBlobID != newCoverBlobID {
+                try scheduleBlobDeletion(blobID: previousCoverBlobID, timestamp: timestamp)
+            }
             try enqueueOutbox(
-                entityType: .book,
-                entityID: coverUpload.userBookID,
-                operation: .uploadBookCover(coverUpload),
+                entityType: .blob,
+                entityID: newCoverBlobID,
+                operation: .uploadEncryptedBlob(
+                    EncryptedBlobUploadPayload(
+                        blobID: newCoverBlobID,
+                        targetEntityType: .book,
+                        targetEntityID: mutation.id,
+                        localFilePath: coverUpload.localFilePath
+                    )
+                ),
                 timestamp: timestamp
             )
         }
+        try enqueueRecordUpsert(entityType: .book, recordID: mutation.id, timestamp: timestamp)
         try saveContext()
         return mutation.id
     }
 
     public func enqueueBookCoverUploadLocally(_ mutation: BookCoverUploadMutation) throws(APIError) {
-        let timestamp = now()
-        if let book = try fetchBook(id: mutation.userBookID) {
-            book.customCoverLocalPath = mutation.localFilePath
-            book.updatedAt = timestamp
+        guard let book = try fetchBook(id: mutation.userBookID) else {
+            throw .notFound("Book not found locally.")
         }
+        let timestamp = now()
+        if let previousBlobID = book.customCoverBlobID, !previousBlobID.isEmpty {
+            try scheduleBlobDeletion(blobID: previousBlobID, timestamp: timestamp)
+        }
+        let blobID = UUIDv7.generate(now: timestamp)
+        book.customCoverBlobID = blobID
+        book.customCoverLocalPath = mutation.localFilePath
+        book.updatedAt = timestamp
+
         try enqueueOutbox(
-            entityType: .book,
-            entityID: mutation.userBookID,
-            operation: .uploadBookCover(mutation),
+            entityType: .blob,
+            entityID: blobID,
+            operation: .uploadEncryptedBlob(
+                EncryptedBlobUploadPayload(
+                    blobID: blobID,
+                    targetEntityType: .book,
+                    targetEntityID: mutation.userBookID,
+                    localFilePath: mutation.localFilePath
+                )
+            ),
             timestamp: timestamp
         )
+        try enqueueRecordUpsert(entityType: .book, recordID: mutation.userBookID, timestamp: timestamp)
+        try saveContext()
+    }
+
+    public func setBookCustomCoverLocalPath(bookID: String, localPath: String) throws(APIError) {
+        guard let book = try fetchBook(id: bookID), book.deletedAt == nil else {
+            throw .notFound("Book not found locally.")
+        }
+        book.customCoverLocalPath = localPath
         try saveContext()
     }
 
     public func updateBookLocally(_ mutation: UpdateBookMutation) throws(APIError) {
-        guard let book = try fetchBook(id: mutation.id) else {
+        guard let book = try fetchBook(id: mutation.id), book.deletedAt == nil else {
             throw .notFound("Book not found locally.")
         }
 
@@ -172,12 +217,7 @@ public actor SyncEngine {
         )
         book.updatedAt = timestamp
 
-        try enqueueOutbox(
-            entityType: .book,
-            entityID: mutation.id,
-            operation: .updateBook(mutation),
-            timestamp: timestamp
-        )
+        try enqueueRecordUpsert(entityType: .book, recordID: mutation.id, timestamp: timestamp)
         try saveContext()
     }
 
@@ -185,62 +225,105 @@ public actor SyncEngine {
         let timestamp = now()
         let existingBook = try fetchBook(id: bookID)
         let bookKey = entityKey(.book, id: bookID)
-        let isInFlightForBook = inFlightOutboxEntityKey == bookKey
-        let hasSyncedOrInFlight = (existingBook?.syncSeq ?? 0) > 0 || isInFlightForBook
-        var coverPathToRemove: String?
+        let isBookInFlight = inFlightOutboxEntityKeys.contains(bookKey)
+        let bookSynced = (existingBook?.recordVersion ?? 0) > 0 || (existingBook?.syncSeq ?? 0) > 0 || isBookInFlight
+        var filesToRemove: [String] = []
 
         if let existingBook {
             existingBook.deletedAt = timestamp
             existingBook.updatedAt = timestamp
-            if !isInFlightForBook, let localCover = existingBook.customCoverLocalPath, !localCover.isEmpty {
-                coverPathToRemove = localCover
+            if let coverBlobID = existingBook.customCoverBlobID, !coverBlobID.isEmpty {
+                let blobInFlight = inFlightOutboxEntityKeys.contains(entityKey(.blob, id: coverBlobID))
+                try scheduleBlobDeletion(blobID: coverBlobID, timestamp: timestamp)
+                if !blobInFlight, let localCover = existingBook.customCoverLocalPath, !localCover.isEmpty {
+                    filesToRemove.append(localCover)
+                    existingBook.customCoverLocalPath = nil
+                }
+            } else if !isBookInFlight, let localCover = existingBook.customCoverLocalPath, !localCover.isEmpty {
+                filesToRemove.append(localCover)
                 existingBook.customCoverLocalPath = nil
             }
         }
 
-        let notes = try fetchNotes(forBookID: bookID)
-        var audioPathsToRemove: [String] = []
-        for note in notes {
+        for note in try fetchNotes(forBookID: bookID) {
             let noteKey = entityKey(.note, id: note.id)
+            let noteInFlight = inFlightOutboxEntityKeys.contains(noteKey)
+            let noteSynced = note.recordVersion > 0 || note.syncSeq > 0 || noteInFlight
             if note.deletedAt == nil {
                 note.deletedAt = timestamp
                 note.updatedAt = timestamp
             }
-            if inFlightOutboxEntityKey != noteKey, let localAudio = note.localAudioPath, !localAudio.isEmpty {
-                audioPathsToRemove.append(localAudio)
+            if let audioBlobID = note.audioBlobID, !audioBlobID.isEmpty {
+                let blobInFlight = inFlightOutboxEntityKeys.contains(entityKey(.blob, id: audioBlobID))
+                try scheduleBlobDeletion(blobID: audioBlobID, timestamp: timestamp)
+                if !blobInFlight, let localAudio = note.localAudioPath, !localAudio.isEmpty {
+                    filesToRemove.append(localAudio)
+                    note.localAudioPath = nil
+                }
+            } else if !noteInFlight, let localAudio = note.localAudioPath, !localAudio.isEmpty {
+                filesToRemove.append(localAudio)
                 note.localAudioPath = nil
             }
             try prunePendingOutbox(entityType: .note, entityID: note.id)
+            if noteSynced {
+                try enqueueOutbox(
+                    entityType: .note,
+                    entityID: note.id,
+                    operation: .deleteRecord(entityType: .note, recordID: note.id),
+                    timestamp: timestamp
+                )
+            }
         }
-        for reflection in try fetchReflections(forBookID: bookID) where reflection.deletedAt == nil {
-            reflection.deletedAt = timestamp
-            reflection.updatedAt = timestamp
+
+        for reflection in try fetchReflections(forBookID: bookID) {
+            let reflKey = entityKey(.reflection, id: reflection.id)
+            let reflSynced = reflection.recordVersion > 0 || reflection.syncSeq > 0 || inFlightOutboxEntityKeys.contains(reflKey)
+            if reflection.deletedAt == nil {
+                reflection.deletedAt = timestamp
+                reflection.updatedAt = timestamp
+            }
+            try prunePendingOutbox(entityType: .reflection, entityID: reflection.id)
+            if reflSynced {
+                try enqueueOutbox(
+                    entityType: .reflection,
+                    entityID: reflection.id,
+                    operation: .deleteRecord(entityType: .reflection, recordID: reflection.id),
+                    timestamp: timestamp
+                )
+            }
         }
-        let actions = try fetchActions(forBookID: bookID)
-        for action in actions {
+
+        for action in try fetchActions(forBookID: bookID) {
+            let actionKey = entityKey(.action, id: action.id)
+            let actionSynced = action.recordVersion > 0 || action.syncSeq > 0 || inFlightOutboxEntityKeys.contains(actionKey)
             if action.deletedAt == nil {
                 action.deletedAt = timestamp
                 action.updatedAt = timestamp
             }
             try prunePendingOutbox(entityType: .action, entityID: action.id)
+            if actionSynced {
+                try enqueueOutbox(
+                    entityType: .action,
+                    entityID: action.id,
+                    operation: .deleteRecord(entityType: .action, recordID: action.id),
+                    timestamp: timestamp
+                )
+            }
         }
 
         try prunePendingOutbox(entityType: .book, entityID: bookID)
-
-        if hasSyncedOrInFlight {
+        if bookSynced {
             try enqueueOutbox(
                 entityType: .book,
                 entityID: bookID,
-                operation: .deleteBook(bookID: bookID),
+                operation: .deleteRecord(entityType: .book, recordID: bookID),
                 timestamp: timestamp
             )
         }
         try saveContext()
-        if let coverPathToRemove {
-            try? FileManager.default.removeItem(atPath: coverPathToRemove)
-        }
-        for audioPath in audioPathsToRemove {
-            try? FileManager.default.removeItem(atPath: audioPath)
+
+        for path in Set(filesToRemove) where !path.isEmpty {
+            try? FileManager.default.removeItem(atPath: path)
         }
     }
 
@@ -259,12 +342,7 @@ public actor SyncEngine {
         modelContext.insert(note)
         try recomputeBookNotesCount(bookID: mutation.userBookID)
 
-        try enqueueOutbox(
-            entityType: .note,
-            entityID: mutation.id,
-            operation: .createTextNote(mutation),
-            timestamp: timestamp
-        )
+        try enqueueRecordUpsert(entityType: .note, recordID: mutation.id, timestamp: timestamp)
         try saveContext()
         return mutation.id
     }
@@ -272,18 +350,19 @@ public actor SyncEngine {
     @discardableResult
     public func createVoiceNoteLocally(
         _ mutation: VoiceNoteUploadMutation,
-        deferUploadUntil: Date? = nil
+        isTranscribing: Bool = false
     ) throws(APIError) -> String {
         let timestamp = now()
         let initialTranscript = mutation.localTranscript?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let hasTranscript = !initialTranscript.isEmpty
         let initialStatus: TranscriptionStatusValue = if hasTranscript {
             .ready
-        } else if deferUploadUntil != nil {
+        } else if isTranscribing {
             .processing
         } else {
-            .pendingUpload
+            .failed
         }
+        let blobID = UUIDv7.generate(now: timestamp)
         let note = LocalNote(
             id: mutation.id,
             userBookID: mutation.userBookID,
@@ -293,6 +372,7 @@ public actor SyncEngine {
             audioDurationSec: mutation.audioDurationSec,
             audioSizeBytes: mutation.audioSizeBytes,
             localAudioPath: mutation.localAudioPath,
+            audioBlobID: blobID,
             transcriptionStatus: initialStatus,
             createdAt: mutation.createdAt,
             updatedAt: timestamp
@@ -301,42 +381,50 @@ public actor SyncEngine {
         try recomputeBookNotesCount(bookID: mutation.userBookID)
 
         try enqueueOutbox(
-            entityType: .note,
-            entityID: mutation.id,
-            operation: .uploadVoiceNote(mutation),
-            timestamp: timestamp,
-            nextRetryAt: hasTranscript ? nil : deferUploadUntil
+            entityType: .blob,
+            entityID: blobID,
+            operation: .uploadEncryptedBlob(
+                EncryptedBlobUploadPayload(
+                    blobID: blobID,
+                    targetEntityType: .note,
+                    targetEntityID: mutation.id,
+                    localFilePath: mutation.localAudioPath
+                )
+            ),
+            timestamp: timestamp
         )
+        try enqueueRecordUpsert(entityType: .note, recordID: mutation.id, timestamp: timestamp)
         try saveContext()
         return mutation.id
     }
 
-    public func releaseDeferredVoiceUpload(
-        noteID: String,
-        failureMessage: String? = nil
-    ) throws(APIError) {
+    public func markVoiceTranscriptionProcessingLocally(noteID: String) throws(APIError) {
+        guard let note = try fetchNote(id: noteID), note.deletedAt == nil else {
+            throw .notFound("Note not found locally.")
+        }
+        guard note.kind == .voice else {
+            throw .invalidArgument("Only voice notes can be transcribed.")
+        }
+        note.transcriptionStatus = .processing
+        note.transcriptionError = nil
+        note.updatedAt = now()
+        try saveContext()
+    }
+
+    public func markVoiceTranscriptionFailedLocally(noteID: String, message: String) throws(APIError) {
         guard let note = try fetchNote(id: noteID), note.deletedAt == nil else {
             return
         }
         let timestamp = now()
-        if let failureMessage, !failureMessage.isEmpty {
-            note.transcriptionStatus = .failed
-            note.transcriptionError = failureMessage
-        } else if note.transcriptionStatus == .processing {
-            note.transcriptionStatus = .pendingUpload
-            note.transcriptionError = nil
-        }
+        note.transcriptionStatus = .failed
+        note.transcriptionError = message
         note.updatedAt = timestamp
-
-        if let (uploadEntry, _) = try pendingVoiceUploadEntry(noteID: noteID) {
-            uploadEntry.nextRetryAt = nil
-            uploadEntry.updatedAt = timestamp
-        }
+        try enqueueRecordUpsert(entityType: .note, recordID: noteID, timestamp: timestamp)
         try saveContext()
     }
 
     public func updateNoteLocally(noteID: String, content: String) throws(APIError) {
-        guard let note = try fetchNote(id: noteID) else {
+        guard let note = try fetchNote(id: noteID), note.deletedAt == nil else {
             throw .notFound("Note not found locally.")
         }
         let timestamp = now()
@@ -347,24 +435,7 @@ public actor SyncEngine {
         }
         note.updatedAt = timestamp
 
-        if note.kind == .voice, let (uploadEntry, existingPayload) = try pendingVoiceUploadEntry(noteID: noteID) {
-            var updatedPayload = existingPayload
-            updatedPayload.localTranscript = content
-            try persistVoicePayload(updatedPayload, into: uploadEntry)
-            uploadEntry.status = .pending
-            uploadEntry.nextRetryAt = nil
-            uploadEntry.lastError = nil
-            uploadEntry.updatedAt = timestamp
-            try saveContext()
-            return
-        }
-
-        try enqueueOutbox(
-            entityType: .note,
-            entityID: noteID,
-            operation: .updateNote(noteID: noteID, content: content),
-            timestamp: timestamp
-        )
+        try enqueueRecordUpsert(entityType: .note, recordID: noteID, timestamp: timestamp)
         try saveContext()
     }
 
@@ -372,14 +443,21 @@ public actor SyncEngine {
         let timestamp = now()
         let existingNote = try fetchNote(id: noteID)
         let noteKey = entityKey(.note, id: noteID)
-        let isInFlightForNote = inFlightOutboxEntityKey == noteKey
-        let hasSyncedOrInFlight = (existingNote?.syncSeq ?? 0) > 0 || isInFlightForNote
+        let noteInFlight = inFlightOutboxEntityKeys.contains(noteKey)
+        let noteSynced = (existingNote?.recordVersion ?? 0) > 0 || (existingNote?.syncSeq ?? 0) > 0 || noteInFlight
         var audioPathToRemove: String?
 
         if let existingNote {
             existingNote.deletedAt = timestamp
             existingNote.updatedAt = timestamp
-            if !isInFlightForNote, let localAudio = existingNote.localAudioPath, !localAudio.isEmpty {
+            if let audioBlobID = existingNote.audioBlobID, !audioBlobID.isEmpty {
+                let blobInFlight = inFlightOutboxEntityKeys.contains(entityKey(.blob, id: audioBlobID))
+                try scheduleBlobDeletion(blobID: audioBlobID, timestamp: timestamp)
+                if !blobInFlight, let localAudio = existingNote.localAudioPath, !localAudio.isEmpty {
+                    audioPathToRemove = localAudio
+                    existingNote.localAudioPath = nil
+                }
+            } else if !noteInFlight, let localAudio = existingNote.localAudioPath, !localAudio.isEmpty {
                 audioPathToRemove = localAudio
                 existingNote.localAudioPath = nil
             }
@@ -387,12 +465,11 @@ public actor SyncEngine {
         }
 
         try prunePendingOutbox(entityType: .note, entityID: noteID)
-
-        if hasSyncedOrInFlight {
+        if noteSynced {
             try enqueueOutbox(
                 entityType: .note,
                 entityID: noteID,
-                operation: .deleteNote(noteID: noteID),
+                operation: .deleteRecord(entityType: .note, recordID: noteID),
                 timestamp: timestamp
             )
         }
@@ -407,36 +484,6 @@ public actor SyncEngine {
             throw .notFound("Note not found locally.")
         }
         note.localAudioPath = localAudioPath
-        try saveContext()
-    }
-
-    public func retryVoiceTranscriptionLocally(noteID: String) throws(APIError) {
-        guard let note = try fetchNote(id: noteID) else {
-            throw .notFound("Note not found locally.")
-        }
-        guard note.kind == .voice else {
-            throw .invalidArgument("Only voice notes can be transcribed.")
-        }
-        let timestamp = now()
-        note.transcriptionStatus = .processing
-        note.transcriptionError = nil
-        note.updatedAt = timestamp
-
-        if let (uploadEntry, _) = try pendingVoiceUploadEntry(noteID: noteID) {
-            uploadEntry.status = .pending
-            uploadEntry.nextRetryAt = nil
-            uploadEntry.lastError = nil
-            uploadEntry.updatedAt = timestamp
-            try saveContext()
-            return
-        }
-
-        try enqueueOutbox(
-            entityType: .note,
-            entityID: noteID,
-            operation: .enqueueVoiceTranscription(noteID: noteID),
-            timestamp: timestamp
-        )
         try saveContext()
     }
 
@@ -455,18 +502,13 @@ public actor SyncEngine {
         )
         modelContext.insert(action)
 
-        try enqueueOutbox(
-            entityType: .action,
-            entityID: mutation.id,
-            operation: .createBookAction(mutation),
-            timestamp: timestamp
-        )
+        try enqueueRecordUpsert(entityType: .action, recordID: mutation.id, timestamp: timestamp)
         try saveContext()
         return mutation.id
     }
 
     public func updateActionLocally(_ mutation: UpdateActionMutation) throws(APIError) {
-        guard let action = try fetchAction(id: mutation.id) else {
+        guard let action = try fetchAction(id: mutation.id), action.deletedAt == nil else {
             throw .notFound("Action not found locally.")
         }
         let timestamp = now()
@@ -486,20 +528,17 @@ public actor SyncEngine {
         if let sortOrder = mutation.sortOrder { action.sortOrder = sortOrder }
         action.updatedAt = timestamp
 
-        try enqueueOutbox(
-            entityType: .action,
-            entityID: mutation.id,
-            operation: .updateAction(mutation),
-            timestamp: timestamp
-        )
+        try enqueueRecordUpsert(entityType: .action, recordID: mutation.id, timestamp: timestamp)
         try saveContext()
     }
 
     public func deleteActionLocally(actionID: String) throws(APIError) {
         let timestamp = now()
         let existingAction = try fetchAction(id: actionID)
-        let hasSyncedOrInFlight = (existingAction?.syncSeq ?? 0) > 0
-            || inFlightOutboxEntityKey == entityKey(.action, id: actionID)
+        let actionKey = entityKey(.action, id: actionID)
+        let actionSynced = (existingAction?.recordVersion ?? 0) > 0
+            || (existingAction?.syncSeq ?? 0) > 0
+            || inFlightOutboxEntityKeys.contains(actionKey)
 
         if let existingAction {
             existingAction.deletedAt = timestamp
@@ -507,45 +546,176 @@ public actor SyncEngine {
         }
 
         try prunePendingOutbox(entityType: .action, entityID: actionID)
-
-        if hasSyncedOrInFlight {
+        if actionSynced {
             try enqueueOutbox(
                 entityType: .action,
                 entityID: actionID,
-                operation: .deleteAction(actionID: actionID),
+                operation: .deleteRecord(entityType: .action, recordID: actionID),
                 timestamp: timestamp
             )
         }
         try saveContext()
     }
 
+    @discardableResult
+    public func saveGeneratedReflectionLocally(
+        userBookID: String,
+        result: StatelessReflectionResult
+    ) throws(APIError) -> String {
+        let timestamp = now()
+        let existingReflections = try fetchReflections(forBookID: userBookID).filter { $0.deletedAt == nil }
+        let nextVersion = (existingReflections.map(\.version).max() ?? 0) + 1
+
+        let reflectionID = UUIDv7.generate(now: timestamp)
+        let reflection = LocalReflection(
+            id: reflectionID,
+            userBookID: userBookID,
+            version: nextVersion,
+            status: .ready,
+            whatStayed: result.whatStayed,
+            whereStuck: result.whereStuck,
+            ahaMoments: result.ahaMoments,
+            personalConnections: result.personalConnections,
+            summaryShort: result.summaryShort,
+            generatedAt: timestamp,
+            stale: false,
+            updatedAt: timestamp
+        )
+        modelContext.insert(reflection)
+        try enqueueRecordUpsert(entityType: .reflection, recordID: reflectionID, timestamp: timestamp)
+
+        // Preserve completed and user-edited actions while replacing stale unedited AI suggestions.
+        let existingActions = try fetchActions(forBookID: userBookID).filter { $0.deletedAt == nil }
+        var preservedTexts: Set<String> = []
+        var maxSortOrder = -1
+
+        for action in existingActions {
+            if action.isCompleted || action.isUserEdited {
+                preservedTexts.insert(action.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+                maxSortOrder = max(maxSortOrder, action.sortOrder)
+                continue
+            }
+            let actionKey = entityKey(.action, id: action.id)
+            let synced = action.recordVersion > 0 || action.syncSeq > 0 || inFlightOutboxEntityKeys.contains(actionKey)
+            action.deletedAt = timestamp
+            action.updatedAt = timestamp
+            try prunePendingOutbox(entityType: .action, entityID: action.id)
+            if synced {
+                try enqueueOutbox(
+                    entityType: .action,
+                    entityID: action.id,
+                    operation: .deleteRecord(entityType: .action, recordID: action.id),
+                    timestamp: timestamp
+                )
+            }
+        }
+
+        var nextSortOrder = maxSortOrder + 1
+        for rawText in result.suggestedActions {
+            let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let normalized = trimmed.lowercased()
+            guard preservedTexts.insert(normalized).inserted else { continue }
+
+            let actionID = UUIDv7.generate(now: timestamp)
+            let action = LocalReflectionAction(
+                id: actionID,
+                userBookID: userBookID,
+                reflectionID: reflectionID,
+                text: trimmed,
+                isCompleted: false,
+                isUserEdited: false,
+                sortOrder: nextSortOrder,
+                updatedAt: timestamp
+            )
+            modelContext.insert(action)
+            try enqueueRecordUpsert(entityType: .action, recordID: actionID, timestamp: timestamp)
+            nextSortOrder += 1
+        }
+
+        try saveContext()
+        return reflectionID
+    }
+
+    @discardableResult
+    public func saveGeneratedInsightLocally(
+        period: InsightsPeriodValue,
+        keyInsight: String
+    ) throws(APIError) -> String {
+        let timestamp = now()
+        let snapshot: LocalInsightSnapshot
+        if let existing = try fetchActiveInsightSnapshot(period: period) {
+            snapshot = existing
+        } else {
+            let created = LocalInsightSnapshot(
+                id: UUIDv7.generate(now: timestamp),
+                period: period,
+                status: .ready
+            )
+            modelContext.insert(created)
+            snapshot = created
+        }
+
+        snapshot.period = period
+        snapshot.status = .ready
+        snapshot.keyInsight = keyInsight
+        snapshot.generatedAt = timestamp
+        snapshot.updatedAt = timestamp
+        snapshot.deletedAt = nil
+
+        try enqueueRecordUpsert(entityType: .insightSnapshot, recordID: snapshot.id, timestamp: timestamp)
+        try saveContext()
+        return snapshot.id
+    }
+
+    public func seedInitialProfileIfNeeded(userID: String, displayName: String?) throws(APIError) {
+        let trimmedUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedUserID.isEmpty else { return }
+
+        let trimmedName = displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let timestamp = now()
+
+        let existing = try fetchProfileOrFirst(id: trimmedUserID)
+        if let existing {
+            var changed = false
+            if existing.id != trimmedUserID {
+                existing.id = trimmedUserID
+                changed = true
+            }
+            if !trimmedName.isEmpty && existing.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                existing.displayName = trimmedName
+                existing.updatedAt = existing.recordVersion == 0 && existing.syncSeq == 0 ? .distantPast : timestamp
+                try enqueueRecordUpsert(entityType: .profile, recordID: trimmedUserID, timestamp: timestamp)
+                changed = true
+            }
+            if changed {
+                try saveContext()
+            }
+            return
+        }
+
+        // Keep initial Apple-seeded profiles at .distantPast so an existing server profile wins LWW on re-authorization.
+        let created = LocalReaderProfile(
+            id: trimmedUserID,
+            displayName: trimmedName,
+            updatedAt: .distantPast
+        )
+        modelContext.insert(created)
+        if !trimmedName.isEmpty {
+            try enqueueRecordUpsert(entityType: .profile, recordID: trimmedUserID, timestamp: timestamp)
+        }
+        try saveContext()
+    }
+
     public func updateProfileLocally(
         _ mutation: UpdateMeMutation,
+        userID: String? = nil,
         fallbackProfile: ReaderProfile? = nil
     ) throws(APIError) {
         let timestamp = now()
-        let profile: LocalReaderProfile
-        if let existing = try fetchFirstProfile() {
-            profile = existing
-        } else if let fallbackProfile {
-            let inserted = LocalReaderProfile(id: fallbackProfile.id, displayName: fallbackProfile.displayName)
-            inserted.roleHeadline = fallbackProfile.roleHeadline
-            inserted.bio = fallbackProfile.bio
-            inserted.avatarURLString = fallbackProfile.avatarURL?.absoluteString
-            inserted.focusSkillNames = fallbackProfile.focusSkills.filter { $0.deletedAt == nil }.map(\.name)
-            inserted.aiConsentAt = fallbackProfile.aiConsentAt
-            inserted.voiceMinutesUsed = fallbackProfile.quota.voiceMinutesUsed
-            inserted.voiceMinutesLimit = fallbackProfile.quota.voiceMinutesLimit
-            inserted.reflectionsUsed = fallbackProfile.quota.reflectionsUsed
-            inserted.reflectionsLimit = fallbackProfile.quota.reflectionsLimit
-            inserted.periodResetsAt = fallbackProfile.quota.periodResetsAt
-            modelContext.insert(inserted)
-            profile = inserted
-        } else {
-            let inserted = LocalReaderProfile(id: "me", displayName: mutation.displayName ?? "")
-            modelContext.insert(inserted)
-            profile = inserted
-        }
+        let existingProfileID = try fetchFirstProfile()?.id
+        let resolvedUserID = userID ?? fallbackProfile?.id ?? existingProfileID ?? "me"
+        let profile = try resolveOrInsertProfile(userID: resolvedUserID, fallbackProfile: fallbackProfile)
 
         if let displayName = mutation.displayName { profile.displayName = displayName }
         switch mutation.roleHeadline {
@@ -563,33 +733,180 @@ public actor SyncEngine {
         }
         profile.updatedAt = timestamp
 
+        try enqueueRecordUpsert(entityType: .profile, recordID: profile.id, timestamp: timestamp)
+        try saveContext()
+    }
+
+    public func enqueueAvatarUploadLocally(
+        userID: String,
+        localFilePath: String,
+        fallbackProfile: ReaderProfile? = nil
+    ) throws(APIError) {
+        let timestamp = now()
+        let profile = try resolveOrInsertProfile(userID: userID, fallbackProfile: fallbackProfile)
+        if let oldBlobID = profile.avatarBlobID, !oldBlobID.isEmpty {
+            try scheduleBlobDeletion(blobID: oldBlobID, timestamp: timestamp)
+        }
+        let blobID = UUIDv7.generate(now: timestamp)
+        profile.avatarBlobID = blobID
+        profile.avatarLocalPath = localFilePath
+        profile.updatedAt = timestamp
+
         try enqueueOutbox(
-            entityType: .profile,
-            entityID: "me",
-            operation: .updateMe(mutation),
+            entityType: .blob,
+            entityID: blobID,
+            operation: .uploadEncryptedBlob(
+                EncryptedBlobUploadPayload(
+                    blobID: blobID,
+                    targetEntityType: .profile,
+                    targetEntityID: profile.id,
+                    localFilePath: localFilePath
+                )
+            ),
             timestamp: timestamp
         )
+        try enqueueRecordUpsert(entityType: .profile, recordID: profile.id, timestamp: timestamp)
         try saveContext()
     }
 
-    public func applyGeneratedReflection(_ result: GenerateReflectionResult) throws(APIError) {
-        let pendingKeys = try activePendingEntityKeys(excludingEntryID: nil)
-        try applyRemoteReflection(result.reflection)
-        for action in result.actions {
-            try applyRemoteAction(action, pendingEntityKeys: pendingKeys)
+    public func setProfileAvatarLocalPath(userID: String, localPath: String) throws(APIError) {
+        guard let profile = try fetchProfileOrFirst(id: userID) else {
+            throw .notFound("Reader profile not found locally.")
         }
+        profile.avatarLocalPath = localPath
         try saveContext()
     }
 
-    public func applyInsightSnapshot(_ snapshot: InsightSnapshotDTO) throws(APIError) {
-        try applyRemoteInsightSnapshot(snapshot)
-        try saveContext()
-    }
-
-    public func applyUpdatedProfile(_ profile: ReaderProfile) throws(APIError) {
-        let pendingKeys = try activePendingEntityKeys(excludingEntryID: nil)
-        try upsertProfile(profile, pendingEntityKeys: pendingKeys)
+    public func applyAccountMetadata(_ profile: ReaderProfile) throws(APIError) {
+        try upsertAccountMetadata(profile)
         try upsertEntitlement(profile.entitlement)
+        try saveContext()
+    }
+
+    public func enqueueInitialEncryptedMigration(userID: String) throws(APIError) {
+        let trimmedUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedUserID.isEmpty else { return }
+
+        let timestamp = now()
+        let syncState = try fetchOrCreateSyncState()
+        syncState.cursor = 0
+
+        // Drop undecodable legacy outbox rows left over from pre-E2EE builds before re-queueing current models.
+        let existingOutbox: [LocalOutboxEntry]
+        do {
+            existingOutbox = try modelContext.fetch(FetchDescriptor<LocalOutboxEntry>())
+        } catch {
+            throw .localStorageFailed("Could not inspect existing outbox queue.")
+        }
+        for entry in existingOutbox where !inFlightOutboxEntryIDs.contains(entry.id) {
+            if (try? JSONDecoder().decode(OutboxOperation.self, from: entry.operationData)) == nil {
+                modelContext.delete(entry)
+            }
+        }
+
+        let fileManager = FileManager.default
+        let books = try fetchAllBooks()
+        for book in books where book.deletedAt == nil && book.recordVersion == 0 {
+            if let localCover = book.customCoverLocalPath,
+               !localCover.isEmpty,
+               fileManager.fileExists(atPath: localCover),
+               book.customCoverBlobID == nil {
+                let blobID = UUIDv7.generate(now: timestamp)
+                book.customCoverBlobID = blobID
+                try enqueueOutbox(
+                    entityType: .blob,
+                    entityID: blobID,
+                    operation: .uploadEncryptedBlob(
+                        EncryptedBlobUploadPayload(
+                            blobID: blobID,
+                            targetEntityType: .book,
+                            targetEntityID: book.id,
+                            localFilePath: localCover
+                        )
+                    ),
+                    timestamp: timestamp
+                )
+            }
+            try enqueueRecordUpsert(entityType: .book, recordID: book.id, timestamp: timestamp)
+        }
+
+        for note in try fetchAllNotes() where note.deletedAt == nil && note.recordVersion == 0 {
+            if let localAudio = note.localAudioPath,
+               !localAudio.isEmpty,
+               fileManager.fileExists(atPath: localAudio),
+               note.audioBlobID == nil {
+                let blobID = UUIDv7.generate(now: timestamp)
+                note.audioBlobID = blobID
+                try enqueueOutbox(
+                    entityType: .blob,
+                    entityID: blobID,
+                    operation: .uploadEncryptedBlob(
+                        EncryptedBlobUploadPayload(
+                            blobID: blobID,
+                            targetEntityType: .note,
+                            targetEntityID: note.id,
+                            localFilePath: localAudio
+                        )
+                    ),
+                    timestamp: timestamp
+                )
+            }
+            try enqueueRecordUpsert(entityType: .note, recordID: note.id, timestamp: timestamp)
+        }
+
+        for reflection in try fetchAllReflections() where reflection.deletedAt == nil && reflection.recordVersion == 0 {
+            try enqueueRecordUpsert(entityType: .reflection, recordID: reflection.id, timestamp: timestamp)
+        }
+
+        for action in try fetchAllActions() where action.deletedAt == nil && action.recordVersion == 0 {
+            try enqueueRecordUpsert(entityType: .action, recordID: action.id, timestamp: timestamp)
+        }
+
+        for snapshot in try fetchAllInsightSnapshots() where snapshot.deletedAt == nil && snapshot.recordVersion == 0 {
+            try enqueueRecordUpsert(entityType: .insightSnapshot, recordID: snapshot.id, timestamp: timestamp)
+        }
+
+        for skill in try fetchAllSkills() where skill.deletedAt == nil && skill.recordVersion == 0 {
+            try enqueueRecordUpsert(entityType: .skill, recordID: skill.id, timestamp: timestamp)
+        }
+
+        if let profile = try fetchProfileOrFirst(id: trimmedUserID) {
+            if profile.id != trimmedUserID {
+                profile.id = trimmedUserID
+            }
+            if profile.recordVersion == 0 {
+                let hasIdentity = !profile.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || profile.roleHeadline != nil
+                    || profile.bio != nil
+                    || !profile.focusSkillNames.isEmpty
+                    || profile.avatarBlobID != nil
+                    || profile.avatarLocalPath != nil
+                if hasIdentity {
+                    if let localAvatar = profile.avatarLocalPath,
+                       !localAvatar.isEmpty,
+                       fileManager.fileExists(atPath: localAvatar),
+                       profile.avatarBlobID == nil {
+                        let blobID = UUIDv7.generate(now: timestamp)
+                        profile.avatarBlobID = blobID
+                        try enqueueOutbox(
+                            entityType: .blob,
+                            entityID: blobID,
+                            operation: .uploadEncryptedBlob(
+                                EncryptedBlobUploadPayload(
+                                    blobID: blobID,
+                                    targetEntityType: .profile,
+                                    targetEntityID: trimmedUserID,
+                                    localFilePath: localAvatar
+                                )
+                            ),
+                            timestamp: timestamp
+                        )
+                    }
+                    try enqueueRecordUpsert(entityType: .profile, recordID: trimmedUserID, timestamp: timestamp)
+                }
+            }
+        }
+
         try saveContext()
     }
 
@@ -617,29 +934,25 @@ public actor SyncEngine {
 
     public func syncNow(ignoreBackoff: Bool = false) async throws(APIError) -> SyncReport {
         if let existing = inFlightSync {
-            let report = try await awaitSyncTask(existing)
+            let report = try await awaitSyncTask(existing.task)
             if !ignoreBackoff {
                 return report
             }
-            if let nextExisting = inFlightSync {
-                return try await awaitSyncTask(nextExisting)
+            if let nextExisting = inFlightSync, nextExisting.token != existing.token {
+                return try await awaitSyncTask(nextExisting.task)
             }
         }
 
         let generation = dataGeneration
+        inFlightSyncToken &+= 1
+        let token = inFlightSyncToken
         let task = Task<SyncReport, Error> {
-            try await self.runSyncPass(ignoreBackoff: ignoreBackoff, generation: generation)
+            defer { self.clearInFlightSyncIfMatching(token: token) }
+            return try await self.runSyncPass(ignoreBackoff: ignoreBackoff, generation: generation)
         }
-        inFlightSync = task
+        inFlightSync = (token: token, task: task)
 
-        do {
-            let report = try await awaitSyncTask(task)
-            clearInFlightSyncIfMatching(task)
-            return report
-        } catch {
-            clearInFlightSyncIfMatching(task)
-            throw error
-        }
+        return try await awaitSyncTask(task)
     }
 
     public func currentCursor() throws(APIError) -> Int64 {
@@ -648,9 +961,8 @@ public actor SyncEngine {
 
     public func pendingOutboxCount() throws(APIError) -> Int {
         let pendingRaw = OutboxStatus.pending.rawValue
-        let awaitingRaw = OutboxStatus.awaitingConsent.rawValue
         let descriptor = FetchDescriptor<LocalOutboxEntry>(
-            predicate: #Predicate { $0.statusRaw == pendingRaw || $0.statusRaw == awaitingRaw }
+            predicate: #Predicate { $0.statusRaw == pendingRaw }
         )
         do {
             return try modelContext.fetchCount(descriptor)
@@ -661,13 +973,13 @@ public actor SyncEngine {
 
     public func wipeAllLocalData() throws(APIError) {
         dataGeneration &+= 1
-        inFlightSync?.cancel()
+        inFlightSync?.task.cancel()
         inFlightSync = nil
 
         do {
-            // Collect local media file paths before deleting SwiftData records so GDPR wipe removes cached audio and covers on disk.
             let audioPaths = try modelContext.fetch(FetchDescriptor<LocalNote>()).compactMap(\.localAudioPath)
             let coverPaths = try modelContext.fetch(FetchDescriptor<LocalBook>()).compactMap(\.customCoverLocalPath)
+            let avatarPaths = try modelContext.fetch(FetchDescriptor<LocalReaderProfile>()).compactMap(\.avatarLocalPath)
 
             try modelContext.delete(model: LocalBook.self)
             try modelContext.delete(model: LocalSkill.self)
@@ -682,7 +994,7 @@ public actor SyncEngine {
             try modelContext.save()
 
             let fileManager = FileManager.default
-            for path in Set(audioPaths + coverPaths) where !path.isEmpty {
+            for path in Set(audioPaths + coverPaths + avatarPaths) where !path.isEmpty {
                 try? fileManager.removeItem(atPath: path)
             }
         } catch {
@@ -695,16 +1007,33 @@ public actor SyncEngine {
             throw .unavailable("Sync engine is not configured.")
         }
 
+        // Keep local mutations queued safely whenever the E2EE vault is locked or not yet configured.
+        guard let credentials = await vaultCredentialsProvider(),
+              credentials.masterKey.count == VaultCrypto.masterKeyByteCount,
+              !credentials.userID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return SyncReport(
+                flushedCount: 0,
+                pulledPages: 0,
+                finalCursor: try currentCursor(),
+                pendingOutboxCount: try pendingOutboxCount(),
+                syncedProfile: nil,
+                skippedBecauseVaultLocked: true
+            )
+        }
+        try ensureActiveGeneration(generation)
+
         let flushedCount = try await flushOutbox(
             apiClient: apiClient,
             mediaClient: mediaClient,
+            credentials: credentials,
             ignoreBackoff: ignoreBackoff,
             generation: generation
         )
         try ensureActiveGeneration(generation)
 
-        let (pulledPages, finalCursor, syncedProfile) = try await pullDeltas(
+        let (pulledPages, finalCursor, syncedProfile) = try await pullRecords(
             apiClient: apiClient,
+            credentials: credentials,
             generation: generation
         )
         try ensureActiveGeneration(generation)
@@ -714,12 +1043,38 @@ public actor SyncEngine {
             pulledPages: pulledPages,
             finalCursor: finalCursor,
             pendingOutboxCount: try pendingOutboxCount(),
-            syncedProfile: syncedProfile
+            syncedProfile: syncedProfile,
+            skippedBecauseVaultLocked: false
         )
     }
 
-    private func clearInFlightSyncIfMatching(_ task: Task<SyncReport, Error>) {
-        if inFlightSync == task {
+    private func resolveOrInsertProfile(
+        userID: String,
+        fallbackProfile: ReaderProfile?
+    ) throws(APIError) -> LocalReaderProfile {
+        if let existing = try fetchProfileOrFirst(id: userID) {
+            if existing.id != userID, !userID.isEmpty, userID != "me" {
+                existing.id = userID
+            }
+            return existing
+        }
+
+        let inserted = LocalReaderProfile(
+            id: userID,
+            displayName: "",
+            aiConsentAt: fallbackProfile?.aiConsentAt,
+            voiceMinutesUsed: fallbackProfile?.quota.voiceMinutesUsed ?? 0,
+            voiceMinutesLimit: fallbackProfile?.quota.voiceMinutesLimit ?? 10,
+            reflectionsUsed: fallbackProfile?.quota.reflectionsUsed ?? 0,
+            reflectionsLimit: fallbackProfile?.quota.reflectionsLimit ?? 2,
+            periodResetsAt: fallbackProfile?.quota.periodResetsAt ?? .distantFuture
+        )
+        modelContext.insert(inserted)
+        return inserted
+    }
+
+    private func clearInFlightSyncIfMatching(token: UInt64) {
+        if inFlightSync?.token == token {
             inFlightSync = nil
         }
     }

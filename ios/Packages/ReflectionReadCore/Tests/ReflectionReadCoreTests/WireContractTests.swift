@@ -1,6 +1,7 @@
 import Foundation
 import GRPCCore
 import ReflectionReadCore
+import ReflectionReadProto
 import Testing
 
 struct WireContractTests {
@@ -13,26 +14,10 @@ struct WireContractTests {
         var testDescription: String { name }
     }
 
-    struct BookMaskCase: Sendable, CustomTestStringConvertible {
+    struct PeriodCase: Sendable, CustomTestStringConvertible {
         let name: String
-        let mutation: UpdateBookMutation
-        let expectedPaths: [String]
-
-        var testDescription: String { name }
-    }
-
-    struct ActionMaskCase: Sendable, CustomTestStringConvertible {
-        let name: String
-        let mutation: UpdateActionMutation
-        let expectedPaths: [String]
-
-        var testDescription: String { name }
-    }
-
-    struct MeMaskCase: Sendable, CustomTestStringConvertible {
-        let name: String
-        let mutation: UpdateMeMutation
-        let expectedPaths: [String]
+        let period: InsightsPeriodValue
+        let expectedProto: Reflectionread_V1_InsightsPeriod
 
         var testDescription: String { name }
     }
@@ -41,58 +26,18 @@ struct WireContractTests {
         APIErrorCase(name: "unauthenticated", code: .unauthenticated, message: "auth required", expected: .unauthenticated),
         APIErrorCase(name: "consent required", code: .failedPrecondition, message: "consent_required", expected: .consentRequired),
         APIErrorCase(name: "invalid argument", code: .invalidArgument, message: "bad uuid", expected: .invalidArgument("bad uuid")),
-        APIErrorCase(name: "not found", code: .notFound, message: "book not found", expected: .notFound("book not found")),
-        APIErrorCase(name: "already exists idempotency conflict", code: .alreadyExists, message: "conflict", expected: .alreadyExists("conflict")),
+        APIErrorCase(name: "not found", code: .notFound, message: "blob not found", expected: .notFound("blob not found")),
+        APIErrorCase(name: "already exists", code: .alreadyExists, message: "conflict", expected: .alreadyExists("conflict")),
         APIErrorCase(name: "resource exhausted quota", code: .resourceExhausted, message: "quota reached", expected: .resourceExhausted("quota reached")),
         APIErrorCase(name: "cancelled", code: .cancelled, message: "cancelled", expected: .cancelled),
         APIErrorCase(name: "unavailable", code: .unavailable, message: "daily cap", expected: .unavailable("daily cap")),
     ]
 
-    // Mirrors snake_case paths enforced by backend/internal/library/books.go.
-    private static let bookMaskCases: [BookMaskCase] = [
-        BookMaskCase(
-            name: "progress and status update",
-            mutation: UpdateBookMutation(id: "01950000-0000-7000-8000-000000000001", currentPage: 120, status: .reading),
-            expectedPaths: ["current_page", "status"]
-        ),
-        BookMaskCase(
-            name: "clearing nullable year and cover while replacing skills",
-            mutation: UpdateBookMutation(
-                id: "01950000-0000-7000-8000-000000000001",
-                publishedYear: .clear,
-                customCoverGCSKey: .clear,
-                skills: ["Leadership"]
-            ),
-            expectedPaths: ["published_year", "custom_cover_gcs_key", "skills"]
-        ),
-    ]
-
-    // Mirrors snake_case paths enforced by backend/internal/library/reflections.go.
-    private static let actionMaskCases: [ActionMaskCase] = [
-        ActionMaskCase(
-            name: "toggling completion only sends is_completed",
-            mutation: UpdateActionMutation(id: "01950000-0000-7000-8000-000000000002", isCompleted: true),
-            expectedPaths: ["is_completed"]
-        ),
-        ActionMaskCase(
-            name: "editing action text automatically includes is_user_edited",
-            mutation: UpdateActionMutation(id: "01950000-0000-7000-8000-000000000002", text: "Practice weekly retro"),
-            expectedPaths: ["text", "is_user_edited"]
-        ),
-    ]
-
-    // Mirrors snake_case paths enforced by backend/internal/me/service.go.
-    private static let meMaskCases: [MeMaskCase] = [
-        MeMaskCase(
-            name: "clearing bio and updating focus skills",
-            mutation: UpdateMeMutation(displayName: "Olga", bio: .clear, focusSkills: ["Leadership", "Habits"]),
-            expectedPaths: ["display_name", "bio", "focus_skills"]
-        ),
-        MeMaskCase(
-            name: "setting avatar gcs key",
-            mutation: UpdateMeMutation(avatarGCSKey: .set("users/u1/avatars/a1.jpg")),
-            expectedPaths: ["avatar_gcs_key"]
-        ),
+    private static let periodCases: [PeriodCase] = [
+        PeriodCase(name: "three months period", period: .threeMonths, expectedProto: .threeMonths),
+        PeriodCase(name: "year period", period: .year, expectedProto: .year),
+        PeriodCase(name: "all time period", period: .all, expectedProto: .all),
+        PeriodCase(name: "unspecified period", period: .unspecified, expectedProto: .unspecified),
     ]
 
     @Test(arguments: errorCases)
@@ -101,37 +46,36 @@ struct WireContractTests {
         #expect(GRPCErrorMapper.mapAPIError(rpcError) == testCase.expected)
     }
 
-    @Test(arguments: bookMaskCases)
-    func buildsBookUpdateFieldMaskPaths(_ testCase: BookMaskCase) {
-        #expect(testCase.mutation.updateMaskPaths == testCase.expectedPaths)
-    }
-
-    @Test(arguments: actionMaskCases)
-    func buildsActionUpdateFieldMaskPaths(_ testCase: ActionMaskCase) {
-        #expect(testCase.mutation.updateMaskPaths == testCase.expectedPaths)
-    }
-
-    struct PeriodCase: Sendable, CustomTestStringConvertible {
-        let name: String
-        let period: InsightsPeriodValue
-
-        var testDescription: String { name }
-    }
-
-    private static let periodCases: [PeriodCase] = [
-        PeriodCase(name: "three months period", period: .threeMonths),
-        PeriodCase(name: "year period", period: .year),
-        PeriodCase(name: "all time period", period: .all),
-    ]
-
-    @Test(arguments: meMaskCases)
-    func buildsMeUpdateFieldMaskPaths(_ testCase: MeMaskCase) {
-        #expect(testCase.mutation.updateMaskPaths == testCase.expectedPaths)
-    }
-
     @Test(arguments: periodCases)
-    func mapsInsightsPeriodRoundTrip(_ testCase: PeriodCase) {
-        let proto = SyncProtoMapper.toProtoInsightsPeriod(testCase.period)
-        #expect(SyncProtoMapper.mapInsightsPeriod(proto) == testCase.period)
+    func mapsInsightsPeriodToProto(_ testCase: PeriodCase) {
+        #expect(SyncProtoMapper.toProtoInsightsPeriod(testCase.period) == testCase.expectedProto)
+    }
+
+    @Test
+    func editingActionTextAutomaticallyMarksActionAsUserEdited() {
+        let toggleOnly = UpdateActionMutation(id: "01950000-0000-7000-8000-000000000002", isCompleted: true)
+        #expect(toggleOnly.isUserEdited == nil)
+
+        let textEdit = UpdateActionMutation(id: "01950000-0000-7000-8000-000000000002", text: "Practice weekly retro")
+        #expect(textEdit.isUserEdited == true)
+    }
+
+    @Test
+    func mapsPushRecordItemToProtoPreservingVersionsAndDeleteFlag() {
+        let ciphertext = Data([0x01, 0x02, 0x03])
+        let dto = PushRecordItemDTO(
+            recordID: "01950000-0000-7000-8000-000000000003",
+            expectedVersion: 4,
+            version: 5,
+            ciphertext: ciphertext,
+            deleted: true
+        )
+
+        let proto = SyncProtoMapper.toProtoPushRecordItem(dto)
+        #expect(proto.recordID == dto.recordID)
+        #expect(proto.expectedVersion == 4)
+        #expect(proto.version == 5)
+        #expect(proto.ciphertext == ciphertext)
+        #expect(proto.deleted == true)
     }
 }

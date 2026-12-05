@@ -36,8 +36,7 @@ actor FakeAuthClient: AuthClientProtocol {
     func signInWithApple(
         idToken: String,
         authorizationCode: String,
-        rawNonce: String,
-        displayName: String?
+        rawNonce: String
     ) async throws(AuthError) -> AuthSessionResult {
         throw .unavailable("unused in test")
     }

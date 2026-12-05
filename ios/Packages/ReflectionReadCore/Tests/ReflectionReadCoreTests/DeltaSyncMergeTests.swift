@@ -3,49 +3,154 @@ import ReflectionReadCore
 import SwiftData
 import Testing
 
+@Suite("Encrypted PullRecords Merge and Vault Lock Behavior")
 struct DeltaSyncMergeTests {
     private static let baseTime = Date(timeIntervalSince1970: 1_800_000_000)
+    private static let userID = "01950000-0000-7000-8000-000000000599"
+    private static let masterKey = Data((0..<32).map(UInt8.init))
+    private static let credentials = VaultSyncCredentials(userID: userID, masterKey: masterKey)
 
-    @Test
-    func paginatesPullDeltaUpdatesCursorAndAppliesProfileEntitlementAndTombstones() async throws {
+    private static func encrypt(
+        _ envelope: EncryptedRecordEnvelope,
+        recordID: String,
+        version: UInt64,
+        syncSeq: Int64,
+        deletedAt: Date? = nil
+    ) throws -> EncryptedRecordDTO {
+        let ciphertext = try envelope.encrypt(
+            masterKey: masterKey,
+            userID: userID,
+            recordID: recordID,
+            version: version
+        )
+        return EncryptedRecordDTO(
+            recordID: recordID,
+            version: version,
+            ciphertext: ciphertext,
+            updatedAt: envelope.updatedAt,
+            deletedAt: deletedAt ?? envelope.deletedAt,
+            syncSeq: syncSeq
+        )
+    }
+
+    @Test("Paginates PullRecords, decrypts entities, cascades tombstones, and merges account metadata without wiping E2EE profile")
+    func paginatesPullRecordsDecryptsEntitiesAndPreservesEncryptedProfile() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let bookA = "01950000-0000-7000-8000-000000000501"
         let bookB = "01950000-0000-7000-8000-000000000502"
         let noteA = "01950000-0000-7000-8000-000000000503"
-        let profile = ReaderProfile(
-            id: "01950000-0000-7000-8000-000000000599",
-            displayName: "Olga",
+
+        let recBookA = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .book,
+                updatedAt: Self.baseTime,
+                payload: .book(
+                    BookRecordPayload(
+                        id: bookA,
+                        title: "Give and Take",
+                        author: "Adam Grant",
+                        currentPage: 50,
+                        progressPercent: 16,
+                        statusRaw: ReadingStatusValue.reading.rawValue,
+                        createdAt: Self.baseTime
+                    )
+                )
+            ),
+            recordID: bookA,
+            version: 1,
+            syncSeq: 90
+        )
+        let recBookB = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .book,
+                updatedAt: Self.baseTime,
+                payload: .book(
+                    BookRecordPayload(
+                        id: bookB,
+                        title: "Deleted Book",
+                        author: "Author",
+                        statusRaw: ReadingStatusValue.reading.rawValue,
+                        createdAt: Self.baseTime
+                    )
+                )
+            ),
+            recordID: bookB,
+            version: 1,
+            syncSeq: 92
+        )
+        let recNoteA = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .note,
+                updatedAt: Self.baseTime,
+                payload: .note(
+                    NoteRecordPayload(
+                        id: noteA,
+                        userBookID: bookA,
+                        kindRaw: NoteKindValue.text.rawValue,
+                        content: "Encrypted note from Device A",
+                        transcriptionStatusRaw: TranscriptionStatusValue.ready.rawValue,
+                        createdAt: Self.baseTime
+                    )
+                )
+            ),
+            recordID: noteA,
+            version: 1,
+            syncSeq: 95
+        )
+        let recProfile = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .profile,
+                updatedAt: Self.baseTime,
+                payload: .profile(
+                    ProfileRecordPayload(
+                        displayName: "Olga",
+                        roleHeadline: "People Leader",
+                        bio: "Non-fiction reader",
+                        focusSkillNames: ["Leadership"]
+                    )
+                )
+            ),
+            recordID: Self.userID,
+            version: 1,
+            syncSeq: 98
+        )
+        let recBookBTombstone = try Self.encrypt(
+            EncryptedRecordEnvelope.tombstone(
+                entityType: .book,
+                deletedAt: Self.baseTime.addingTimeInterval(5)
+            ),
+            recordID: bookB,
+            version: 2,
+            syncSeq: 150,
+            deletedAt: Self.baseTime.addingTimeInterval(5)
+        )
+
+        let accountProfile = ReaderProfile(
+            id: Self.userID,
             aiConsentAt: Self.baseTime,
             entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true, updatedAt: Self.baseTime),
+            quota: QuotaInfo(voiceMinutesUsed: 4.0, voiceMinutesLimit: 300, reflectionsUsed: 3, reflectionsLimit: 150, periodResetsAt: Self.baseTime.addingTimeInterval(86_400)),
             updatedAt: Self.baseTime
         )
 
-        let apiClient = FakeAPIClient(pullDeltaHandler: { cursor, _ in
+        let apiClient = FakeAPIClient(pullRecordsHandler: { cursor, _ in
             if cursor == 0 {
-                return DeltaPageDTO(
+                return PullRecordsPageDTO(
                     nextCursor: 100,
                     hasMore: true,
                     serverTime: Self.baseTime,
-                    books: [
-                        UserBookDTO(id: bookA, title: "Give and Take", author: "Adam Grant", currentPage: 50, progressPercent: 16, status: .reading, updatedAt: Self.baseTime, syncSeq: 90),
-                        UserBookDTO(id: bookB, title: "Deleted Book", author: "Author", status: .reading, updatedAt: Self.baseTime, syncSeq: 100),
-                    ],
-                    notes: [
-                        NoteDTO(id: noteA, userBookID: bookA, kind: .text, content: "Server transcript", updatedAt: Self.baseTime, syncSeq: 95),
-                    ],
-                    profile: profile,
-                    entitlement: profile.entitlement
+                    records: [recBookA, recBookB, recNoteA, recProfile],
+                    profile: accountProfile,
+                    entitlement: accountProfile.entitlement
                 )
             }
-            return DeltaPageDTO(
+            return PullRecordsPageDTO(
                 nextCursor: 150,
                 hasMore: false,
                 serverTime: Self.baseTime.addingTimeInterval(10),
-                books: [
-                    UserBookDTO(id: bookB, title: "Deleted Book", author: "Author", status: .reading, updatedAt: Self.baseTime.addingTimeInterval(5), deletedAt: Self.baseTime.addingTimeInterval(5), syncSeq: 150),
-                ],
-                profile: profile,
-                entitlement: profile.entitlement
+                records: [recBookBTombstone],
+                profile: accountProfile,
+                entitlement: accountProfile.entitlement
             )
         })
 
@@ -53,12 +158,14 @@ struct DeltaSyncMergeTests {
             modelContainer: container,
             apiClient: apiClient,
             mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
             now: { Self.baseTime }
         )
 
         let report = try await engine.syncNow(ignoreBackoff: true)
         #expect(report.pulledPages == 2)
         #expect(report.finalCursor == 150)
+        #expect(report.skippedBecauseVaultLocked == false)
         #expect(try await engine.currentCursor() == 150)
         #expect(await apiClient.pullCursors == [0, 100])
 
@@ -66,42 +173,83 @@ struct DeltaSyncMergeTests {
         let activeBooks = try readContext.fetch(FetchDescriptor<LocalBook>(predicate: #Predicate { $0.deletedAt == nil }))
         #expect(activeBooks.map(\.id) == [bookA])
         #expect(activeBooks.first?.notesCount == 1)
+        #expect(activeBooks.first?.recordVersion == 1)
 
         let allBooks = try readContext.fetch(FetchDescriptor<LocalBook>())
         let deletedBook = try #require(allBooks.first(where: { $0.id == bookB }))
         #expect(deletedBook.deletedAt != nil)
+        #expect(deletedBook.recordVersion == 2)
         #expect(deletedBook.syncSeq == 150)
 
         let profiles = try readContext.fetch(FetchDescriptor<LocalReaderProfile>())
-        #expect(profiles.first?.displayName == "Olga")
+        let localProfile = try #require(profiles.first)
+        #expect(localProfile.displayName == "Olga")
+        #expect(localProfile.roleHeadline == "People Leader")
+        #expect(localProfile.focusSkillNames == ["Leadership"])
+        #expect(localProfile.aiConsentAt == Self.baseTime)
+        #expect(localProfile.voiceMinutesLimit == 300)
 
         let entitlements = try readContext.fetch(FetchDescriptor<LocalEntitlement>())
         #expect(entitlements.first?.tier == .pro)
     }
 
-    @Test
-    func resolvesEntityLWWConflictsWithPendingLocalMutations() async throws {
+    @Test("Resolves LWW conflicts on PullRecords when pending local edits exist")
+    func resolvesPullLWWConflictsWithPendingLocalMutations() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let bookKeepLocal = "01950000-0000-7000-8000-000000000601"
         let bookRemoteWins = "01950000-0000-7000-8000-000000000602"
         let localTime = Self.baseTime.addingTimeInterval(60)
 
+        let olderRemote = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .book,
+                updatedAt: Self.baseTime,
+                payload: .book(
+                    BookRecordPayload(
+                        id: bookKeepLocal,
+                        title: "Older Remote Title",
+                        author: "Author",
+                        currentPage: 10,
+                        statusRaw: ReadingStatusValue.reading.rawValue,
+                        createdAt: Self.baseTime
+                    )
+                )
+            ),
+            recordID: bookKeepLocal,
+            version: 2,
+            syncSeq: 190
+        )
+        let newerRemote = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .book,
+                updatedAt: localTime.addingTimeInterval(20),
+                payload: .book(
+                    BookRecordPayload(
+                        id: bookRemoteWins,
+                        title: "Newer Remote Title",
+                        author: "Author",
+                        currentPage: 250,
+                        statusRaw: ReadingStatusValue.reading.rawValue,
+                        createdAt: Self.baseTime
+                    )
+                )
+            ),
+            recordID: bookRemoteWins,
+            version: 3,
+            syncSeq: 200
+        )
+
         let apiClient = FakeAPIClient(
-            pullDeltaHandler: { _, _ in
-                DeltaPageDTO(
+            pushRecordsHandler: { _ throws(APIError) in
+                throw .unavailable("offline during push")
+            },
+            pullRecordsHandler: { _, _ in
+                PullRecordsPageDTO(
                     nextCursor: 200,
                     hasMore: false,
                     serverTime: localTime.addingTimeInterval(30),
-                    books: [
-                        // Older remote update -> newer pending local mutation must survive.
-                        UserBookDTO(id: bookKeepLocal, title: "Older Remote Title", author: "Author", currentPage: 10, status: .reading, updatedAt: Self.baseTime, syncSeq: 190),
-                        // Newer remote update -> remote wins LWW over older pending local mutation.
-                        UserBookDTO(id: bookRemoteWins, title: "Newer Remote Title", author: "Author", currentPage: 250, status: .reading, updatedAt: localTime.addingTimeInterval(20), syncSeq: 200),
-                    ]
+                    records: [olderRemote, newerRemote]
                 )
-            },
-            addBookHandler: { _, _ throws(APIError) in
-                throw .unavailable("offline during push")
             }
         )
 
@@ -109,132 +257,92 @@ struct DeltaSyncMergeTests {
             modelContainer: container,
             apiClient: apiClient,
             mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
             now: { localTime }
         )
 
         try await engine.addBookLocally(AddBookMutation(id: bookKeepLocal, title: "Newer Local Title", author: "Author", currentPage: 99))
         try await engine.addBookLocally(AddBookMutation(id: bookRemoteWins, title: "Older Local Title", author: "Author", currentPage: 40))
 
-        // Outbox push fails transiently, then PullDelta runs with both remote records.
-        _ = try await engine.syncNow(ignoreBackoff: true)
+        let report = try await engine.syncNow(ignoreBackoff: true)
+        #expect(report.finalCursor == 200)
+        // Newer remote pruned its pending outbox entry, while newer local stays queued to push on top of version 2.
+        #expect(report.pendingOutboxCount == 1)
 
         let readContext = ModelContext(container)
         let books = try readContext.fetch(FetchDescriptor<LocalBook>())
-        let keptLocal = try #require(books.first(where: { $0.id == bookKeepLocal }))
-        let remoteWon = try #require(books.first(where: { $0.id == bookRemoteWins }))
+        let kept = try #require(books.first(where: { $0.id == bookKeepLocal }))
+        #expect(kept.title == "Newer Local Title")
+        #expect(kept.currentPage == 99)
+        #expect(kept.recordVersion == 2)
 
-        #expect(keptLocal.title == "Newer Local Title")
-        #expect(keptLocal.currentPage == 99)
-        #expect(remoteWon.title == "Newer Remote Title")
-        #expect(remoteWon.currentPage == 250)
-        #expect(remoteWon.syncSeq == 200)
+        let overwritten = try #require(books.first(where: { $0.id == bookRemoteWins }))
+        #expect(overwritten.title == "Newer Remote Title")
+        #expect(overwritten.currentPage == 250)
+        #expect(overwritten.recordVersion == 3)
     }
 
-    @Test
-    func serverTombstoneSupersedesPendingLocalUpdateAndPrunesObsoleteOutboxEntry() async throws {
+    @Test("Decryption failure aborts PullRecords page without advancing sync cursor")
+    func decryptionFailureDoesNotAdvanceCursor() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let bookID = "01950000-0000-7000-8000-000000000701"
-        let deleteTime = Self.baseTime.addingTimeInterval(10)
-
-        let apiClient = FakeAPIClient(
-            pullDeltaHandler: { _, _ in
-                DeltaPageDTO(
-                    nextCursor: 300,
-                    hasMore: false,
-                    serverTime: deleteTime,
-                    books: [
-                        UserBookDTO(id: bookID, title: "Deleted Elsewhere", author: "Author", updatedAt: deleteTime, deletedAt: deleteTime, syncSeq: 300),
-                    ]
-                )
-            },
-            updateBookHandler: { _, _ throws(APIError) in
-                throw .unavailable("offline before pull")
-            }
+        let corruptedRecord = EncryptedRecordDTO(
+            recordID: bookID,
+            version: 1,
+            ciphertext: Data(repeating: 0x01, count: 64),
+            updatedAt: Self.baseTime,
+            syncSeq: 500
         )
+
+        let apiClient = FakeAPIClient(pullRecordsHandler: { _, _ in
+            PullRecordsPageDTO(
+                nextCursor: 500,
+                hasMore: false,
+                serverTime: Self.baseTime,
+                records: [corruptedRecord]
+            )
+        })
 
         let engine = await SyncEngine.create(
             modelContainer: container,
             apiClient: apiClient,
             mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
             now: { Self.baseTime }
         )
 
-        // Seed book and reflection directly as previously synced, then queue a local update.
-        let seedContext = ModelContext(container)
-        seedContext.insert(LocalBook(id: bookID, title: "Existing Book", author: "Author", updatedAt: Self.baseTime, syncSeq: 50))
-        seedContext.insert(
-            LocalReflection(
-                id: "01950000-0000-7000-8000-000000000702",
-                userBookID: bookID,
-                status: .ready,
-                updatedAt: Self.baseTime,
-                syncSeq: 51
-            )
-        )
-        try seedContext.save()
-
-        try await engine.updateBookLocally(UpdateBookMutation(id: bookID, currentPage: 80))
-        #expect(try await engine.pendingOutboxCount() == 1)
-
-        _ = try await engine.syncNow(ignoreBackoff: true)
-
-        let readContext = ModelContext(container)
-        let book = try #require(try readContext.fetch(FetchDescriptor<LocalBook>()).first)
-        #expect(book.deletedAt == deleteTime)
-        let reflection = try #require(try readContext.fetch(FetchDescriptor<LocalReflection>()).first)
-        #expect(reflection.deletedAt == deleteTime)
-        #expect(try await engine.pendingOutboxCount() == 0)
+        let error = await #expect(throws: APIError.self) {
+            _ = try await engine.syncNow(ignoreBackoff: true)
+        }
+        if case .failedPrecondition = error {
+            // Expected decryption error.
+        } else {
+            Issue.record("Expected failedPrecondition, got \(String(describing: error))")
+        }
+        #expect(try await engine.currentCursor() == 0)
     }
 
-    @Test
-    func remoteNoteTombstoneRemovesCachedLocalAudioFile() async throws {
+    @Test("Locked vault skips network sync cleanly and preserves local outbox entries")
+    func lockedVaultSkipsSyncAndPreservesOutbox() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
-        let bookID = "01950000-0000-7000-8000-000000000751"
-        let noteID = "01950000-0000-7000-8000-000000000752"
-        let tempAudioURL = FileManager.default.temporaryDirectory.appending(path: "remote-delete-audio-\(UUID().uuidString).m4a")
-        try Data([0x10, 0x20]).write(to: tempAudioURL)
-        defer { try? FileManager.default.removeItem(at: tempAudioURL) }
-
-        let deleteTime = Self.baseTime.addingTimeInterval(30)
-        let apiClient = FakeAPIClient(
-            pullDeltaHandler: { _, _ in
-                DeltaPageDTO(
-                    nextCursor: 400,
-                    hasMore: false,
-                    serverTime: deleteTime,
-                    notes: [
-                        NoteDTO(id: noteID, userBookID: bookID, kind: .voice, updatedAt: deleteTime, deletedAt: deleteTime, syncSeq: 400),
-                    ]
-                )
-            }
-        )
-        let seedContext = ModelContext(container)
-        seedContext.insert(
-            LocalNote(
-                id: noteID,
-                userBookID: bookID,
-                kind: .voice,
-                localAudioPath: tempAudioURL.path,
-                transcriptionStatus: .ready,
-                updatedAt: Self.baseTime,
-                syncSeq: 100
-            )
-        )
-        try seedContext.save()
-
+        let apiClient = FakeAPIClient()
         let engine = await SyncEngine.create(
             modelContainer: container,
             apiClient: apiClient,
             mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { nil },
             now: { Self.baseTime }
         )
 
-        _ = try await engine.syncNow(ignoreBackoff: true)
+        try await engine.addBookLocally(
+            AddBookMutation(id: "01950000-0000-7000-8000-000000000801", title: "Offline Book", author: "Author")
+        )
 
-        let readContext = ModelContext(container)
-        let note = try #require(try readContext.fetch(FetchDescriptor<LocalNote>()).first)
-        #expect(note.deletedAt == deleteTime)
-        #expect(note.localAudioPath == nil)
-        #expect(FileManager.default.fileExists(atPath: tempAudioURL.path) == false)
+        let report = try await engine.syncNow(ignoreBackoff: true)
+        #expect(report.skippedBecauseVaultLocked == true)
+        #expect(report.flushedCount == 0)
+        #expect(report.pulledPages == 0)
+        #expect(report.pendingOutboxCount == 1)
+        #expect(await apiClient.calls.isEmpty)
     }
 }

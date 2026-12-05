@@ -8,10 +8,6 @@ public struct VoiceNoteUploadMutation: Codable, Sendable, Equatable {
     public let audioSizeBytes: Int
     public let waveformPeaks: [Float]
     public let createdAt: Date
-    public var signedUpload: SignedUploadInfo?
-    public var audioUploaded: Bool
-    public var signedURLRefreshCount: Int
-    public let transcribeIdempotencyKey: String
     public var localTranscript: String?
 
     public init(
@@ -22,10 +18,6 @@ public struct VoiceNoteUploadMutation: Codable, Sendable, Equatable {
         audioSizeBytes: Int,
         waveformPeaks: [Float],
         createdAt: Date,
-        signedUpload: SignedUploadInfo? = nil,
-        audioUploaded: Bool = false,
-        signedURLRefreshCount: Int = 0,
-        transcribeIdempotencyKey: String,
         localTranscript: String? = nil
     ) {
         self.id = id
@@ -35,10 +27,6 @@ public struct VoiceNoteUploadMutation: Codable, Sendable, Equatable {
         self.audioSizeBytes = audioSizeBytes
         self.waveformPeaks = waveformPeaks
         self.createdAt = createdAt
-        self.signedUpload = signedUpload
-        self.audioUploaded = audioUploaded
-        self.signedURLRefreshCount = signedURLRefreshCount
-        self.transcribeIdempotencyKey = transcribeIdempotencyKey
         self.localTranscript = localTranscript
     }
 }

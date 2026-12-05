@@ -20,18 +20,7 @@ public struct UpdateActionMutation: Codable, Sendable, Equatable {
         self.text = text
         self.isCompleted = isCompleted
         self.completedAt = completedAt
-        // Backend does not auto-set is_user_edited when text changes (backend/internal/library/reflections.go).
         self.isUserEdited = isUserEdited ?? (text != nil ? true : nil)
         self.sortOrder = sortOrder
-    }
-
-    public var updateMaskPaths: [String] {
-        var paths: [String] = []
-        if text != nil { paths.append("text") }
-        if isCompleted != nil { paths.append("is_completed") }
-        if completedAt != .unchanged { paths.append("completed_at") }
-        if isUserEdited != nil { paths.append("is_user_edited") }
-        if sortOrder != nil { paths.append("sort_order") }
-        return paths
     }
 }

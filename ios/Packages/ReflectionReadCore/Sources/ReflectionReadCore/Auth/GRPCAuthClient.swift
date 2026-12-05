@@ -23,16 +23,12 @@ public struct GRPCAuthClient: AuthClientProtocol {
     public func signInWithApple(
         idToken: String,
         authorizationCode: String,
-        rawNonce: String,
-        displayName: String?
+        rawNonce: String
     ) async throws(AuthError) -> AuthSessionResult {
         let request = Reflectionread_V1_SignInWithAppleRequest.with {
             $0.idToken = idToken
             $0.authorizationCode = authorizationCode
             $0.nonce = rawNonce
-            if let displayName, !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                $0.displayName = displayName
-            }
         }
         let options = callOptions()
 

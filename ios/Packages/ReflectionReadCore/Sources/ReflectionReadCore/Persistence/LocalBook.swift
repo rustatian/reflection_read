@@ -17,6 +17,7 @@ public final class LocalBook {
     public var statusRaw: String
     public var coverURLString: String?
     public var customCoverLocalPath: String?
+    public var customCoverBlobID: String? = nil
     public var skillNames: [String]
     public var notesCount: Int
     public var startedAt: Date?
@@ -25,6 +26,7 @@ public final class LocalBook {
     public var updatedAt: Date
     public var deletedAt: Date?
     public var syncSeq: Int64
+    public var recordVersion: Int64 = 0
 
     public init(
         id: String,
@@ -38,6 +40,7 @@ public final class LocalBook {
         status: ReadingStatusValue = .reading,
         coverURLString: String? = nil,
         customCoverLocalPath: String? = nil,
+        customCoverBlobID: String? = nil,
         skillNames: [String] = [],
         notesCount: Int = 0,
         startedAt: Date? = nil,
@@ -45,7 +48,8 @@ public final class LocalBook {
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
         deletedAt: Date? = nil,
-        syncSeq: Int64 = 0
+        syncSeq: Int64 = 0,
+        recordVersion: Int64 = 0
     ) {
         self.id = id
         self.catalogBookID = catalogBookID
@@ -58,6 +62,7 @@ public final class LocalBook {
         self.statusRaw = status.rawValue
         self.coverURLString = coverURLString
         self.customCoverLocalPath = customCoverLocalPath
+        self.customCoverBlobID = customCoverBlobID
         self.skillNames = skillNames
         self.notesCount = notesCount
         self.startedAt = startedAt
@@ -66,6 +71,7 @@ public final class LocalBook {
         self.updatedAt = updatedAt
         self.deletedAt = deletedAt
         self.syncSeq = syncSeq
+        self.recordVersion = recordVersion
     }
 
     public var status: ReadingStatusValue {

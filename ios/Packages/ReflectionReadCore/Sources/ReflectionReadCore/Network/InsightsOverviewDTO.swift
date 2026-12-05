@@ -86,13 +86,3 @@ public struct InsightsOverviewDTO: Sendable, Equatable {
         self.snapshot = snapshot
     }
 }
-
-public struct RefreshInsightsResult: Sendable, Equatable {
-    public let snapshot: InsightSnapshotDTO?
-    public let queued: Bool
-
-    public init(snapshot: InsightSnapshotDTO?, queued: Bool) {
-        self.snapshot = snapshot
-        self.queued = queued
-    }
-}
