@@ -1,0 +1,248 @@
+import Foundation
+import SwiftData
+import Testing
+@testable import ReflectionReadCore
+
+@Suite("Local On-Device GDPR Export Builder")
+struct LocalDataExportBuilderTests {
+    @Test("Builds complete offline JSON archive from local SwiftData records")
+    func buildsCompleteOfflineArchive() throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let context = ModelContext(container)
+        let fixedDate = Date(timeIntervalSince1970: 1_796_472_000)
+
+        let profile = LocalReaderProfile(
+            id: "user-1",
+            displayName: "Marek",
+            roleHeadline: "Staff Engineer",
+            bio: "Distributed systems reader",
+            focusSkillNames: ["Architecture", "Habits"],
+            aiConsentAt: fixedDate,
+            voiceMinutesUsed: 3.5,
+            voiceMinutesLimit: 10,
+            reflectionsUsed: 1,
+            reflectionsLimit: 2,
+            periodResetsAt: fixedDate.addingTimeInterval(86_400),
+            updatedAt: fixedDate
+        )
+        let entitlement = LocalEntitlement(
+            tier: .pro,
+            status: .active,
+            expiresAt: fixedDate.addingTimeInterval(2_592_000),
+            willRenew: true,
+            updatedAt: fixedDate
+        )
+        let skill = LocalSkill(id: "skill-1", name: "Architecture", updatedAt: fixedDate)
+        let book = LocalBook(
+            id: "book-1",
+            title: "Atomowe nawyki",
+            author: "James Clear",
+            pageCount: 320,
+            currentPage: 160,
+            progressPercent: 50,
+            status: .reading,
+            skillNames: ["Habits"],
+            notesCount: 1,
+            createdAt: fixedDate,
+            updatedAt: fixedDate
+        )
+        let note = LocalNote(
+            id: "note-1",
+            userBookID: "book-1",
+            kind: .voice,
+            content: "Reguła dwóch minut działa codziennie.",
+            audioDurationSec: 25,
+            audioSizeBytes: 98_000,
+            localAudioPath: nil,
+            transcriptionStatus: .ready,
+            createdAt: fixedDate,
+            updatedAt: fixedDate
+        )
+        let reflection = LocalReflection(
+            id: "ref-1",
+            userBookID: "book-1",
+            version: 1,
+            status: .ready,
+            whatStayed: "Systemy wygrywają z celami.",
+            whereStuck: "Ruch zamiast działania.",
+            ahaMoments: "Tożsamość buduje nawyk.",
+            personalConnections: "Poranna kawa i czytanie.",
+            summaryShort: "Krótkie podsumowanie.",
+            generatedAt: fixedDate,
+            updatedAt: fixedDate
+        )
+        let action = LocalReflectionAction(
+            id: "act-1",
+            userBookID: "book-1",
+            reflectionID: "ref-1",
+            text: "Czytać 10 minut rano przy kawie.",
+            isCompleted: true,
+            completedAt: fixedDate,
+            isUserEdited: false,
+            sortOrder: 0,
+            updatedAt: fixedDate
+        )
+        let insight = LocalInsightSnapshot(
+            id: "ins-1",
+            period: .year,
+            status: .ready,
+            keyInsight: "Regularne krótkie sesje dają najlepszy efekt.",
+            generatedAt: fixedDate,
+            updatedAt: fixedDate
+        )
+
+        context.insert(profile)
+        context.insert(entitlement)
+        context.insert(skill)
+        context.insert(book)
+        context.insert(note)
+        context.insert(reflection)
+        context.insert(action)
+        context.insert(insight)
+        try context.save()
+
+        let fallback = ReaderProfile(
+            id: "user-1",
+            displayName: "Fallback",
+            roleHeadline: nil,
+            bio: nil,
+            avatarURL: nil,
+            focusSkills: [],
+            aiConsentAt: nil,
+            entitlement: EntitlementInfo(tier: .free, status: .active, expiresAt: nil, willRenew: false, updatedAt: fixedDate),
+            quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 10, reflectionsUsed: 0, reflectionsLimit: 2, periodResetsAt: fixedDate),
+            updatedAt: fixedDate
+        )
+
+        let archive = try LocalDataExportBuilder.buildArchive(from: context, fallbackProfile: fallback, now: fixedDate)
+        #expect(archive.schemaVersion == LocalDataExportBuilder.schemaVersion)
+        #expect(archive.filename == "reflection-read-export-2026-12-05.json")
+
+        let decoded = try #require(try JSONSerialization.jsonObject(with: archive.jsonData) as? [String: Any])
+        #expect(decoded["source"] as? String == "on_device_swiftdata")
+        #expect(decoded["schema_version"] as? String == LocalDataExportBuilder.schemaVersion)
+
+        let exportedBooks = try #require(decoded["books"] as? [[String: Any]])
+        #expect(exportedBooks.count == 1)
+        #expect(exportedBooks[0]["title"] as? String == "Atomowe nawyki")
+
+        let exportedNotes = try #require(decoded["notes"] as? [[String: Any]])
+        #expect(exportedNotes.count == 1)
+        #expect(exportedNotes[0]["content"] as? String == "Reguła dwóch minut działa codziennie.")
+
+        let exportedReflections = try #require(decoded["reflections"] as? [[String: Any]])
+        #expect(exportedReflections.count == 1)
+
+        let exportedActions = try #require(decoded["reflection_actions"] as? [[String: Any]])
+        #expect(exportedActions.count == 1)
+
+        let exportedInsights = try #require(decoded["insights"] as? [[String: Any]])
+        #expect(exportedInsights.count == 1)
+    }
+
+    @Test("Uses fallbackProfile cleanly when SwiftData store is empty")
+    func exportsFallbackProfileWhenStoreIsEmpty() throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let context = ModelContext(container)
+        let fixedDate = Date(timeIntervalSince1970: 1_796_480_000)
+
+        let fallback = ReaderProfile(
+            id: "user-empty",
+            displayName: "Marek",
+            roleHeadline: "Principal Engineer",
+            bio: "Distributed systems reader.",
+            avatarURL: nil,
+            focusSkills: [UserSkillInfo(id: "s-1", name: "Systems", updatedAt: fixedDate, deletedAt: nil)],
+            aiConsentAt: fixedDate,
+            entitlement: EntitlementInfo(tier: .pro, status: .active, expiresAt: nil, willRenew: true, updatedAt: fixedDate),
+            quota: QuotaInfo(voiceMinutesUsed: 3, voiceMinutesLimit: 120, reflectionsUsed: 1, reflectionsLimit: 50, periodResetsAt: fixedDate),
+            updatedAt: fixedDate
+        )
+
+        let archive = try LocalDataExportBuilder.buildArchive(from: context, fallbackProfile: fallback, now: fixedDate)
+        let decoded = try #require(try JSONSerialization.jsonObject(with: archive.jsonData) as? [String: Any])
+        let profile = try #require(decoded["profile"] as? [String: Any])
+        #expect(profile["id"] as? String == "user-empty")
+        #expect(profile["display_name"] as? String == "Marek")
+        #expect(profile["role_headline"] as? String == "Principal Engineer")
+        #expect(profile["bio"] as? String == "Distributed systems reader.")
+        #expect((profile["focus_skills"] as? [String]) == ["Systems"])
+        #expect(profile["ai_consent_at"] as? String != nil)
+    }
+
+    @Test("Does not resurrect cleared profile fields or consent from stale fallbackProfile")
+    func preservesClearedLocalProfileFieldsAndLocalAudioTombstones() throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let context = ModelContext(container)
+        let fixedDate = Date(timeIntervalSince1970: 1_796_480_000)
+
+        let tempAudioURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("local-export-audio-\(UUID().uuidString).m4a")
+        try Data("audio-bytes".utf8).write(to: tempAudioURL)
+        defer { try? FileManager.default.removeItem(at: tempAudioURL) }
+
+        let storedProfile = LocalReaderProfile(
+            id: "user-1",
+            displayName: "Anna",
+            roleHeadline: nil,
+            bio: nil,
+            focusSkillNames: [],
+            aiConsentAt: nil,
+            updatedAt: fixedDate
+        )
+        let deletedBook = LocalBook(
+            id: "book-deleted",
+            title: "Removed Book",
+            author: "Author",
+            createdAt: fixedDate,
+            updatedAt: fixedDate,
+            deletedAt: fixedDate
+        )
+        let localVoiceNote = LocalNote(
+            id: "note-audio",
+            userBookID: "book-deleted",
+            kind: .voice,
+            content: "Offline recording",
+            audioDurationSec: 12,
+            audioSizeBytes: 11,
+            localAudioPath: tempAudioURL.path,
+            transcriptionStatus: .ready,
+            createdAt: fixedDate,
+            updatedAt: fixedDate
+        )
+        context.insert(storedProfile)
+        context.insert(deletedBook)
+        context.insert(localVoiceNote)
+        try context.save()
+
+        let staleFallback = ReaderProfile(
+            id: "user-1",
+            displayName: "Old Name",
+            roleHeadline: "Stale Headline",
+            bio: "Stale bio",
+            avatarURL: nil,
+            focusSkills: [UserSkillInfo(id: "s-1", name: "Old Skill", updatedAt: fixedDate, deletedAt: nil)],
+            aiConsentAt: fixedDate,
+            entitlement: EntitlementInfo(tier: .free, status: .active, expiresAt: nil, willRenew: false, updatedAt: fixedDate),
+            quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 10, reflectionsUsed: 0, reflectionsLimit: 2, periodResetsAt: fixedDate),
+            updatedAt: fixedDate
+        )
+
+        let archive = try LocalDataExportBuilder.buildArchive(from: context, fallbackProfile: staleFallback, now: fixedDate)
+        let decoded = try #require(try JSONSerialization.jsonObject(with: archive.jsonData) as? [String: Any])
+
+        let exportedProfile = try #require(decoded["profile"] as? [String: Any])
+        #expect(exportedProfile["display_name"] as? String == "Anna")
+        #expect(exportedProfile["role_headline"] == nil)
+        #expect(exportedProfile["bio"] == nil)
+        #expect(exportedProfile["ai_consent_at"] == nil)
+
+        let exportedBooks = try #require(decoded["books"] as? [[String: Any]])
+        #expect(exportedBooks.count == 1)
+        #expect(exportedBooks[0]["deleted_at"] as? String != nil)
+
+        let exportedNotes = try #require(decoded["notes"] as? [[String: Any]])
+        #expect(exportedNotes.count == 1)
+        #expect(exportedNotes[0]["has_local_audio_file"] as? Bool == true)
+    }
+}

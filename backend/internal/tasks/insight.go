@@ -80,7 +80,8 @@ func (g *GeminiClient) GenerateInsight(ctx context.Context, input *InsightInput)
 	prompt := buildInsightPrompt(input)
 	genCfg := &genai.GenerateContentConfig{
 		Temperature:      new(float32(0.3)),
-		MaxOutputTokens:  1024,
+		MaxOutputTokens:  4096,
+		ThinkingConfig:   &genai.ThinkingConfig{ThinkingBudget: new(int32(512))},
 		ResponseMIMEType: "application/json",
 		ResponseSchema: &genai.Schema{
 			Type: genai.TypeObject,

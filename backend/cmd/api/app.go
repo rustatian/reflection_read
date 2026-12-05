@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/rustatian/reflection_read/backend/internal/ai"
 	"github.com/rustatian/reflection_read/backend/internal/auth"
 	"github.com/rustatian/reflection_read/backend/internal/billing"
 	"github.com/rustatian/reflection_read/backend/internal/books"
@@ -39,6 +40,7 @@ type apiApp struct {
 	syncSvc          *deltas.Service
 	billingSvc       *billing.Service
 	vaultSvc         *vault.Service
+	aiSvc            *ai.Service
 	taskOIDCVerifier tasks.OIDCVerifier
 	transcribeWorker *tasks.TranscribeWorker
 	reflectWorker    *tasks.ReflectWorker
@@ -56,6 +58,7 @@ type appDeps struct {
 	sync           deltas.ServiceConfig
 	billing        billing.ServiceConfig
 	vault          vault.ServiceConfig
+	ai             ai.ServiceConfig
 	mediaStore     *media.GCSStore
 	envelopeCipher *envelope.Cipher
 }
@@ -106,6 +109,15 @@ func newAppDeps(pool *pgxpool.Pool, logger *slog.Logger, limits apiLimits) *appD
 			Pool:   pool,
 			Logger: logger,
 		},
+		ai: ai.ServiceConfig{
+			Pool:                   pool,
+			FreeVoiceMinutesLimit:  limits.quota.FreeVoiceMinutes,
+			ProVoiceMinutesLimit:   limits.quota.ProVoiceMinutes,
+			FreeReflectionsLimit:   limits.quota.FreeReflections,
+			ProReflectionsLimit:    limits.quota.ProReflections,
+			DailyAICostLimitMicros: limits.dailyAICostLimitMicros,
+			Logger:                 logger,
+		},
 	}
 }
 
@@ -145,6 +157,9 @@ func newAPIApp(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, logger *
 	if err := app.initBooks(ctx, cfg, deps); err != nil {
 		return nil, err
 	}
+	if err := app.initAI(ctx, cfg, deps); err != nil {
+		return nil, err
+	}
 	if err := app.initTasks(ctx, cfg, pool, limits, deps); err != nil {
 		return nil, err
 	}
@@ -163,6 +178,7 @@ func newAPIApp(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, logger *
 	app.syncSvc = deltas.NewService(&deps.sync)
 	app.billingSvc = billing.NewService(&deps.billing)
 	app.vaultSvc = vault.NewService(&deps.vault)
+	app.aiSvc = ai.NewService(&deps.ai)
 
 	ok = true
 	return app, nil
@@ -181,6 +197,7 @@ func (a *apiApp) Handler(pinger func(context.Context) error) http.Handler {
 		deltas.RegisterConnectRoutes(mux, a.syncSvc, a.signer)
 		billing.RegisterConnectRoutes(mux, a.billingSvc, a.signer)
 		vault.RegisterConnectRoutes(mux, a.vaultSvc, a.signer)
+		ai.RegisterConnectRoutes(mux, a.aiSvc, a.signer, a.meSvc, a.logger)
 		if a.billingSvc != nil && a.billingSvc.HasWebhookSecret() {
 			billing.RegisterWebhookRoute(mux, a.billingSvc, a.logger)
 		}
@@ -349,6 +366,26 @@ func (a *apiApp) initBooks(ctx context.Context, cfg *apiConfig, deps *appDeps) e
 		}
 		deps.books.Suggester = suggester
 	}
+	return nil
+}
+
+func (a *apiApp) initAI(ctx context.Context, cfg *apiConfig, deps *appDeps) error {
+	if cfg.GCPProject == "" {
+		return nil
+	}
+
+	openCtx, cancel := context.WithTimeout(ctx, startupTimeout)
+	provider, err := ai.NewGeminiClient(openCtx, &ai.GeminiConfig{
+		Project:    cfg.GCPProject,
+		Location:   cfg.GCPLocation,
+		AIModel:    cfg.GeminiAIModel,
+		SkillModel: cfg.GeminiSkillModel,
+	})
+	cancel()
+	if err != nil {
+		return fmt.Errorf("configure stateless ai gemini client: %w", err)
+	}
+	deps.ai.Provider = provider
 	return nil
 }
 

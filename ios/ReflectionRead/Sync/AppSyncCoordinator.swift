@@ -21,7 +21,9 @@ final class AppSyncCoordinator {
 
     private let modelContainer: ModelContainer
     private let apiClient: any APIClientProtocol
+    private let aiClient: (any AiAPIClientProtocol)?
     private let mediaClient: any MediaTransferClientProtocol
+    private let speechTranscriber: any OnDeviceSpeechTranscribing
     private let coverFileStore: BookCoverFileStore
     private let voiceAudioFileStore: VoiceAudioFileStore
     private var engineTask: Task<SyncEngine, Never>?
@@ -31,13 +33,17 @@ final class AppSyncCoordinator {
     init(
         modelContainer: ModelContainer,
         apiClient: any APIClientProtocol,
+        aiClient: (any AiAPIClientProtocol)? = nil,
         mediaClient: any MediaTransferClientProtocol,
+        speechTranscriber: any OnDeviceSpeechTranscribing = AppleSpeechAnalyzerTranscriber.shared,
         coverFileStore: BookCoverFileStore = .shared,
         voiceAudioFileStore: VoiceAudioFileStore = .shared
     ) {
         self.modelContainer = modelContainer
         self.apiClient = apiClient
+        self.aiClient = aiClient ?? (apiClient as? any AiAPIClientProtocol)
         self.mediaClient = mediaClient
+        self.speechTranscriber = speechTranscriber
         self.coverFileStore = coverFileStore
         self.voiceAudioFileStore = voiceAudioFileStore
     }
@@ -94,6 +100,13 @@ final class AppSyncCoordinator {
         subjects: [String]
     ) async throws(APIError) -> [String] {
         do {
+            if let aiClient {
+                return try await aiClient.suggestBookSkills(
+                    title: title,
+                    author: author,
+                    subjects: subjects
+                )
+            }
             return try await apiClient.suggestSkills(
                 catalogBookID: catalogBookID,
                 title: title,
@@ -104,6 +117,32 @@ final class AppSyncCoordinator {
             await handleUnauthenticatedError()
             throw .unauthenticated
         }
+    }
+
+    func transcribeVoiceNote(
+        audioURL: URL,
+        durationSeconds: Int,
+        bookTitle: String,
+        bookAuthor: String,
+        preferOnDevice: Bool,
+        allowCloudAI: Bool
+    ) async -> VoiceTranscriptionOutcome {
+        let router = VoiceTranscriptionRouter(
+            onDeviceSpeech: speechTranscriber,
+            cloudAI: aiClient
+        )
+        let outcome = await router.transcribe(
+            audioURL: audioURL,
+            durationSeconds: durationSeconds,
+            bookTitle: bookTitle,
+            bookAuthor: bookAuthor,
+            preferOnDevice: preferOnDevice,
+            allowCloudAI: allowCloudAI
+        )
+        if case .failed(.unauthenticated) = outcome {
+            await handleUnauthenticatedError()
+        }
+        return outcome
     }
 
     @discardableResult
@@ -163,6 +202,34 @@ final class AppSyncCoordinator {
         }
         triggerBackgroundSync()
         return noteID
+    }
+
+    @discardableResult
+    func stageVoiceNote(
+        _ mutation: VoiceNoteUploadMutation,
+        deferUploadFor seconds: TimeInterval
+    ) async throws(APIError) -> String {
+        let syncEngine = await resolveEngine()
+        let noteID = try await syncEngine.createVoiceNoteLocally(
+            mutation,
+            deferUploadUntil: Date().addingTimeInterval(seconds)
+        )
+        if let count = try? await syncEngine.pendingOutboxCount() {
+            pendingOutboxCount = count
+        }
+        return noteID
+    }
+
+    func releaseDeferredVoiceUpload(
+        noteID: String,
+        failureMessage: String? = nil
+    ) async throws(APIError) {
+        let syncEngine = await resolveEngine()
+        try await syncEngine.releaseDeferredVoiceUpload(noteID: noteID, failureMessage: failureMessage)
+        if let count = try? await syncEngine.pendingOutboxCount() {
+            pendingOutboxCount = count
+        }
+        triggerBackgroundSync()
     }
 
     func updateNote(noteID: String, content: String) async throws(APIError) {

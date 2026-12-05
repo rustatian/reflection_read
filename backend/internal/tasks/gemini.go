@@ -101,7 +101,7 @@ func (g *GeminiClient) usageFromResponse(resp *genai.GenerateContentResponse) to
 	var inTokens, outTokens int32
 	if resp != nil && resp.UsageMetadata != nil {
 		inTokens = max(0, resp.UsageMetadata.PromptTokenCount)
-		outTokens = max(0, resp.UsageMetadata.CandidatesTokenCount)
+		outTokens = max(0, resp.UsageMetadata.CandidatesTokenCount) + max(0, resp.UsageMetadata.ThoughtsTokenCount)
 	}
 	return tokenUsage{
 		inputTokens:  inTokens,

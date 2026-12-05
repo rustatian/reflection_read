@@ -9,6 +9,7 @@ struct MeShellView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.modelContext) private var modelContext
+    @AppStorage("preferOnDeviceSpeech") private var preferOnDeviceSpeech = false
 
     @Query private var storedProfiles: [LocalReaderProfile]
     @Query private var storedEntitlements: [LocalEntitlement]
@@ -30,6 +31,8 @@ struct MeShellView: View {
     @State private var showOfferCodeRedemption = false
     @State private var showManageSubscriptions = false
     @State private var aiConsentEnabled = false
+    @State private var speechSupportStatus: SpeechLocaleSupportStatus?
+    @State private var speechCheckTrigger = 0
     @State private var vaultICloudSyncEnabled = false
     @State private var showRevokeConsentDialog = false
     @State private var isConfirmingConsentRevoke = false
@@ -148,6 +151,9 @@ struct MeShellView: View {
                 guard let selectedAvatarPhoto else { return }
                 await handlePickedAvatar(selectedAvatarPhoto)
             }
+            .task(id: speechCheckTrigger) {
+                speechSupportStatus = await AppleSpeechAnalyzerTranscriber.shared.checkSupport(for: .current)
+            }
             .sheet(isPresented: $showEditProfileSheet) {
                 EditProfileSheetView(
                     displayName: displayName,
@@ -180,6 +186,7 @@ struct MeShellView: View {
             .onAppear {
                 aiConsentEnabled = profile.hasAIConsent
                 vaultICloudSyncEnabled = vaultCoordinator.state.isSyncedToICloud
+                speechCheckTrigger += 1
             }
             .onDisappear {
                 exportTask?.cancel()
@@ -747,13 +754,13 @@ struct MeShellView: View {
 
             Toggle(isOn: $aiConsentEnabled) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("AI Features & Consent")
+                    Text("Cloud AI features")
                         .font(AppTypography.subheadline)
                         .foregroundStyle(palette.textPrimary)
                     Text(
                         profile.hasAIConsent
-                            ? "Cloud AI transcription, reflections, and insights are enabled."
-                            : "Disabled. Your library and text notes remain available."
+                            ? "Requests go ephemerally to EU Vertex AI without server storage or logging."
+                            : "Off. Local-only mode. Your library and text notes remain available."
                     )
                     .font(AppTypography.footnote)
                     .foregroundStyle(palette.textSecondary)
@@ -762,6 +769,22 @@ struct MeShellView: View {
             }
             .tint(palette.accent)
             .disabled(sessionStore.isSavingConsent)
+
+            Toggle(isOn: $preferOnDeviceSpeech) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Prefer on-device voice transcription")
+                        .font(AppTypography.subheadline)
+                        .foregroundStyle(palette.textPrimary)
+                    Text(
+                        speechSupportStatus?.caption
+                            ?? "0 MB app download via Apple SpeechAnalyzer for supported device languages."
+                    )
+                    .font(AppTypography.footnote)
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .tint(palette.accent)
 
             if sessionStore.isSavingConsent {
                 HStack(spacing: 8) {
@@ -806,7 +829,7 @@ struct MeShellView: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .disabled(isExportingData || syncCoordinator == nil)
+            .disabled(isExportingData)
 
             Link("Privacy Policy", destination: GDPRConsentPolicy.privacyPolicyURL)
                 .font(.system(.subheadline, design: .default, weight: .semibold))
@@ -969,7 +992,7 @@ struct MeShellView: View {
     }
 
     private func startExportMyData() {
-        guard !isExportingData, syncCoordinator != nil else { return }
+        guard !isExportingData else { return }
         exportTask?.cancel()
         exportTask = Task {
             await handleExportMyData()
@@ -977,7 +1000,7 @@ struct MeShellView: View {
     }
 
     private func handleExportMyData() async {
-        guard !isExportingData, let syncCoordinator else { return }
+        guard !isExportingData else { return }
         privacyErrorMessage = nil
         isExportingData = true
         defer {
@@ -986,7 +1009,10 @@ struct MeShellView: View {
         }
 
         do {
-            let archive = try await syncCoordinator.exportMyData()
+            let archive = try LocalDataExportBuilder.buildArchive(
+                from: modelContext,
+                fallbackProfile: profile
+            )
             guard !Task.isCancelled, case .signedIn = sessionStore.state else { return }
             cleanupExportFile()
             let fileURL = try DataExportFileWriter.writeTemporaryFile(for: archive)

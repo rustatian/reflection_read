@@ -1,0 +1,221 @@
+// Package ai implements stateless, RAM-only EU Vertex AI RPCs with zero user-content storage.
+package ai
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"connectrpc.com/connect"
+
+	reflectionreadv1 "github.com/rustatian/reflection_read/backend/gen/reflectionread/v1"
+	"github.com/rustatian/reflection_read/backend/gen/reflectionread/v1/reflectionreadv1connect"
+	"github.com/rustatian/reflection_read/backend/internal/auth"
+	"github.com/rustatian/reflection_read/backend/internal/db"
+	"github.com/rustatian/reflection_read/backend/internal/me"
+)
+
+// Allow up to 4 MiB messages so inline <= 2 MiB audio payloads plus protobuf framing fit comfortably.
+const maxRPCMessageBytes = 4 << 20
+
+type connectHandler struct {
+	svc *Service
+}
+
+// RegisterConnectRoutes mounts reflectionread.v1.AiService behind Bearer JWT and AI consent interceptors.
+func RegisterConnectRoutes(
+	mux *http.ServeMux,
+	svc *Service,
+	verifier auth.AccessTokenVerifier,
+	consentChecker me.ConsentChecker,
+	logger *slog.Logger,
+) {
+	path, handler := reflectionreadv1connect.NewAiServiceHandler(
+		&connectHandler{svc: svc},
+		connect.WithInterceptors(
+			auth.NewAuthInterceptor(verifier),
+			me.NewAIConsentInterceptor(consentChecker, logger),
+		),
+		connect.WithReadMaxBytes(maxRPCMessageBytes),
+	)
+	mux.Handle(path, handler)
+}
+
+func (h *connectHandler) TranscribeAudio(
+	ctx context.Context,
+	req *connect.Request[reflectionreadv1.TranscribeAudioRequest],
+) (*connect.Response[reflectionreadv1.TranscribeAudioResponse], error) {
+	userID, ok := auth.UserIDFromContext(ctx)
+	if !ok {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
+	}
+
+	res, err := h.svc.TranscribeAudio(ctx, userID, &TranscribeInput{
+		AudioData:       req.Msg.GetAudioData(),
+		ContentType:     req.Msg.GetContentType(),
+		DurationSeconds: req.Msg.GetDurationSeconds(),
+		BookTitle:       req.Msg.GetBookTitle(),
+		BookAuthor:      req.Msg.GetBookAuthor(),
+	})
+	if err != nil {
+		return nil, h.mapError(ctx, "transcribe audio", err)
+	}
+	return connect.NewResponse(&reflectionreadv1.TranscribeAudioResponse{
+		Transcript: res.Transcript,
+	}), nil
+}
+
+func (h *connectHandler) GenerateReflection(
+	ctx context.Context,
+	req *connect.Request[reflectionreadv1.GenerateReflectionRequest],
+) (*connect.Response[reflectionreadv1.GenerateReflectionResponse], error) {
+	userID, ok := auth.UserIDFromContext(ctx)
+	if !ok {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
+	}
+
+	notes := make([]NoteInput, 0, len(req.Msg.GetNotes()))
+	for _, n := range req.Msg.GetNotes() {
+		kind := "text"
+		if n.GetKind() == reflectionreadv1.NoteKind_NOTE_KIND_VOICE {
+			kind = "voice"
+		}
+		notes = append(notes, NoteInput{Kind: kind, Content: n.GetContent()})
+	}
+
+	priors := make([]PriorReflectionInput, 0, len(req.Msg.GetPriorReflections()))
+	for _, pr := range req.Msg.GetPriorReflections() {
+		priors = append(priors, PriorReflectionInput{
+			BookTitle:    pr.GetBookTitle(),
+			BookAuthor:   pr.GetBookAuthor(),
+			SummaryShort: pr.GetSummaryShort(),
+		})
+	}
+
+	prof := req.Msg.GetProfile()
+	res, err := h.svc.GenerateReflection(ctx, userID, &ReflectInput{
+		Profile: ReaderProfileInput{
+			DisplayName:  prof.GetDisplayName(),
+			RoleHeadline: prof.GetRoleHeadline(),
+			Bio:          prof.GetBio(),
+			FocusSkills:  prof.GetFocusSkills(),
+		},
+		BookTitle:        req.Msg.GetBookTitle(),
+		BookAuthor:       req.Msg.GetBookAuthor(),
+		BookSkills:       req.Msg.GetBookSkills(),
+		Notes:            notes,
+		PriorReflections: priors,
+		ExistingActions:  req.Msg.GetExistingActions(),
+	})
+	if err != nil {
+		return nil, h.mapError(ctx, "generate reflection", err)
+	}
+	return connect.NewResponse(&reflectionreadv1.GenerateReflectionResponse{
+		WhatStayed:          res.WhatStayed,
+		WhereStuck:          res.WhereStuck,
+		AhaMoments:          res.AhaMoments,
+		PersonalConnections: res.PersonalConnections,
+		SuggestedActions:    res.SuggestedActions,
+		SummaryShort:        res.SummaryShort,
+	}), nil
+}
+
+func (h *connectHandler) GenerateInsight(
+	ctx context.Context,
+	req *connect.Request[reflectionreadv1.GenerateInsightRequest],
+) (*connect.Response[reflectionreadv1.GenerateInsightResponse], error) {
+	userID, ok := auth.UserIDFromContext(ctx)
+	if !ok {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
+	}
+
+	themes := make([]ThemeShareInput, 0, len(req.Msg.GetThemes()))
+	for _, th := range req.Msg.GetThemes() {
+		themes = append(themes, ThemeShareInput{
+			Name:       th.GetName(),
+			Percentage: th.GetPercentage(),
+			BookCount:  th.GetBookCount(),
+		})
+	}
+
+	reflections := make([]PriorReflectionInput, 0, len(req.Msg.GetReflections()))
+	for _, r := range req.Msg.GetReflections() {
+		reflections = append(reflections, PriorReflectionInput{
+			BookTitle:    r.GetBookTitle(),
+			BookAuthor:   r.GetBookAuthor(),
+			SummaryShort: r.GetSummaryShort(),
+		})
+	}
+
+	res, err := h.svc.GenerateInsight(ctx, userID, &InsightInput{
+		Period:           fromProtoPeriod(req.Msg.GetPeriod()),
+		RoleHeadline:     req.Msg.GetRoleHeadline(),
+		FocusSkills:      req.Msg.GetFocusSkills(),
+		BooksRead:        req.Msg.GetBooksRead(),
+		PagesRead:        req.Msg.GetPagesRead(),
+		ActionsCompleted: req.Msg.GetActionsCompleted(),
+		Themes:           themes,
+		RecentBooks:      req.Msg.GetRecentBooks(),
+		Reflections:      reflections,
+	})
+	if err != nil {
+		return nil, h.mapError(ctx, "generate insight", err)
+	}
+	return connect.NewResponse(&reflectionreadv1.GenerateInsightResponse{
+		KeyInsight: res.KeyInsight,
+	}), nil
+}
+
+func (h *connectHandler) SuggestBookSkills(
+	ctx context.Context,
+	req *connect.Request[reflectionreadv1.SuggestBookSkillsRequest],
+) (*connect.Response[reflectionreadv1.SuggestBookSkillsResponse], error) {
+	userID, ok := auth.UserIDFromContext(ctx)
+	if !ok {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
+	}
+
+	res, err := h.svc.SuggestBookSkills(ctx, userID, &SkillsInput{
+		Title:    req.Msg.GetTitle(),
+		Author:   req.Msg.GetAuthor(),
+		Subjects: req.Msg.GetSubjects(),
+	})
+	if err != nil {
+		return nil, h.mapError(ctx, "suggest book skills", err)
+	}
+	return connect.NewResponse(&reflectionreadv1.SuggestBookSkillsResponse{
+		Skills: res.Skills,
+	}), nil
+}
+
+func (h *connectHandler) mapError(ctx context.Context, op string, err error) error {
+	switch {
+	case errors.Is(err, ErrInvalidInput):
+		return connect.NewError(connect.CodeInvalidArgument, err)
+	case errors.Is(err, ErrQuotaExceeded):
+		return connect.NewError(connect.CodeResourceExhausted, err)
+	case errors.Is(err, db.ErrDailyAICostLimitExceeded):
+		h.svc.logger.WarnContext(ctx, "daily global ai cost limit tripped", slog.String("operation", op))
+		return connect.NewError(connect.CodeUnavailable, errors.New("ai service is temporarily unavailable"))
+	case errors.Is(err, auth.ErrUserNotFound):
+		return connect.NewError(connect.CodeNotFound, errors.New("user not found"))
+	default:
+		// Log only the operation name and error class, never request or response user content.
+		h.svc.logger.ErrorContext(ctx, op+" failed", slog.String("error", err.Error()))
+		return connect.NewError(connect.CodeUnavailable, errors.New("ai service is temporarily unavailable"))
+	}
+}
+
+func fromProtoPeriod(p reflectionreadv1.InsightsPeriod) string {
+	switch p {
+	case reflectionreadv1.InsightsPeriod_INSIGHTS_PERIOD_THREE_MONTHS:
+		return "3m"
+	case reflectionreadv1.InsightsPeriod_INSIGHTS_PERIOD_YEAR:
+		return "year"
+	case reflectionreadv1.InsightsPeriod_INSIGHTS_PERIOD_ALL:
+		return "all"
+	default:
+		return ""
+	}
+}

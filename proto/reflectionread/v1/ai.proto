@@ -1,0 +1,94 @@
+syntax = "proto3";
+
+package reflectionread.v1;
+
+import "reflectionread/v1/common.proto";
+
+// AiService provides ephemeral, stateless EU Vertex AI operations with zero server persistence.
+service AiService {
+  rpc TranscribeAudio(TranscribeAudioRequest) returns (TranscribeAudioResponse);
+  rpc GenerateReflection(GenerateReflectionRequest) returns (GenerateReflectionResponse);
+  rpc GenerateInsight(GenerateInsightRequest) returns (GenerateInsightResponse);
+  rpc SuggestBookSkills(SuggestBookSkillsRequest) returns (SuggestBookSkillsResponse);
+}
+
+message TranscribeAudioRequest {
+  bytes audio_data = 1;
+  string content_type = 2;
+  int32 duration_seconds = 3;
+  string book_title = 4;
+  string book_author = 5;
+}
+
+message TranscribeAudioResponse {
+  string transcript = 1;
+}
+
+message StatelessReaderProfile {
+  string display_name = 1;
+  string role_headline = 2;
+  string bio = 3;
+  repeated string focus_skills = 4;
+}
+
+message StatelessBookNote {
+  NoteKind kind = 1;
+  string content = 2;
+}
+
+message StatelessPriorReflection {
+  string book_title = 1;
+  string book_author = 2;
+  string summary_short = 3;
+}
+
+message GenerateReflectionRequest {
+  StatelessReaderProfile profile = 1;
+  string book_title = 2;
+  string book_author = 3;
+  repeated string book_skills = 4;
+  repeated StatelessBookNote notes = 5;
+  repeated StatelessPriorReflection prior_reflections = 6;
+  repeated string existing_actions = 7;
+}
+
+message GenerateReflectionResponse {
+  string what_stayed = 1;
+  string where_stuck = 2;
+  string aha_moments = 3;
+  string personal_connections = 4;
+  repeated string suggested_actions = 5;
+  string summary_short = 6;
+}
+
+message StatelessThemeShare {
+  string name = 1;
+  int32 percentage = 2;
+  int32 book_count = 3;
+}
+
+message GenerateInsightRequest {
+  InsightsPeriod period = 1;
+  string role_headline = 2;
+  repeated string focus_skills = 3;
+  int32 books_read = 4;
+  int32 pages_read = 5;
+  int32 actions_completed = 6;
+  repeated StatelessThemeShare themes = 7;
+  repeated string recent_books = 8;
+  repeated StatelessPriorReflection reflections = 9;
+}
+
+message GenerateInsightResponse {
+  string key_insight = 1;
+}
+
+message SuggestBookSkillsRequest {
+  string title = 1;
+  string author = 2;
+  repeated string subjects = 3;
+}
+
+message SuggestBookSkillsResponse {
+  repeated string skills = 1;
+}

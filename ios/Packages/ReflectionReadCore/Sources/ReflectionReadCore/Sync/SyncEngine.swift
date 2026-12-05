@@ -270,18 +270,30 @@ public actor SyncEngine {
     }
 
     @discardableResult
-    public func createVoiceNoteLocally(_ mutation: VoiceNoteUploadMutation) throws(APIError) -> String {
+    public func createVoiceNoteLocally(
+        _ mutation: VoiceNoteUploadMutation,
+        deferUploadUntil: Date? = nil
+    ) throws(APIError) -> String {
         let timestamp = now()
+        let initialTranscript = mutation.localTranscript?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hasTranscript = !initialTranscript.isEmpty
+        let initialStatus: TranscriptionStatusValue = if hasTranscript {
+            .ready
+        } else if deferUploadUntil != nil {
+            .processing
+        } else {
+            .pendingUpload
+        }
         let note = LocalNote(
             id: mutation.id,
             userBookID: mutation.userBookID,
             kind: .voice,
-            content: "",
+            content: initialTranscript,
             waveformPeaks: mutation.waveformPeaks,
             audioDurationSec: mutation.audioDurationSec,
             audioSizeBytes: mutation.audioSizeBytes,
             localAudioPath: mutation.localAudioPath,
-            transcriptionStatus: .pendingUpload,
+            transcriptionStatus: initialStatus,
             createdAt: mutation.createdAt,
             updatedAt: timestamp
         )
@@ -292,10 +304,35 @@ public actor SyncEngine {
             entityType: .note,
             entityID: mutation.id,
             operation: .uploadVoiceNote(mutation),
-            timestamp: timestamp
+            timestamp: timestamp,
+            nextRetryAt: hasTranscript ? nil : deferUploadUntil
         )
         try saveContext()
         return mutation.id
+    }
+
+    public func releaseDeferredVoiceUpload(
+        noteID: String,
+        failureMessage: String? = nil
+    ) throws(APIError) {
+        guard let note = try fetchNote(id: noteID), note.deletedAt == nil else {
+            return
+        }
+        let timestamp = now()
+        if let failureMessage, !failureMessage.isEmpty {
+            note.transcriptionStatus = .failed
+            note.transcriptionError = failureMessage
+        } else if note.transcriptionStatus == .processing {
+            note.transcriptionStatus = .pendingUpload
+            note.transcriptionError = nil
+        }
+        note.updatedAt = timestamp
+
+        if let (uploadEntry, _) = try pendingVoiceUploadEntry(noteID: noteID) {
+            uploadEntry.nextRetryAt = nil
+            uploadEntry.updatedAt = timestamp
+        }
+        try saveContext()
     }
 
     public func updateNoteLocally(noteID: String, content: String) throws(APIError) {
@@ -304,7 +341,23 @@ public actor SyncEngine {
         }
         let timestamp = now()
         note.content = content
+        if note.kind == .voice {
+            note.transcriptionStatus = .ready
+            note.transcriptionError = nil
+        }
         note.updatedAt = timestamp
+
+        if note.kind == .voice, let (uploadEntry, existingPayload) = try pendingVoiceUploadEntry(noteID: noteID) {
+            var updatedPayload = existingPayload
+            updatedPayload.localTranscript = content
+            try persistVoicePayload(updatedPayload, into: uploadEntry)
+            uploadEntry.status = .pending
+            uploadEntry.nextRetryAt = nil
+            uploadEntry.lastError = nil
+            uploadEntry.updatedAt = timestamp
+            try saveContext()
+            return
+        }
 
         try enqueueOutbox(
             entityType: .note,
@@ -368,6 +421,15 @@ public actor SyncEngine {
         note.transcriptionStatus = .processing
         note.transcriptionError = nil
         note.updatedAt = timestamp
+
+        if let (uploadEntry, _) = try pendingVoiceUploadEntry(noteID: noteID) {
+            uploadEntry.status = .pending
+            uploadEntry.nextRetryAt = nil
+            uploadEntry.lastError = nil
+            uploadEntry.updatedAt = timestamp
+            try saveContext()
+            return
+        }
 
         try enqueueOutbox(
             entityType: .note,

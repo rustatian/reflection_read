@@ -1,0 +1,492 @@
+package ai
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"uuid"
+
+	"connectrpc.com/connect"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/genai"
+
+	reflectionreadv1 "github.com/rustatian/reflection_read/backend/gen/reflectionread/v1"
+	"github.com/rustatian/reflection_read/backend/gen/reflectionread/v1/reflectionreadv1connect"
+	"github.com/rustatian/reflection_read/backend/internal/auth"
+	"github.com/rustatian/reflection_read/backend/internal/db"
+	"github.com/rustatian/reflection_read/backend/internal/server"
+)
+
+const (
+	defaultMigratorURL = "postgres://migrator:migrator_dev@127.0.0.1:5432/reflection_read?sslmode=disable"
+	defaultAppUserURL  = "postgres://app_user:app_dev@127.0.0.1:5432/reflection_read?sslmode=disable"
+)
+
+var runMigrations = sync.OnceValue(func() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	migratorDSN := cmp.Or(os.Getenv("MIGRATOR_DATABASE_URL"), defaultMigratorURL)
+	return db.Migrate(ctx, migratorDSN)
+})
+
+type stubProvider struct {
+	mu           sync.Mutex
+	transcribeIn *TranscribeInput
+	reflectIn    *ReflectInput
+	insightIn    *InsightInput
+	skillsIn     *SkillsInput
+}
+
+func (p *stubProvider) TranscribeAudio(_ context.Context, in *TranscribeInput) (*TranscribeResult, error) {
+	p.mu.Lock()
+	p.transcribeIn = in
+	p.mu.Unlock()
+	return &TranscribeResult{
+		Transcript: "Krótka notatka głosowa po lekturze.",
+		Usage: Usage{
+			Model:        DefaultAIModel,
+			InputTokens:  500,
+			OutputTokens: 120,
+			CostMicros:   450,
+		},
+	}, nil
+}
+
+func (p *stubProvider) GenerateReflection(_ context.Context, in *ReflectInput) (*ReflectResult, error) {
+	p.mu.Lock()
+	p.reflectIn = in
+	p.mu.Unlock()
+	return &ReflectResult{
+		WhatStayed:          "Core systems stayed.",
+		WhereStuck:          "Friction on dual writes.",
+		AhaMoments:          "Transactional outbox removes drift.",
+		PersonalConnections: "Connects to distributed systems focus.",
+		SuggestedActions:    []string{"Add an outbox migration plan."},
+		SummaryShort:        "Grounded synthesis of storage and reliability takeaways.",
+		Usage: Usage{
+			Model:        DefaultAIModel,
+			InputTokens:  900,
+			OutputTokens: 600,
+			CostMicros:   1770,
+		},
+	}, nil
+}
+
+func (p *stubProvider) GenerateInsight(_ context.Context, in *InsightInput) (*InsightResult, error) {
+	p.mu.Lock()
+	p.insightIn = in
+	p.mu.Unlock()
+	return &InsightResult{
+		KeyInsight: "Across 15 books this year, your notes consistently moved from theory to operational guardrails.",
+		Usage: Usage{
+			Model:        DefaultAIModel,
+			InputTokens:  700,
+			OutputTokens: 450,
+			CostMicros:   1335,
+		},
+	}, nil
+}
+
+func (p *stubProvider) SuggestBookSkills(_ context.Context, in *SkillsInput) (*SkillsResult, error) {
+	p.mu.Lock()
+	p.skillsIn = in
+	p.mu.Unlock()
+	return &SkillsResult{
+		Skills: []string{"Distributed Systems", "System Architecture", "Data Engineering"},
+		Usage: Usage{
+			Model:        DefaultSkillModel,
+			InputTokens:  120,
+			OutputTokens: 30,
+			CostMicros:   24,
+		},
+	}, nil
+}
+
+type stubConsentChecker struct {
+	consented bool
+}
+
+func (c stubConsentChecker) HasAIConsent(_ context.Context, _ uuid.UUID) (bool, error) {
+	return c.consented, nil
+}
+
+func TestUsageFromResponseCountsThoughtsTokens(t *testing.T) {
+	resp := &genai.GenerateContentResponse{
+		UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+			PromptTokenCount:     1000,
+			CandidatesTokenCount: 200,
+			ThoughtsTokenCount:   800,
+		},
+	}
+
+	u := usageFromResponse(DefaultAIModel, resp, defaultAIInputMicrosPerMillion, defaultAIOutputMicrosPerMillion)
+	if u.InputTokens != 1000 {
+		t.Fatalf("input tokens = %d, want 1000", u.InputTokens)
+	}
+	if u.OutputTokens != 1000 {
+		t.Fatalf("output tokens = %d, want 1000 (200 candidates + 800 thoughts)", u.OutputTokens)
+	}
+	// 1000 * 0.3 + 1000 * 2.5 = 2800 micros.
+	if u.CostMicros != 2800 {
+		t.Fatalf("cost micros = %d, want 2800", u.CostMicros)
+	}
+}
+
+func TestValidationRejectsInvalidInputs(t *testing.T) {
+	svc := NewService(&ServiceConfig{Provider: &stubProvider{}})
+	uid := uuid.NewV7()
+
+	transcribeCases := []struct {
+		name string
+		in   *TranscribeInput
+	}{
+		{name: "nil input", in: nil},
+		{name: "empty audio", in: &TranscribeInput{AudioData: nil, ContentType: "audio/mp4", DurationSeconds: 10}},
+		{name: "oversized audio", in: &TranscribeInput{AudioData: make([]byte, MaxVoiceSizeBytes+1), ContentType: "audio/mp4", DurationSeconds: 10}},
+		{name: "unsupported mime", in: &TranscribeInput{AudioData: []byte("abc"), ContentType: "application/pdf", DurationSeconds: 10}},
+		{name: "zero duration", in: &TranscribeInput{AudioData: []byte("abc"), ContentType: "audio/mp4", DurationSeconds: 0}},
+		{name: "overlong duration", in: &TranscribeInput{AudioData: []byte("abc"), ContentType: "audio/mp4", DurationSeconds: MaxVoiceDurationSeconds + 1}},
+	}
+	for _, tc := range transcribeCases {
+		t.Run("transcribe_"+tc.name, func(t *testing.T) {
+			if _, err := svc.TranscribeAudio(t.Context(), uid, tc.in); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("TranscribeAudio(%s) error = %v, want ErrInvalidInput", tc.name, err)
+			}
+		})
+	}
+
+	reflectCases := []struct {
+		name string
+		in   *ReflectInput
+	}{
+		{name: "nil input", in: nil},
+		{name: "missing title", in: &ReflectInput{BookAuthor: "Kleppmann", Notes: []NoteInput{{Kind: "text", Content: "note"}}}},
+		{name: "empty notes", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: nil}},
+		{name: "blank notes only", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: []NoteInput{{Kind: "text", Content: "   "}}}},
+		{name: "oversized combined notes", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: []NoteInput{{Kind: "text", Content: strings.Repeat("a", maxTotalNoteRunes+1)}}}},
+	}
+	for _, tc := range reflectCases {
+		t.Run("reflect_"+tc.name, func(t *testing.T) {
+			if _, err := svc.GenerateReflection(t.Context(), uid, tc.in); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("GenerateReflection(%s) error = %v, want ErrInvalidInput", tc.name, err)
+			}
+		})
+	}
+
+	insightCases := []struct {
+		name string
+		in   *InsightInput
+	}{
+		{name: "nil input", in: nil},
+		{name: "bad period", in: &InsightInput{Period: "week"}},
+		{name: "negative totals", in: &InsightInput{Period: "year", BooksRead: -1}},
+	}
+	for _, tc := range insightCases {
+		t.Run("insight_"+tc.name, func(t *testing.T) {
+			if _, err := svc.GenerateInsight(t.Context(), uid, tc.in); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("GenerateInsight(%s) error = %v, want ErrInvalidInput", tc.name, err)
+			}
+		})
+	}
+
+	if _, err := svc.SuggestBookSkills(t.Context(), uid, &SkillsInput{Title: "", Author: "Author"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("SuggestBookSkills empty title error = %v, want ErrInvalidInput", err)
+	}
+}
+
+func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
+	signer := newTestSigner(t)
+	provider := &stubProvider{}
+	svc := NewService(&ServiceConfig{Provider: provider})
+
+	// 1. Without AI consent, all 4 AiService RPCs fail with CodeFailedPrecondition (consent_required).
+	noConsentServer := newH2CTestServer(t, server.NewHandler(nil, func(mux *http.ServeMux) {
+		RegisterConnectRoutes(mux, svc, signer, stubConsentChecker{consented: false}, nil)
+	}))
+	noConsentClient := reflectionreadv1connect.NewAiServiceClient(newH2CClient(), noConsentServer.URL)
+	uid := uuid.NewV7()
+	tok := signToken(t, signer, uid)
+
+	tReq := connect.NewRequest(&reflectionreadv1.TranscribeAudioRequest{
+		AudioData:       []byte("fake-m4a-bytes"),
+		ContentType:     "audio/m4a",
+		DurationSeconds: 12,
+	})
+	tReq.Header().Set("Authorization", "Bearer "+tok)
+	if _, err := noConsentClient.TranscribeAudio(t.Context(), tReq); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("unconsented TranscribeAudio code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
+	}
+
+	rNoConsent := connect.NewRequest(&reflectionreadv1.GenerateReflectionRequest{
+		BookTitle:  "DDIA",
+		BookAuthor: "Martin Kleppmann",
+		Notes:      []*reflectionreadv1.StatelessBookNote{{Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: "Note"}},
+	})
+	rNoConsent.Header().Set("Authorization", "Bearer "+tok)
+	if _, err := noConsentClient.GenerateReflection(t.Context(), rNoConsent); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("unconsented GenerateReflection code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
+	}
+
+	iNoConsent := connect.NewRequest(&reflectionreadv1.GenerateInsightRequest{
+		Period:    reflectionreadv1.InsightsPeriod_INSIGHTS_PERIOD_YEAR,
+		BooksRead: 3,
+	})
+	iNoConsent.Header().Set("Authorization", "Bearer "+tok)
+	if _, err := noConsentClient.GenerateInsight(t.Context(), iNoConsent); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("unconsented GenerateInsight code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
+	}
+
+	sNoConsent := connect.NewRequest(&reflectionreadv1.SuggestBookSkillsRequest{
+		Title:  "DDIA",
+		Author: "Martin Kleppmann",
+	})
+	sNoConsent.Header().Set("Authorization", "Bearer "+tok)
+	if _, err := noConsentClient.SuggestBookSkills(t.Context(), sNoConsent); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("unconsented SuggestBookSkills code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
+	}
+
+	// Verify daily global cost limit maps to CodeUnavailable (not CodeResourceExhausted / Pro paywall).
+	h := &connectHandler{svc: svc}
+	mappedDaily := h.mapError(t.Context(), "transcribe audio", db.ErrDailyAICostLimitExceeded)
+	if connect.CodeOf(mappedDaily) != connect.CodeUnavailable {
+		t.Fatalf("ErrDailyAICostLimitExceeded code = %v, want CodeUnavailable", connect.CodeOf(mappedDaily))
+	}
+	if strings.Contains(strings.ToLower(mappedDaily.Error()), "limit reached") {
+		t.Fatalf("ErrDailyAICostLimitExceeded error %q must not contain 'limit reached'", mappedDaily.Error())
+	}
+
+	// 2. With AI consent, all 4 stateless RPCs succeed cleanly.
+	consentedServer := newH2CTestServer(t, server.NewHandler(nil, func(mux *http.ServeMux) {
+		RegisterConnectRoutes(mux, svc, signer, stubConsentChecker{consented: true}, nil)
+	}))
+	client := reflectionreadv1connect.NewAiServiceClient(newH2CClient(), consentedServer.URL)
+
+	tReq2 := connect.NewRequest(&reflectionreadv1.TranscribeAudioRequest{
+		AudioData:       bytes.Repeat([]byte{0x01}, 256),
+		ContentType:     "audio/m4a",
+		DurationSeconds: 20,
+		BookTitle:       "Atomowe nawyki",
+		BookAuthor:      "James Clear",
+	})
+	tReq2.Header().Set("Authorization", "Bearer "+tok)
+	tResp, err := client.TranscribeAudio(t.Context(), tReq2)
+	if err != nil {
+		t.Fatalf("TranscribeAudio: %v", err)
+	}
+	if tResp.Msg.GetTranscript() == "" {
+		t.Fatal("expected non-empty transcript")
+	}
+	if provider.transcribeIn.ContentType != "audio/mp4" {
+		t.Fatalf("normalized content type = %q, want audio/mp4", provider.transcribeIn.ContentType)
+	}
+
+	rReq := connect.NewRequest(&reflectionreadv1.GenerateReflectionRequest{
+		Profile:    &reflectionreadv1.StatelessReaderProfile{DisplayName: "Marek", FocusSkills: []string{"Distributed Systems"}},
+		BookTitle:  "Designing Data-Intensive Applications",
+		BookAuthor: "Martin Kleppmann",
+		Notes: []*reflectionreadv1.StatelessBookNote{
+			{Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: "Write-ahead logs protect durability."},
+			{Kind: reflectionreadv1.NoteKind_NOTE_KIND_VOICE, Content: "Transactional outbox prevents dual-write drift."},
+		},
+	})
+	rReq.Header().Set("Authorization", "Bearer "+tok)
+	rResp, err := client.GenerateReflection(t.Context(), rReq)
+	if err != nil {
+		t.Fatalf("GenerateReflection: %v", err)
+	}
+	if rResp.Msg.GetSummaryShort() == "" || len(rResp.Msg.GetSuggestedActions()) != 1 {
+		t.Fatalf("unexpected reflection response: %+v", rResp.Msg)
+	}
+
+	iReq := connect.NewRequest(&reflectionreadv1.GenerateInsightRequest{
+		Period:           reflectionreadv1.InsightsPeriod_INSIGHTS_PERIOD_YEAR,
+		RoleHeadline:     "Staff Engineer",
+		BooksRead:        15,
+		PagesRead:        4820,
+		ActionsCompleted: 18,
+	})
+	iReq.Header().Set("Authorization", "Bearer "+tok)
+	iResp, err := client.GenerateInsight(t.Context(), iReq)
+	if err != nil {
+		t.Fatalf("GenerateInsight: %v", err)
+	}
+	if iResp.Msg.GetKeyInsight() == "" {
+		t.Fatal("expected non-empty key insight")
+	}
+
+	sReq := connect.NewRequest(&reflectionreadv1.SuggestBookSkillsRequest{
+		Title:    "Designing Data-Intensive Applications",
+		Author:   "Martin Kleppmann",
+		Subjects: []string{"Databases", "Distributed Systems"},
+	})
+	sReq.Header().Set("Authorization", "Bearer "+tok)
+	sResp, err := client.SuggestBookSkills(t.Context(), sReq)
+	if err != nil {
+		t.Fatalf("SuggestBookSkills: %v", err)
+	}
+	if len(sResp.Msg.GetSkills()) != 3 {
+		t.Fatalf("skills count = %d, want 3", len(sResp.Msg.GetSkills()))
+	}
+}
+
+func TestStatelessQuotaEnforcementAndNonContentLedger(t *testing.T) {
+	pool := tryOpenAppPool(t)
+	if pool == nil {
+		t.Skip("local postgres is not running; skipping DB quota test")
+	}
+
+	uid := seedUser(t, pool)
+	svc := NewService(&ServiceConfig{
+		Pool:                   pool,
+		Provider:               &stubProvider{},
+		FreeVoiceMinutesLimit:  1,
+		FreeReflectionsLimit:   1,
+		DailyAICostLimitMicros: 5_000_000,
+	})
+
+	// First 45s transcription succeeds and records non-content usage_ledger row.
+	if _, err := svc.TranscribeAudio(t.Context(), uid, &TranscribeInput{
+		AudioData:       []byte("audio"),
+		ContentType:     "audio/mp4",
+		DurationSeconds: 45,
+	}); err != nil {
+		t.Fatalf("first TranscribeAudio: %v", err)
+	}
+
+	// Second 30s transcription exceeds 1-minute (60s) free quota.
+	if _, err := svc.TranscribeAudio(t.Context(), uid, &TranscribeInput{
+		AudioData:       []byte("audio"),
+		ContentType:     "audio/mp4",
+		DurationSeconds: 30,
+	}); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("second TranscribeAudio error = %v, want ErrQuotaExceeded", err)
+	}
+
+	// First reflection succeeds; second exceeds 1-reflection free quota.
+	in := &ReflectInput{
+		BookTitle:  "DDIA",
+		BookAuthor: "Martin Kleppmann",
+		Notes:      []NoteInput{{Kind: "text", Content: "Outbox note"}},
+	}
+	if _, err := svc.GenerateReflection(t.Context(), uid, in); err != nil {
+		t.Fatalf("first GenerateReflection: %v", err)
+	}
+	if _, err := svc.GenerateReflection(t.Context(), uid, in); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("second GenerateReflection error = %v, want ErrQuotaExceeded", err)
+	}
+
+	// Verify zero rows were written to notes or reflections tables (stateless guarantee).
+	err := db.WithTenantTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
+		var notesCount, reflectionsCount, ledgerCount int
+		if err := tx.QueryRow(t.Context(), `SELECT COUNT(*) FROM notes WHERE user_id = $1`, uid.String()).Scan(&notesCount); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(t.Context(), `SELECT COUNT(*) FROM reflections WHERE user_id = $1`, uid.String()).Scan(&reflectionsCount); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(t.Context(), `SELECT COUNT(*) FROM usage_ledger WHERE user_id = $1`, uid.String()).Scan(&ledgerCount); err != nil {
+			return err
+		}
+		if notesCount != 0 || reflectionsCount != 0 {
+			t.Fatalf("expected 0 notes and 0 reflections persisted by stateless AiService, got %d / %d", notesCount, reflectionsCount)
+		}
+		if ledgerCount != 2 {
+			t.Fatalf("usage_ledger count = %d, want 2", ledgerCount)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("verify stateless db rows: %v", err)
+	}
+}
+
+func tryOpenAppPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	if err := runMigrations(); err != nil {
+		return nil
+	}
+	appDSN := cmp.Or(os.Getenv("APP_DATABASE_URL"), defaultAppUserURL)
+	pool, err := db.Open(t.Context(), appDSN)
+	if err != nil {
+		return nil
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+func seedUser(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
+	t.Helper()
+	uid := uuid.NewV7()
+	if err := db.WithTenantTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `INSERT INTO users (id, display_name) VALUES ($1, 'AI Test')`, uid.String())
+		return err
+	}); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = db.WithTenantTx(ctx, pool, uid, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, uid.String())
+			return err
+		})
+	})
+	return uid
+}
+
+func newTestSigner(t *testing.T) *auth.TokenSigner {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ed25519 key: %v", err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatalf("marshal ed25519 key: %v", err)
+	}
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	signer, err := auth.NewTokenSigner(pemBytes, "test-issuer", "test-aud", auth.DefaultAccessTTL, time.Now)
+	if err != nil {
+		t.Fatalf("NewTokenSigner: %v", err)
+	}
+	return signer
+}
+
+func signToken(t *testing.T, signer *auth.TokenSigner, uid uuid.UUID) string {
+	t.Helper()
+	tok, err := signer.Issue(uid)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	return tok
+}
+
+func newH2CTestServer(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
+	ts := httptest.NewUnstartedServer(handler)
+	ts.Config.Protocols = server.NewProtocols()
+	ts.Start()
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func newH2CClient() *http.Client {
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	return &http.Client{
+		Transport: &http.Transport{Protocols: protocols},
+	}
+}

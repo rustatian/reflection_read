@@ -6,7 +6,8 @@ extension SyncEngine {
         entityType: OutboxEntityType,
         entityID: String,
         operation: OutboxOperation,
-        timestamp: Date
+        timestamp: Date,
+        nextRetryAt: Date? = nil
     ) throws(APIError) {
         let syncState = try fetchOrCreateSyncState()
         let sequence = syncState.nextOutboxSequence
@@ -28,10 +29,40 @@ extension SyncEngine {
             operationData: encoded,
             status: .pending,
             attemptCount: 0,
+            nextRetryAt: nextRetryAt,
             createdAt: timestamp,
             updatedAt: timestamp
         )
         modelContext.insert(entry)
+    }
+
+    func pendingVoiceUploadEntry(noteID: String) throws(APIError) -> (LocalOutboxEntry, VoiceNoteUploadMutation)? {
+        let typeRaw = OutboxEntityType.note.rawValue
+        let targetID = noteID
+        let pendingRaw = OutboxStatus.pending.rawValue
+        let awaitingRaw = OutboxStatus.awaitingConsent.rawValue
+        let failedRaw = OutboxStatus.failedPermanent.rawValue
+        let descriptor = FetchDescriptor<LocalOutboxEntry>(
+            predicate: #Predicate {
+                $0.entityTypeRaw == typeRaw
+                    && $0.entityID == targetID
+                    && ($0.statusRaw == pendingRaw || $0.statusRaw == awaitingRaw || $0.statusRaw == failedRaw)
+            },
+            sortBy: [SortDescriptor(\LocalOutboxEntry.sequenceOrder, order: .forward)]
+        )
+        let entries: [LocalOutboxEntry]
+        do {
+            entries = try modelContext.fetch(descriptor)
+        } catch {
+            throw .localStorageFailed("Could not inspect pending voice note uploads.")
+        }
+        for entry in entries where entry.id != inFlightOutboxEntryID {
+            if let op = try? JSONDecoder().decode(OutboxOperation.self, from: entry.operationData),
+               case let .uploadVoiceNote(payload) = op {
+                return (entry, payload)
+            }
+        }
+        return nil
     }
 
     func flushOutbox(
@@ -338,7 +369,12 @@ extension SyncEngine {
                 try ensureActiveGeneration(generation)
                 payload.signedUpload = initResult.upload
                 try persistVoicePayload(payload, into: entry)
-                let pending = try activePendingEntityKeys(excludingEntryID: entry.id)
+                var pending = try activePendingEntityKeys(excludingEntryID: entry.id)
+                let hasLocalTranscript = !(payload.localTranscript?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                if hasLocalTranscript {
+                    // Preserve the local transcript and ready status until the subsequent updateNote finishes.
+                    pending.insert(entityKey(for: entry))
+                }
                 try applyRemoteNote(initResult.note, pendingEntityKeys: pending, isOutboxResponse: true)
                 try saveContext()
                 uploadInfo = initResult.upload
@@ -363,17 +399,27 @@ extension SyncEngine {
             try saveContext()
         }
 
-        let transcribedNote = try await apiClient.enqueueNoteTranscription(
-            noteID: payload.id,
-            idempotencyKey: payload.transcribeIdempotencyKey
-        )
+        let trimmedTranscript = payload.localTranscript?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let transcribedNote: NoteDTO
+        if !trimmedTranscript.isEmpty {
+            transcribedNote = try await apiClient.updateNote(
+                id: payload.id,
+                content: trimmedTranscript,
+                idempotencyKey: payload.transcribeIdempotencyKey
+            )
+        } else {
+            transcribedNote = try await apiClient.enqueueNoteTranscription(
+                noteID: payload.id,
+                idempotencyKey: payload.transcribeIdempotencyKey
+            )
+        }
         try ensureActiveGeneration(generation)
         let pending = try activePendingEntityKeys(excludingEntryID: entry.id)
         try applyRemoteNote(transcribedNote, pendingEntityKeys: pending, isOutboxResponse: true)
         try recomputeBookNotesCount(bookID: transcribedNote.userBookID)
     }
 
-    private func persistVoicePayload(
+    func persistVoicePayload(
         _ payload: VoiceNoteUploadMutation,
         into entry: LocalOutboxEntry
     ) throws(APIError) {

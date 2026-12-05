@@ -1,0 +1,8 @@
+import Foundation
+
+public protocol AiAPIClientProtocol: Sendable {
+    func transcribeAudio(_ input: TranscribeAudioInput) async throws(APIError) -> String
+    func generateReflection(_ input: GenerateReflectionInput) async throws(APIError) -> StatelessReflectionResult
+    func generateInsight(_ input: GenerateInsightInput) async throws(APIError) -> String
+    func suggestBookSkills(title: String, author: String, subjects: [String]) async throws(APIError) -> [String]
+}

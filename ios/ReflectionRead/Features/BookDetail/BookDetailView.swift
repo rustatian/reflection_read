@@ -5,6 +5,7 @@ import SwiftUI
 struct BookDetailView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var modelContext
+    @AppStorage("preferOnDeviceSpeech") private var preferOnDeviceSpeech = false
 
     @Query private var bookNotes: [LocalNote]
 
@@ -476,6 +477,7 @@ struct BookDetailView: View {
 
     private func persistVoiceRecording(_ completed: CompletedVoiceRecording) async {
         errorMessage = nil
+
         let mutation = VoiceNoteUploadMutation(
             id: completed.noteID,
             userBookID: book.id,
@@ -488,11 +490,55 @@ struct BookDetailView: View {
         )
 
         if let syncCoordinator {
+            let shouldAttemptImmediateTranscription = preferOnDeviceSpeech || hasAIConsent
             do {
-                _ = try await syncCoordinator.createVoiceNote(mutation)
+                if shouldAttemptImmediateTranscription {
+                    // Persist LocalNote and a deferred upload entry immediately so audio is visible and safe if the app closes.
+                    _ = try await syncCoordinator.stageVoiceNote(mutation, deferUploadFor: 90)
+                } else {
+                    _ = try await syncCoordinator.createVoiceNote(mutation)
+                    return
+                }
             } catch {
                 try? FileManager.default.removeItem(at: completed.fileURL)
                 errorMessage = error.localizedDescription
+                return
+            }
+
+            let outcome = await syncCoordinator.transcribeVoiceNote(
+                audioURL: completed.fileURL,
+                durationSeconds: completed.durationSec,
+                bookTitle: book.title,
+                bookAuthor: book.author,
+                preferOnDevice: preferOnDeviceSpeech,
+                allowCloudAI: hasAIConsent
+            )
+            switch outcome {
+            case let .transcribed(text, _):
+                do {
+                    try await syncCoordinator.updateNote(noteID: mutation.id, content: text)
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+            case .deferredToOutbox, .localOnlyNoCloud:
+                try? await syncCoordinator.releaseDeferredVoiceUpload(noteID: mutation.id)
+            case let .failed(apiError):
+                if apiError == .consentRequired {
+                    try? await syncCoordinator.releaseDeferredVoiceUpload(noteID: mutation.id)
+                    onRequestAIConsent()
+                } else if apiError.isMonthlyQuotaExceeded {
+                    try? await syncCoordinator.releaseDeferredVoiceUpload(
+                        noteID: mutation.id,
+                        failureMessage: apiError.localizedDescription
+                    )
+                    onUpgradeToPro(apiError.localizedDescription)
+                } else {
+                    try? await syncCoordinator.releaseDeferredVoiceUpload(
+                        noteID: mutation.id,
+                        failureMessage: apiError.localizedDescription
+                    )
+                    errorMessage = apiError.localizedDescription
+                }
             }
             return
         }
@@ -506,13 +552,30 @@ struct BookDetailView: View {
             audioDurationSec: mutation.audioDurationSec,
             audioSizeBytes: mutation.audioSizeBytes,
             localAudioPath: mutation.localAudioPath,
-            transcriptionStatus: .pendingUpload,
+            transcriptionStatus: preferOnDeviceSpeech ? .processing : .pendingUpload,
             createdAt: mutation.createdAt,
             updatedAt: completed.createdAt
         )
         modelContext.insert(localNote)
         book.notesCount = bookNotes.count + 1
         try? modelContext.save()
+
+        if preferOnDeviceSpeech {
+            let transcript = try? await AppleSpeechAnalyzerTranscriber.shared.transcribeFile(
+                at: completed.fileURL,
+                contextualTerms: [book.title, book.author]
+            )
+            let trimmed = transcript?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmed.isEmpty {
+                localNote.content = trimmed
+                localNote.transcriptionStatus = .ready
+                localNote.transcriptionError = nil
+            } else {
+                localNote.transcriptionStatus = .pendingUpload
+            }
+            localNote.updatedAt = Date()
+            try? modelContext.save()
+        }
     }
 
     private func updateNote(_ note: LocalNote, content: String) async -> String? {
@@ -527,17 +590,67 @@ struct BookDetailView: View {
         }
 
         note.content = content
+        if note.kind == .voice {
+            note.transcriptionStatus = .ready
+            note.transcriptionError = nil
+        }
         note.updatedAt = Date()
         try? modelContext.save()
         return nil
     }
 
     private func retryTranscription(_ note: LocalNote) async {
+        errorMessage = nil
+
+        if let localPath = note.localAudioPath, FileManager.default.fileExists(atPath: localPath) {
+            let fileURL = URL(fileURLWithPath: localPath)
+            if let syncCoordinator {
+                let outcome = await syncCoordinator.transcribeVoiceNote(
+                    audioURL: fileURL,
+                    durationSeconds: note.audioDurationSec ?? 1,
+                    bookTitle: book.title,
+                    bookAuthor: book.author,
+                    preferOnDevice: preferOnDeviceSpeech,
+                    allowCloudAI: hasAIConsent
+                )
+                switch outcome {
+                case let .transcribed(text, _):
+                    if let updateErr = await updateNote(note, content: text) {
+                        errorMessage = updateErr
+                    }
+                    return
+                case .localOnlyNoCloud:
+                    onRequestAIConsent()
+                    return
+                case let .failed(apiError):
+                    if apiError == .consentRequired {
+                        onRequestAIConsent()
+                    } else if apiError.isMonthlyQuotaExceeded {
+                        onUpgradeToPro(apiError.localizedDescription)
+                    } else {
+                        errorMessage = apiError.localizedDescription
+                    }
+                    return
+                case .deferredToOutbox:
+                    break
+                }
+            } else if preferOnDeviceSpeech {
+                let transcript = try? await AppleSpeechAnalyzerTranscriber.shared.transcribeFile(
+                    at: fileURL,
+                    contextualTerms: [book.title, book.author]
+                )
+                let trimmed = transcript?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !trimmed.isEmpty {
+                    _ = await updateNote(note, content: trimmed)
+                    return
+                }
+            }
+        }
+
         guard hasAIConsent else {
             onRequestAIConsent()
             return
         }
-        errorMessage = nil
         if let syncCoordinator {
             do {
                 try await syncCoordinator.retryVoiceTranscription(noteID: note.id)
