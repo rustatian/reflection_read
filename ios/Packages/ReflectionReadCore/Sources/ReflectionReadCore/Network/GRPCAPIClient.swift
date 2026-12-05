@@ -5,7 +5,7 @@ import GRPCProtobuf
 import ReflectionReadProto
 import SwiftProtobuf
 
-public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol {
+public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPIClientProtocol {
     public let endpoint: APIEndpoint
     private let tokenCoordinator: SessionTokenCoordinator
     private let timeout: Duration
@@ -416,6 +416,121 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol {
             throw .unavailable("Received empty vault response from the server.")
         }
         return try ProtoMapper.mapVault(response.vault)
+    }
+
+    private static let maxAudioRequestBytes = 4 * 1024 * 1024
+
+    public func transcribeAudio(_ input: TranscribeAudioInput) async throws(APIError) -> String {
+        let request = Reflectionread_V1_TranscribeAudioRequest.with {
+            $0.audioData = input.audioData
+            $0.contentType = input.contentType
+            $0.durationSeconds = input.durationSeconds
+            $0.bookTitle = input.bookTitle
+            $0.bookAuthor = input.bookAuthor
+        }
+        var options = callOptions(timeout: max(timeout, .seconds(60)))
+        options.maxRequestMessageBytes = Self.maxAudioRequestBytes
+        let audioOptions = options
+        let response = try await runAuthenticatedRPC { grpcClient in
+            let client = Reflectionread_V1_AiService.Client(wrapping: grpcClient)
+            return try await client.transcribeAudio(request, options: audioOptions)
+        }
+        let trimmed = response.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw .unavailable("Received an empty transcript from the server.")
+        }
+        return trimmed
+    }
+
+    public func generateReflection(_ input: GenerateReflectionInput) async throws(APIError) -> StatelessReflectionResult {
+        let request = Reflectionread_V1_GenerateReflectionRequest.with {
+            $0.profile = Reflectionread_V1_StatelessReaderProfile.with { p in
+                p.displayName = input.profile.displayName
+                p.roleHeadline = input.profile.roleHeadline
+                p.bio = input.profile.bio
+                p.focusSkills = input.profile.focusSkills
+            }
+            $0.bookTitle = input.bookTitle
+            $0.bookAuthor = input.bookAuthor
+            $0.bookSkills = input.bookSkills
+            $0.notes = input.notes.map { note in
+                Reflectionread_V1_StatelessBookNote.with { n in
+                    n.kind = note.kind == .voice ? .voice : .text
+                    n.content = note.content
+                }
+            }
+            $0.priorReflections = input.priorReflections.map { prior in
+                Reflectionread_V1_StatelessPriorReflection.with { pr in
+                    pr.bookTitle = prior.bookTitle
+                    pr.bookAuthor = prior.bookAuthor
+                    pr.summaryShort = prior.summaryShort
+                }
+            }
+            $0.existingActions = input.existingActions
+        }
+        let options = callOptions(timeout: max(timeout, .seconds(60)))
+        let response = try await runAuthenticatedRPC { grpcClient in
+            let client = Reflectionread_V1_AiService.Client(wrapping: grpcClient)
+            return try await client.generateReflection(request, options: options)
+        }
+        return StatelessReflectionResult(
+            whatStayed: response.whatStayed,
+            whereStuck: response.whereStuck,
+            ahaMoments: response.ahaMoments,
+            personalConnections: response.personalConnections,
+            suggestedActions: response.suggestedActions,
+            summaryShort: response.summaryShort
+        )
+    }
+
+    public func generateInsight(_ input: GenerateInsightInput) async throws(APIError) -> String {
+        let request = Reflectionread_V1_GenerateInsightRequest.with {
+            $0.period = SyncProtoMapper.toProtoInsightsPeriod(input.period)
+            $0.roleHeadline = input.roleHeadline
+            $0.focusSkills = input.focusSkills
+            $0.booksRead = input.booksRead
+            $0.pagesRead = input.pagesRead
+            $0.actionsCompleted = input.actionsCompleted
+            $0.themes = input.themes.map { theme in
+                Reflectionread_V1_StatelessThemeShare.with { th in
+                    th.name = theme.name
+                    th.percentage = theme.percentage
+                    th.bookCount = theme.bookCount
+                }
+            }
+            $0.recentBooks = input.recentBooks
+            $0.reflections = input.reflections.map { prior in
+                Reflectionread_V1_StatelessPriorReflection.with { pr in
+                    pr.bookTitle = prior.bookTitle
+                    pr.bookAuthor = prior.bookAuthor
+                    pr.summaryShort = prior.summaryShort
+                }
+            }
+        }
+        let options = callOptions(timeout: max(timeout, .seconds(60)))
+        let response = try await runAuthenticatedRPC { grpcClient in
+            let client = Reflectionread_V1_AiService.Client(wrapping: grpcClient)
+            return try await client.generateInsight(request, options: options)
+        }
+        let trimmed = response.keyInsight.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw .unavailable("Received an empty reading insight from the server.")
+        }
+        return trimmed
+    }
+
+    public func suggestBookSkills(title: String, author: String, subjects: [String]) async throws(APIError) -> [String] {
+        let request = Reflectionread_V1_SuggestBookSkillsRequest.with {
+            $0.title = title
+            $0.author = author
+            $0.subjects = subjects
+        }
+        let options = callOptions(timeout: max(timeout, .seconds(25)))
+        let response = try await runAuthenticatedRPC { grpcClient in
+            let client = Reflectionread_V1_AiService.Client(wrapping: grpcClient)
+            return try await client.suggestBookSkills(request, options: options)
+        }
+        return response.skills
     }
 
     private func idempotencyMetadata(_ key: String) -> Metadata {

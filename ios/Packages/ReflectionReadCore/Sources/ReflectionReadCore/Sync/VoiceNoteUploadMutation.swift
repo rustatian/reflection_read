@@ -12,6 +12,7 @@ public struct VoiceNoteUploadMutation: Codable, Sendable, Equatable {
     public var audioUploaded: Bool
     public var signedURLRefreshCount: Int
     public let transcribeIdempotencyKey: String
+    public var localTranscript: String?
 
     public init(
         id: String,
@@ -24,7 +25,8 @@ public struct VoiceNoteUploadMutation: Codable, Sendable, Equatable {
         signedUpload: SignedUploadInfo? = nil,
         audioUploaded: Bool = false,
         signedURLRefreshCount: Int = 0,
-        transcribeIdempotencyKey: String
+        transcribeIdempotencyKey: String,
+        localTranscript: String? = nil
     ) {
         self.id = id
         self.userBookID = userBookID
@@ -37,5 +39,6 @@ public struct VoiceNoteUploadMutation: Codable, Sendable, Equatable {
         self.audioUploaded = audioUploaded
         self.signedURLRefreshCount = signedURLRefreshCount
         self.transcribeIdempotencyKey = transcribeIdempotencyKey
+        self.localTranscript = localTranscript
     }
 }
