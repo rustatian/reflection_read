@@ -299,6 +299,7 @@ private struct NotesStubAPIClient: APIClientProtocol {
     func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL { try await blobURLHandler(blobID) }
     func deleteBlob(blobID: String) async throws(APIError) { throw .unavailable("offline") }
     func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { throw .unavailable("offline") }
+    func getMe() async throws(APIError) -> ReaderProfile { throw .unavailable("offline") }
     func deleteMe() async throws(APIError) { throw .unavailable("offline") }
     func syncBilling() async throws(APIError) -> BillingSyncResult { throw .unavailable("offline") }
 }

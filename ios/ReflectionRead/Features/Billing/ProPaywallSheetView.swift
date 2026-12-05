@@ -93,7 +93,7 @@ struct ProPaywallSheetView: View {
                 .font(AppTypography.screenTitle)
                 .foregroundStyle(palette.textPrimary)
 
-            Text("Turn more voice thoughts into structured reflections and lasting reading actions every month.")
+            Text("Sync your encrypted library across devices with 5 GB media backup, unlimited books, and generous monthly EU AI quotas.")
                 .font(AppTypography.subheadline)
                 .foregroundStyle(palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

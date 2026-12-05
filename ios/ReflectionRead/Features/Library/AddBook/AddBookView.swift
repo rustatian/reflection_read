@@ -16,14 +16,10 @@ struct AddBookView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    @State private var viewModel: AddBookViewModel
+    @Bindable var viewModel: AddBookViewModel
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showISBNScanner = false
     @FocusState private var focusedField: Field?
-
-    init(viewModel: AddBookViewModel) {
-        _viewModel = State(initialValue: viewModel)
-    }
 
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)

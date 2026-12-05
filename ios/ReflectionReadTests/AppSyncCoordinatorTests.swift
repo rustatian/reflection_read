@@ -215,6 +215,55 @@ struct AppSyncCoordinatorTests {
 
         #expect(receivedProfile == remoteRevokedProfile)
     }
+
+    @Test
+    func syncNowRefreshesAccountQuotasViaGetMeWhenVaultIsAbsent() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-free-me-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let freeProfile = ReaderProfile(
+            id: Self.testUserID,
+            aiConsentAt: Date(timeIntervalSince1970: 1_800_000_000),
+            entitlement: EntitlementInfo(tier: .free, status: .active),
+            quota: QuotaInfo(
+                voiceMinutesUsed: 2.5,
+                voiceMinutesLimit: 5,
+                reflectionsUsed: 1,
+                reflectionsLimit: 2,
+                insightsUsed: 1,
+                insightsLimit: 2
+            )
+        )
+        let recorder = RecordingSyncAndAiClient(pulledProfile: freeProfile)
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            mediaClient: NoopStubMediaClient(),
+            vaultKeyStore: nil,
+            initialUserID: Self.testUserID,
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+        var receivedProfile: ReaderProfile?
+        coordinator.onProfileSynced = { profile in
+            receivedProfile = profile
+        }
+
+        await coordinator.syncNow(ignoreBackoff: true)
+
+        #expect(receivedProfile == freeProfile)
+        #expect(await recorder.calls == ["GetMe"])
+
+        let readContext = ModelContext(container)
+        let storedProfile = try #require(try readContext.fetch(FetchDescriptor<LocalReaderProfile>()).first)
+        #expect(storedProfile.voiceMinutesUsed == 2.5)
+        #expect(storedProfile.voiceMinutesLimit == 5)
+        #expect(storedProfile.reflectionsUsed == 1)
+        #expect(storedProfile.reflectionsLimit == 2)
+        #expect(storedProfile.insightsUsed == 1)
+        #expect(storedProfile.insightsLimit == 2)
+    }
 }
 
 private struct StaticTestVaultKeyStore: VaultKeyStore {
@@ -237,6 +286,7 @@ private struct UnauthenticatedStubAPIClient: APIClientProtocol {
     func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL { throw .unauthenticated }
     func deleteBlob(blobID: String) async throws(APIError) { throw .unauthenticated }
     func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { throw .unauthenticated }
+    func getMe() async throws(APIError) -> ReaderProfile { throw .unauthenticated }
     func deleteMe() async throws(APIError) { throw .unauthenticated }
     func syncBilling() async throws(APIError) -> BillingSyncResult { throw .unauthenticated }
 }
@@ -281,6 +331,13 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
     func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL { throw .unavailable("unused") }
     func deleteBlob(blobID: String) async throws(APIError) {}
     func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { [] }
+    func getMe() async throws(APIError) -> ReaderProfile {
+        calls.append("GetMe")
+        if let pulledProfile {
+            return pulledProfile
+        }
+        throw .unavailable("unused")
+    }
     func deleteMe() async throws(APIError) {}
     func syncBilling() async throws(APIError) -> BillingSyncResult { throw .unavailable("unused") }
 

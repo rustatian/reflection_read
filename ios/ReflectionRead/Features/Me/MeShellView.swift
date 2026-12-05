@@ -68,16 +68,7 @@ struct MeShellView: View {
     }
 
     private var activeEntitlement: EntitlementInfo {
-        if let local = storedEntitlements.first {
-            return EntitlementInfo(
-                tier: local.tier,
-                status: local.status,
-                expiresAt: local.expiresAt,
-                willRenew: local.willRenew,
-                updatedAt: local.updatedAt
-            )
-        }
-        return profile.entitlement
+        storedEntitlements.first?.entitlementInfo ?? profile.entitlement
     }
 
     private var voiceMinutesUsed: Double {
@@ -94,6 +85,14 @@ struct MeShellView: View {
 
     private var reflectionsLimit: Int {
         localProfile?.reflectionsLimit ?? profile.quota.reflectionsLimit
+    }
+
+    private var insightsUsed: Int {
+        localProfile?.insightsUsed ?? profile.quota.insightsUsed
+    }
+
+    private var insightsLimit: Int {
+        localProfile?.insightsLimit ?? profile.quota.insightsLimit
     }
 
     var body: some View {
@@ -508,6 +507,25 @@ struct MeShellView: View {
                     .foregroundStyle(palette.textPrimary)
             }
 
+            usageRowLayout {
+                Text("Reading insights")
+                    .font(AppTypography.subheadline)
+                    .foregroundStyle(palette.textSecondary)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Spacer()
+                }
+                Text("\(insightsUsed) / \(insightsLimit)")
+                    .font(.subheadline.weight(.medium).monospacedDigit())
+                    .foregroundStyle(palette.textPrimary)
+            }
+
+            if !isPro && syncCoordinator?.isSyncPausedForPro == true {
+                Text("Cloud sync is paused. Renew Pro to upload pending changes.")
+                    .font(AppTypography.footnote)
+                    .foregroundStyle(palette.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             if let billingStatus = billingCoordinator.statusMessage {
                 Text(billingStatus)
                     .font(AppTypography.footnote)
@@ -635,7 +653,9 @@ struct MeShellView: View {
     }
 
     private func encryptionVaultCard(palette: AppPalette) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let isPro = activeEntitlement.isActivePro(at: Date())
+
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Image(systemName: vaultCoordinator.state.isUnlocked ? "lock.shield.fill" : "lock.shield")
                     .foregroundStyle(palette.accent)
@@ -669,15 +689,29 @@ struct MeShellView: View {
                 .buttonStyle(SecondaryButtonStyle())
 
             case .needsSetup:
-                Text("Set up a client-side encryption key so only your devices can decrypt your synced library and voice recordings.")
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if isPro {
+                    Text("Set up a client-side encryption key so only your devices can decrypt your synced library and voice recordings.")
+                        .font(AppTypography.footnote)
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
 
-                Button("Set up encryption vault") {
-                    vaultCoordinator.presentSheet(.setup)
+                    Button("Set up encryption vault") {
+                        vaultCoordinator.presentSheet(.setup)
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                } else {
+                    Text("Your library stays private on this device. Upgrade to Pro for zero-knowledge E2EE cloud sync and 5 GB encrypted backup across devices.")
+                        .font(AppTypography.footnote)
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Button("Upgrade to Pro") {
+                        billingCoordinator.presentPaywall(
+                            reason: "Upgrade to Reflection Read Pro to enable end-to-end encrypted cloud sync and 5 GB media backup."
+                        )
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
                 }
-                .buttonStyle(SecondaryButtonStyle())
 
             case .needsUnlock:
                 Text("Your account has an encrypted vault. Enter your Recovery Key to unlock it on this device.")
@@ -699,6 +733,20 @@ struct MeShellView: View {
                 .foregroundStyle(palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
+                if !isPro {
+                    Text("Cloud sync uploads are paused until you renew Pro. Your existing encrypted backup remains readable.")
+                        .font(AppTypography.footnote)
+                        .foregroundStyle(palette.accent)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Button("Renew Pro") {
+                        billingCoordinator.presentPaywall(
+                            reason: "Renew Reflection Read Pro to resume encrypted cloud sync uploads."
+                        )
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                }
+
                 Toggle(isOn: $vaultICloudSyncEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("iCloud Keychain key sync")
@@ -716,7 +764,13 @@ struct MeShellView: View {
                     .overlay(palette.border)
 
                 Button {
-                    vaultCoordinator.presentSheet(.rotate)
+                    if isPro {
+                        vaultCoordinator.presentSheet(.rotate)
+                    } else {
+                        billingCoordinator.presentPaywall(
+                            reason: "Renew Reflection Read Pro to rotate your Recovery Key."
+                        )
+                    }
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "arrow.triangle.2.circlepath")

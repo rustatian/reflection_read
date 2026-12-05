@@ -16,8 +16,10 @@ struct LibraryShellView: View {
         sort: [SortDescriptor(\LocalBook.updatedAt, order: .reverse)]
     )
     private var activeBooks: [LocalBook]
+    @Query private var storedEntitlements: [LocalEntitlement]
 
     let syncCoordinator: AppSyncCoordinator?
+    let fallbackEntitlement: EntitlementInfo
     let hasAIConsent: Bool
     let onRequestAIConsent: () -> Void
     let onUpgradeToPro: (String?) -> Void
@@ -35,6 +37,7 @@ struct LibraryShellView: View {
 
     init(
         syncCoordinator: AppSyncCoordinator?,
+        fallbackEntitlement: EntitlementInfo = EntitlementInfo(tier: .free, status: .active),
         hasAIConsent: Bool = true,
         onRequestAIConsent: @escaping () -> Void = {},
         onUpgradeToPro: @escaping (String?) -> Void = { _ in },
@@ -42,6 +45,7 @@ struct LibraryShellView: View {
         previewInitialRoute: LibraryRoute? = nil
     ) {
         self.syncCoordinator = syncCoordinator
+        self.fallbackEntitlement = fallbackEntitlement
         self.hasAIConsent = hasAIConsent
         self.onRequestAIConsent = onRequestAIConsent
         self.onUpgradeToPro = onUpgradeToPro
@@ -59,6 +63,10 @@ struct LibraryShellView: View {
         #else
         _navigationPath = State(initialValue: [])
         #endif
+    }
+
+    private var isPro: Bool {
+        storedEntitlements.first?.isActivePro(at: Date()) ?? fallbackEntitlement.isActivePro(at: Date())
     }
 
     private var readingCount: Int {
@@ -143,7 +151,10 @@ struct LibraryShellView: View {
                     if let viewModel = activeAddBookViewModel {
                         AddBookView(viewModel: viewModel)
                     } else {
-                        AddBookView(viewModel: makeAddBookViewModel())
+                        Color.clear
+                            .task {
+                                activeAddBookViewModel = makeAddBookViewModel()
+                            }
                     }
                 case let .bookDetail(bookID, initialTab):
                     if let book = activeBooks.first(where: { $0.id == bookID }) {
@@ -320,6 +331,12 @@ struct LibraryShellView: View {
     }
 
     private func openAddBook() {
+        if !isPro && activeBooks.count >= SubscriptionProductCatalog.freeBookLimit {
+            onUpgradeToPro(
+                "Free accounts include up to \(SubscriptionProductCatalog.freeBookLimit) books. Upgrade to Pro for unlimited books and end-to-end encrypted cloud sync."
+            )
+            return
+        }
         activeAddBookViewModel = makeAddBookViewModel()
         navigationPath.append(.addBook)
     }
@@ -327,6 +344,8 @@ struct LibraryShellView: View {
     private func makeAddBookViewModel() -> AddBookViewModel {
         let coordinator = syncCoordinator
         let fallbackContext = modelContext
+        let fallbackEntitlement = self.fallbackEntitlement
+        let requestUpgrade = onUpgradeToPro
         let viewModel = AddBookViewModel(
             searchBooks: { query, isbn, limit throws(APIError) in
                 guard let coordinator else { return [] }
@@ -341,6 +360,17 @@ struct LibraryShellView: View {
                 )
             },
             saveBook: { mutation, coverURLString, coverUpload throws(APIError) in
+                let storedEntitlement = try? fallbackContext.fetch(FetchDescriptor<LocalEntitlement>()).first
+                let hasProEntitlement = storedEntitlement?.isActivePro(at: Date())
+                    ?? fallbackEntitlement.isActivePro(at: Date())
+                let currentActiveBookCount = (try? fallbackContext.fetchCount(
+                    FetchDescriptor<LocalBook>(predicate: #Predicate { $0.deletedAt == nil })
+                )) ?? 0
+                if !hasProEntitlement && currentActiveBookCount >= SubscriptionProductCatalog.freeBookLimit {
+                    let message = "Free accounts include up to \(SubscriptionProductCatalog.freeBookLimit) books. Upgrade to Pro for unlimited books and end-to-end encrypted cloud sync."
+                    requestUpgrade(message)
+                    throw .proRequired(message)
+                }
                 if let coordinator {
                     return try await coordinator.addBook(
                         mutation,

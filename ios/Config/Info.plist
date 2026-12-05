@@ -40,7 +40,7 @@
 	<key>RevenueCatEntitlementLookupKey</key>
 	<string>$(REVENUECAT_ENTITLEMENT_LOOKUP_KEY)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
-	<false/>
+	<true/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSAppTransportSecurity</key>

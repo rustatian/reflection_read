@@ -36,10 +36,10 @@ struct BillingCoordinatorTests {
 
     private static let savingsCases: [SavingsCase] = [
         SavingsCase(
-            name: "standard 6.99 monthly vs 49.99 annual saves 40 percent",
-            monthly: Decimal(string: "6.99")!,
-            annual: Decimal(string: "49.99")!,
-            expectedPercent: 40
+            name: "standard 2.99 monthly vs 24.99 annual saves 30 percent",
+            monthly: Decimal(string: "2.99")!,
+            annual: Decimal(string: "24.99")!,
+            expectedPercent: 30
         ),
         SavingsCase(
             name: "10 monthly vs 96 annual saves 20 percent",
@@ -155,7 +155,7 @@ struct BillingCoordinatorTests {
         let apiClient = BillingStubAPIClient(
             syncResult: BillingSyncResult(
                 entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true),
-                quota: QuotaInfo(voiceMinutesUsed: 3.5, voiceMinutesLimit: 300, reflectionsUsed: 1, reflectionsLimit: 150)
+                quota: QuotaInfo(voiceMinutesUsed: 3.5, voiceMinutesLimit: 120, reflectionsUsed: 1, reflectionsLimit: 30, insightsUsed: 1, insightsLimit: 30)
             )
         )
         let tempDir = FileManager.default.temporaryDirectory.appending(path: "billing-test-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -199,8 +199,9 @@ struct BillingCoordinatorTests {
 
         if case let .signedIn(updatedProfile) = sessionStore.state {
             #expect(updatedProfile.entitlement.isActivePro(at: Date()) == true)
-            #expect(updatedProfile.quota.voiceMinutesLimit == 300)
-            #expect(updatedProfile.quota.reflectionsLimit == 150)
+            #expect(updatedProfile.quota.voiceMinutesLimit == 120)
+            #expect(updatedProfile.quota.reflectionsLimit == 30)
+            #expect(updatedProfile.quota.insightsLimit == 30)
         } else {
             Issue.record("Expected signedIn state after billing sync")
         }
@@ -270,7 +271,7 @@ struct BillingCoordinatorTests {
             syncBillingHandler: {
                 BillingSyncResult(
                     entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true),
-                    quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 300, reflectionsUsed: 0, reflectionsLimit: 150)
+                    quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 120, reflectionsUsed: 0, reflectionsLimit: 30, insightsUsed: 0, insightsLimit: 30)
                 )
             },
             onBillingSynced: { _ in }
@@ -378,7 +379,7 @@ struct BillingCoordinatorTests {
                 syncCount.withLock { $0 += 1 }
                 return BillingSyncResult(
                     entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true),
-                    quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 300, reflectionsUsed: 0, reflectionsLimit: 150)
+                    quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 120, reflectionsUsed: 0, reflectionsLimit: 30, insightsUsed: 0, insightsLimit: 30)
                 )
             },
             onBillingSynced: { result in
@@ -395,7 +396,7 @@ struct BillingCoordinatorTests {
         let annual = try #require(coordinator.plans.first(where: { $0.productID == SubscriptionProductCatalog.annualProductID }))
         let monthly = try #require(coordinator.plans.first(where: { $0.productID == SubscriptionProductCatalog.monthlyProductID }))
         #expect(annual.introductoryOfferText == "7-day free trial")
-        #expect(annual.savingsBadgeText == "Save 40%")
+        #expect(annual.savingsBadgeText == "Save 30%")
         #expect(monthly.introductoryOfferText == "7-day free trial")
 
         await coordinator.purchaseSelectedPlan()
@@ -449,7 +450,7 @@ struct BillingCoordinatorTests {
                 syncCount.withLock { $0 += 1 }
                 return BillingSyncResult(
                     entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true),
-                    quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 300, reflectionsUsed: 0, reflectionsLimit: 150)
+                    quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 120, reflectionsUsed: 0, reflectionsLimit: 30, insightsUsed: 0, insightsLimit: 30)
                 )
             },
             onBillingSynced: { result in
@@ -545,16 +546,16 @@ private actor MockBillingStoreClient: BillingStoreClientProtocol {
                 productID: SubscriptionProductCatalog.annualProductID,
                 period: .annual,
                 title: "Pro Annual",
-                localizedPrice: "$49.99",
-                decimalPrice: Decimal(string: "49.99")!,
+                localizedPrice: "$24.99",
+                decimalPrice: Decimal(string: "24.99")!,
                 introductoryOfferText: "7-day free trial"
             ),
             SubscriptionPlan(
                 productID: SubscriptionProductCatalog.monthlyProductID,
                 period: .monthly,
                 title: "Pro Monthly",
-                localizedPrice: "$6.99",
-                decimalPrice: Decimal(string: "6.99")!,
+                localizedPrice: "$2.99",
+                decimalPrice: Decimal(string: "2.99")!,
                 introductoryOfferText: "7-day free trial"
             ),
         ]),
@@ -607,6 +608,7 @@ private actor BillingStubAPIClient: APIClientProtocol {
     func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL { throw .unavailable("unused") }
     func deleteBlob(blobID: String) async throws(APIError) {}
     func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { [] }
+    func getMe() async throws(APIError) -> ReaderProfile { throw .unavailable("unused") }
     func deleteMe() async throws(APIError) {}
 }
 

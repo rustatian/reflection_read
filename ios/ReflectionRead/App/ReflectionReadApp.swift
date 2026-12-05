@@ -127,6 +127,9 @@ struct ReflectionReadApp: App {
         vaultCoordinator.onVaultUnlocked = { userID in
             await coordinator.handleVaultUnlocked(userID: userID)
         }
+        vaultCoordinator.onProRequired = { [weak billingCoordinator] message in
+            billingCoordinator?.presentPaywall(reason: message)
+        }
 
         _sessionStore = State(initialValue: sessionStore)
         _billingCoordinator = State(initialValue: billingCoordinator)

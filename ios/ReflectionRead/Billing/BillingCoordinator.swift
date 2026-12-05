@@ -306,16 +306,16 @@ final class BillingCoordinator {
                 productID: SubscriptionProductCatalog.annualProductID,
                 period: .annual,
                 title: "Pro Annual",
-                localizedPrice: "$49.99",
-                decimalPrice: Decimal(string: "49.99") ?? 49.99,
+                localizedPrice: "$24.99",
+                decimalPrice: Decimal(string: "24.99") ?? 24.99,
                 introductoryOfferText: "7-day free trial"
             ),
             SubscriptionPlan(
                 productID: SubscriptionProductCatalog.monthlyProductID,
                 period: .monthly,
                 title: "Pro Monthly",
-                localizedPrice: "$6.99",
-                decimalPrice: Decimal(string: "6.99") ?? 6.99,
+                localizedPrice: "$2.99",
+                decimalPrice: Decimal(string: "2.99") ?? 2.99,
                 introductoryOfferText: "7-day free trial"
             ),
         ])
@@ -326,9 +326,11 @@ final class BillingCoordinator {
                     entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true),
                     quota: QuotaInfo(
                         voiceMinutesUsed: 3.5,
-                        voiceMinutesLimit: 300,
+                        voiceMinutesLimit: 120,
                         reflectionsUsed: 1,
-                        reflectionsLimit: 150
+                        reflectionsLimit: 30,
+                        insightsUsed: 1,
+                        insightsLimit: 30
                     )
                 )
             },
