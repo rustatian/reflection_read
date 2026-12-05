@@ -2,7 +2,7 @@ import Foundation
 import ReflectionReadCore
 
 actor AppMockAuthClient: AuthClientProtocol {
-    var appleHandler: @Sendable (String, String, String, String?) async throws(AuthError) -> AuthSessionResult
+    var appleHandler: @Sendable (String, String, String) async throws(AuthError) -> AuthSessionResult
     var googleHandler: @Sendable (String, String) async throws(AuthError) -> AuthSessionResult
     var refreshHandler: @Sendable (String) async throws(AuthError) -> AuthSessionResult
     var getMeHandler: @Sendable (String) async throws(AuthError) -> ReaderProfile
@@ -14,7 +14,7 @@ actor AppMockAuthClient: AuthClientProtocol {
     private(set) var logoutRefreshTokens: [String] = []
 
     init(
-        appleHandler: @escaping @Sendable (String, String, String, String?) async throws(AuthError) -> AuthSessionResult = { _, _, _, _ throws(AuthError) in
+        appleHandler: @escaping @Sendable (String, String, String) async throws(AuthError) -> AuthSessionResult = { _, _, _ throws(AuthError) in
             throw .unauthenticated
         },
         googleHandler: @escaping @Sendable (String, String) async throws(AuthError) -> AuthSessionResult = { _, _ throws(AuthError) in
@@ -44,10 +44,9 @@ actor AppMockAuthClient: AuthClientProtocol {
     func signInWithApple(
         idToken: String,
         authorizationCode: String,
-        rawNonce: String,
-        displayName: String?
+        rawNonce: String
     ) async throws(AuthError) -> AuthSessionResult {
-        try await appleHandler(idToken, authorizationCode, rawNonce, displayName)
+        try await appleHandler(idToken, authorizationCode, rawNonce)
     }
 
     func signInWithGoogle(

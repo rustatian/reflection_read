@@ -12,13 +12,9 @@ struct ReadingTimelineView: View {
     )
     private var activeBooks: [LocalBook]
 
-    @Query private var syncStates: [LocalSyncState]
-
     let syncCoordinator: AppSyncCoordinator?
 
     @State private var selectedYear: Int
-    @State private var remoteEntriesByYear: [Int: [TimelineEntryDTO]] = [:]
-    @State private var loadingYear: Int?
 
     init(
         syncCoordinator: AppSyncCoordinator?,
@@ -32,29 +28,14 @@ struct ReadingTimelineView: View {
         Calendar.current.component(.year, from: Date())
     }
 
-    private var isLoading: Bool {
-        loadingYear == selectedYear
-    }
-
-    private var preferLocalAnalytics: Bool {
-        syncCoordinator == nil
-            || (syncStates.first?.cursor ?? 0) > 0
-            || (syncCoordinator?.pendingOutboxCount ?? 0) > 0
-            || !activeBooks.isEmpty
-    }
-
     private var displayedEntries: [TimelineEntryDTO] {
-        let localOverview = InsightsLocalCalculator.compute(
+        InsightsLocalCalculator.compute(
             books: activeBooks,
             actions: [],
             snapshot: nil,
             period: .year,
             year: selectedYear
-        )
-        if !preferLocalAnalytics, let remote = remoteEntriesByYear[selectedYear] {
-            return remote
-        }
-        return localOverview.timeline
+        ).timeline
     }
 
     var body: some View {
@@ -83,9 +64,6 @@ struct ReadingTimelineView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(.visible, for: .navigationBar)
         .toolbarVisibility(.hidden, for: .tabBar)
-        .task(id: selectedYear) {
-            await loadRemoteTimeline(for: selectedYear)
-        }
     }
 
     private func yearSelector(palette: AppPalette) -> some View {
@@ -102,24 +80,16 @@ struct ReadingTimelineView: View {
             .contentShape(.rect)
             .buttonStyle(.plain)
 
-            HStack(spacing: 8) {
-                Text(String(selectedYear))
-                    .font(.system(.title3, design: .serif, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(palette.textPrimary)
-
-                if isLoading {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(palette.accent)
+            Text(String(selectedYear))
+                .font(.system(.title3, design: .serif, weight: .semibold).monospacedDigit())
+                .foregroundStyle(palette.textPrimary)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 8)
+                .background {
+                    Capsule()
+                        .fill(palette.surface)
+                        .stroke(palette.border, lineWidth: 1)
                 }
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 8)
-            .background {
-                Capsule()
-                    .fill(palette.surface)
-                    .stroke(palette.border, lineWidth: 1)
-            }
 
             Button("Next year", systemImage: "chevron.right") {
                 if selectedYear < currentYear + 1 {
@@ -177,6 +147,11 @@ struct ReadingTimelineView: View {
                             author: entry.author,
                             localPath: localBook?.customCoverLocalPath,
                             remoteURL: entry.coverURL ?? localBook?.coverURL,
+                            encryptedBlobID: localBook?.customCoverBlobID,
+                            resolveEncryptedCover: {
+                                guard let syncCoordinator, let book = localBook, let blobID = book.customCoverBlobID else { return nil }
+                                return try? await syncCoordinator.downloadCustomCover(bookID: book.id, blobID: blobID).path
+                            },
                             width: 48,
                             height: 70,
                             cornerRadius: 6
@@ -226,23 +201,5 @@ struct ReadingTimelineView: View {
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .editorialCard(cornerRadius: 18)
-    }
-
-    private func loadRemoteTimeline(for year: Int) async {
-        guard let syncCoordinator else { return }
-        loadingYear = year
-        defer {
-            if loadingYear == year {
-                loadingYear = nil
-            }
-        }
-
-        do {
-            let overview = try await syncCoordinator.fetchInsights(period: .year, year: year)
-            guard !Task.isCancelled else { return }
-            remoteEntriesByYear[year] = overview.timeline
-        } catch {
-            return
-        }
     }
 }

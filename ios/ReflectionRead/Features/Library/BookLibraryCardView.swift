@@ -4,6 +4,7 @@ import SwiftUI
 struct BookLibraryCardView: View {
     @Environment(\.colorScheme) private var colorScheme
     let book: LocalBook
+    var resolveEncryptedCover: (@MainActor () async -> String?)? = nil
     let onOpenBook: () -> Void
     let onUpdateProgress: () -> Void
     let onToggleStatus: () -> Void
@@ -32,6 +33,8 @@ struct BookLibraryCardView: View {
                             author: book.author,
                             localPath: book.customCoverLocalPath,
                             remoteURL: book.coverURL,
+                            encryptedBlobID: book.customCoverBlobID,
+                            resolveEncryptedCover: resolveEncryptedCover,
                             width: 78,
                             height: 114,
                             cornerRadius: 10

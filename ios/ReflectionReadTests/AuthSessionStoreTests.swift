@@ -19,7 +19,6 @@ struct AuthSessionStoreTests {
     private static func makeProfile(consented: Bool) -> ReaderProfile {
         ReaderProfile(
             id: "01950000-0000-7000-8000-000000000001",
-            displayName: "Olga",
             aiConsentAt: consented ? fixedNow : nil
         )
     }
@@ -125,11 +124,10 @@ struct AuthSessionStoreTests {
         let tokens = Self.makeTokens()
         let profile = Self.makeProfile(consented: false)
         let tokenStore = AppTestTokenStore()
-        let client = AppMockAuthClient(appleHandler: { idToken, code, nonce, name in
+        let client = AppMockAuthClient(appleHandler: { idToken, code, nonce in
             #expect(idToken == "apple-id-token")
             #expect(code == "apple-auth-code")
             #expect(nonce == "raw-nonce-123456")
-            #expect(name == "Olga")
             return AuthSessionResult(tokens: tokens, profile: profile)
         })
         let coordinator = SessionTokenCoordinator(
@@ -142,6 +140,11 @@ struct AuthSessionStoreTests {
             tokenCoordinator: coordinator,
             initialState: .signedOut
         )
+        let seededName = Mutex<String?>(nil)
+        store.onSeedInitialProfile = { userID, displayName in
+            #expect(userID == profile.id)
+            seededName.withLock { $0 = displayName }
+        }
 
         await store.signInWithApple(
             AppleSignInPayload(
@@ -153,6 +156,7 @@ struct AuthSessionStoreTests {
         )
 
         #expect(try tokenStore.loadTokens() == tokens)
+        #expect(seededName.withLock { $0 } == "Olga")
         #expect(store.state == .signedIn(profile))
         #expect(store.showAIConsentSheet == true)
 

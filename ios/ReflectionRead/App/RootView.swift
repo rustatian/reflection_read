@@ -94,6 +94,7 @@ struct RootView: View {
                 } else {
                     nil
                 }
+                syncCoordinator?.setActiveUserID(newProfile.id)
                 if previousUserID != newProfile.id {
                     Task {
                         await billingCoordinator.identifyUser(userID: newProfile.id)
@@ -110,6 +111,11 @@ struct RootView: View {
                 } else {
                     false
                 }
+                if consentChangedNow {
+                    Task {
+                        await syncCoordinator.applyAccountMetadata(newProfile)
+                    }
+                }
                 if previousUserID != newProfile.id || consentChangedNow {
                     Task {
                         await syncCoordinator.syncNow(ignoreBackoff: consentChangedNow)
@@ -122,6 +128,7 @@ struct RootView: View {
                         await billingCoordinator.resetUser()
                     }
                 }
+                syncCoordinator?.setActiveUserID(nil)
                 syncCoordinator?.stopMonitoring()
             }
         }

@@ -7,6 +7,8 @@ struct BookCoverView: View {
     let author: String
     let localPath: String?
     let remoteURL: URL?
+    let encryptedBlobID: String?
+    let resolveEncryptedCover: (@MainActor () async -> String?)?
     let inlineImageData: Data?
     let width: CGFloat
     let height: CGFloat
@@ -19,6 +21,8 @@ struct BookCoverView: View {
         author: String,
         localPath: String? = nil,
         remoteURL: URL? = nil,
+        encryptedBlobID: String? = nil,
+        resolveEncryptedCover: (@MainActor () async -> String?)? = nil,
         inlineImageData: Data? = nil,
         width: CGFloat = 76,
         height: CGFloat = 112,
@@ -28,6 +32,8 @@ struct BookCoverView: View {
         self.author = author
         self.localPath = localPath
         self.remoteURL = remoteURL
+        self.encryptedBlobID = encryptedBlobID
+        self.resolveEncryptedCover = resolveEncryptedCover
         self.inlineImageData = inlineImageData
         self.width = width
         self.height = height
@@ -35,7 +41,7 @@ struct BookCoverView: View {
     }
 
     private var loadTaskKey: String {
-        "\(localPath ?? "")|\(remoteURL?.absoluteString ?? "")|\(inlineImageData?.count ?? 0)"
+        "\(localPath ?? "")|\(encryptedBlobID ?? "")|\(remoteURL?.absoluteString ?? "")|\(inlineImageData?.count ?? 0)"
     }
 
     var body: some View {
@@ -68,8 +74,19 @@ struct BookCoverView: View {
                 loadedImage = decoded
                 return
             }
+
+            var resolvedLocalPath = localPath
+            let hasLocalFile = resolvedLocalPath.map { !$0.isEmpty && FileManager.default.fileExists(atPath: $0) } ?? false
+            if !hasLocalFile,
+               let encryptedBlobID,
+               !encryptedBlobID.isEmpty,
+               let resolveEncryptedCover,
+               let decryptedPath = await resolveEncryptedCover() {
+                resolvedLocalPath = decryptedPath
+            }
+
             loadedImage = await BookCoverFileStore.shared.loadOrFetchCoverImage(
-                localPath: localPath,
+                localPath: resolvedLocalPath,
                 remoteURL: remoteURL
             )
         }

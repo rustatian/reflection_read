@@ -6,7 +6,7 @@ import ReflectionReadCore
 @Observable
 final class AddBookViewModel {
     typealias SearchBooksAction = @MainActor (String, String?, Int) async throws(APIError) -> [BookSearchItemDTO]
-    typealias SuggestSkillsAction = @MainActor (String?, String, String, [String]) async throws(APIError) -> [String]
+    typealias SuggestSkillsAction = @MainActor (String, String, [String]) async throws(APIError) -> [String]
     typealias SaveBookAction = @MainActor (AddBookMutation, String?, BookCoverUploadMutation?) async throws(APIError) -> String
 
     var searchQuery = ""
@@ -197,7 +197,7 @@ final class AddBookViewModel {
             }
         } else {
             skills = []
-            fetchSuggestedSkills(catalogBookID: item.catalogBookID, title: item.title, author: item.author)
+            fetchSuggestedSkills(title: item.title, author: item.author)
         }
     }
 
@@ -207,7 +207,7 @@ final class AddBookViewModel {
         guard !trimmedTitle.isEmpty, !trimmedAuthor.isEmpty else { return }
 
         hasUserModifiedSkills = false
-        fetchSuggestedSkills(catalogBookID: selectedCatalogBookID, title: trimmedTitle, author: trimmedAuthor)
+        fetchSuggestedSkills(title: trimmedTitle, author: trimmedAuthor)
     }
 
     func commitNewSkill() {
@@ -288,9 +288,7 @@ final class AddBookViewModel {
                 coverUpload = BookCoverUploadMutation(
                     userBookID: bookID,
                     localFilePath: fileURL.path,
-                    contentType: "image/jpeg",
-                    sizeBytes: Int64(customCoverJPEGData.count),
-                    updateBookIdempotencyKey: UUIDv7.generate(now: now)
+                    sizeBytes: Int64(customCoverJPEGData.count)
                 )
             } catch {
                 saveErrorMessage = "Could not save cover photo locally."
@@ -325,7 +323,7 @@ final class AddBookViewModel {
         }
     }
 
-    private func fetchSuggestedSkills(catalogBookID: String?, title: String, author: String) {
+    private func fetchSuggestedSkills(title: String, author: String) {
         suggestSkillsTask?.cancel()
         suggestSkillsGeneration += 1
         let generation = suggestSkillsGeneration
@@ -341,7 +339,7 @@ final class AddBookViewModel {
             }
 
             do {
-                let suggested = try await action(catalogBookID, title, author, [])
+                let suggested = try await action(title, author, [])
                 guard !Task.isCancelled, self.suggestSkillsGeneration == generation, !self.hasUserModifiedSkills else {
                     return
                 }

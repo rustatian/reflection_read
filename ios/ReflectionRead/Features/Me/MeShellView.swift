@@ -48,35 +48,23 @@ struct MeShellView: View {
     }
 
     private var displayName: String {
-        localProfile?.displayName ?? profile.displayName
+        localProfile?.displayName ?? ""
     }
 
     private var roleHeadline: String? {
-        if let localProfile {
-            return localProfile.roleHeadline
-        }
-        return profile.roleHeadline
+        localProfile?.roleHeadline
     }
 
     private var bio: String? {
-        if let localProfile {
-            return localProfile.bio
-        }
-        return profile.bio
+        localProfile?.bio
     }
 
     private var focusSkills: [String] {
-        if let localProfile {
-            return localProfile.focusSkillNames
-        }
-        return profile.focusSkills.filter { $0.deletedAt == nil }.map(\.name)
+        localProfile?.focusSkillNames ?? []
     }
 
-    private var avatarURL: URL? {
-        if let urlString = localProfile?.avatarURLString, let url = URL(string: urlString) {
-            return url
-        }
-        return profile.avatarURL
+    private var avatarLoadKey: String {
+        "\(localProfile?.avatarLocalPath ?? "")|\(localProfile?.avatarBlobID ?? "")"
     }
 
     private var activeEntitlement: EntitlementInfo {
@@ -140,12 +128,27 @@ struct MeShellView: View {
             }
             .background(palette.canvas.ignoresSafeArea())
             .toolbarVisibility(.hidden, for: .navigationBar)
-            .task(id: avatarURL?.absoluteString ?? "") {
-                guard let avatarURL else { return }
-                avatarImage = await BookCoverFileStore.shared.loadOrFetchCoverImage(
-                    localPath: nil,
-                    remoteURL: avatarURL
-                )
+            .task(id: avatarLoadKey) {
+                if let localPath = localProfile?.avatarLocalPath,
+                   !localPath.isEmpty,
+                   FileManager.default.fileExists(atPath: localPath) {
+                    avatarImage = await BookCoverFileStore.shared.loadOrFetchCoverImage(
+                        localPath: localPath,
+                        remoteURL: nil
+                    )
+                    return
+                }
+                if let blobID = localProfile?.avatarBlobID,
+                   !blobID.isEmpty,
+                   let syncCoordinator,
+                   let downloaded = try? await syncCoordinator.downloadAvatar(userID: profile.id, blobID: blobID) {
+                    avatarImage = await BookCoverFileStore.shared.loadOrFetchCoverImage(
+                        localPath: downloaded.path,
+                        remoteURL: nil
+                    )
+                    return
+                }
+                avatarImage = nil
             }
             .task(id: selectedAvatarPhoto) {
                 guard let selectedAvatarPhoto else { return }
@@ -748,7 +751,7 @@ struct MeShellView: View {
 
     private func privacyAndAccountCard(palette: AppPalette) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Privacy & GDPR")
+            Text("Privacy & Data")
                 .font(AppTypography.cardTitle)
                 .foregroundStyle(palette.textPrimary)
 
@@ -901,11 +904,14 @@ struct MeShellView: View {
 
             let previewImage = UIImage(data: jpegData)
             if let syncCoordinator {
-                let updatedProfile = try await syncCoordinator.uploadAvatar(jpegData: jpegData)
+                _ = try await syncCoordinator.uploadAvatar(
+                    userID: profile.id,
+                    jpegData: jpegData,
+                    fallbackProfile: profile
+                )
                 if let previewImage {
                     avatarImage = previewImage
                 }
-                sessionStore.applyProfileUpdate(updatedProfile)
             } else if let previewImage {
                 avatarImage = previewImage
             }
@@ -947,7 +953,7 @@ struct MeShellView: View {
     private func applyProfileMutation(_ mutation: UpdateMeMutation) async -> String? {
         if let syncCoordinator {
             do {
-                try await syncCoordinator.updateProfile(mutation, fallbackProfile: profile)
+                try await syncCoordinator.updateProfile(mutation, userID: profile.id, fallbackProfile: profile)
                 return nil
             } catch {
                 return error.localizedDescription
@@ -955,7 +961,7 @@ struct MeShellView: View {
         }
 
         let target = localProfile ?? {
-            let created = LocalReaderProfile(id: profile.id, displayName: profile.displayName)
+            let created = LocalReaderProfile(id: profile.id, displayName: "")
             modelContext.insert(created)
             return created
         }()
@@ -982,7 +988,7 @@ struct MeShellView: View {
 
         if let updatedProfile = await sessionStore.revokeAIConsent() {
             aiConsentEnabled = updatedProfile.hasAIConsent
-            await syncCoordinator?.applyUpdatedProfile(updatedProfile)
+            await syncCoordinator?.applyAccountMetadata(updatedProfile)
         } else {
             aiConsentEnabled = profile.hasAIConsent
             if let sessionError = sessionStore.errorMessage {

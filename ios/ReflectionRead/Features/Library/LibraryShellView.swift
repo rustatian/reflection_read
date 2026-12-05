@@ -104,6 +104,10 @@ struct LibraryShellView: View {
                             ForEach(filteredBooks, id: \.id) { book in
                                 BookLibraryCardView(
                                     book: book,
+                                    resolveEncryptedCover: {
+                                        guard let syncCoordinator, let blobID = book.customCoverBlobID else { return nil }
+                                        return try? await syncCoordinator.downloadCustomCover(bookID: book.id, blobID: blobID).path
+                                    },
                                     onOpenBook: {
                                         navigationPath.append(.bookDetail(book.id))
                                     },
@@ -328,10 +332,9 @@ struct LibraryShellView: View {
                 guard let coordinator else { return [] }
                 return try await coordinator.searchBooks(query: query, isbn: isbn, limit: limit)
             },
-            suggestSkills: { catalogBookID, title, author, subjects throws(APIError) in
+            suggestSkills: { title, author, subjects throws(APIError) in
                 guard let coordinator else { return [] }
                 return try await coordinator.suggestSkills(
-                    catalogBookID: catalogBookID,
                     title: title,
                     author: author,
                     subjects: subjects

@@ -67,41 +67,6 @@ enum InsightsLocalCalculator {
         )
     }
 
-    static func merge(
-        remote: InsightsOverviewDTO?,
-        local: InsightsOverviewDTO,
-        preferLocalAnalytics: Bool = true
-    ) -> InsightsOverviewDTO {
-        guard let remote else { return local }
-
-        let mergedSnapshot: InsightSnapshotDTO?
-        if let localSnap = local.snapshot, let remoteSnap = remote.snapshot {
-            mergedSnapshot = localSnap.syncSeq > remoteSnap.syncSeq ? localSnap : remoteSnap
-        } else {
-            mergedSnapshot = remote.snapshot ?? local.snapshot
-        }
-
-        if !preferLocalAnalytics {
-            return InsightsOverviewDTO(
-                period: remote.period,
-                year: remote.year,
-                totals: remote.totals,
-                themes: remote.themes,
-                timeline: remote.timeline,
-                snapshot: mergedSnapshot
-            )
-        }
-
-        return InsightsOverviewDTO(
-            period: local.period,
-            year: local.year,
-            totals: local.totals,
-            themes: local.themes,
-            timeline: local.timeline,
-            snapshot: mergedSnapshot
-        )
-    }
-
     private static func timelineDate(for book: LocalBook) -> Date {
         if book.status == .read {
             return book.finishedAt ?? book.updatedAt

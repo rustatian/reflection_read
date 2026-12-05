@@ -25,7 +25,7 @@ struct AddBookViewModelTests {
                 queries.withLock { $0.append(query) }
                 return [sample]
             },
-            suggestSkills: { _, _, _, _ in [] },
+            suggestSkills: { _, _, _ in [] },
             saveBook: { _, _, _ in "unused" },
             debounceDuration: .milliseconds(25)
         )
@@ -62,7 +62,7 @@ struct AddBookViewModelTests {
                 isbnCalls.withLock { $0.append((query, isbn, limit)) }
                 return [sample]
             },
-            suggestSkills: { _, _, _, _ in [] },
+            suggestSkills: { _, _, _ in [] },
             saveBook: { _, _, _ in "unused" },
             debounceDuration: .milliseconds(25)
         )
@@ -98,9 +98,8 @@ struct AddBookViewModelTests {
 
         let viewModel = AddBookViewModel(
             searchBooks: { _, _, _ in [item] },
-            suggestSkills: { catalogID, title, author, _ in
+            suggestSkills: { title, author, _ in
                 suggestedCalls.withLock { $0 += 1 }
-                #expect(catalogID == item.catalogBookID)
                 #expect(title == "Give and Take")
                 #expect(author == "Adam Grant")
                 return ["Leadership", "Collaboration", "Work & Culture"]
@@ -135,7 +134,7 @@ struct AddBookViewModelTests {
         )
         let viewModel = AddBookViewModel(
             searchBooks: { _, _, _ in [item] },
-            suggestSkills: { _, _, _, _ in [] },
+            suggestSkills: { _, _, _ in [] },
             saveBook: { _, _, _ in "unused" },
             debounceDuration: .milliseconds(10)
         )
@@ -164,7 +163,7 @@ struct AddBookViewModelTests {
 
         let viewModel = AddBookViewModel(
             searchBooks: { _, _, _ in [] },
-            suggestSkills: { _, _, _, _ in
+            suggestSkills: { _, _, _ in
                 await gate.signalStartedAndWaitToResume()
                 return ["Focus", "Productivity"]
             },
@@ -202,8 +201,8 @@ struct AddBookViewModelTests {
             searchBooks: { query, isbn, limit throws(APIError) in
                 try await coordinator.searchBooks(query: query, isbn: isbn, limit: limit)
             },
-            suggestSkills: { catalogID, title, author, subjects throws(APIError) in
-                try await coordinator.suggestSkills(catalogBookID: catalogID, title: title, author: author, subjects: subjects)
+            suggestSkills: { title, author, subjects throws(APIError) in
+                try await coordinator.suggestSkills(title: title, author: author, subjects: subjects)
             },
             saveBook: { mutation, coverURLString, coverUpload throws(APIError) in
                 try await coordinator.addBook(
@@ -286,7 +285,8 @@ struct AddBookViewModelTests {
         #expect(book.currentPage == 109)
         #expect(book.progressPercent == 34)
         #expect(book.status == .reading)
-        #expect(try readContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) == 2)
+        // addBook and updateBook coalesce into one encrypted record upsert entry.
+        #expect(try readContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) == 1)
     }
 
     private static func makeSamplePNGData() -> Data {
@@ -334,29 +334,13 @@ private actor TestAsyncGate {
 }
 
 private struct OfflineLibraryStubAPIClient: APIClientProtocol {
-    func pullDelta(cursor: Int64, limit: Int) async throws(APIError) -> DeltaPageDTO { throw .unavailable("offline") }
-    func addBook(_ mutation: AddBookMutation, idempotencyKey: String) async throws(APIError) -> UserBookDTO { throw .unavailable("offline") }
-    func updateBook(_ mutation: UpdateBookMutation, idempotencyKey: String) async throws(APIError) -> UserBookDTO { throw .unavailable("offline") }
-    func deleteBook(id: String, idempotencyKey: String) async throws(APIError) { throw .unavailable("offline") }
-    func initBookCoverUpload(userBookID: String, contentType: String, sizeBytes: Int64, idempotencyKey: String) async throws(APIError) -> SignedUploadInfo { throw .unavailable("offline") }
-    func createTextNote(_ mutation: CreateTextNoteMutation, idempotencyKey: String) async throws(APIError) -> NoteDTO { throw .unavailable("offline") }
-    func initVoiceNote(_ mutation: VoiceNoteUploadMutation, idempotencyKey: String) async throws(APIError) -> VoiceNoteInitResult { throw .unavailable("offline") }
-    func updateNote(id: String, content: String, idempotencyKey: String) async throws(APIError) -> NoteDTO { throw .unavailable("offline") }
-    func deleteNote(id: String, idempotencyKey: String) async throws(APIError) { throw .unavailable("offline") }
-    func enqueueNoteTranscription(noteID: String, idempotencyKey: String) async throws(APIError) -> NoteDTO { throw .unavailable("offline") }
-    func getNoteAudioURL(noteID: String) async throws(APIError) -> SignedAudioURL { throw .unavailable("offline") }
-    func generateBookReflection(userBookID: String, idempotencyKey: String) async throws(APIError) -> GenerateReflectionResult { throw .unavailable("offline") }
-    func createBookAction(_ mutation: CreateBookActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO { throw .unavailable("offline") }
-    func updateAction(_ mutation: UpdateActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO { throw .unavailable("offline") }
-    func deleteAction(id: String, idempotencyKey: String) async throws(APIError) { throw .unavailable("offline") }
+    func pushRecords(_ records: [PushRecordItemDTO]) async throws(APIError) -> PushRecordsResultDTO { throw .unavailable("offline") }
+    func pullRecords(cursor: Int64, limit: Int) async throws(APIError) -> PullRecordsPageDTO { throw .unavailable("offline") }
+    func initBlobUpload(blobID: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unavailable("offline") }
+    func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL { throw .unavailable("offline") }
+    func deleteBlob(blobID: String) async throws(APIError) { throw .unavailable("offline") }
     func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { throw .unavailable("offline") }
-    func suggestSkills(catalogBookID: String?, title: String, author: String, subjects: [String]) async throws(APIError) -> [String] { throw .unavailable("offline") }
-    func getInsights(period: InsightsPeriodValue, year: Int?) async throws(APIError) -> InsightsOverviewDTO { throw .unavailable("offline") }
-    func refreshInsights(period: InsightsPeriodValue) async throws(APIError) -> RefreshInsightsResult { throw .unavailable("offline") }
-    func updateMe(_ mutation: UpdateMeMutation) async throws(APIError) -> ReaderProfile { throw .unavailable("offline") }
-    func initAvatarUpload(contentType: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unavailable("offline") }
     func deleteMe() async throws(APIError) { throw .unavailable("offline") }
-    func exportMyData() async throws(APIError) -> DataExportArchive { throw .unavailable("offline") }
     func syncBilling() async throws(APIError) -> BillingSyncResult { throw .unavailable("offline") }
 }
 

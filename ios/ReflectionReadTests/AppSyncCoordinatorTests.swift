@@ -1,11 +1,15 @@
 import Foundation
 import ReflectionReadCore
 import SwiftData
+import Synchronization
 import Testing
 @testable import ReflectionRead
 
 @MainActor
 struct AppSyncCoordinatorTests {
+    private static let testUserID = "01950000-0000-7000-8000-000000000001"
+    private static let testMasterKey = Data((0..<32).map(UInt8.init))
+
     @Test
     func syncNowWipesLocalStoreWhenUnauthenticated() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
@@ -18,10 +22,13 @@ struct AppSyncCoordinatorTests {
         let coverStore = BookCoverFileStore(baseDirectory: tempDir)
         let savedCover = try coverStore.saveCustomCover(bookID: "01950000-0000-7000-8000-000000000901", jpegData: Data([0xFF, 0xD8]))
 
+        let keyStore = StaticTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
             apiClient: UnauthenticatedStubAPIClient(),
             mediaClient: NoopStubMediaClient(),
+            vaultKeyStore: keyStore,
+            initialUserID: Self.testUserID,
             coverFileStore: coverStore,
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
@@ -52,14 +59,17 @@ struct AppSyncCoordinatorTests {
         )
         let authClient = AppMockAuthClient()
         let tokenCoordinator = SessionTokenCoordinator(tokenStore: tokenStore, authClient: authClient)
+        let keyStore = StaticTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
             apiClient: UnauthenticatedStubAPIClient(),
             mediaClient: NoopStubMediaClient(),
+            vaultKeyStore: keyStore,
+            initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
-        let profile = ReaderProfile(id: "01950000-0000-7000-8000-000000000001", displayName: "Olga")
+        let profile = ReaderProfile(id: Self.testUserID)
         let sessionStore = AuthSessionStore(
             authClient: authClient,
             tokenCoordinator: tokenCoordinator,
@@ -81,21 +91,25 @@ struct AppSyncCoordinatorTests {
     }
 
     @Test
-    func generateBookReflectionFlushesPendingOutboxBeforeCallingRPC() async throws {
+    func generateBookReflectionCallsStatelessAiServiceAndPersistsReflectionLocally() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let bookID = "01950000-0000-7000-8000-000000000911"
         let noteID = "01950000-0000-7000-8000-000000000912"
-        let recorder = RecordingReflectionAPIClient()
+        let recorder = RecordingSyncAndAiClient()
 
-        let seedEngine = await SyncEngine.create(
-            modelContainer: container,
-            apiClient: recorder,
-            mediaClient: NoopStubMediaClient()
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalReaderProfile(id: Self.testUserID, displayName: "Olga", roleHeadline: "People Leader"))
+        seedContext.insert(LocalBook(id: bookID, title: "Deep Work", author: "Cal Newport", skillNames: ["Focus"]))
+        seedContext.insert(
+            LocalNote(
+                id: noteID,
+                userBookID: bookID,
+                kind: .text,
+                content: "Deep focus creates value.",
+                transcriptionStatus: .ready
+            )
         )
-        try await seedEngine.addBookLocally(AddBookMutation(id: bookID, title: "Deep Work", author: "Cal Newport"))
-        try await seedEngine.createTextNoteLocally(
-            CreateTextNoteMutation(id: noteID, userBookID: bookID, content: "Deep focus creates value.", createdAt: Date())
-        )
+        try seedContext.save()
 
         let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-reflect-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -103,80 +117,72 @@ struct AppSyncCoordinatorTests {
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
             apiClient: recorder,
+            aiClient: recorder,
             mediaClient: NoopStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
 
-        _ = try await coordinator.generateBookReflection(userBookID: bookID)
+        let reflectionID = try await coordinator.generateBookReflection(userBookID: bookID)
 
-        let recordedCalls = await recorder.calls
-        let noteIndex = try #require(recordedCalls.firstIndex(of: "CreateTextNote"))
-        let reflectIndex = try #require(recordedCalls.firstIndex(of: "GenerateBookReflection"))
-        #expect(noteIndex < reflectIndex)
-    }
-
-    @Test
-    func exportMyDataReturnsArchiveAndAppliesRevokedProfileLocally() async throws {
-        let container = try ModelContainerFactory.makeInMemoryContainer()
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-export-\(UUID().uuidString)", directoryHint: .isDirectory)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let recorder = RecordingReflectionAPIClient()
-        let coordinator = AppSyncCoordinator(
-            modelContainer: container,
-            apiClient: recorder,
-            mediaClient: NoopStubMediaClient(),
-            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
-        )
-
-        let archive = try await coordinator.exportMyData()
-        #expect(archive.filename == "reflection-read-export-2026-12-04.json")
-        #expect(archive.schemaVersion == "2026-12-v1")
-        #expect(archive.jsonData == Data(#"{"profile":{"display_name":"Olga"}}"#.utf8))
-
-        let consented = ReaderProfile(
-            id: "01950000-0000-7000-8000-000000000001",
-            displayName: "Olga",
-            aiConsentAt: Date(timeIntervalSince1970: 1_800_000_000)
-        )
-        await coordinator.applyUpdatedProfile(consented)
-        let revoked = ReaderProfile(
-            id: "01950000-0000-7000-8000-000000000001",
-            displayName: "Olga",
-            aiConsentAt: nil
-        )
-        await coordinator.applyUpdatedProfile(revoked)
+        let capturedInput = try #require(await recorder.lastReflectionInput)
+        #expect(capturedInput.bookTitle == "Deep Work")
+        #expect(capturedInput.profile.displayName == "Olga")
+        #expect(capturedInput.notes.map(\.content) == ["Deep focus creates value."])
 
         let readContext = ModelContext(container)
-        let profiles = try readContext.fetch(FetchDescriptor<LocalReaderProfile>())
-        let stored = try #require(profiles.first)
-        #expect(stored.aiConsentAt == nil)
+        let savedReflections = try readContext.fetch(FetchDescriptor<LocalReflection>())
+        let saved = try #require(savedReflections.first(where: { $0.id == reflectionID }))
+        #expect(saved.whatStayed == "Focus compounds.")
+        #expect(saved.status == .ready)
+
+        let savedActions = try readContext.fetch(FetchDescriptor<LocalReflectionAction>())
+        #expect(savedActions.map(\.text) == ["Block 90 minutes each morning"])
     }
 
     @Test
-    func exportMyDataTriggersUnauthenticatedCallbackWhenRejected() async throws {
+    func applyAccountMetadataUpdatesConsentWithoutOverwritingEncryptedIdentityFields() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-export-unauth-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let seedContext = ModelContext(container)
+        seedContext.insert(
+            LocalReaderProfile(
+                id: Self.testUserID,
+                displayName: "Olga",
+                roleHeadline: "HR Leader",
+                bio: "Non-fiction reader",
+                focusSkillNames: ["Leadership"]
+            )
+        )
+        try seedContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-meta-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
-            apiClient: UnauthenticatedStubAPIClient(),
+            apiClient: RecordingSyncAndAiClient(),
             mediaClient: NoopStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
-        var unauthCalled = false
-        coordinator.onUnauthenticated = {
-            unauthCalled = true
-        }
 
-        await #expect(throws: APIError.unauthenticated) {
-            _ = try await coordinator.exportMyData()
-        }
-        #expect(unauthCalled == true)
+        let consented = ReaderProfile(
+            id: Self.testUserID,
+            aiConsentAt: Date(timeIntervalSince1970: 1_800_000_000)
+        )
+        await coordinator.applyAccountMetadata(consented)
+        let revoked = ReaderProfile(
+            id: Self.testUserID,
+            aiConsentAt: nil
+        )
+        await coordinator.applyAccountMetadata(revoked)
+
+        let readContext = ModelContext(container)
+        let stored = try #require(try readContext.fetch(FetchDescriptor<LocalReaderProfile>()).first)
+        #expect(stored.aiConsentAt == nil)
+        #expect(stored.displayName == "Olga")
+        #expect(stored.roleHeadline == "HR Leader")
+        #expect(stored.focusSkillNames == ["Leadership"])
     }
 
     @Test
@@ -186,15 +192,17 @@ struct AppSyncCoordinatorTests {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let remoteRevokedProfile = ReaderProfile(
-            id: "01950000-0000-7000-8000-000000000001",
-            displayName: "Olga",
+            id: Self.testUserID,
             aiConsentAt: nil
         )
-        let recorder = RecordingReflectionAPIClient(pulledProfile: remoteRevokedProfile)
+        let recorder = RecordingSyncAndAiClient(pulledProfile: remoteRevokedProfile)
+        let keyStore = StaticTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
             apiClient: recorder,
             mediaClient: NoopStubMediaClient(),
+            vaultKeyStore: keyStore,
+            initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
@@ -209,115 +217,98 @@ struct AppSyncCoordinatorTests {
     }
 }
 
+private struct StaticTestVaultKeyStore: VaultKeyStore {
+    let userID: String
+    let masterKey: Data
+
+    func loadKey(for userID: String) throws(VaultError) -> VaultStoredKey? {
+        guard userID.lowercased() == self.userID.lowercased() else { return nil }
+        return VaultStoredKey(masterKeyData: masterKey, isSyncedToICloud: false)
+    }
+
+    func saveKey(_ masterKeyData: Data, for userID: String, syncToICloud: Bool) throws(VaultError) {}
+    func deleteKey(for userID: String, includeICloud: Bool) throws(VaultError) {}
+}
+
 private struct UnauthenticatedStubAPIClient: APIClientProtocol {
-    func pullDelta(cursor: Int64, limit: Int) async throws(APIError) -> DeltaPageDTO { throw .unauthenticated }
-    func addBook(_ mutation: AddBookMutation, idempotencyKey: String) async throws(APIError) -> UserBookDTO { throw .unauthenticated }
-    func updateBook(_ mutation: UpdateBookMutation, idempotencyKey: String) async throws(APIError) -> UserBookDTO { throw .unauthenticated }
-    func deleteBook(id: String, idempotencyKey: String) async throws(APIError) { throw .unauthenticated }
-    func initBookCoverUpload(userBookID: String, contentType: String, sizeBytes: Int64, idempotencyKey: String) async throws(APIError) -> SignedUploadInfo { throw .unauthenticated }
-    func createTextNote(_ mutation: CreateTextNoteMutation, idempotencyKey: String) async throws(APIError) -> NoteDTO { throw .unauthenticated }
-    func initVoiceNote(_ mutation: VoiceNoteUploadMutation, idempotencyKey: String) async throws(APIError) -> VoiceNoteInitResult { throw .unauthenticated }
-    func updateNote(id: String, content: String, idempotencyKey: String) async throws(APIError) -> NoteDTO { throw .unauthenticated }
-    func deleteNote(id: String, idempotencyKey: String) async throws(APIError) { throw .unauthenticated }
-    func enqueueNoteTranscription(noteID: String, idempotencyKey: String) async throws(APIError) -> NoteDTO { throw .unauthenticated }
-    func getNoteAudioURL(noteID: String) async throws(APIError) -> SignedAudioURL { throw .unauthenticated }
-    func generateBookReflection(userBookID: String, idempotencyKey: String) async throws(APIError) -> GenerateReflectionResult { throw .unauthenticated }
-    func createBookAction(_ mutation: CreateBookActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO { throw .unauthenticated }
-    func updateAction(_ mutation: UpdateActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO { throw .unauthenticated }
-    func deleteAction(id: String, idempotencyKey: String) async throws(APIError) { throw .unauthenticated }
+    func pushRecords(_ records: [PushRecordItemDTO]) async throws(APIError) -> PushRecordsResultDTO { throw .unauthenticated }
+    func pullRecords(cursor: Int64, limit: Int) async throws(APIError) -> PullRecordsPageDTO { throw .unauthenticated }
+    func initBlobUpload(blobID: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unauthenticated }
+    func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL { throw .unauthenticated }
+    func deleteBlob(blobID: String) async throws(APIError) { throw .unauthenticated }
     func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { throw .unauthenticated }
-    func suggestSkills(catalogBookID: String?, title: String, author: String, subjects: [String]) async throws(APIError) -> [String] { throw .unauthenticated }
-    func getInsights(period: InsightsPeriodValue, year: Int?) async throws(APIError) -> InsightsOverviewDTO { throw .unauthenticated }
-    func refreshInsights(period: InsightsPeriodValue) async throws(APIError) -> RefreshInsightsResult { throw .unauthenticated }
-    func updateMe(_ mutation: UpdateMeMutation) async throws(APIError) -> ReaderProfile { throw .unauthenticated }
-    func initAvatarUpload(contentType: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unauthenticated }
     func deleteMe() async throws(APIError) { throw .unauthenticated }
-    func exportMyData() async throws(APIError) -> DataExportArchive { throw .unauthenticated }
     func syncBilling() async throws(APIError) -> BillingSyncResult { throw .unauthenticated }
 }
 
-private actor RecordingReflectionAPIClient: APIClientProtocol {
+private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
     private(set) var calls: [String] = []
+    private(set) var lastReflectionInput: GenerateReflectionInput?
     private let pulledProfile: ReaderProfile?
 
     init(pulledProfile: ReaderProfile? = nil) {
         self.pulledProfile = pulledProfile
     }
 
-    func pullDelta(cursor: Int64, limit: Int) async throws(APIError) -> DeltaPageDTO {
-        calls.append("PullDelta")
-        return DeltaPageDTO(
+    func pushRecords(_ records: [PushRecordItemDTO]) async throws(APIError) -> PushRecordsResultDTO {
+        calls.append("PushRecords")
+        let now = Date()
+        let committed = records.enumerated().map { index, item in
+            EncryptedRecordDTO(
+                recordID: item.recordID,
+                version: item.version,
+                ciphertext: item.ciphertext,
+                updatedAt: now,
+                deletedAt: item.deleted ? now : nil,
+                syncSeq: Int64(index + 1)
+            )
+        }
+        return PushRecordsResultDTO(nextCursor: Int64(committed.count), committed: committed, conflicts: [], serverTime: now)
+    }
+
+    func pullRecords(cursor: Int64, limit: Int) async throws(APIError) -> PullRecordsPageDTO {
+        calls.append("PullRecords")
+        return PullRecordsPageDTO(
             nextCursor: max(cursor, 1),
             hasMore: false,
             serverTime: Date(),
+            records: [],
             profile: pulledProfile
         )
     }
 
-    func addBook(_ mutation: AddBookMutation, idempotencyKey: String) async throws(APIError) -> UserBookDTO {
-        calls.append("AddBook")
-        return UserBookDTO(id: mutation.id, title: mutation.title, author: mutation.author, syncSeq: 1)
-    }
-
-    func updateBook(_ mutation: UpdateBookMutation, idempotencyKey: String) async throws(APIError) -> UserBookDTO { throw .unavailable("unused") }
-    func deleteBook(id: String, idempotencyKey: String) async throws(APIError) {}
-    func initBookCoverUpload(userBookID: String, contentType: String, sizeBytes: Int64, idempotencyKey: String) async throws(APIError) -> SignedUploadInfo { throw .unavailable("unused") }
-
-    func createTextNote(_ mutation: CreateTextNoteMutation, idempotencyKey: String) async throws(APIError) -> NoteDTO {
-        calls.append("CreateTextNote")
-        return NoteDTO(
-            id: mutation.id,
-            userBookID: mutation.userBookID,
-            kind: .text,
-            content: mutation.content,
-            transcriptionStatus: .ready,
-            createdAt: mutation.createdAt,
-            updatedAt: mutation.createdAt,
-            syncSeq: 2
-        )
-    }
-
-    func initVoiceNote(_ mutation: VoiceNoteUploadMutation, idempotencyKey: String) async throws(APIError) -> VoiceNoteInitResult { throw .unavailable("unused") }
-    func updateNote(id: String, content: String, idempotencyKey: String) async throws(APIError) -> NoteDTO { throw .unavailable("unused") }
-    func deleteNote(id: String, idempotencyKey: String) async throws(APIError) {}
-    func enqueueNoteTranscription(noteID: String, idempotencyKey: String) async throws(APIError) -> NoteDTO { throw .unavailable("unused") }
-    func getNoteAudioURL(noteID: String) async throws(APIError) -> SignedAudioURL { throw .unavailable("unused") }
-
-    func generateBookReflection(userBookID: String, idempotencyKey: String) async throws(APIError) -> GenerateReflectionResult {
-        calls.append("GenerateBookReflection")
-        return GenerateReflectionResult(
-            reflection: ReflectionDTO(
-                id: "01950000-0000-7000-8000-000000000999",
-                userBookID: userBookID,
-                version: 1,
-                status: .queued,
-                syncSeq: 3
-            ),
-            actions: [],
-            queued: true
-        )
-    }
-
-    func createBookAction(_ mutation: CreateBookActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO { throw .unavailable("unused") }
-    func updateAction(_ mutation: UpdateActionMutation, idempotencyKey: String) async throws(APIError) -> ReflectionActionDTO { throw .unavailable("unused") }
-    func deleteAction(id: String, idempotencyKey: String) async throws(APIError) {}
+    func initBlobUpload(blobID: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unavailable("unused") }
+    func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL { throw .unavailable("unused") }
+    func deleteBlob(blobID: String) async throws(APIError) {}
     func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { [] }
-    func suggestSkills(catalogBookID: String?, title: String, author: String, subjects: [String]) async throws(APIError) -> [String] { [] }
-    func getInsights(period: InsightsPeriodValue, year: Int?) async throws(APIError) -> InsightsOverviewDTO { throw .unavailable("unused") }
-    func refreshInsights(period: InsightsPeriodValue) async throws(APIError) -> RefreshInsightsResult { throw .unavailable("unused") }
-    func updateMe(_ mutation: UpdateMeMutation) async throws(APIError) -> ReaderProfile { throw .unavailable("unused") }
-    func initAvatarUpload(contentType: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unavailable("unused") }
     func deleteMe() async throws(APIError) {}
-    func exportMyData() async throws(APIError) -> DataExportArchive {
-        calls.append("ExportMyData")
-        return DataExportArchive(
-            jsonData: Data(#"{"profile":{"display_name":"Olga"}}"#.utf8),
-            filename: "reflection-read-export-2026-12-04.json",
-            exportedAt: Date(timeIntervalSince1970: 1_800_000_000),
-            schemaVersion: "2026-12-v1"
+    func syncBilling() async throws(APIError) -> BillingSyncResult { throw .unavailable("unused") }
+
+    func transcribeAudio(_ input: TranscribeAudioInput) async throws(APIError) -> String {
+        throw .unavailable("unused")
+    }
+
+    func generateReflection(_ input: GenerateReflectionInput) async throws(APIError) -> StatelessReflectionResult {
+        calls.append("GenerateReflection")
+        lastReflectionInput = input
+        return StatelessReflectionResult(
+            whatStayed: "Focus compounds.",
+            whereStuck: "Context switching.",
+            ahaMoments: "Deep blocks protect attention.",
+            personalConnections: "Applies to morning planning.",
+            suggestedActions: ["Block 90 minutes each morning"],
+            summaryShort: "Protect deep work blocks."
         )
     }
-    func syncBilling() async throws(APIError) -> BillingSyncResult { throw .unavailable("unused") }
+
+    func generateInsight(_ input: GenerateInsightInput) async throws(APIError) -> String {
+        calls.append("GenerateInsight")
+        return "Your reading centers on deep focus and calm execution."
+    }
+
+    func suggestBookSkills(title: String, author: String, subjects: [String]) async throws(APIError) -> [String] {
+        ["Focus"]
+    }
 }
 
 private struct NoopStubMediaClient: MediaTransferClientProtocol {

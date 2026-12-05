@@ -15,6 +15,8 @@ final class VaultCoordinator {
     var errorMessage: String?
     var activeSheet: VaultSheet?
     var pendingRecoveryKeyDisplay: String?
+    var onVaultCreated: (@MainActor (String) async -> Void)?
+    var onVaultUnlocked: (@MainActor (String) async -> Void)?
 
     init(
         apiClient: (any VaultAPIClientProtocol)?,
@@ -134,6 +136,7 @@ final class VaultCoordinator {
         do {
             try keyStore.saveKey(masterKey, for: userID, syncToICloud: syncToICloud)
             state = .unlocked(vault: remoteVault, isSyncedToICloud: syncToICloud)
+            await onVaultCreated?(userID)
             return true
         } catch {
             if syncToICloud {
@@ -141,6 +144,7 @@ final class VaultCoordinator {
                     try keyStore.saveKey(masterKey, for: userID, syncToICloud: false)
                     state = .unlocked(vault: remoteVault, isSyncedToICloud: false)
                     errorMessage = "Vault created. iCloud Keychain sync was unavailable, so the key was saved on this device only."
+                    await onVaultCreated?(userID)
                     return true
                 } catch {
                     state = .needsUnlock(remoteVault)
@@ -202,6 +206,7 @@ final class VaultCoordinator {
             )
             try keyStore.saveKey(masterKey, for: userID, syncToICloud: syncToICloud)
             state = .unlocked(vault: remoteVault, isSyncedToICloud: syncToICloud)
+            await onVaultUnlocked?(userID)
             return true
         } catch {
             errorMessage = Self.describeVaultError(error)

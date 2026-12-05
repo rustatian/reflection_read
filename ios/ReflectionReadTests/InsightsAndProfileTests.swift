@@ -295,51 +295,10 @@ struct InsightsAndProfileTests {
     }
 
     @Test
-    func insightsMergePreservesOfflineUncheckedActionsAndDeletedBooks() {
-        let remote = InsightsOverviewDTO(
-            period: .year,
-            year: 2026,
-            totals: InsightsTotalsDTO(books: 2, pages: 500, actionsCompleted: 1),
-            themes: [ThemeShareDTO(skillID: "1", name: "Focus", percentage: 100, bookCount: 2)],
-            timeline: [
-                TimelineEntryDTO(year: 2026, month: 9, userBookID: "b1", title: "Book 1", author: "A", status: .read),
-            ],
-            snapshot: InsightSnapshotDTO(id: "s1", period: .year, status: .ready, keyInsight: "Server insight", syncSeq: 20)
-        )
-        let localAfterOfflineDeleteAndUncheck = InsightsOverviewDTO(
-            period: .year,
-            year: 2026,
-            totals: InsightsTotalsDTO(books: 0, pages: 0, actionsCompleted: 0),
-            themes: [],
-            timeline: [],
-            snapshot: InsightSnapshotDTO(id: "s1", period: .year, status: .ready, keyInsight: "Older", syncSeq: 10)
-        )
-
-        let merged = InsightsLocalCalculator.merge(remote: remote, local: localAfterOfflineDeleteAndUncheck)
-        #expect(merged.totals.books == 0)
-        #expect(merged.totals.pages == 0)
-        #expect(merged.totals.actionsCompleted == 0)
-        #expect(merged.themes.isEmpty)
-        #expect(merged.timeline.isEmpty)
-        #expect(merged.snapshot?.keyInsight == "Server insight")
-
-        let coldStartMerged = InsightsLocalCalculator.merge(
-            remote: remote,
-            local: localAfterOfflineDeleteAndUncheck,
-            preferLocalAnalytics: false
-        )
-        #expect(coldStartMerged.totals.books == 2)
-        #expect(coldStartMerged.totals.actionsCompleted == 1)
-        #expect(coldStartMerged.themes.count == 1)
-        #expect(coldStartMerged.timeline.count == 1)
-    }
-
-    @Test
     @MainActor
     func deleteAccountDeletesRemoteClearsKeychainWipesLocalDataAndSignsOut() async throws {
         let profile = ReaderProfile(
             id: "01950000-0000-7000-8000-000000000001",
-            displayName: "Olga",
             entitlement: EntitlementInfo(tier: .pro, status: .active)
         )
         let tokenStore = AppTestTokenStore(
@@ -377,7 +336,7 @@ struct InsightsAndProfileTests {
     @Test
     @MainActor
     func deleteAccountIgnoresConcurrentUnauthenticatedSessionResetWhileDeleting() async throws {
-        let profile = ReaderProfile(id: "01950000-0000-7000-8000-000000000001", displayName: "Olga")
+        let profile = ReaderProfile(id: "01950000-0000-7000-8000-000000000001")
         let tokenStore = AppTestTokenStore(
             initialTokens: AuthTokens(
                 accessToken: "jwt-access",

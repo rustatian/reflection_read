@@ -25,11 +25,31 @@ struct BookCoverFileStore: Sendable {
     }
 
     func saveCustomCover(bookID: String, jpegData: Data) throws -> URL {
-        let directory = try customCoversDirectory()
-        let fileURL = directory.appending(path: "\(bookID).jpg")
+        let fileURL = try customCoverFileURL(bookID: bookID)
         try jpegData.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         try Self.applyProtectedAttributes(to: fileURL)
         return fileURL
+    }
+
+    func customCoverFileURL(bookID: String) throws -> URL {
+        let directory = try customCoversDirectory()
+        return directory.appending(path: "\(bookID).jpg")
+    }
+
+    func saveAvatar(userID: String, jpegData: Data) throws -> URL {
+        let fileURL = try avatarFileURL(userID: userID)
+        try jpegData.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try Self.applyProtectedAttributes(to: fileURL)
+        return fileURL
+    }
+
+    func avatarFileURL(userID: String) throws -> URL {
+        let directory = try avatarsDirectory()
+        return directory.appending(path: "\(userID).jpg")
+    }
+
+    func applyProtection(to url: URL) throws {
+        try Self.applyProtectedAttributes(to: url)
     }
 
     func wipeAllStoredCovers() {
@@ -39,6 +59,9 @@ struct BookCoverFileStore: Sendable {
         }
         if let cacheDir = try? remoteCacheDirectory() {
             try? fileManager.removeItem(at: cacheDir)
+        }
+        if let avatarDir = try? avatarsDirectory() {
+            try? fileManager.removeItem(at: avatarDir)
         }
     }
 
@@ -170,6 +193,23 @@ struct BookCoverFileStore: Sendable {
                 create: true
             )
             directory = base.appending(path: "ReflectionRead/Covers", directoryHint: .isDirectory)
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    private nonisolated func avatarsDirectory() throws -> URL {
+        let directory: URL
+        if let customCoversOverride {
+            directory = customCoversOverride.deletingLastPathComponent().appending(path: "Avatars", directoryHint: .isDirectory)
+        } else {
+            let base = try FileManager.default.url(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: true
+            )
+            directory = base.appending(path: "ReflectionRead/Avatars", directoryHint: .isDirectory)
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
