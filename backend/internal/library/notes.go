@@ -394,7 +394,9 @@ func (s *Service) UpdateNote(ctx context.Context, userID uuid.UUID, rawNoteID, c
 
 		row := tx.QueryRow(ctx,
 			`UPDATE notes
-			 SET content = $2
+			 SET content = $2,
+			     transcription_status = CASE WHEN kind = 'voice' THEN 'ready' ELSE transcription_status END,
+			     transcription_error = CASE WHEN kind = 'voice' THEN NULL ELSE transcription_error END
 			 WHERE id = $1 AND deleted_at IS NULL
 			 RETURNING id::text, user_book_id::text, kind, content, audio_gcs_key,
 			           waveform_peaks, audio_duration_sec, audio_size_bytes,

@@ -94,7 +94,8 @@ func (g *GeminiClient) Transcribe(ctx context.Context, input *TranscribeInput) (
 		g.model,
 		[]*genai.Content{content},
 		&genai.GenerateContentConfig{
-			Temperature: new(float32(0.0)),
+			Temperature:    new(float32(0.0)),
+			ThinkingConfig: &genai.ThinkingConfig{ThinkingBudget: new(int32(0))},
 		},
 	)
 	if err != nil {

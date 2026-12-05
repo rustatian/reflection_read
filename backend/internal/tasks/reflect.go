@@ -114,6 +114,7 @@ func (g *GeminiClient) GenerateReflection(ctx context.Context, input *ReflectInp
 	genCfg := &genai.GenerateContentConfig{
 		Temperature:      new(float32(0.3)),
 		MaxOutputTokens:  4096,
+		ThinkingConfig:   &genai.ThinkingConfig{ThinkingBudget: new(int32(512))},
 		ResponseMIMEType: "application/json",
 		ResponseSchema:   reflectionResponseSchema(),
 	}

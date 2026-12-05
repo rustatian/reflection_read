@@ -15,6 +15,10 @@ import (
 // and therefore requires recorded AI consent (users.ai_consent_at IS NOT NULL).
 func AIProcedures() []string {
 	return []string{
+		reflectionreadv1connect.AiServiceTranscribeAudioProcedure,
+		reflectionreadv1connect.AiServiceGenerateReflectionProcedure,
+		reflectionreadv1connect.AiServiceGenerateInsightProcedure,
+		reflectionreadv1connect.AiServiceSuggestBookSkillsProcedure,
 		reflectionreadv1connect.BookServiceSuggestSkillsProcedure,
 		reflectionreadv1connect.LibraryServiceEnqueueNoteTranscriptionProcedure,
 		reflectionreadv1connect.LibraryServiceGenerateBookReflectionProcedure,
