@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 598" width="1080" height="598" role="img" aria-labelledby="arch-title arch-desc">
   <title id="arch-title">Reflection Read System Architecture</title>
-  <desc id="arch-desc">Three-column architecture diagram showing the iOS SwiftUI client, Direct OIDC authentication, and Cloud Tasks and RevenueCat webhooks communicating with the Go 1.27 Cloud Run monolith, backed by Cloud SQL PostgreSQL 18 with Row-Level Security and Cloud KMS per-user envelope encryption, Google Cloud Storage buckets, Vertex AI Gemini, RevenueCat REST API, and ISBNdb.</desc>
+  <desc id="arch-desc">Three-column architecture diagram showing the iOS SwiftUI client with CryptoKit client-side zero-knowledge E2EE, Direct OIDC authentication, and RevenueCat webhooks communicating with the Go 1.27 Cloud Run monolith, backed by Cloud SQL PostgreSQL 18 with Row-Level Security and opaque encrypted_records, Google Cloud Storage encrypted blobs, stateless EU Vertex AI Gemini, RevenueCat REST API, and ISBNdb.</desc>
   <defs>
     <style>
       .sans { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; }
@@ -37,46 +37,45 @@
 
   <!-- Header -->
   <text x="28" y="34" class="sans title">Reflection Read - System Architecture</text>
-  <text x="28" y="53" class="sans subtitle">Offline-first iOS client talks to a Go 1.27 ConnectRPC monolith on Cloud Run, backed by Cloud SQL (RLS + KMS DEK), GCS, Cloud Tasks, Vertex AI Gemini, and RevenueCat.</text>
+  <text x="28" y="53" class="sans subtitle">Zero-knowledge E2EE iOS client talks to a Go 1.27 ConnectRPC monolith on Cloud Run, backed by Cloud SQL (FORCE RLS), GCS .enc blobs, stateless EU Vertex AI, and RevenueCat.</text>
   <line x1="28" y1="66" x2="1052" y2="66" stroke="#d5dcd7" stroke-width="1"/>
 
-  <!-- ================= COLUMN 1: CLIENTS, AUTH & PUSH ================= -->
-  <rect x="28" y="78" width="176" height="20" rx="10" fill="#e7f5ed" stroke="#96c7b1" stroke-width="1"/>
-  <text x="116" y="91.5" text-anchor="middle" class="sans col-label" fill="#1b6e42">CLIENTS, AUTH &amp; PUSH</text>
+  <!-- ================= COLUMN 1: CLIENTS, AUTH & WEBHOOKS ================= -->
+  <rect x="28" y="78" width="194" height="20" rx="10" fill="#e7f5ed" stroke="#96c7b1" stroke-width="1"/>
+  <text x="125" y="91.5" text-anchor="middle" class="sans col-label" fill="#1b6e42">CLIENTS, AUTH &amp; WEBHOOKS</text>
 
   <!-- Card 1A: iOS Client -->
-  <rect x="28" y="106" width="296" height="154" rx="10" fill="#ffffff" stroke="#96c7b1" stroke-width="1.5"/>
+  <rect x="28" y="106" width="296" height="162" rx="10" fill="#ffffff" stroke="#96c7b1" stroke-width="1.5"/>
   <path d="M 28 116 Q 28 106 38 106 L 314 106 Q 324 106 324 116 L 324 134 L 28 134 Z" fill="#e7f5ed"/>
   <text x="42" y="124" class="sans card-title" fill="#1b6e42">iOS App (SwiftUI + SwiftData)</text>
   <text x="310" y="124" text-anchor="end" class="mono" font-size="9.5" fill="#1b6e42">gRPC / h2c</text>
-  <text x="42" y="153" class="sans body">Library, Book Notes, Reflection, Insights, Me</text>
-  <text x="42" y="172" class="mono code">SwiftData + Outbox (UUIDv7, Idempotency)</text>
-  <text x="42" y="191" class="mono code">CryptoKit Vault + SpeechAnalyzer + Export</text>
-  <text x="42" y="210" class="sans body">Direct GCS V4 Signed PUT / GET for media</text>
-  <rect x="42" y="224" width="98" height="18" rx="4" fill="#e7f5ed" stroke="#96c7b1" stroke-width="0.9"/>
-  <text x="91" y="236.5" text-anchor="middle" class="mono" font-size="9.2" font-weight="700" fill="#1b6e42">iOS Core Sync</text>
-  <text x="148" y="236.5" class="sans muted">SwiftData + Outbox + PullDelta</text>
+  <text x="42" y="153" class="sans body">Library, Notes, Reflection, Local Insights, Me</text>
+  <text x="42" y="172" class="mono code">CryptoKit AES-256-GCM + RRE1 blobs</text>
+  <text x="42" y="191" class="mono code">Apple SpeechAnalyzer + Local Export</text>
+  <text x="42" y="210" class="sans body">Direct GCS V4 Signed PUT / GET for .enc</text>
+  <rect x="42" y="226" width="106" height="18" rx="4" fill="#e7f5ed" stroke="#96c7b1" stroke-width="0.9"/>
+  <text x="95" y="238.5" text-anchor="middle" class="mono" font-size="9.2" font-weight="700" fill="#1b6e42">iOS E2EE Sync</text>
+  <text x="156" y="238.5" class="sans muted">PushRecords + PullRecords</text>
 
   <!-- Card 1B: Direct OIDC Providers -->
-  <rect x="28" y="272" width="296" height="114" rx="10" fill="#ffffff" stroke="#8fc4be" stroke-width="1.5"/>
-  <path d="M 28 282 Q 28 272 38 272 L 314 272 Q 324 272 324 282 L 324 300 L 28 300 Z" fill="#e4f1ef"/>
-  <text x="42" y="290" class="sans card-title" fill="#185c56">Direct OIDC &amp; Consent</text>
-  <text x="310" y="290" text-anchor="end" class="mono" font-size="9.5" fill="#185c56">Ed25519 JWT</text>
-  <text x="42" y="319" class="sans body">Sign in with Apple (ES256 + /auth/revoke)</text>
-  <text x="42" y="337" class="sans body">Sign in with Google (remote JWKS check)</text>
-  <text x="42" y="355" class="mono code">15m JWT + 60d rotating refresh family</text>
-  <text x="42" y="373" class="sans muted">AI consent gate on all Gemini-backed RPCs</text>
+  <rect x="28" y="280" width="296" height="118" rx="10" fill="#ffffff" stroke="#8fc4be" stroke-width="1.5"/>
+  <path d="M 28 290 Q 28 280 38 280 L 314 280 Q 324 280 324 290 L 324 308 L 28 308 Z" fill="#e4f1ef"/>
+  <text x="42" y="298" class="sans card-title" fill="#185c56">Direct OIDC &amp; Consent</text>
+  <text x="310" y="298" text-anchor="end" class="mono" font-size="9.5" fill="#185c56">Ed25519 JWT</text>
+  <text x="42" y="327" class="sans body">Sign in with Apple (ES256 + /auth/revoke)</text>
+  <text x="42" y="345" class="sans body">Sign in with Google (remote JWKS check)</text>
+  <text x="42" y="363" class="mono code">15m JWT + 60d rotating refresh family</text>
+  <text x="42" y="381" class="sans muted">AI consent gate on stateless AiService RPCs</text>
 
-  <!-- Card 1C: Cloud Tasks & RevenueCat Webhooks -->
-  <rect x="28" y="398" width="296" height="132" rx="10" fill="#ffffff" stroke="#ddb775" stroke-width="1.5"/>
-  <path d="M 28 408 Q 28 398 38 398 L 314 398 Q 324 398 324 408 L 324 426 L 28 426 Z" fill="#fcf3e3"/>
-  <text x="42" y="416" class="sans card-title" fill="#8f5a0d">Cloud Tasks &amp; Webhooks</text>
-  <text x="310" y="416" text-anchor="end" class="mono" font-size="9.5" fill="#8f5a0d">OIDC / Secret</text>
-  <text x="42" y="444" class="mono code">POST /internal/tasks/transcribe</text>
-  <text x="42" y="462" class="mono code">POST /internal/tasks/reflect</text>
-  <text x="42" y="480" class="mono code">POST /internal/tasks/insight</text>
-  <text x="42" y="498" class="mono code">POST /v1/webhooks/revenuecat</text>
-  <text x="42" y="517" class="sans muted">Tasks (europe-west1) + RevenueCat iap_events</text>
+  <!-- Card 1C: RevenueCat Webhooks -->
+  <rect x="28" y="410" width="296" height="120" rx="10" fill="#ffffff" stroke="#ddb775" stroke-width="1.5"/>
+  <path d="M 28 420 Q 28 410 38 410 L 314 410 Q 324 410 324 420 L 324 438 L 28 438 Z" fill="#fcf3e3"/>
+  <text x="42" y="428" class="sans card-title" fill="#8f5a0d">Billing Webhooks &amp; StoreKit 2</text>
+  <text x="310" y="428" text-anchor="end" class="mono" font-size="9.5" fill="#8f5a0d">HTTPS / Secret</text>
+  <text x="42" y="458" class="mono code">POST /v1/webhooks/revenuecat</text>
+  <text x="42" y="478" class="sans body">Idempotent iap_events + entitlement sync</text>
+  <text x="42" y="498" class="sans body">Opaque app_user_id UUID only (no PII)</text>
+  <text x="42" y="517" class="sans muted">Zero Cloud Tasks queues or async workers</text>
 
   <!-- ================= COLUMN 2: GO API MONOLITH ================= -->
   <rect x="378" y="78" width="324" height="452" rx="12" fill="#edf4f2" stroke="#8fc4be" stroke-width="1.4" stroke-dasharray="6 4"/>
@@ -84,53 +83,48 @@
   <text x="520" y="101.5" text-anchor="middle" class="sans col-label" fill="#ffffff">CLOUD RUN GO 1.27 (EUROPE-WEST4)</text>
 
   <!-- Card 2A: ConnectRPC Services -->
-  <rect x="392" y="116" width="296" height="196" rx="10" fill="#ffffff" stroke="#185c56" stroke-width="1.6"/>
+  <rect x="392" y="116" width="296" height="214" rx="10" fill="#ffffff" stroke="#185c56" stroke-width="1.6"/>
   <path d="M 392 126 Q 392 116 402 116 L 678 116 Q 688 116 688 126 L 688 144 L 392 144 Z" fill="#e4f1ef"/>
   <text x="406" y="134" class="sans card-title" fill="#185c56">ConnectRPC Services (cmd/api)</text>
-  <text x="674" y="134" text-anchor="end" class="mono" font-size="9.5" fill="#185c56">9 services</text>
+  <text x="674" y="134" text-anchor="end" class="mono" font-size="9.5" fill="#185c56">7 services</text>
 
-  <text x="406" y="157" class="mono code-b">AuthService</text>
-  <text x="504" y="157" class="sans muted">OIDC sign-in, refresh, logout</text>
-  <text x="406" y="171.5" class="mono code-b">MeService</text>
-  <text x="504" y="171.5" class="sans muted">profile, consent, delete</text>
-  <text x="406" y="186" class="mono code-b">VaultService</text>
-  <text x="504" y="186" class="sans muted">E2EE vault wrap, key rotation</text>
-  <text x="406" y="200.5" class="mono code-b">AiService</text>
-  <text x="504" y="200.5" class="sans muted">stateless RAM-only EU Vertex AI</text>
-  <text x="406" y="215" class="mono code-b">BookService</text>
-  <text x="504" y="215" class="sans muted">search, covers, skill tags</text>
-  <text x="406" y="229.5" class="mono code-b">LibraryService</text>
-  <text x="504" y="229.5" class="sans muted">books, notes, voice, reflect</text>
-  <text x="406" y="244" class="mono code-b">InsightService</text>
-  <text x="504" y="244" class="sans muted">totals, themes, refresh</text>
-  <text x="406" y="258.5" class="mono code-b">SyncService</text>
-  <text x="504" y="258.5" class="sans muted">PullDelta (MVCC cursor)</text>
-  <text x="406" y="273" class="mono code-b">BillingService</text>
-  <text x="504" y="273" class="sans muted">SyncBilling (RevenueCat)</text>
-  <text x="406" y="297" class="sans muted">Probes: /health, /ready; Legal: /privacy, /support</text>
+  <text x="406" y="160" class="mono code-b">AuthService</text>
+  <text x="504" y="160" class="sans muted">OIDC sign-in, refresh, logout</text>
+  <text x="406" y="179" class="mono code-b">MeService</text>
+  <text x="504" y="179" class="sans muted">metadata, consent, DeleteMe</text>
+  <text x="406" y="198" class="mono code-b">VaultService</text>
+  <text x="504" y="198" class="sans muted">E2EE vault wrap, key rotation</text>
+  <text x="406" y="217" class="mono code-b">SyncService</text>
+  <text x="504" y="217" class="sans muted">Push/PullRecords, .enc blobs</text>
+  <text x="406" y="236" class="mono code-b">AiService</text>
+  <text x="504" y="236" class="sans muted">stateless RAM-only EU Vertex AI</text>
+  <text x="406" y="255" class="mono code-b">BookService</text>
+  <text x="504" y="255" class="sans muted">public ISBNdb search + cache</text>
+  <text x="406" y="274" class="mono code-b">BillingService</text>
+  <text x="504" y="274" class="sans muted">SyncBilling (RevenueCat)</text>
+  <text x="406" y="302" class="sans muted">Probes: /health, /ready</text>
+  <text x="406" y="317" class="sans muted">Legal: /privacy, /support</text>
 
-  <!-- Card 2B: Async AI Workers, Webhooks & Cost Guards -->
-  <rect x="392" y="324" width="296" height="130" rx="10" fill="#ffffff" stroke="#ddb775" stroke-width="1.6"/>
-  <path d="M 392 334 Q 392 324 402 324 L 678 324 Q 688 324 688 334 L 688 352 L 392 352 Z" fill="#fcf3e3"/>
-  <text x="406" y="342" class="sans card-title" fill="#8f5a0d">AI Workers, Billing &amp; Guards</text>
-  <text x="674" y="342" text-anchor="end" class="mono" font-size="9.5" fill="#8f5a0d">HTTP/JSON</text>
+  <!-- Card 2B: Stateless AI & Billing Guards -->
+  <rect x="392" y="342" width="296" height="112" rx="10" fill="#ffffff" stroke="#ddb775" stroke-width="1.6"/>
+  <path d="M 392 352 Q 392 342 402 342 L 678 342 Q 688 342 688 352 L 688 370 L 392 370 Z" fill="#fcf3e3"/>
+  <text x="406" y="360" class="sans card-title" fill="#8f5a0d">Stateless AI, Billing &amp; Guards</text>
+  <text x="674" y="360" text-anchor="end" class="mono" font-size="9.5" fill="#8f5a0d">RAM-only</text>
 
-  <text x="406" y="370" class="mono code-b">TranscribeWorker</text>
-  <text x="518" y="370" class="sans muted">gs:// audio -&gt; notes</text>
-  <text x="406" y="388" class="mono code-b">ReflectWorker</text>
-  <text x="518" y="388" class="sans muted">10-book mem + keep actions</text>
-  <text x="406" y="406" class="mono code-b">InsightWorker</text>
-  <text x="518" y="406" class="sans muted">period synthesis + empty</text>
+  <text x="406" y="388" class="mono code-b">AiService</text>
+  <text x="504" y="388" class="sans muted">zero DB/GCS writes or logs</text>
+  <text x="406" y="406" class="mono code-b">Cost Guards</text>
+  <text x="504" y="406" class="sans muted">monthly caps + daily breaker</text>
   <text x="406" y="424" class="mono code-b">BillingWebhook</text>
-  <text x="518" y="424" class="sans muted">idempotent iap_events + tiers</text>
-  <text x="406" y="443" class="sans muted">Watermarks, 60s cooldown, monthly + daily caps</text>
+  <text x="504" y="424" class="sans muted">idempotent iap_events</text>
+  <text x="406" y="442" class="sans muted">ThinkingBudget caps + ThoughtsTokenCount</text>
 
   <!-- Card 2C: Schema Migration Job -->
   <rect x="392" y="466" width="296" height="52" rx="10" fill="#ffffff" stroke="#9bbbe6" stroke-width="1.5"/>
   <path d="M 392 476 Q 392 466 402 466 L 678 466 Q 688 466 688 476 L 688 492 L 392 492 Z" fill="#e7f0fb"/>
   <text x="406" y="483" class="sans card-title" fill="#1c559c">Migration Job (cmd/migrate)</text>
   <text x="674" y="483" text-anchor="end" class="mono" font-size="9.5" fill="#1c559c">Goose SQL</text>
-  <text x="406" y="508" class="sans muted">Separate migrator role, 00001..00009, advisory lock</text>
+  <text x="406" y="508" class="sans muted">Separate migrator role, 00001..00010, advisory lock</text>
 
   <!-- ================= COLUMN 3: GCP DATA, STORAGE & EXTERNAL ================= -->
   <rect x="756" y="78" width="212" height="20" rx="10" fill="#e7f0fb" stroke="#9bbbe6" stroke-width="1"/>
@@ -143,10 +137,10 @@
   <text x="1038" y="124" text-anchor="end" class="mono" font-size="9.5" fill="#1c559c">Private IP</text>
   <text x="770" y="152" class="mono code">Direct VPC Egress (10.10.0.0/24 -&gt; .3)</text>
   <text x="770" y="170" class="mono code">app_user (NOBYPASSRLS) + FORCE RLS</text>
-  <text x="770" y="188" class="mono code">18 tenant tables + 2 catalog (pg_trgm)</text>
-  <text x="770" y="206" class="mono code">user_vaults (E2EE wrap) + user_keys</text>
+  <text x="770" y="188" class="mono code">10 tenant tables + 2 catalog (pg_trgm)</text>
+  <text x="770" y="206" class="mono code">user_vaults, encrypted_records, blobs</text>
   <text x="770" y="224" class="mono code">entitlements, iap_events, usage_ledger</text>
-  <text x="770" y="246" class="sans muted">TLS ENCRYPTED_ONLY; no public database IP</text>
+  <text x="770" y="246" class="sans muted">Zero plaintext content; zero Cloud KMS keys</text>
 
   <!-- Card 3B: Google Cloud Storage -->
   <rect x="756" y="280" width="296" height="102" rx="10" fill="#ffffff" stroke="#96c7b1" stroke-width="1.5"/>
@@ -154,69 +148,59 @@
   <text x="770" y="298" class="sans card-title" fill="#1b6e42">Google Cloud Storage (GCS)</text>
   <text x="1038" y="298" text-anchor="end" class="mono" font-size="9.5" fill="#1b6e42">europe-west4</text>
   <text x="770" y="326" class="mono code-b">reflection-read-user-media (private)</text>
-  <text x="770" y="342" class="sans muted">Audio .m4a, custom covers, avatars (V4 URLs)</text>
+  <text x="770" y="342" class="sans muted">Opaque RRE1 .enc blobs only (5 GiB cap)</text>
   <text x="770" y="360" class="mono code-b">reflection-read-catalog-covers (public)</text>
-  <text x="770" y="375" class="sans muted">400px JPEG cache; gRPC Attrs size checks</text>
+  <text x="770" y="375" class="sans muted">Static public catalog cover URLs</text>
 
   <!-- Card 3C: Vertex AI Gemini, RevenueCat & ISBNdb -->
   <rect x="756" y="402" width="296" height="128" rx="10" fill="#ffffff" stroke="#8f5a0d" stroke-width="1.6"/>
   <path d="M 756 412 Q 756 402 766 402 L 1042 402 Q 1052 402 1052 412 L 1052 430 L 756 430 Z" fill="#fcf3e3"/>
   <text x="770" y="420" class="sans card-title" fill="#8f5a0d">Vertex AI &amp; External APIs</text>
   <text x="1038" y="420" text-anchor="end" class="mono" font-size="9.5" fill="#8f5a0d">EU / External</text>
-  <text x="770" y="450" class="mono code-b">gemini-4-hydrogen</text>
-  <text x="900" y="450" class="sans muted">audio, reflect, insight</text>
+  <text x="770" y="450" class="mono code-b">gemini-4-hydrogen (eu)</text>
+  <text x="910" y="450" class="sans muted">RAM-only AI RPCs</text>
   <text x="770" y="471" class="mono code-b">gemini-3.5-flash-lite</text>
-  <text x="920" y="471" class="sans muted">catalog skill tags</text>
+  <text x="910" y="471" class="sans muted">stateless skill tags</text>
   <text x="770" y="492" class="mono code-b">RevenueCat REST v2</text>
-  <text x="902" y="492" class="sans muted">customer entitlements</text>
+  <text x="910" y="492" class="sans muted">entitlements sync</text>
   <text x="770" y="513" class="mono code-b">ISBNdb Basic API</text>
-  <text x="892" y="513" class="sans muted">2 req/s + 24h cache</text>
+  <text x="910" y="513" class="sans muted">2 req/s + 24h cache</text>
 
   <!-- ================= ARROWS: LEFT GUTTER (x=324..392) ================= -->
   <!-- iOS -> ConnectRPC -->
-  <path d="M 324 176 L 390 176" fill="none" stroke="#1b6e42" stroke-width="1.6" marker-end="url(#arr-green)"/>
-  <text x="357" y="169" text-anchor="middle" class="sans edge-lbl">gRPC</text>
+  <path d="M 324 182 L 390 182" fill="none" stroke="#1b6e42" stroke-width="1.6" marker-end="url(#arr-green)"/>
+  <text x="357" y="175" text-anchor="middle" class="sans edge-lbl">gRPC</text>
 
   <!-- OIDC -> ConnectRPC -->
-  <path d="M 324 326 L 342 326 L 342 218 L 390 218" fill="none" stroke="#185c56" stroke-width="1.5" marker-end="url(#arr-teal)"/>
-  <text x="366" y="212" text-anchor="middle" class="sans edge-lbl">JWT</text>
+  <path d="M 324 338 L 342 338 L 342 224 L 390 224" fill="none" stroke="#185c56" stroke-width="1.5" marker-end="url(#arr-teal)"/>
+  <text x="366" y="218" text-anchor="middle" class="sans edge-lbl">JWT</text>
 
-  <!-- ConnectRPC -> Cloud Tasks (enqueue) -->
-  <path d="M 392 268 L 358 268 L 358 430 L 326 430" fill="none" stroke="#8f5a0d" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arr-amber)"/>
-
-  <!-- Cloud Tasks & RevenueCat -> Workers/Webhook (push) -->
-  <path d="M 324 478 L 342 478 L 342 386 L 390 386" fill="none" stroke="#8f5a0d" stroke-width="1.6" marker-end="url(#arr-amber)"/>
-  <text x="376" y="379" text-anchor="middle" class="sans edge-lbl">Push</text>
+  <!-- RevenueCat -> Webhook -->
+  <path d="M 324 470 L 342 470 L 342 404 L 390 404" fill="none" stroke="#8f5a0d" stroke-width="1.6" marker-end="url(#arr-amber)"/>
+  <text x="366" y="397" text-anchor="middle" class="sans edge-lbl">Webhook</text>
 
   <!-- ================= ARROWS: RIGHT GUTTER (x=688..756) ================= -->
   <!-- ConnectRPC -> Cloud SQL -->
   <path d="M 688 182 L 754 182" fill="none" stroke="#1c559c" stroke-width="1.6" marker-end="url(#arr-blue)"/>
   <text x="721" y="175" text-anchor="middle" class="sans edge-lbl">SQL</text>
 
-  <!-- Workers -> Cloud SQL -->
-  <path d="M 688 356 L 716 356 L 716 230 L 754 230" fill="none" stroke="#1c559c" stroke-width="1.4" marker-end="url(#arr-blue)"/>
-
   <!-- Migrate -> Cloud SQL -->
   <path d="M 688 492 L 708 492 L 708 250 L 754 250" fill="none" stroke="#4a5552" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#arr-slate)"/>
 
-  <!-- ConnectRPC / Workers -> GCS -->
-  <path d="M 688 222 L 732 222 L 732 324 L 754 324" fill="none" stroke="#1b6e42" stroke-width="1.5" marker-end="url(#arr-green)"/>
-  <text x="743" y="317" text-anchor="middle" class="sans edge-lbl">GCS</text>
+  <!-- ConnectRPC -> GCS -->
+  <path d="M 688 232 L 732 232 L 732 324 L 754 324" fill="none" stroke="#1b6e42" stroke-width="1.5" marker-end="url(#arr-green)"/>
+  <text x="743" y="317" text-anchor="middle" class="sans edge-lbl">V4</text>
 
-  <!-- Workers / Services -> External APIs -->
+  <!-- AiService / Services -> External APIs -->
   <path d="M 688 416 L 722 416 L 722 468 L 754 468" fill="none" stroke="#8f5a0d" stroke-width="1.6" marker-end="url(#arr-amber)"/>
-  <text x="738" y="461" text-anchor="middle" class="sans edge-lbl">API</text>
-
-  <!-- GCS -> Vertex AI zero-copy gs:// -->
-  <path d="M 1020 382 L 1020 400" fill="none" stroke="#1b6e42" stroke-width="1.5" marker-end="url(#arr-green)"/>
-  <text x="1008" y="395" text-anchor="end" class="mono" font-size="9" fill="#1b6e42">gs:// zero-copy</text>
+  <text x="738" y="461" text-anchor="middle" class="sans edge-lbl">EU AI</text>
 
   <!-- ================= DARK INVARIANTS FOOTER ================= -->
   <rect x="28" y="544" width="1024" height="36" rx="8" fill="#141918"/>
-  <text x="44" y="566" class="mono" font-size="10" font-weight="700" fill="#7cd4ae">EPHEMERAL EU AI</text>
-  <text x="150" y="566" class="sans" font-size="10.4" fill="#e6ece9">RAM-only AiService, zero DB/log storage</text>
-  <text x="366" y="566" class="mono" font-size="10" font-weight="700" fill="#7cd4ae">FORCE RLS</text>
-  <text x="436" y="566" class="sans" font-size="10.4" fill="#e6ece9">app_user runs NOBYPASSRLS</text>
-  <text x="604" y="566" class="mono" font-size="10" font-weight="700" fill="#f3a18d">COST GUARDS</text>
-  <text x="688" y="566" class="sans" font-size="10.4" fill="#e6ece9">Daily global cap + monthly tier caps</text>
+  <text x="44" y="566" class="mono" font-size="10" font-weight="700" fill="#7cd4ae">ZERO-KNOWLEDGE E2EE</text>
+  <text x="184" y="566" class="sans" font-size="10.4" fill="#e6ece9">Client CryptoKit keys; opaque DB &amp; .enc blobs</text>
+  <text x="434" y="566" class="mono" font-size="10" font-weight="700" fill="#7cd4ae">EPHEMERAL EU AI</text>
+  <text x="540" y="566" class="sans" font-size="10.4" fill="#e6ece9">RAM-only AiService, 0 DB/logs</text>
+  <text x="724" y="566" class="mono" font-size="10" font-weight="700" fill="#f3a18d">COST GUARDS</text>
+  <text x="808" y="566" class="sans" font-size="10.4" fill="#e6ece9">Daily global cap + monthly tier caps</text>
 </svg>
