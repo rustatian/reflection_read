@@ -82,7 +82,7 @@ extension SyncEngine {
         credentials: VaultSyncCredentials,
         ignoreBackoff: Bool,
         generation: UInt64
-    ) async throws(APIError) -> Int {
+    ) async throws(APIError) -> (flushedCount: Int, pausedForPro: Bool) {
         let pendingRaw = OutboxStatus.pending.rawValue
         let descriptor = FetchDescriptor<LocalOutboxEntry>(
             predicate: #Predicate { $0.statusRaw == pendingRaw },
@@ -171,6 +171,8 @@ extension SyncEngine {
                     throw .unauthenticated
                 } catch .cancelled {
                     throw .cancelled
+                } catch .proRequired {
+                    return (flushedCount, true)
                 } catch let error where error.isRetryable {
                     try ensureActiveGeneration(generation)
                     markEntryRetryable(entry, error: error)
@@ -194,16 +196,20 @@ extension SyncEngine {
             }
 
             if !recordEntries.isEmpty {
-                let batchResult = try await flushRecordBatch(
-                    entries: recordEntries,
-                    apiClient: apiClient,
-                    credentials: credentials,
-                    blockedEntityKeys: &blockedEntityKeys,
-                    conflictRetries: &conflictRetries,
-                    generation: generation
-                )
-                flushedCount += batchResult.flushedCount
-                passProgress += batchResult.progressCount
+                do {
+                    let batchResult = try await flushRecordBatch(
+                        entries: recordEntries,
+                        apiClient: apiClient,
+                        credentials: credentials,
+                        blockedEntityKeys: &blockedEntityKeys,
+                        conflictRetries: &conflictRetries,
+                        generation: generation
+                    )
+                    flushedCount += batchResult.flushedCount
+                    passProgress += batchResult.progressCount
+                } catch .proRequired {
+                    return (flushedCount, true)
+                }
             }
 
             if passProgress == 0 {
@@ -211,7 +217,7 @@ extension SyncEngine {
             }
         }
 
-        return flushedCount
+        return (flushedCount, false)
     }
 
     private struct PreparedRecordPush {
@@ -380,6 +386,8 @@ extension SyncEngine {
             throw .unauthenticated
         } catch .cancelled {
             throw .cancelled
+        } catch let .proRequired(message) {
+            throw .proRequired(message)
         } catch let error where error.isRetryable {
             try ensureActiveGeneration(generation)
             for prepared in finalBatch {

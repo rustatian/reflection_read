@@ -75,6 +75,8 @@ public enum LocalDataExportBuilder {
         let voiceMinutesLimit: Int
         let reflectionsUsed: Int
         let reflectionsLimit: Int
+        let insightsUsed: Int
+        let insightsLimit: Int
         let periodResetsAt: Date
 
         enum CodingKeys: String, CodingKey {
@@ -82,6 +84,8 @@ public enum LocalDataExportBuilder {
             case voiceMinutesLimit = "voice_minutes_limit"
             case reflectionsUsed = "reflections_used"
             case reflectionsLimit = "reflections_limit"
+            case insightsUsed = "insights_used"
+            case insightsLimit = "insights_limit"
             case periodResetsAt = "period_resets_at"
         }
     }
@@ -291,6 +295,8 @@ public enum LocalDataExportBuilder {
                 voiceMinutesLimit: storedProfile?.voiceMinutesLimit ?? fallbackProfile.quota.voiceMinutesLimit,
                 reflectionsUsed: storedProfile?.reflectionsUsed ?? fallbackProfile.quota.reflectionsUsed,
                 reflectionsLimit: storedProfile?.reflectionsLimit ?? fallbackProfile.quota.reflectionsLimit,
+                insightsUsed: storedProfile?.insightsUsed ?? fallbackProfile.quota.insightsUsed,
+                insightsLimit: storedProfile?.insightsLimit ?? fallbackProfile.quota.insightsLimit,
                 periodResetsAt: storedProfile?.periodResetsAt ?? fallbackProfile.quota.periodResetsAt
             )
 

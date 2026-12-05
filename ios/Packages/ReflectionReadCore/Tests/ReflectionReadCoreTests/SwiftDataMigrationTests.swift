@@ -91,6 +91,8 @@ struct SwiftDataMigrationTests {
         #expect(profile.roleHeadline == "Engineer")
         #expect(profile.avatarBlobID == nil)
         #expect(profile.avatarLocalPath == nil)
+        #expect(profile.insightsUsed == 0)
+        #expect(profile.insightsLimit == 2)
         #expect(profile.syncSeq == 0)
         #expect(profile.recordVersion == 0)
 

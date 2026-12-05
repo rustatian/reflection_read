@@ -777,7 +777,13 @@ public actor SyncEngine {
         try saveContext()
     }
 
-    public func applyAccountMetadata(_ profile: ReaderProfile) throws(APIError) {
+    public func applyAccountMetadata(
+        _ profile: ReaderProfile,
+        expectedGeneration: UInt64? = nil
+    ) throws(APIError) {
+        if let expectedGeneration {
+            try ensureActiveGeneration(expectedGeneration)
+        }
         try upsertAccountMetadata(profile)
         try upsertEntitlement(profile.entitlement)
         try saveContext()
@@ -927,6 +933,8 @@ public actor SyncEngine {
             profile.voiceMinutesLimit = result.quota.voiceMinutesLimit
             profile.reflectionsUsed = result.quota.reflectionsUsed
             profile.reflectionsLimit = result.quota.reflectionsLimit
+            profile.insightsUsed = result.quota.insightsUsed
+            profile.insightsLimit = result.quota.insightsLimit
             profile.periodResetsAt = result.quota.periodResetsAt
         }
         try saveContext()
@@ -1022,14 +1030,24 @@ public actor SyncEngine {
         }
         try ensureActiveGeneration(generation)
 
-        let flushedCount = try await flushOutbox(
-            apiClient: apiClient,
-            mediaClient: mediaClient,
-            credentials: credentials,
-            ignoreBackoff: ignoreBackoff,
-            generation: generation
-        )
-        try ensureActiveGeneration(generation)
+        let localEntitlement = try fetchEntitlement()
+        let knownNonPro = localEntitlement.map { !$0.isActivePro(at: now()) } ?? false
+
+        var flushedCount = 0
+        var pausedForPro = false
+
+        if !knownNonPro {
+            let flushResult = try await flushOutbox(
+                apiClient: apiClient,
+                mediaClient: mediaClient,
+                credentials: credentials,
+                ignoreBackoff: ignoreBackoff,
+                generation: generation
+            )
+            flushedCount = flushResult.flushedCount
+            pausedForPro = flushResult.pausedForPro
+            try ensureActiveGeneration(generation)
+        }
 
         let (pulledPages, finalCursor, syncedProfile) = try await pullRecords(
             apiClient: apiClient,
@@ -1038,13 +1056,33 @@ public actor SyncEngine {
         )
         try ensureActiveGeneration(generation)
 
+        // If a downgraded client pulled a renewed Pro entitlement, immediately flush queued local edits.
+        if knownNonPro {
+            let renewedPro = try fetchEntitlement()?.isActivePro(at: now()) ?? false
+            if renewedPro, try pendingOutboxCount() > 0 {
+                let flushResult = try await flushOutbox(
+                    apiClient: apiClient,
+                    mediaClient: mediaClient,
+                    credentials: credentials,
+                    ignoreBackoff: ignoreBackoff,
+                    generation: generation
+                )
+                flushedCount = flushResult.flushedCount
+                pausedForPro = flushResult.pausedForPro
+                try ensureActiveGeneration(generation)
+            } else {
+                pausedForPro = (try pendingOutboxCount()) > 0
+            }
+        }
+
         return SyncReport(
             flushedCount: flushedCount,
             pulledPages: pulledPages,
             finalCursor: finalCursor,
             pendingOutboxCount: try pendingOutboxCount(),
             syncedProfile: syncedProfile,
-            skippedBecauseVaultLocked: false
+            skippedBecauseVaultLocked: false,
+            pausedBecauseProRequired: pausedForPro
         )
     }
 
@@ -1064,9 +1102,11 @@ public actor SyncEngine {
             displayName: "",
             aiConsentAt: fallbackProfile?.aiConsentAt,
             voiceMinutesUsed: fallbackProfile?.quota.voiceMinutesUsed ?? 0,
-            voiceMinutesLimit: fallbackProfile?.quota.voiceMinutesLimit ?? 10,
+            voiceMinutesLimit: fallbackProfile?.quota.voiceMinutesLimit ?? 5,
             reflectionsUsed: fallbackProfile?.quota.reflectionsUsed ?? 0,
             reflectionsLimit: fallbackProfile?.quota.reflectionsLimit ?? 2,
+            insightsUsed: fallbackProfile?.quota.insightsUsed ?? 0,
+            insightsLimit: fallbackProfile?.quota.insightsLimit ?? 2,
             periodResetsAt: fallbackProfile?.quota.periodResetsAt ?? .distantFuture
         )
         modelContext.insert(inserted)

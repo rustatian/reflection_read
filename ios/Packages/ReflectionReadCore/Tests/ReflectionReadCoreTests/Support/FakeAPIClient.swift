@@ -110,6 +110,10 @@ actor FakeAPIClient: APIClientProtocol {
         []
     }
 
+    func getMe() async throws(APIError) -> ReaderProfile {
+        throw .unavailable("unused")
+    }
+
     func deleteMe() async throws(APIError) {}
 
     func syncBilling() async throws(APIError) -> BillingSyncResult {

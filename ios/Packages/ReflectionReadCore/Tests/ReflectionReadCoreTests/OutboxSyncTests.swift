@@ -431,4 +431,90 @@ struct OutboxSyncTests {
         #expect(try readContext.fetch(FetchDescriptor<LocalReaderProfile>()).isEmpty)
         #expect(try readContext.fetch(FetchDescriptor<LocalOutboxEntry>()).isEmpty)
     }
+
+    @Test("Pro-required sync push failure preserves pending outbox, continues pulling, and resumes after Pro renewal")
+    func proRequiredPausesOutboxWithoutFailingPermanentlyAndResumesOnRenewal() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let allowWrites = Mutex<Bool>(false)
+        let expiredProfile = ReaderProfile(
+            id: Self.userID,
+            entitlement: EntitlementInfo(tier: .free, status: .expired, updatedAt: Self.fixedNow),
+            quota: QuotaInfo(voiceMinutesLimit: 5, reflectionsLimit: 2, insightsLimit: 2),
+            updatedAt: Self.fixedNow
+        )
+        let renewedProfile = ReaderProfile(
+            id: Self.userID,
+            entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true, updatedAt: Self.fixedNow.addingTimeInterval(60)),
+            quota: QuotaInfo(voiceMinutesLimit: 120, reflectionsLimit: 30, insightsLimit: 30),
+            updatedAt: Self.fixedNow.addingTimeInterval(60)
+        )
+
+        let apiClient = FakeAPIClient(
+            pushRecordsHandler: { items throws(APIError) in
+                guard allowWrites.withLock({ $0 }) else {
+                    throw .proRequired("Reflection Read Pro is required for end-to-end encrypted cloud sync.")
+                }
+                let committed = items.enumerated().map { index, item in
+                    EncryptedRecordDTO(
+                        recordID: item.recordID,
+                        version: item.version,
+                        ciphertext: item.ciphertext,
+                        updatedAt: Self.fixedNow.addingTimeInterval(60),
+                        deletedAt: item.deleted ? Self.fixedNow.addingTimeInterval(60) : nil,
+                        syncSeq: Int64(index + 1)
+                    )
+                }
+                return PushRecordsResultDTO(
+                    nextCursor: Int64(committed.count),
+                    committed: committed,
+                    conflicts: [],
+                    serverTime: Self.fixedNow.addingTimeInterval(60)
+                )
+            },
+            pullRecordsHandler: { cursor, _ in
+                let activeProfile = allowWrites.withLock { $0 } ? renewedProfile : expiredProfile
+                return PullRecordsPageDTO(
+                    nextCursor: cursor,
+                    hasMore: false,
+                    serverTime: activeProfile.updatedAt,
+                    records: [],
+                    profile: activeProfile,
+                    entitlement: activeProfile.entitlement
+                )
+            }
+        )
+
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { Self.fixedNow }
+        )
+
+        try await engine.addBookLocally(
+            AddBookMutation(id: "01950000-0000-7000-8000-000000000777", title: "Local Offline Book", author: "Author")
+        )
+
+        // First sync: server rejects PushRecords with .proRequired; outbox stays pending and PullRecords updates local entitlement.
+        let firstReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(firstReport.pausedBecauseProRequired == true)
+        #expect(firstReport.flushedCount == 0)
+        #expect(firstReport.pendingOutboxCount == 1)
+        #expect(firstReport.pulledPages == 1)
+
+        // Second sync while still expired skips PushRecords entirely and keeps outbox intact.
+        let secondReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(secondReport.pausedBecauseProRequired == true)
+        #expect(secondReport.pendingOutboxCount == 1)
+        #expect(await apiClient.pushedBatches.count == 1)
+
+        // Renew Pro on server: PullRecords refreshes entitlement and immediately resumes flushing the queued book.
+        allowWrites.withLock { $0 = true }
+        let renewedReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(renewedReport.pausedBecauseProRequired == false)
+        #expect(renewedReport.flushedCount == 1)
+        #expect(renewedReport.pendingOutboxCount == 0)
+        #expect(await apiClient.pushedBatches.count == 2)
+    }
 }

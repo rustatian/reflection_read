@@ -129,7 +129,7 @@ struct DeltaSyncMergeTests {
             id: Self.userID,
             aiConsentAt: Self.baseTime,
             entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true, updatedAt: Self.baseTime),
-            quota: QuotaInfo(voiceMinutesUsed: 4.0, voiceMinutesLimit: 300, reflectionsUsed: 3, reflectionsLimit: 150, periodResetsAt: Self.baseTime.addingTimeInterval(86_400)),
+            quota: QuotaInfo(voiceMinutesUsed: 4.0, voiceMinutesLimit: 120, reflectionsUsed: 3, reflectionsLimit: 30, insightsUsed: 1, insightsLimit: 30, periodResetsAt: Self.baseTime.addingTimeInterval(86_400)),
             updatedAt: Self.baseTime
         )
 
@@ -187,7 +187,9 @@ struct DeltaSyncMergeTests {
         #expect(localProfile.roleHeadline == "People Leader")
         #expect(localProfile.focusSkillNames == ["Leadership"])
         #expect(localProfile.aiConsentAt == Self.baseTime)
-        #expect(localProfile.voiceMinutesLimit == 300)
+        #expect(localProfile.voiceMinutesLimit == 120)
+        #expect(localProfile.reflectionsLimit == 30)
+        #expect(localProfile.insightsLimit == 30)
 
         let entitlements = try readContext.fetch(FetchDescriptor<LocalEntitlement>())
         #expect(entitlements.first?.tier == .pro)

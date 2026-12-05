@@ -19,9 +19,11 @@ struct ProtoMapperTests {
 
         var quota = Reflectionread_V1_QuotaSummary()
         quota.voiceMinutesUsed = 4.5
-        quota.voiceMinutesLimit = 300
+        quota.voiceMinutesLimit = 120
         quota.reflectionsUsed = 7
-        quota.reflectionsLimit = 150
+        quota.reflectionsLimit = 30
+        quota.insightsUsed = 3
+        quota.insightsLimit = 30
 
         var profile = Reflectionread_V1_UserProfile()
         profile.id = "01950000-0000-7000-8000-000000000001"
@@ -46,9 +48,11 @@ struct ProtoMapperTests {
         #expect(mapped.profile.aiConsentAt == consentAt)
         #expect(mapped.profile.entitlement.isActivePro(at: receivedAt) == true)
         #expect(mapped.profile.quota.voiceMinutesUsed == 4.5)
-        #expect(mapped.profile.quota.voiceMinutesLimit == 300)
+        #expect(mapped.profile.quota.voiceMinutesLimit == 120)
         #expect(mapped.profile.quota.reflectionsUsed == 7)
-        #expect(mapped.profile.quota.reflectionsLimit == 150)
+        #expect(mapped.profile.quota.reflectionsLimit == 30)
+        #expect(mapped.profile.quota.insightsUsed == 3)
+        #expect(mapped.profile.quota.insightsLimit == 30)
         #expect(mapped.profile.updatedAt == receivedAt)
     }
 
