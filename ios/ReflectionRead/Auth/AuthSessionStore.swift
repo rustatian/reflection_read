@@ -63,7 +63,7 @@ final class AuthSessionStore {
         } catch {
             Self.logger.error("Session restore failed: \(error.localizedDescription, privacy: .private)")
             state = .signedOut
-            errorMessage = error.localizedDescription
+            errorMessage = AppErrorMapper.message(for: error, context: .signIn)
         }
     }
 
@@ -111,7 +111,7 @@ final class AuthSessionStore {
             await handleUnauthenticatedSession()
         } catch {
             Self.logger.error("Record AI consent failed: \(error.localizedDescription, privacy: .private)")
-            errorMessage = error.localizedDescription
+            errorMessage = AppErrorMapper.message(for: error, context: .updateConsent)
         }
     }
 
@@ -138,7 +138,7 @@ final class AuthSessionStore {
             return nil
         } catch {
             Self.logger.error("Revoke AI consent failed: \(error.localizedDescription, privacy: .private)")
-            errorMessage = error.localizedDescription
+            errorMessage = AppErrorMapper.message(for: error, context: .updateConsent)
             return nil
         }
     }
@@ -216,7 +216,7 @@ final class AuthSessionStore {
             return nil
         } catch {
             Self.logger.error("Account deletion failed: \(error.localizedDescription, privacy: .private)")
-            return error.localizedDescription
+            return AppErrorMapper.message(for: error, context: .deleteAccount)
         }
 
         showAIConsentSheet = false
@@ -243,7 +243,11 @@ final class AuthSessionStore {
 
     func reportError(_ error: AuthError) {
         guard error != .cancelled else { return }
-        errorMessage = error.localizedDescription
+        errorMessage = AppErrorMapper.message(for: error, context: .signIn)
+    }
+
+    func clearError() {
+        errorMessage = nil
     }
 
     private func performSignIn(
@@ -265,7 +269,7 @@ final class AuthSessionStore {
             return
         } catch {
             Self.logger.error("Sign-in failed: \(error.localizedDescription, privacy: .private)")
-            errorMessage = error.localizedDescription
+            errorMessage = AppErrorMapper.message(for: error, context: .signIn)
         }
     }
 

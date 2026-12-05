@@ -244,7 +244,8 @@ struct VaultCoordinatorTests {
         #expect(coordinator.pendingRecoveryKeyDisplay != nil)
         #expect(coordinator.state.isUnlocked)
         #expect(coordinator.state.isSyncedToICloud == false)
-        #expect(coordinator.errorMessage?.localizedStandardContains("device only") == true)
+        #expect(coordinator.errorMessage == nil)
+        #expect(coordinator.noticeMessage?.localizedStandardContains("device only") == true)
         #expect(try keyStore.loadKey(for: userID)?.isSyncedToICloud == false)
     }
 
@@ -328,7 +329,10 @@ struct VaultCoordinatorTests {
         let keyStore = InMemoryVaultKeyStore()
         let noKeyCoordinator = VaultCoordinator(apiClient: api, keyStore: keyStore)
         await noKeyCoordinator.refreshStatus(userID: userID)
-        #expect(noKeyCoordinator.state == .unavailable("Offline"))
+        #expect(
+            noKeyCoordinator.state
+                == .unavailable("The encryption vault service is unavailable right now. Check your connection and try again.")
+        )
         #expect(noKeyCoordinator.activeSheet == nil)
 
         try keyStore.saveKey(VaultCrypto.generateMasterKey(), for: userID, syncToICloud: false)

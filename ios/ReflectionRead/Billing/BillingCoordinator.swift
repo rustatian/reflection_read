@@ -107,6 +107,10 @@ final class BillingCoordinator {
         preserveStatusOnPaywallDismiss = false
     }
 
+    func clearError() {
+        errorMessage = nil
+    }
+
     func loadPlans(force: Bool = false) async {
         await pendingIdentityTask?.value
         if !force && !plans.isEmpty {
@@ -129,7 +133,7 @@ final class BillingCoordinator {
         } catch {
             if !Task.isCancelled {
                 Self.logger.error("Failed to load subscription plans: \(error.localizedDescription, privacy: .private)")
-                errorMessage = error.localizedDescription
+                errorMessage = AppErrorMapper.message(for: error, context: .billing)
             }
         }
     }
@@ -154,7 +158,7 @@ final class BillingCoordinator {
         } catch {
             if !Task.isCancelled {
                 Self.logger.error("Purchase failed: \(error.localizedDescription, privacy: .private)")
-                errorMessage = error.localizedDescription
+                errorMessage = AppErrorMapper.message(for: error, context: .billing)
             }
             return
         }
@@ -198,7 +202,7 @@ final class BillingCoordinator {
         } catch {
             if !Task.isCancelled {
                 Self.logger.error("Restore purchases failed: \(error.localizedDescription, privacy: .private)")
-                errorMessage = error.localizedDescription
+                errorMessage = AppErrorMapper.message(for: error, context: .billing)
             }
             return
         }
@@ -220,7 +224,7 @@ final class BillingCoordinator {
             return
         } catch {
             Self.logger.error("Billing sync after restore failed: \(error.localizedDescription, privacy: .private)")
-            errorMessage = error.localizedDescription
+            errorMessage = AppErrorMapper.message(for: error, context: .billing)
         }
     }
 
@@ -243,7 +247,7 @@ final class BillingCoordinator {
                 return
             }
             Self.logger.error("Offer code redemption failed: \(error.localizedDescription, privacy: .private)")
-            errorMessage = error.localizedDescription
+            errorMessage = AppErrorMapper.message(for: error, context: .billing)
 
         case .success(.unverified):
             errorMessage = BillingError.verificationFailed.localizedDescription

@@ -65,10 +65,11 @@ struct VaultRotateKeySheetView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             if let errorMessage = coordinator.errorMessage {
-                Text(errorMessage)
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.destructive)
-                    .fixedSize(horizontal: false, vertical: true)
+                InlineErrorBannerView(
+                    message: errorMessage,
+                    style: .error,
+                    onDismiss: { coordinator.clearError() }
+                )
             }
 
             Button {

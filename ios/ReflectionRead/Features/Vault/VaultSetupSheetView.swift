@@ -82,10 +82,11 @@ struct VaultSetupSheetView: View {
             .disabled(coordinator.isWorking)
 
             if let errorMessage = coordinator.errorMessage {
-                Text(errorMessage)
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.destructive)
-                    .fixedSize(horizontal: false, vertical: true)
+                InlineErrorBannerView(
+                    message: errorMessage,
+                    style: .error,
+                    onDismiss: { coordinator.clearError() }
+                )
             }
 
             Button {
@@ -126,11 +127,19 @@ struct VaultSetupSheetView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .editorialCard(cornerRadius: 16, background: palette.reflectionStuck)
 
+            if let noticeMessage = coordinator.noticeMessage {
+                InlineErrorBannerView(
+                    message: noticeMessage,
+                    style: .notice
+                )
+            }
+
             if let errorMessage = coordinator.errorMessage {
-                Text(errorMessage)
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.destructive)
-                    .fixedSize(horizontal: false, vertical: true)
+                InlineErrorBannerView(
+                    message: errorMessage,
+                    style: .error,
+                    onDismiss: { coordinator.clearError() }
+                )
             }
 
             Toggle(isOn: $hasConfirmedBackup) {

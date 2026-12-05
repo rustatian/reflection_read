@@ -148,9 +148,11 @@ struct EditProfileSheetView: View {
                     }
 
                     if let errorMessage {
-                        Text(errorMessage)
-                            .font(AppTypography.footnote)
-                            .foregroundStyle(palette.destructive)
+                        InlineErrorBannerView(
+                            message: errorMessage,
+                            style: .error,
+                            onDismiss: { self.errorMessage = nil }
+                        )
                     }
 
                     Button {

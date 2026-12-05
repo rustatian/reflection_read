@@ -370,6 +370,6 @@ struct AuthSessionStoreTests {
 
         #expect(updated == nil)
         #expect(store.state == .signedIn(consented))
-        #expect(store.errorMessage == "Service unavailable")
+        #expect(store.errorMessage == "Could not update your AI preference right now. Check your connection and try again.")
     }
 }

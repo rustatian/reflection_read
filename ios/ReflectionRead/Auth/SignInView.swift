@@ -89,12 +89,11 @@ struct SignInView: View {
                 .editorialCard(cornerRadius: 22)
 
                 if let errorMessage = sessionStore.errorMessage {
-                    Text(errorMessage)
-                        .font(AppTypography.footnote)
-                        .foregroundStyle(palette.destructive)
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .editorialCard(cornerRadius: 12, background: palette.surfaceSecondary)
+                    InlineErrorBannerView(
+                        message: errorMessage,
+                        style: .error,
+                        onDismiss: { sessionStore.clearError() }
+                    )
                 }
 
                 VStack(spacing: 12) {

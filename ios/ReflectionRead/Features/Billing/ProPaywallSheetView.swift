@@ -32,18 +32,19 @@ struct ProPaywallSheetView: View {
 
                     planSelectorSection(palette: palette)
 
-                    if let errorMessage = billingCoordinator.errorMessage {
-                        Text(errorMessage)
-                            .font(AppTypography.footnote)
-                            .foregroundStyle(palette.destructive)
-                            .fixedSize(horizontal: false, vertical: true)
+                    if !billingCoordinator.plans.isEmpty, let errorMessage = billingCoordinator.errorMessage {
+                        InlineErrorBannerView(
+                            message: errorMessage,
+                            style: .error,
+                            onDismiss: { billingCoordinator.clearError() }
+                        )
                     }
 
                     if let statusMessage = billingCoordinator.statusMessage {
-                        Text(statusMessage)
-                            .font(AppTypography.footnote)
-                            .foregroundStyle(palette.accent)
-                            .fixedSize(horizontal: false, vertical: true)
+                        InlineErrorBannerView(
+                            message: statusMessage,
+                            style: .notice
+                        )
                     }
 
                     ctaSection(palette: palette)
@@ -71,6 +72,9 @@ struct ProPaywallSheetView: View {
                 Task {
                     await billingCoordinator.handleOfferCodeRedemption(result)
                 }
+            }
+            .sensoryFeedback(.error, trigger: billingCoordinator.errorMessage) { _, newValue in
+                newValue != nil
             }
         }
         .interactiveDismissDisabled(isBusy)
@@ -203,18 +207,22 @@ struct ProPaywallSheetView: View {
                 .padding(20)
                 .editorialCard(cornerRadius: 18)
             } else if billingCoordinator.plans.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Could not load subscription plans.")
-                        .font(AppTypography.cardTitle)
-                        .foregroundStyle(palette.textPrimary)
-                    Button("Try again") {
+                ContentUnavailableView {
+                    Label("Could Not Load Plans", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(
+                        billingCoordinator.errorMessage
+                            ?? "Could not connect to the App Store right now. Check your connection and try again."
+                    )
+                } actions: {
+                    Button("Try Again") {
                         Task {
                             await billingCoordinator.loadPlans(force: true)
                         }
                     }
                     .buttonStyle(SecondaryButtonStyle())
                 }
-                .padding(16)
+                .padding(.vertical, 8)
                 .editorialCard(cornerRadius: 18)
             } else {
                 ForEach(billingCoordinator.plans) { plan in
