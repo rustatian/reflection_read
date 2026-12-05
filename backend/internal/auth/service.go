@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 	"uuid"
 
@@ -15,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rustatian/reflection_read/backend/internal/db"
-	"github.com/rustatian/reflection_read/backend/internal/envelope"
 )
 
 const (
@@ -87,7 +85,7 @@ func HasActiveProEntitlement(tier, status string, expiresAt *time.Time, now time
 // ErrUserNotFound indicates that no users row exists for the authenticated user ID.
 var ErrUserNotFound = errors.New("user not found")
 
-// Response holds issued access and refresh tokens with the reader profile.
+// Response holds issued access and refresh tokens with non-content account metadata.
 type Response struct {
 	AccessToken  string
 	TokenType    string
@@ -96,28 +94,13 @@ type Response struct {
 	User         MeResponse
 }
 
-// MeResponse holds the reader profile, entitlement summary, and monthly quota usage.
+// MeResponse holds non-content account metadata, entitlement summary, and monthly quota usage.
 type MeResponse struct {
-	ID           string
-	DisplayName  string
-	RoleHeadline *string
-	Bio          *string
-	AvatarGCSKey *string
-	AvatarURL    *string
-	FocusSkills  []UserSkill
-	AIConsentAt  *time.Time
-	Entitlement  EntitlementSummary
-	Quota        QuotaSummary
-	UpdatedAt    time.Time
-}
-
-// UserSkill represents a reader skill tag.
-type UserSkill struct {
-	ID        string
-	Name      string
-	UpdatedAt time.Time
-	DeletedAt *time.Time
-	SyncSeq   int64
+	ID          string
+	AIConsentAt *time.Time
+	Entitlement EntitlementSummary
+	Quota       QuotaSummary
+	UpdatedAt   time.Time
 }
 
 // EntitlementSummary describes a user's current subscription tier and status.
@@ -146,8 +129,6 @@ type ServiceConfig struct {
 	AppleClient    *AppleClient
 	TokenSigner    *TokenSigner
 	TokenCipher    *TokenCipher
-	EnvelopeCipher *envelope.Cipher
-	SignAvatarURL  func(ctx context.Context, objectKey string) (string, error)
 	QuotaLimits    QuotaLimits
 	RefreshTTL     time.Duration
 	Now            func() time.Time
@@ -162,8 +143,6 @@ type Service struct {
 	appleClient    *AppleClient
 	tokenSigner    *TokenSigner
 	tokenCipher    *TokenCipher
-	envelopeCipher *envelope.Cipher
-	signAvatarURL  func(ctx context.Context, objectKey string) (string, error)
 	quotaLimits    QuotaLimits
 	refreshTTL     time.Duration
 	now            func() time.Time
@@ -171,7 +150,10 @@ type Service struct {
 }
 
 // NewService constructs an authentication Service with sensible defaults.
-func NewService(cfg ServiceConfig) *Service {
+func NewService(cfg *ServiceConfig) *Service {
+	if cfg == nil {
+		cfg = &ServiceConfig{}
+	}
 	refreshTTL := cfg.RefreshTTL
 	if refreshTTL <= 0 {
 		refreshTTL = DefaultRefreshTTL
@@ -179,10 +161,6 @@ func NewService(cfg ServiceConfig) *Service {
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
-	}
-	logger := cfg.Logger
-	if logger == nil {
-		logger = slog.Default()
 	}
 
 	return &Service{
@@ -192,59 +170,55 @@ func NewService(cfg ServiceConfig) *Service {
 		appleClient:    cfg.AppleClient,
 		tokenSigner:    cfg.TokenSigner,
 		tokenCipher:    cfg.TokenCipher,
-		envelopeCipher: cfg.EnvelopeCipher,
-		signAvatarURL:  cfg.SignAvatarURL,
 		quotaLimits:    cfg.QuotaLimits.Normalize(),
 		refreshTTL:     refreshTTL,
 		now:            nowFn,
-		logger:         logger,
+		logger:         cmp.Or(cfg.Logger, slog.Default()),
 	}
 }
 
 // SignInWithApple verifies an Apple ID token, exchanges the authorization code for a refresh token,
 // encrypts and stores it, and returns a new access and rotating refresh token pair.
-func (s *Service) SignInWithApple(ctx context.Context, idToken, authorizationCode, nonce, displayName string) (Response, error) {
+func (s *Service) SignInWithApple(ctx context.Context, idToken, authorizationCode, nonce string) (*Response, error) {
 	if s.appleVerifier == nil || s.appleClient == nil || s.tokenCipher == nil || s.tokenSigner == nil || s.pool == nil {
-		return Response{}, errors.New("apple authentication is not configured")
+		return nil, errors.New("apple authentication is not configured")
 	}
 
 	claims, err := s.appleVerifier.Verify(ctx, idToken, nonce)
 	if err != nil {
-		return Response{}, err
+		return nil, err
 	}
 
 	appleRefreshToken, err := s.appleClient.ExchangeAuthorizationCode(ctx, authorizationCode)
 	if err != nil {
-		return Response{}, err
+		return nil, err
 	}
 
 	encryptedRefresh, err := s.tokenCipher.Encrypt(appleRefreshToken)
 	if err != nil {
-		return Response{}, fmt.Errorf("encrypt apple refresh token: %w", err)
+		return nil, fmt.Errorf("encrypt apple refresh token: %w", err)
 	}
 
-	resolvedName := truncateRunes(cmp.Or(strings.TrimSpace(displayName), strings.TrimSpace(claims.Name)), maxDisplayNameLength)
-	return s.signInOIDC(ctx, providerApple, claims, resolvedName, encryptedRefresh)
+	return s.signInOIDC(ctx, providerApple, claims, encryptedRefresh)
 }
 
 // SignInWithGoogle verifies a Google ID token and returns a new access and rotating refresh token pair.
-func (s *Service) SignInWithGoogle(ctx context.Context, idToken, nonce string) (Response, error) {
+func (s *Service) SignInWithGoogle(ctx context.Context, idToken, nonce string) (*Response, error) {
 	if s.googleVerifier == nil || s.tokenSigner == nil || s.pool == nil {
-		return Response{}, errors.New("google authentication is not configured")
+		return nil, errors.New("google authentication is not configured")
 	}
 
 	claims, err := s.googleVerifier.Verify(ctx, idToken, nonce)
 	if err != nil {
-		return Response{}, err
+		return nil, err
 	}
 
-	return s.signInOIDC(ctx, providerGoogle, claims, truncateRunes(strings.TrimSpace(claims.Name), maxDisplayNameLength), nil)
+	return s.signInOIDC(ctx, providerGoogle, claims, nil)
 }
 
 type oidcSignInParams struct {
 	provider              string
 	claims                OIDCClaims
-	displayName           string
 	encryptedAppleRefresh []byte
 	familyID              uuid.UUID
 	refreshHash           []byte
@@ -252,17 +226,16 @@ type oidcSignInParams struct {
 	expiresAt             time.Time
 }
 
-func (s *Service) signInOIDC(ctx context.Context, provider string, claims OIDCClaims, displayName string, encryptedAppleRefresh []byte) (Response, error) {
+func (s *Service) signInOIDC(ctx context.Context, provider string, claims OIDCClaims, encryptedAppleRefresh []byte) (*Response, error) {
 	rawRefresh, refreshHash, err := GenerateRefreshToken()
 	if err != nil {
-		return Response{}, err
+		return nil, err
 	}
 
 	now := s.now().UTC()
 	params := &oidcSignInParams{
 		provider:              provider,
 		claims:                claims,
-		displayName:           displayName,
 		encryptedAppleRefresh: encryptedAppleRefresh,
 		familyID:              uuid.NewV7(),
 		refreshHash:           refreshHash,
@@ -272,92 +245,54 @@ func (s *Service) signInOIDC(ctx context.Context, provider string, claims OIDCCl
 
 	userID, found, err := db.LookupIdentityUser(ctx, s.pool, provider, claims.Subject)
 	if err != nil {
-		return Response{}, fmt.Errorf("lookup identity: %w", err)
+		return nil, fmt.Errorf("lookup identity: %w", err)
 	}
 
 	if !found {
 		candidateID := uuid.NewV7()
 		me, provErr := s.provisionNewUserTx(ctx, candidateID, params)
 		if provErr == nil {
-			s.populateAvatarURL(ctx, me)
 			return s.buildResponse(candidateID, rawRefresh, me)
 		}
 
 		// Handle concurrent first sign-in for the same provider subject by falling through to returning-user path.
 		pgErr, isPgErr := errors.AsType[*pgconn.PgError](provErr)
 		if !isPgErr || pgErr.Code != pgUniqueViolationCode {
-			return Response{}, provErr
+			return nil, provErr
 		}
 
 		userID, found, err = db.LookupIdentityUser(ctx, s.pool, provider, claims.Subject)
 		if err != nil {
-			return Response{}, fmt.Errorf("retry lookup identity: %w", err)
+			return nil, fmt.Errorf("retry lookup identity: %w", err)
 		}
 		if !found {
-			return Response{}, errors.New("identity missing after unique constraint conflict")
+			return nil, errors.New("identity missing after unique constraint conflict")
 		}
 	}
 
 	me, err := s.signInReturningUserTx(ctx, userID, params)
 	if err != nil {
-		return Response{}, err
+		return nil, err
 	}
 
-	s.populateAvatarURL(ctx, me)
 	return s.buildResponse(userID, rawRefresh, me)
 }
 
 func (s *Service) provisionNewUserTx(ctx context.Context, userID uuid.UUID, p *oidcSignInParams) (*MeResponse, error) {
 	var me *MeResponse
 	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx,
-			"INSERT INTO users (id, display_name) VALUES ($1, '')",
-			userID.String(),
-		); err != nil {
+		if _, err := tx.Exec(ctx, "INSERT INTO users (id) VALUES ($1)", userID.String()); err != nil {
 			return fmt.Errorf("insert user: %w", err)
 		}
 
-		encDisplayName := p.displayName
-		encEmail := p.claims.Email
-		if s.envelopeCipher != nil {
-			key, err := s.envelopeCipher.WriteKeyTx(ctx, tx, userID)
-			if err != nil {
-				return fmt.Errorf("create user encryption key: %w", err)
-			}
-			if p.displayName != "" {
-				encDisplayName, err = key.EncryptString(envelope.FieldAAD(userID, "users", userID.String(), "display_name"), p.displayName)
-				if err != nil {
-					return fmt.Errorf("encrypt display name: %w", err)
-				}
-			}
-			if p.claims.Email != "" {
-				encEmail, err = key.EncryptString(envelope.FieldAAD(userID, "user_identities", p.provider+":"+p.claims.Subject, "email"), p.claims.Email)
-				if err != nil {
-					return fmt.Errorf("encrypt user email: %w", err)
-				}
-			}
-		}
-
-		if encDisplayName != "" {
-			if _, err := tx.Exec(ctx,
-				"UPDATE users SET display_name = $2 WHERE id = $1",
-				userID.String(), encDisplayName,
-			); err != nil {
-				return fmt.Errorf("update display name: %w", err)
-			}
-		}
-
-		if _, err := tx.Exec(ctx,
-			"INSERT INTO entitlements (user_id) VALUES ($1)",
-			userID.String(),
-		); err != nil {
+		if _, err := tx.Exec(ctx, "INSERT INTO entitlements (user_id) VALUES ($1)", userID.String()); err != nil {
 			return fmt.Errorf("insert default entitlement: %w", err)
 		}
 
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO user_identities (user_id, provider, provider_sub, email, encrypted_apple_refresh_token)
-			 VALUES ($1, $2, $3, NULLIF($4, ''), $5)`,
-			userID.String(), p.provider, p.claims.Subject, encEmail, p.encryptedAppleRefresh,
+			`INSERT INTO user_identities (user_id, provider, provider_sub, encrypted_apple_refresh_token)
+			 VALUES ($1, $2, $3, $4)`,
+			userID.String(), p.provider, p.claims.Subject, p.encryptedAppleRefresh,
 		); err != nil {
 			return fmt.Errorf("insert user identity: %w", err)
 		}
@@ -371,7 +306,7 @@ func (s *Service) provisionNewUserTx(ctx context.Context, userID uuid.UUID, p *o
 		}
 
 		var loadErr error
-		me, loadErr = LoadProfileTx(ctx, tx, userID, p.now, s.quotaLimits, s.envelopeCipher)
+		me, loadErr = LoadProfileTx(ctx, tx, userID, p.now, s.quotaLimits)
 		return loadErr
 	})
 	if err != nil {
@@ -383,44 +318,13 @@ func (s *Service) provisionNewUserTx(ctx context.Context, userID uuid.UUID, p *o
 func (s *Service) signInReturningUserTx(ctx context.Context, userID uuid.UUID, p *oidcSignInParams) (*MeResponse, error) {
 	var me *MeResponse
 	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
-		encEmail := p.claims.Email
-		encDisplayName := p.displayName
-		if s.envelopeCipher != nil && (p.claims.Email != "" || p.displayName != "") {
-			key, err := s.envelopeCipher.WriteKeyTx(ctx, tx, userID)
-			if err != nil {
-				return fmt.Errorf("load user encryption key: %w", err)
-			}
-			if p.claims.Email != "" {
-				encEmail, err = key.EncryptString(envelope.FieldAAD(userID, "user_identities", p.provider+":"+p.claims.Subject, "email"), p.claims.Email)
-				if err != nil {
-					return fmt.Errorf("encrypt user email: %w", err)
-				}
-			}
-			if p.displayName != "" {
-				encDisplayName, err = key.EncryptString(envelope.FieldAAD(userID, "users", userID.String(), "display_name"), p.displayName)
-				if err != nil {
-					return fmt.Errorf("encrypt display name: %w", err)
-				}
-			}
-		}
-
 		if _, err := tx.Exec(ctx,
 			`UPDATE user_identities
-			 SET email = COALESCE(NULLIF($3, ''), email),
-			     encrypted_apple_refresh_token = COALESCE($4, encrypted_apple_refresh_token)
-			 WHERE user_id = $1 AND provider = $2 AND provider_sub = $5`,
-			userID.String(), p.provider, encEmail, p.encryptedAppleRefresh, p.claims.Subject,
+			 SET encrypted_apple_refresh_token = COALESCE($3, encrypted_apple_refresh_token)
+			 WHERE user_id = $1 AND provider = $2 AND provider_sub = $4`,
+			userID.String(), p.provider, p.encryptedAppleRefresh, p.claims.Subject,
 		); err != nil {
 			return fmt.Errorf("update user identity: %w", err)
-		}
-
-		if encDisplayName != "" {
-			if _, err := tx.Exec(ctx,
-				"UPDATE users SET display_name = $2 WHERE id = $1 AND display_name = ''",
-				userID.String(), encDisplayName,
-			); err != nil {
-				return fmt.Errorf("backfill display name: %w", err)
-			}
 		}
 
 		if _, err := tx.Exec(ctx,
@@ -439,7 +343,7 @@ func (s *Service) signInReturningUserTx(ctx context.Context, userID uuid.UUID, p
 		}
 
 		var loadErr error
-		me, loadErr = LoadProfileTx(ctx, tx, userID, p.now, s.quotaLimits, s.envelopeCipher)
+		me, loadErr = LoadProfileTx(ctx, tx, userID, p.now, s.quotaLimits)
 		return loadErr
 	})
 	if err != nil {
@@ -450,23 +354,23 @@ func (s *Service) signInReturningUserTx(ctx context.Context, userID uuid.UUID, p
 
 // Refresh atomically rotates a valid refresh token inside its family.
 // Replaying a rotated or revoked refresh token immediately revokes the entire session family.
-func (s *Service) Refresh(ctx context.Context, rawRefreshToken string) (Response, error) {
+func (s *Service) Refresh(ctx context.Context, rawRefreshToken string) (*Response, error) {
 	if s.tokenSigner == nil || s.pool == nil {
-		return Response{}, errors.New("authentication service is not configured")
+		return nil, errors.New("authentication service is not configured")
 	}
 
 	tokenHash := HashRefreshToken(rawRefreshToken)
 	userID, found, err := db.LookupSessionUser(ctx, s.pool, tokenHash)
 	if err != nil {
-		return Response{}, fmt.Errorf("lookup session: %w", err)
+		return nil, fmt.Errorf("lookup session: %w", err)
 	}
 	if !found {
-		return Response{}, ErrInvalidToken
+		return nil, ErrInvalidToken
 	}
 
 	newRaw, newHash, err := GenerateRefreshToken()
 	if err != nil {
-		return Response{}, err
+		return nil, err
 	}
 
 	now := s.now().UTC()
@@ -547,17 +451,16 @@ func (s *Service) Refresh(ctx context.Context, rawRefreshToken string) (Response
 			return fmt.Errorf("mark old session rotated: %w", err)
 		}
 
-		me, err = LoadProfileTx(ctx, tx, userID, now, s.quotaLimits, s.envelopeCipher)
+		me, err = LoadProfileTx(ctx, tx, userID, now, s.quotaLimits)
 		return err
 	})
 	if err != nil {
-		return Response{}, err
+		return nil, err
 	}
 	if invalidToken {
-		return Response{}, ErrInvalidToken
+		return nil, ErrInvalidToken
 	}
 
-	s.populateAvatarURL(ctx, me)
 	return s.buildResponse(userID, newRaw, me)
 }
 
@@ -590,13 +493,13 @@ func (s *Service) Logout(ctx context.Context, userID uuid.UUID, rawRefreshToken 
 	})
 }
 
-func (s *Service) buildResponse(userID uuid.UUID, rawRefresh string, me *MeResponse) (Response, error) {
+func (s *Service) buildResponse(userID uuid.UUID, rawRefresh string, me *MeResponse) (*Response, error) {
 	accessToken, err := s.tokenSigner.Issue(userID)
 	if err != nil {
-		return Response{}, err
+		return nil, err
 	}
 
-	return Response{
+	return &Response{
 		AccessToken:  accessToken,
 		TokenType:    "Bearer",
 		ExpiresIn:    int(s.tokenSigner.TTL().Seconds()),
@@ -605,74 +508,25 @@ func (s *Service) buildResponse(userID uuid.UUID, rawRefresh string, me *MeRespo
 	}, nil
 }
 
-func (s *Service) populateAvatarURL(ctx context.Context, me *MeResponse) {
-	if s.signAvatarURL == nil || me == nil || me.AvatarGCSKey == nil || *me.AvatarGCSKey == "" {
-		return
-	}
-	signed, err := s.signAvatarURL(ctx, *me.AvatarGCSKey)
-	if err != nil {
-		s.logger.WarnContext(ctx, "failed to sign avatar url", slog.String("error", err.Error()))
-		return
-	}
-	me.AvatarURL = new(signed)
-}
-
-// LoadProfileTx loads the reader profile, focus skills, entitlement summary, and monthly quota usage.
-func LoadProfileTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time, limits QuotaLimits, cipher *envelope.Cipher) (*MeResponse, error) {
+// LoadProfileTx loads non-content account metadata, entitlement summary, and monthly quota usage.
+func LoadProfileTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time, limits QuotaLimits) (*MeResponse, error) {
 	me := new(MeResponse)
 
 	err := tx.QueryRow(ctx,
-		`SELECT id::text, display_name, role_headline, bio, avatar_gcs_key, ai_consent_at, updated_at
+		`SELECT id::text, ai_consent_at, updated_at
 		 FROM users
 		 WHERE id = $1`,
 		userID.String(),
-	).Scan(&me.ID, &me.DisplayName, &me.RoleHeadline, &me.Bio, &me.AvatarGCSKey, &me.AIConsentAt, &me.UpdatedAt)
+	).Scan(&me.ID, &me.AIConsentAt, &me.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrUserNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("load user profile: %w", err)
 	}
-	if me.DisplayName, err = cipher.DecryptStringTx(ctx, tx, userID, envelope.FieldAAD(userID, "users", userID.String(), "display_name"), me.DisplayName); err != nil {
-		return nil, fmt.Errorf("decrypt display name: %w", err)
-	}
-	if me.RoleHeadline, err = cipher.DecryptOptionalStringTx(ctx, tx, userID, envelope.FieldAAD(userID, "users", userID.String(), "role_headline"), me.RoleHeadline); err != nil {
-		return nil, fmt.Errorf("decrypt role headline: %w", err)
-	}
-	if me.Bio, err = cipher.DecryptOptionalStringTx(ctx, tx, userID, envelope.FieldAAD(userID, "users", userID.String(), "bio"), me.Bio); err != nil {
-		return nil, fmt.Errorf("decrypt bio: %w", err)
-	}
 	me.UpdatedAt = me.UpdatedAt.UTC()
 	if me.AIConsentAt != nil {
 		me.AIConsentAt = new(me.AIConsentAt.UTC())
-	}
-
-	rows, err := tx.Query(ctx,
-		`SELECT s.id::text, s.name, s.updated_at, s.deleted_at, s.sync_seq
-		 FROM user_focus_skills ufs
-		 JOIN user_skills s ON s.user_id = ufs.user_id AND s.id = ufs.user_skill_id
-		 WHERE ufs.user_id = $1 AND s.deleted_at IS NULL
-		 ORDER BY ufs.created_at ASC, s.name ASC`,
-		userID.String(),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("load focus skills: %w", err)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var skill UserSkill
-		if err := rows.Scan(&skill.ID, &skill.Name, &skill.UpdatedAt, &skill.DeletedAt, &skill.SyncSeq); err != nil {
-			return nil, fmt.Errorf("scan focus skill: %w", err)
-		}
-		skill.UpdatedAt = skill.UpdatedAt.UTC()
-		if skill.DeletedAt != nil {
-			skill.DeletedAt = new(skill.DeletedAt.UTC())
-		}
-		me.FocusSkills = append(me.FocusSkills, skill)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate focus skills: %w", err)
 	}
 
 	err = tx.QueryRow(ctx,
@@ -734,15 +588,4 @@ func LoadProfileTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Ti
 	}
 
 	return me, nil
-}
-
-func truncateRunes(s string, maxRunes int) string {
-	count := 0
-	for i := range s {
-		if count == maxRunes {
-			return s[:i]
-		}
-		count++
-	}
-	return s
 }

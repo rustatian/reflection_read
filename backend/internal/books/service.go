@@ -1,3 +1,4 @@
+// Package books implements shared book catalog search, ISBNdb coalescing, and 24-hour query caching.
 package books
 
 import (
@@ -9,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -18,45 +18,21 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/singleflight"
-
-	"github.com/rustatian/reflection_read/backend/internal/db"
 )
 
 const (
 	// DefaultSearchCacheTTL is the 24-hour TTL for book_search_cache entries.
 	DefaultSearchCacheTTL = 24 * time.Hour
 
-	defaultSearchLimit    = 10
-	maxSearchLimit        = 20
-	minSearchQueryLength  = 2
-	maxSearchQueryLength  = 200
-	maxBookTitleLength    = 300
-	maxBookAuthorLength   = 200
-	maxSuggestSubjects    = 20
-	maxSubjectLength      = 100
-	singleflightTimeout   = 15 * time.Second
-	coverCacheTimeout     = 20 * time.Second
-	skillSuggestTimeout   = 20 * time.Second
-	normalizedCoverMIME   = "image/jpeg"
-	normalizedCoverSuffix = ".jpg"
-
-	// Conservative microdollar rates per 1M tokens for gemini-3.5-flash-lite skill suggestions.
-	skillInputMicrosPerMillionTokens  int64 = 100_000
-	skillOutputMicrosPerMillionTokens int64 = 400_000
+	defaultSearchLimit   = 10
+	maxSearchLimit       = 20
+	minSearchQueryLength = 2
+	maxSearchQueryLength = 200
+	singleflightTimeout  = 15 * time.Second
 )
 
-var (
-	// ErrInvalidInput marks client validation failures mapped to CodeInvalidArgument.
-	ErrInvalidInput = errors.New("invalid input")
-	// ErrCatalogBookNotFound marks a missing books_catalog row.
-	ErrCatalogBookNotFound = errors.New("catalog book not found")
-)
-
-// CoverWriter writes normalized catalog covers to GCS and builds their public HTTPS URLs.
-type CoverWriter interface {
-	WriteImmutableObject(ctx context.Context, objectKey, contentType string, data []byte) error
-	PublicURL(objectKey string) string
-}
+// ErrInvalidInput marks client validation failures mapped to CodeInvalidArgument.
+var ErrInvalidInput = errors.New("invalid input")
 
 // SearchBooksInput holds parameters for catalog and upstream book search.
 type SearchBooksInput struct {
@@ -78,48 +54,26 @@ type CatalogBook struct {
 	SuggestedSkills []string
 }
 
-// SuggestSkillsInput holds parameters for generating or reading cached skill tags.
-type SuggestSkillsInput struct {
-	CatalogBookID *string
-	Title         string
-	Author        string
-	Subjects      []string
-}
-
-// SuggestSkillsOutput holds the suggested skill tags and whether they were served from global cache.
-type SuggestSkillsOutput struct {
-	Skills []string
-	Cached bool
-}
-
 // ServiceConfig wires dependencies for the book catalog service.
 type ServiceConfig struct {
-	Pool                   *pgxpool.Pool
-	Provider               BookProvider
-	Covers                 CoverWriter
-	CoverHTTPClient        *http.Client
-	Suggester              SkillSuggester
-	SearchCacheTTL         time.Duration
-	DailyAICostLimitMicros int64
-	Now                    func() time.Time
-	Logger                 *slog.Logger
+	Pool                *pgxpool.Pool
+	Provider            BookProvider
+	CatalogCoversBucket string
+	SearchCacheTTL      time.Duration
+	Now                 func() time.Time
+	Logger              *slog.Logger
 }
 
-// Service coordinates book search caching, ISBNdb coalescing, on-add cover caching, and Gemini skill suggestions.
+// Service coordinates book search caching and ISBNdb coalescing.
 type Service struct {
-	pool                 *pgxpool.Pool
-	provider             BookProvider
-	covers               CoverWriter
-	coverHTTPClient      *http.Client
-	suggester            SkillSuggester
-	searchCacheTTL       time.Duration
-	dailyCostLimitMicros int64
-	now                  func() time.Time
-	logger               *slog.Logger
+	pool                *pgxpool.Pool
+	provider            BookProvider
+	catalogCoversBucket string
+	searchCacheTTL      time.Duration
+	now                 func() time.Time
+	logger              *slog.Logger
 
 	searchGroup singleflight.Group
-	coverGroup  singleflight.Group
-	skillGroup  singleflight.Group
 }
 
 // NewService constructs a book catalog Service with safe defaults.
@@ -132,33 +86,18 @@ func NewService(cfg *ServiceConfig) *Service {
 	if cacheTTL <= 0 {
 		cacheTTL = DefaultSearchCacheTTL
 	}
-	dailyLimit := cfg.DailyAICostLimitMicros
-	if dailyLimit <= 0 {
-		dailyLimit = db.DefaultDailyAICostLimitMicros
-	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	logger := cfg.Logger
-	if logger == nil {
-		logger = slog.Default()
-	}
-	coverClient := cfg.CoverHTTPClient
-	if coverClient == nil {
-		coverClient = newSafeCoverHTTPClient()
-	}
 
 	return &Service{
-		pool:                 cfg.Pool,
-		provider:             cfg.Provider,
-		covers:               cfg.Covers,
-		coverHTTPClient:      coverClient,
-		suggester:            cfg.Suggester,
-		searchCacheTTL:       cacheTTL,
-		dailyCostLimitMicros: dailyLimit,
-		now:                  nowFn,
-		logger:               logger,
+		pool:                cfg.Pool,
+		provider:            cfg.Provider,
+		catalogCoversBucket: strings.Trim(strings.TrimSpace(cfg.CatalogCoversBucket), "/"),
+		searchCacheTTL:      cacheTTL,
+		now:                 nowFn,
+		logger:              cmp.Or(cfg.Logger, slog.Default()),
 	}
 }
 
@@ -221,162 +160,6 @@ func (s *Service) SearchBooks(ctx context.Context, input *SearchBooksInput) ([]*
 	}
 }
 
-// EnsureCatalogCover fetches, validates, normalizes to 400px JPEG, and writes a catalog book cover
-// to GCS once when a user adds the book to their library.
-func (s *Service) EnsureCatalogCover(ctx context.Context, catalogBookID uuid.UUID) (string, error) {
-	if s.pool == nil || s.covers == nil {
-		return "", errors.New("catalog cover caching dependencies are not configured")
-	}
-	if catalogBookID == uuid.Nil() {
-		return "", fmt.Errorf("%w: catalog_book_id is required", ErrInvalidInput)
-	}
-
-	idStr := catalogBookID.String()
-	fields, err := s.loadCatalogCoverFields(ctx, idStr)
-	if err != nil {
-		return "", err
-	}
-	if fields.coverKey != nil && *fields.coverKey != "" {
-		return s.covers.PublicURL(*fields.coverKey), nil
-	}
-	if fields.sourceURL == nil || *fields.sourceURL == "" {
-		return "", nil
-	}
-
-	resultCh := s.coverGroup.DoChan(idStr, func() (any, error) {
-		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverCacheTimeout)
-		defer cancel()
-
-		latest, loadErr := s.loadCatalogCoverFields(sfCtx, idStr)
-		if loadErr != nil {
-			return "", loadErr
-		}
-		if latest.coverKey != nil && *latest.coverKey != "" {
-			return s.covers.PublicURL(*latest.coverKey), nil
-		}
-		if latest.sourceURL == nil || *latest.sourceURL == "" {
-			return "", nil
-		}
-
-		normalizedBytes, fetchErr := fetchAndNormalizeCover(sfCtx, s.coverHTTPClient, *latest.sourceURL)
-		if fetchErr != nil {
-			return "", fetchErr
-		}
-
-		objectKey := "covers/" + idStr + normalizedCoverSuffix
-		if writeErr := s.covers.WriteImmutableObject(sfCtx, objectKey, normalizedCoverMIME, normalizedBytes); writeErr != nil {
-			return "", fmt.Errorf("store catalog cover: %w", writeErr)
-		}
-
-		if _, execErr := s.pool.Exec(sfCtx,
-			"UPDATE books_catalog SET cover_gcs_key = $2 WHERE id = $1 AND cover_gcs_key IS NULL",
-			idStr, objectKey,
-		); execErr != nil {
-			return "", fmt.Errorf("persist catalog cover key: %w", execErr)
-		}
-
-		return s.covers.PublicURL(objectKey), nil
-	})
-
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case res := <-resultCh:
-		if res.Err != nil {
-			return "", res.Err
-		}
-		return res.Val.(string), nil
-	}
-}
-
-// SuggestSkills returns 3 to 4 clean skill tags, cached globally on books_catalog.suggested_skills
-// when catalog_book_id is provided and recorded in usage_ledger on Gemini cache misses.
-func (s *Service) SuggestSkills(ctx context.Context, userID uuid.UUID, input *SuggestSkillsInput) (*SuggestSkillsOutput, error) {
-	if s.pool == nil {
-		return nil, errors.New("book service database pool is not configured")
-	}
-
-	validated, err := validateSuggestSkillsInput(input)
-	if err != nil {
-		return nil, err
-	}
-
-	if validated.catalogBookID != "" {
-		cachedSkills, err := s.loadCatalogSuggestedSkills(ctx, validated.catalogBookID)
-		if err != nil {
-			return nil, err
-		}
-		if len(cachedSkills) > 0 {
-			return &SuggestSkillsOutput{Skills: cachedSkills, Cached: true}, nil
-		}
-	}
-
-	if s.suggester == nil {
-		return nil, errors.New("skill suggester is not configured")
-	}
-
-	resultCh := s.skillGroup.DoChan(validated.coalesceKey, func() (any, error) {
-		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), skillSuggestTimeout)
-		defer cancel()
-
-		if validated.catalogBookID != "" {
-			cachedSkills, loadErr := s.loadCatalogSuggestedSkills(sfCtx, validated.catalogBookID)
-			if loadErr != nil {
-				return nil, loadErr
-			}
-			if len(cachedSkills) > 0 {
-				return &SuggestSkillsOutput{Skills: cachedSkills, Cached: true}, nil
-			}
-		}
-
-		if err := db.CheckDailyAICostLimit(sfCtx, s.pool, s.now().UTC(), s.dailyCostLimitMicros); err != nil {
-			return nil, err
-		}
-
-		res, suggestErr := s.suggester.SuggestSkills(sfCtx, &SkillSuggestInput{
-			Title:    validated.title,
-			Author:   validated.author,
-			Subjects: validated.subjects,
-		})
-		if suggestErr != nil {
-			return nil, suggestErr
-		}
-
-		skills := normalizeSuggestedSkills(res.Skills)
-		if len(skills) == 0 {
-			return nil, errors.New("skill suggester returned empty skills")
-		}
-
-		if validated.catalogBookID != "" {
-			if _, execErr := s.pool.Exec(sfCtx,
-				`UPDATE books_catalog
-				 SET suggested_skills = $2
-				 WHERE id = $1 AND cardinality(suggested_skills) = 0`,
-				validated.catalogBookID, skills,
-			); execErr != nil {
-				return nil, fmt.Errorf("cache catalog suggested skills: %w", execErr)
-			}
-		}
-
-		// Record usage once inside singleflight so concurrent misses and leader cancellations still account for Gemini calls.
-		if userID != uuid.Nil() {
-			s.recordSkillUsageBestEffort(sfCtx, userID, cmp.Or(res.Model, DefaultSkillModel), res.InputTokens, res.OutputTokens)
-		}
-
-		return &SuggestSkillsOutput{Skills: skills, Cached: false}, nil
-	})
-
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case res := <-resultCh:
-		if res.Err != nil {
-			return nil, res.Err
-		}
-		return res.Val.(*SuggestSkillsOutput), nil
-	}
-}
-
 type normalizedSearch struct {
 	query     string
 	isbn      string
@@ -423,67 +206,6 @@ func validateSearchInput(input *SearchBooksInput) (*normalizedSearch, error) {
 		query:     trimmed,
 		limit:     limit,
 		cacheHash: sha256HexString(key),
-	}, nil
-}
-
-type validatedSuggestSkills struct {
-	catalogBookID string
-	title         string
-	author        string
-	subjects      []string
-	coalesceKey   string
-}
-
-func validateSuggestSkillsInput(input *SuggestSkillsInput) (*validatedSuggestSkills, error) {
-	if input == nil {
-		return nil, fmt.Errorf("%w: title and author are required", ErrInvalidInput)
-	}
-
-	title := strings.TrimSpace(input.Title)
-	if n := utf8.RuneCountInString(title); n < 1 || n > maxBookTitleLength {
-		return nil, fmt.Errorf("%w: title must be between 1 and %d characters", ErrInvalidInput, maxBookTitleLength)
-	}
-
-	author := strings.TrimSpace(input.Author)
-	if n := utf8.RuneCountInString(author); n < 1 || n > maxBookAuthorLength {
-		return nil, fmt.Errorf("%w: author must be between 1 and %d characters", ErrInvalidInput, maxBookAuthorLength)
-	}
-
-	if len(input.Subjects) > maxSuggestSubjects {
-		return nil, fmt.Errorf("%w: subjects must contain at most %d items", ErrInvalidInput, maxSuggestSubjects)
-	}
-	subjects := make([]string, 0, len(input.Subjects))
-	for _, raw := range input.Subjects {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
-			continue
-		}
-		if utf8.RuneCountInString(trimmed) > maxSubjectLength {
-			return nil, fmt.Errorf("%w: each subject must be at most %d characters", ErrInvalidInput, maxSubjectLength)
-		}
-		subjects = append(subjects, trimmed)
-	}
-
-	var catalogID string
-	if input.CatalogBookID != nil && strings.TrimSpace(*input.CatalogBookID) != "" {
-		uid, err := uuid.Parse(strings.TrimSpace(*input.CatalogBookID))
-		if err != nil || uid == uuid.Nil() {
-			return nil, fmt.Errorf("%w: catalog_book_id must be a valid UUID", ErrInvalidInput)
-		}
-		catalogID = uid.String()
-	}
-
-	coalesceKey := "skills:id:" + catalogID
-	if catalogID == "" {
-		coalesceKey = "skills:meta:" + sha256HexString(strings.ToLower(title)+"\x00"+strings.ToLower(author)+"\x00"+strings.Join(subjects, "|"))
-	}
-
-	return &validatedSuggestSkills{
-		catalogBookID: catalogID,
-		title:         title,
-		author:        author,
-		subjects:      subjects,
-		coalesceKey:   coalesceKey,
 	}, nil
 }
 
@@ -695,69 +417,6 @@ func (s *Service) upsertCatalogBook(ctx context.Context, pb *ProviderBook) (*Cat
 	return s.scanCatalogBookRow(row)
 }
 
-type catalogCoverFields struct {
-	coverKey  *string
-	sourceURL *string
-}
-
-func (s *Service) loadCatalogCoverFields(ctx context.Context, catalogBookID string) (catalogCoverFields, error) {
-	var fields catalogCoverFields
-	err := s.pool.QueryRow(ctx,
-		"SELECT cover_gcs_key, source_cover_url FROM books_catalog WHERE id = $1",
-		catalogBookID,
-	).Scan(&fields.coverKey, &fields.sourceURL)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return catalogCoverFields{}, ErrCatalogBookNotFound
-	}
-	if err != nil {
-		return catalogCoverFields{}, fmt.Errorf("load catalog cover fields: %w", err)
-	}
-	return fields, nil
-}
-
-func (s *Service) loadCatalogSuggestedSkills(ctx context.Context, catalogBookID string) ([]string, error) {
-	var skills []string
-	err := s.pool.QueryRow(ctx,
-		"SELECT suggested_skills FROM books_catalog WHERE id = $1",
-		catalogBookID,
-	).Scan(&skills)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrCatalogBookNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("load catalog suggested skills: %w", err)
-	}
-	return skills, nil
-}
-
-func (s *Service) recordSkillUsageBestEffort(ctx context.Context, userID uuid.UUID, model string, inputTokens, outputTokens int32) {
-	costMicros := estimateSkillCostMicros(inputTokens, outputTokens)
-	now := s.now().UTC()
-	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
-		_, execErr := tx.Exec(ctx,
-			`INSERT INTO usage_ledger (id, user_id, idempotency_key, operation, model, input_tokens, output_tokens, cost_micros, created_at)
-			 VALUES ($1, $2, $3, 'suggest_skills', $4, $5, $6, $7, $8)`,
-			uuid.NewV7().String(), userID.String(), "suggest-skills:"+uuid.NewV7().String(), model,
-			max(0, inputTokens), max(0, outputTokens), costMicros, now,
-		)
-		return execErr
-	})
-	if err != nil {
-		s.logger.WarnContext(ctx, "record suggest_skills usage_ledger failed", slog.String("error", err.Error()))
-	}
-}
-
-func estimateSkillCostMicros(inputTokens, outputTokens int32) int64 {
-	var total int64
-	if inputTokens > 0 {
-		total += (int64(inputTokens)*skillInputMicrosPerMillionTokens + 999_999) / 1_000_000
-	}
-	if outputTokens > 0 {
-		total += (int64(outputTokens)*skillOutputMicrosPerMillionTokens + 999_999) / 1_000_000
-	}
-	return total
-}
-
 func (s *Service) scanCatalogBooks(rows pgx.Rows) ([]*CatalogBook, error) {
 	var out []*CatalogBook
 	for rows.Next() {
@@ -797,8 +456,8 @@ func (s *Service) scanCatalogBookRow(row pgx.Row) (*CatalogBook, error) {
 	if publishedYear != nil {
 		b.PublishedYear = new(int32(*publishedYear))
 	}
-	if coverKey != nil && *coverKey != "" && s.covers != nil {
-		b.CoverURL = new(s.covers.PublicURL(*coverKey))
+	if coverKey != nil && *coverKey != "" && s.catalogCoversBucket != "" {
+		b.CoverURL = new("https://storage.googleapis.com/" + s.catalogCoversBucket + "/" + strings.TrimPrefix(*coverKey, "/"))
 	} else if sourceCover != nil && *sourceCover != "" {
 		b.CoverURL = sourceCover
 	}

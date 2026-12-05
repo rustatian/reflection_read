@@ -20,7 +20,7 @@ func TestDailyAICostMicrosAndCircuitBreaker(t *testing.T) {
 	userB := uuid.NewV7()
 	for _, uid := range []uuid.UUID{userA, userB} {
 		err := db.WithTenantTx(ctx, appPool, uid, func(tx pgx.Tx) error {
-			_, execErr := tx.Exec(ctx, "INSERT INTO users (id, display_name) VALUES ($1, 'Cost Guard Reader')", uid.String())
+			_, execErr := tx.Exec(ctx, "INSERT INTO users (id) VALUES ($1)", uid.String())
 			return execErr
 		})
 		if err != nil {

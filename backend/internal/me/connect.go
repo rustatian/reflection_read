@@ -3,12 +3,10 @@ package me
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 
 	"connectrpc.com/connect"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	reflectionreadv1 "github.com/rustatian/reflection_read/backend/gen/reflectionread/v1"
 	"github.com/rustatian/reflection_read/backend/gen/reflectionread/v1/reflectionreadv1connect"
@@ -50,30 +48,6 @@ func (h *connectHandler) GetMe(
 	}), nil
 }
 
-func (h *connectHandler) UpdateMe(
-	ctx context.Context,
-	req *connect.Request[reflectionreadv1.UpdateMeRequest],
-) (*connect.Response[reflectionreadv1.UpdateMeResponse], error) {
-	userID, ok := auth.UserIDFromContext(ctx)
-	if !ok {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
-	}
-
-	input, err := parseUpdateMeRequest(req.Msg)
-	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, err)
-	}
-
-	profile, err := h.svc.UpdateMe(ctx, userID, input)
-	if err != nil {
-		return nil, h.mapError(ctx, "update profile failed", err)
-	}
-
-	return connect.NewResponse(&reflectionreadv1.UpdateMeResponse{
-		Profile: auth.ToProtoUserProfile(profile),
-	}), nil
-}
-
 func (h *connectHandler) DeleteMe(
 	ctx context.Context,
 	_ *connect.Request[reflectionreadv1.DeleteMeRequest],
@@ -88,31 +62,6 @@ func (h *connectHandler) DeleteMe(
 	}
 
 	return connect.NewResponse(&reflectionreadv1.DeleteMeResponse{}), nil
-}
-
-func (h *connectHandler) InitAvatarUpload(
-	ctx context.Context,
-	req *connect.Request[reflectionreadv1.InitAvatarUploadRequest],
-) (*connect.Response[reflectionreadv1.InitAvatarUploadResponse], error) {
-	userID, ok := auth.UserIDFromContext(ctx)
-	if !ok {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
-	}
-
-	upload, err := h.svc.InitAvatarUpload(ctx, userID, req.Msg.GetContentType(), req.Msg.GetSizeBytes())
-	if err != nil {
-		return nil, h.mapError(ctx, "init avatar upload failed", err)
-	}
-
-	return connect.NewResponse(&reflectionreadv1.InitAvatarUploadResponse{
-		Upload: &reflectionreadv1.SignedUpload{
-			ObjectKey:     upload.ObjectKey,
-			UploadUrl:     upload.UploadURL,
-			UploadHeaders: upload.UploadHeaders,
-			ExpiresAt:     timestamppb.New(upload.ExpiresAt),
-			MaxBytes:      upload.MaxBytes,
-		},
-	}), nil
 }
 
 func (h *connectHandler) RecordAiConsent(
@@ -153,28 +102,6 @@ func (h *connectHandler) RevokeAiConsent(
 	}), nil
 }
 
-func (h *connectHandler) ExportMyData(
-	ctx context.Context,
-	_ *connect.Request[reflectionreadv1.ExportMyDataRequest],
-) (*connect.Response[reflectionreadv1.ExportMyDataResponse], error) {
-	userID, ok := auth.UserIDFromContext(ctx)
-	if !ok {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
-	}
-
-	archive, err := h.svc.ExportMyData(ctx, userID)
-	if err != nil {
-		return nil, h.mapError(ctx, "export user data failed", err)
-	}
-
-	return connect.NewResponse(&reflectionreadv1.ExportMyDataResponse{
-		JsonData:      archive.JSONData,
-		Filename:      archive.Filename,
-		ExportedAt:    timestamppb.New(archive.ExportedAt),
-		SchemaVersion: archive.SchemaVersion,
-	}), nil
-}
-
 func (h *connectHandler) mapError(ctx context.Context, msg string, err error) error {
 	if errors.Is(err, ErrInvalidInput) {
 		return connect.NewError(connect.CodeInvalidArgument, err)
@@ -185,36 +112,4 @@ func (h *connectHandler) mapError(ctx context.Context, msg string, err error) er
 
 	h.svc.logger.ErrorContext(ctx, msg, slog.String("error", err.Error()))
 	return connect.NewError(connect.CodeUnavailable, errors.New("profile service is temporarily unavailable"))
-}
-
-func parseUpdateMeRequest(msg *reflectionreadv1.UpdateMeRequest) (*UpdateProfileInput, error) {
-	mask := msg.GetUpdateMask()
-	if mask == nil || len(mask.GetPaths()) == 0 {
-		return nil, errors.New("update_mask with at least one field path is required")
-	}
-
-	input := new(UpdateProfileInput)
-	for _, path := range mask.GetPaths() {
-		switch path {
-		case "display_name":
-			input.SetDisplayName = true
-			input.DisplayName = msg.DisplayName
-		case "role_headline":
-			input.SetRoleHeadline = true
-			input.RoleHeadline = msg.RoleHeadline
-		case "bio":
-			input.SetBio = true
-			input.Bio = msg.Bio
-		case "avatar_gcs_key":
-			input.SetAvatarGCSKey = true
-			input.AvatarGCSKey = msg.AvatarGcsKey
-		case "focus_skills":
-			input.SetFocusSkills = true
-			input.FocusSkills = msg.GetFocusSkills()
-		default:
-			return nil, fmt.Errorf("unsupported update_mask path %q", path)
-		}
-	}
-
-	return input, nil
 }

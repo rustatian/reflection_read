@@ -1,6 +1,7 @@
 package me
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -19,10 +20,6 @@ func AIProcedures() []string {
 		reflectionreadv1connect.AiServiceGenerateReflectionProcedure,
 		reflectionreadv1connect.AiServiceGenerateInsightProcedure,
 		reflectionreadv1connect.AiServiceSuggestBookSkillsProcedure,
-		reflectionreadv1connect.BookServiceSuggestSkillsProcedure,
-		reflectionreadv1connect.LibraryServiceEnqueueNoteTranscriptionProcedure,
-		reflectionreadv1connect.LibraryServiceGenerateBookReflectionProcedure,
-		reflectionreadv1connect.InsightServiceRefreshInsightsProcedure,
 	}
 }
 
@@ -38,9 +35,6 @@ func NewAIConsentInterceptor(checker ConsentChecker, logger *slog.Logger, gatedP
 	if len(gatedProcedures) == 0 {
 		gatedProcedures = AIProcedures()
 	}
-	if logger == nil {
-		logger = slog.Default()
-	}
 
 	gated := make(map[string]struct{}, len(gatedProcedures))
 	for _, proc := range gatedProcedures {
@@ -49,7 +43,7 @@ func NewAIConsentInterceptor(checker ConsentChecker, logger *slog.Logger, gatedP
 
 	return &aiConsentInterceptor{
 		checker: checker,
-		logger:  logger,
+		logger:  cmp.Or(logger, slog.Default()),
 		gated:   gated,
 	}
 }

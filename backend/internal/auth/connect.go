@@ -19,7 +19,6 @@ import (
 const (
 	minNonceLength        = 8
 	maxNonceLength        = 256
-	maxDisplayNameLength  = 120
 	minRefreshTokenLength = 16
 	maxRPCMessageBytes    = 64 << 10
 )
@@ -57,12 +56,7 @@ func (h *connectHandler) SignInWithApple(
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("nonce must be between 8 and 256 characters"))
 	}
 
-	displayName := msg.GetDisplayName()
-	if utf8.RuneCountInString(displayName) > maxDisplayNameLength {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("display_name must be at most 120 characters"))
-	}
-
-	resp, err := h.svc.SignInWithApple(ctx, msg.GetIdToken(), msg.GetAuthorizationCode(), msg.GetNonce(), displayName)
+	resp, err := h.svc.SignInWithApple(ctx, msg.GetIdToken(), msg.GetAuthorizationCode(), msg.GetNonce())
 	if err != nil {
 		return nil, h.mapError(ctx, "apple sign-in failed", err)
 	}
@@ -155,7 +149,10 @@ func validNonce(nonce string) bool {
 	return n >= minNonceLength && n <= maxNonceLength
 }
 
-func toProtoAuthSession(resp Response) *reflectionreadv1.AuthSession {
+func toProtoAuthSession(resp *Response) *reflectionreadv1.AuthSession {
+	if resp == nil {
+		return nil
+	}
 	return &reflectionreadv1.AuthSession{
 		AccessToken:  resp.AccessToken,
 		TokenType:    resp.TokenType,
@@ -170,28 +167,13 @@ func ToProtoUserProfile(me *MeResponse) *reflectionreadv1.UserProfile {
 	if me == nil {
 		return nil
 	}
-	skills := make([]*reflectionreadv1.UserSkill, 0, len(me.FocusSkills))
-	for _, s := range me.FocusSkills {
-		skills = append(skills, &reflectionreadv1.UserSkill{
-			Id:        s.ID,
-			Name:      s.Name,
-			UpdatedAt: timestamppb.New(s.UpdatedAt),
-			DeletedAt: toProtoOptionalTime(s.DeletedAt),
-			SyncSeq:   s.SyncSeq,
-		})
-	}
 
 	return &reflectionreadv1.UserProfile{
-		Id:           me.ID,
-		DisplayName:  me.DisplayName,
-		RoleHeadline: me.RoleHeadline,
-		Bio:          me.Bio,
-		AvatarUrl:    me.AvatarURL,
-		FocusSkills:  skills,
-		AiConsentAt:  toProtoOptionalTime(me.AIConsentAt),
-		Entitlement:  ToProtoEntitlementSummary(&me.Entitlement),
-		Quota:        ToProtoQuotaSummary(&me.Quota),
-		UpdatedAt:    timestamppb.New(me.UpdatedAt),
+		Id:          me.ID,
+		AiConsentAt: toProtoOptionalTime(me.AIConsentAt),
+		Entitlement: ToProtoEntitlementSummary(&me.Entitlement),
+		Quota:       ToProtoQuotaSummary(&me.Quota),
+		UpdatedAt:   timestamppb.New(me.UpdatedAt),
 	}
 }
 

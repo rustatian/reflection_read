@@ -24,11 +24,6 @@ func TestAPIConfigValidate(t *testing.T) {
 			wantErr: "JWT_SIGNING_KEY_PEM is required",
 		},
 		{
-			name:    "rejects Cloud Tasks settings when JWT_SIGNING_KEY_PEM is missing",
-			cfg:     apiConfig{CloudTasksTargetURL: "https://api.example.com"},
-			wantErr: "JWT_SIGNING_KEY_PEM is required",
-		},
-		{
 			name:    "rejects JWT_SIGNING_KEY_PEM without database pool",
 			cfg:     apiConfig{JWTKeyPEM: "pem"},
 			hasPool: false,
@@ -39,35 +34,6 @@ func TestAPIConfigValidate(t *testing.T) {
 			cfg:     apiConfig{JWTKeyPEM: "pem", AppleClientID: "com.example.app"},
 			hasPool: true,
 			wantErr: "TOKEN_ENCRYPTION_KEY_BASE64 is required",
-		},
-		{
-			name:    "rejects Apple client without CLOUD_KMS_KEY_NAME",
-			cfg:     apiConfig{JWTKeyPEM: "pem", TokenEncryptionKeyB64: "enc", AppleClientID: "com.example.app"},
-			hasPool: true,
-			wantErr: "CLOUD_KMS_KEY_NAME is required",
-		},
-		{
-			name:    "rejects Google client without CLOUD_KMS_KEY_NAME",
-			cfg:     apiConfig{JWTKeyPEM: "pem", GoogleClientID: "google-client-id"},
-			hasPool: true,
-			wantErr: "CLOUD_KMS_KEY_NAME is required",
-		},
-		{
-			name:    "rejects CLOUD_KMS_KEY_NAME when JWT_SIGNING_KEY_PEM is missing",
-			cfg:     apiConfig{CloudKMSKeyName: "projects/reflection-read/locations/europe-west4/keyRings/reflection-read-keyring/cryptoKeys/user-dek-kek"},
-			wantErr: "JWT_SIGNING_KEY_PEM is required",
-		},
-		{
-			name:    "rejects malformed CLOUD_KMS_KEY_NAME",
-			cfg:     apiConfig{JWTKeyPEM: "pem", CloudKMSKeyName: "invalid-kms-key"},
-			hasPool: true,
-			wantErr: "CLOUD_KMS_KEY_NAME",
-		},
-		{
-			name:    "rejects Cloud Tasks settings without USER_MEDIA_BUCKET",
-			cfg:     apiConfig{JWTKeyPEM: "pem", CloudTasksTargetURL: "https://api.example.com", CloudTasksInvokerEmail: "tasks@example.iam.gserviceaccount.com"},
-			hasPool: true,
-			wantErr: "USER_MEDIA_BUCKET is required",
 		},
 		{
 			name:    "rejects RevenueCat settings when JWT_SIGNING_KEY_PEM is missing",
@@ -91,11 +57,8 @@ func TestAPIConfigValidate(t *testing.T) {
 			cfg: apiConfig{
 				JWTKeyPEM:                      "pem",
 				TokenEncryptionKeyB64:          "enc",
-				CloudKMSKeyName:                "projects/reflection-read/locations/europe-west4/keyRings/reflection-read-keyring/cryptoKeys/user-dek-kek",
 				AppleClientID:                  "com.example.app",
 				UserMediaBucket:                "reflection-read-user-media",
-				CloudTasksTargetURL:            "https://api.example.com",
-				CloudTasksInvokerEmail:         "tasks@example.iam.gserviceaccount.com",
 				RevenueCatAPIKey:               "sk_rc_test",
 				RevenueCatProjectID:            "proj48524acb",
 				RevenueCatWebhookSecret:        "rc-webhook-secret",
@@ -151,14 +114,12 @@ func TestLoadAPIConfig(t *testing.T) {
 		name        string
 		env         map[string]string
 		wantHasDB   bool
-		wantKMSKey  string
 		wantErrPart string
 	}{
 		{
-			name:       "loads discrete DB variables and CLOUD_KMS_KEY_NAME",
-			env:        map[string]string{"DB_HOST": "10.20.0.3", "DB_NAME": "reflection_read", "DB_USER": "app_user", "DB_PASSWORD": "secret", "CLOUD_KMS_KEY_NAME": "  projects/p/locations/l/keyRings/r/cryptoKeys/k  "},
-			wantHasDB:  true,
-			wantKMSKey: "projects/p/locations/l/keyRings/r/cryptoKeys/k",
+			name:      "loads discrete DB variables",
+			env:       map[string]string{"DB_HOST": "10.20.0.3", "DB_NAME": "reflection_read", "DB_USER": "app_user", "DB_PASSWORD": "secret"},
+			wantHasDB: true,
 		},
 		{
 			name:        "returns error on incomplete discrete DB variables",
@@ -185,9 +146,6 @@ func TestLoadAPIConfig(t *testing.T) {
 			}
 			if (cfg.DatabaseURL != "") != tc.wantHasDB {
 				t.Fatalf("DatabaseURL populated = %v, want %v", cfg.DatabaseURL != "", tc.wantHasDB)
-			}
-			if cfg.CloudKMSKeyName != tc.wantKMSKey {
-				t.Fatalf("CloudKMSKeyName = %q, want %q", cfg.CloudKMSKeyName, tc.wantKMSKey)
 			}
 		})
 	}

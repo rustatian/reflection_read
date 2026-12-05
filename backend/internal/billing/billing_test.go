@@ -28,11 +28,11 @@ import (
 
 	reflectionreadv1 "github.com/rustatian/reflection_read/backend/gen/reflectionread/v1"
 	"github.com/rustatian/reflection_read/backend/gen/reflectionread/v1/reflectionreadv1connect"
+	"github.com/rustatian/reflection_read/backend/internal/ai"
 	"github.com/rustatian/reflection_read/backend/internal/auth"
 	"github.com/rustatian/reflection_read/backend/internal/billing"
 	"github.com/rustatian/reflection_read/backend/internal/db"
 	"github.com/rustatian/reflection_read/backend/internal/deltas"
-	"github.com/rustatian/reflection_read/backend/internal/library"
 	"github.com/rustatian/reflection_read/backend/internal/me"
 	"github.com/rustatian/reflection_read/backend/internal/server"
 )
@@ -857,10 +857,30 @@ func (f *fakeSubscriberClient) GetSubscriber(_ context.Context, _ string, _ time
 	return &cp, nil
 }
 
-type noopReflectEnqueuer struct{}
+type stubAIProvider struct{}
 
-func (noopReflectEnqueuer) EnqueueReflect(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string) error {
-	return nil
+func (stubAIProvider) TranscribeAudio(context.Context, *ai.TranscribeInput) (*ai.TranscribeResult, error) {
+	return &ai.TranscribeResult{Transcript: "Transcript", Usage: ai.Usage{Model: ai.DefaultAIModel}}, nil
+}
+
+func (stubAIProvider) GenerateReflection(context.Context, *ai.ReflectInput) (*ai.ReflectResult, error) {
+	return &ai.ReflectResult{
+		WhatStayed:          "Key system insight.",
+		WhereStuck:          "Friction point.",
+		AhaMoments:          "Leverage point.",
+		PersonalConnections: "Direct application.",
+		SuggestedActions:    []string{"Apply leverage point."},
+		SummaryShort:        "Summary.",
+		Usage:               ai.Usage{Model: ai.DefaultAIModel},
+	}, nil
+}
+
+func (stubAIProvider) GenerateInsight(context.Context, *ai.InsightInput) (*ai.InsightResult, error) {
+	return &ai.InsightResult{KeyInsight: "Insight", Usage: ai.Usage{Model: ai.DefaultAIModel}}, nil
+}
+
+func (stubAIProvider) SuggestBookSkills(context.Context, *ai.SkillsInput) (*ai.SkillsResult, error) {
+	return &ai.SkillsResult{Skills: []string{"Systems"}, Usage: ai.Usage{Model: ai.DefaultSkillModel}}, nil
 }
 
 type billingTestHarness struct {
@@ -870,7 +890,7 @@ type billingTestHarness struct {
 	billingClient reflectionreadv1connect.BillingServiceClient
 	meClient      reflectionreadv1connect.MeServiceClient
 	syncClient    reflectionreadv1connect.SyncServiceClient
-	libClient     reflectionreadv1connect.LibraryServiceClient
+	aiClient      reflectionreadv1connect.AiServiceClient
 	httpClient    *http.Client
 	baseURL       string
 	logBuf        *bytes.Buffer
@@ -921,14 +941,15 @@ func newBillingHarness(t *testing.T, initialNow time.Time) *billingTestHarness {
 		Now:         h.currentNow,
 		Logger:      logger,
 	})
-	libSvc := library.NewService(&library.ServiceConfig{
-		Pool:                 pool,
-		ReflectEnqueuer:      noopReflectEnqueuer{},
-		FreeReflectionsLimit: limits.FreeReflections,
-		ProReflectionsLimit:  limits.ProReflections,
-		ReflectionCooldown:   time.Second,
-		Now:                  h.currentNow,
-		Logger:               logger,
+	aiSvc := ai.NewService(&ai.ServiceConfig{
+		Pool:                  pool,
+		Provider:              stubAIProvider{},
+		FreeVoiceMinutesLimit: limits.FreeVoiceMinutes,
+		ProVoiceMinutesLimit:  limits.ProVoiceMinutes,
+		FreeReflectionsLimit:  limits.FreeReflections,
+		ProReflectionsLimit:   limits.ProReflections,
+		Now:                   h.currentNow,
+		Logger:                logger,
 	})
 	billingSvc := billing.NewService(&billing.ServiceConfig{
 		Pool:                 pool,
@@ -944,7 +965,7 @@ func newBillingHarness(t *testing.T, initialNow time.Time) *billingTestHarness {
 	handler := server.NewHandler(pool.Ping, func(mux *http.ServeMux) {
 		me.RegisterConnectRoutes(mux, meSvc, signer)
 		deltas.RegisterConnectRoutes(mux, syncSvc, signer)
-		library.RegisterConnectRoutes(mux, libSvc, signer, meSvc, logger)
+		ai.RegisterConnectRoutes(mux, aiSvc, signer, meSvc, logger)
 		billing.RegisterConnectRoutes(mux, billingSvc, signer)
 		billing.RegisterWebhookRoute(mux, billingSvc, logger)
 	})
@@ -959,7 +980,7 @@ func newBillingHarness(t *testing.T, initialNow time.Time) *billingTestHarness {
 	h.billingClient = reflectionreadv1connect.NewBillingServiceClient(h2c, ts.URL, connect.WithGRPC())
 	h.meClient = reflectionreadv1connect.NewMeServiceClient(h2c, ts.URL, connect.WithGRPC())
 	h.syncClient = reflectionreadv1connect.NewSyncServiceClient(h2c, ts.URL, connect.WithGRPC())
-	h.libClient = reflectionreadv1connect.NewLibraryServiceClient(h2c, ts.URL, connect.WithGRPC())
+	h.aiClient = reflectionreadv1connect.NewAiServiceClient(h2c, ts.URL, connect.WithGRPC())
 	return h
 }
 
@@ -968,7 +989,7 @@ func (h *billingTestHarness) createUser(t *testing.T) (uuid.UUID, string) {
 	uid := uuid.NewV7()
 	err := db.WithTenantWriteTx(t.Context(), h.pool, uid, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(),
-			"INSERT INTO users (id, display_name, ai_consent_at) VALUES ($1, 'Billing Reader', $2)",
+			"INSERT INTO users (id, ai_consent_at) VALUES ($1, $2)",
 			uid.String(), h.currentNow(),
 		); err != nil {
 			return err
@@ -1066,7 +1087,7 @@ func TestSyncBillingUnlocksProAndDowngradesQuotas(t *testing.T) {
 			syncResp.Msg.GetQuota().GetVoiceMinutesLimit(), syncResp.Msg.GetQuota().GetReflectionsLimit())
 	}
 
-	// GetMe and SyncService.PullDelta both reflect the unlocked Pro entitlement and quota.
+	// GetMe and SyncService.PullRecords both reflect the unlocked Pro entitlement and quota.
 	meResp, err := h.meClient.GetMe(ctx, authReq(token, &reflectionreadv1.GetMeRequest{}))
 	if err != nil {
 		t.Fatalf("GetMe after SyncBilling: %v", err)
@@ -1076,12 +1097,12 @@ func TestSyncBillingUnlocksProAndDowngradesQuotas(t *testing.T) {
 		t.Fatalf("GetMe did not reflect Pro: %+v", meResp.Msg.GetProfile())
 	}
 
-	deltaResp, err := h.syncClient.PullDelta(ctx, authReq(token, &reflectionreadv1.PullDeltaRequest{Cursor: 0}))
+	pullResp, err := h.syncClient.PullRecords(ctx, authReq(token, &reflectionreadv1.PullRecordsRequest{Cursor: 0}))
 	if err != nil {
-		t.Fatalf("PullDelta after SyncBilling: %v", err)
+		t.Fatalf("PullRecords after SyncBilling: %v", err)
 	}
-	if deltaResp.Msg.GetEntitlement().GetTier() != reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_PRO {
-		t.Fatalf("PullDelta entitlement = %+v, want PRO", deltaResp.Msg.GetEntitlement())
+	if pullResp.Msg.GetEntitlement().GetTier() != reflectionreadv1.SubscriptionTier_SUBSCRIPTION_TIER_PRO {
+		t.Fatalf("PullRecords entitlement = %+v, want PRO", pullResp.Msg.GetEntitlement())
 	}
 
 	// Stale SyncBilling snapshot older than last_event_at must not overwrite newer entitlement state.
@@ -1255,22 +1276,6 @@ func TestRevenueCatWebhookLifecycleIdempotencyOutOfOrderAndQuotas(t *testing.T) 
 	userID, token := h.createUser(t)
 
 	// Seed 2 billed reflections in the current month so Free tier (2/mo) is already exhausted while Pro (150/mo) allows more.
-	bookID := uuid.NewV7().String()
-	if _, err := h.libClient.AddBook(ctx, authReq(token, &reflectionreadv1.AddBookRequest{
-		Id:     bookID,
-		Title:  "Thinking in Systems",
-		Author: "Donella Meadows",
-		Status: reflectionreadv1.ReadingStatus_READING_STATUS_READING,
-	})); err != nil {
-		t.Fatalf("AddBook: %v", err)
-	}
-	if _, err := h.libClient.CreateTextNote(ctx, authReq(token, &reflectionreadv1.CreateTextNoteRequest{
-		Id:         uuid.NewV7().String(),
-		UserBookId: bookID,
-		Content:    "Leverage points matter.",
-	})); err != nil {
-		t.Fatalf("CreateTextNote: %v", err)
-	}
 	err := db.WithTenantWriteTx(ctx, h.pool, userID, func(tx pgx.Tx) error {
 		for i := range 2 {
 			if _, err := tx.Exec(ctx,
@@ -1562,11 +1567,18 @@ func TestRevenueCatWebhookLifecycleIdempotencyOutOfOrderAndQuotas(t *testing.T) 
 			}
 
 			if tc.checkQuotaEnforced {
-				_, genErr := h.libClient.GenerateBookReflection(ctx, authReq(token, &reflectionreadv1.GenerateBookReflectionRequest{
-					UserBookId: bookID,
+				_, genErr := h.aiClient.GenerateReflection(ctx, authReq(token, &reflectionreadv1.GenerateReflectionRequest{
+					BookTitle:  "Thinking in Systems",
+					BookAuthor: "Donella Meadows",
+					Notes: []*reflectionreadv1.StatelessBookNote{
+						{Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: "Leverage points matter."},
+					},
 				}))
 				if !tc.wantQuotaAllowed && connect.CodeOf(genErr) != connect.CodeResourceExhausted {
-					t.Fatalf("GenerateBookReflection under Free cap code = %v (err=%v), want CodeResourceExhausted", connect.CodeOf(genErr), genErr)
+					t.Fatalf("GenerateReflection under Free cap code = %v (err=%v), want CodeResourceExhausted", connect.CodeOf(genErr), genErr)
+				}
+				if tc.wantQuotaAllowed && genErr != nil {
+					t.Fatalf("GenerateReflection under Pro cap failed: %v", genErr)
 				}
 			}
 		})

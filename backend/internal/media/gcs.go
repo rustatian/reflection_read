@@ -204,6 +204,17 @@ func (s *GCSStore) SignGetURL(ctx context.Context, objectKey string, expiresAt t
 	return signedURL, nil
 }
 
+// DeleteObject deletes a single encrypted tenant blob object under users/<uuid>/blobs/<uuid>.enc.
+func (s *GCSStore) DeleteObject(ctx context.Context, objectKey string) error {
+	if !isValidUserBlobObjectKey(objectKey) {
+		return fmt.Errorf("invalid tenant blob object key %q", objectKey)
+	}
+	if err := s.client.Bucket(s.bucket).Object(objectKey).Delete(ctx); err != nil && !errors.Is(err, storage.ErrObjectNotExist) {
+		return fmt.Errorf("delete object %q: %w", objectKey, err)
+	}
+	return nil
+}
+
 // DeletePrefix deletes all objects under a single tenant's users/<uuid>/ prefix via storage.NewGRPCClient.
 func (s *GCSStore) DeletePrefix(ctx context.Context, prefix string) error {
 	if !isValidUserPrefix(prefix) {
@@ -240,4 +251,25 @@ func isValidUserPrefix(prefix string) bool {
 	}
 	uid, err := uuid.Parse(rawID)
 	return err == nil && uid != uuid.Nil()
+}
+
+func isValidUserBlobObjectKey(objectKey string) bool {
+	rest, ok := strings.CutPrefix(objectKey, "users/")
+	if !ok {
+		return false
+	}
+	parts := strings.Split(rest, "/")
+	if len(parts) != 3 || parts[1] != "blobs" {
+		return false
+	}
+	uid, err := uuid.Parse(parts[0])
+	if err != nil || uid == uuid.Nil() {
+		return false
+	}
+	rawBlobID, ok := strings.CutSuffix(parts[2], ".enc")
+	if !ok || rawBlobID == "" {
+		return false
+	}
+	bid, err := uuid.Parse(rawBlobID)
+	return err == nil && bid != uuid.Nil()
 }

@@ -26,8 +26,6 @@ const (
 // OIDCClaims holds verified identity claims extracted from an Apple or Google ID token.
 type OIDCClaims struct {
 	Subject string
-	Email   string
-	Name    string
 }
 
 // OIDCVerifier verifies an upstream OIDC ID token and binds it to the caller's raw nonce.
@@ -103,17 +101,7 @@ func (v *RemoteOIDCVerifier) Verify(ctx context.Context, rawIDToken, rawNonce st
 		return OIDCClaims{}, fmt.Errorf("%w: oidc subject is empty", ErrInvalidToken)
 	}
 
-	var extra struct {
-		Email string `json:"email"`
-		Name  string `json:"name"`
-	}
-	if err := idToken.Claims(&extra); err != nil {
-		return OIDCClaims{}, fmt.Errorf("%w: decode oidc claims: %w", ErrInvalidToken, err)
-	}
-
 	return OIDCClaims{
 		Subject: idToken.Subject,
-		Email:   extra.Email,
-		Name:    extra.Name,
 	}, nil
 }
