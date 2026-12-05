@@ -66,8 +66,8 @@
   <text x="568" y="122" class="sans card-title" fill="#1c559c">3. FORCE RLS Policies</text>
   <text x="568" y="149" class="mono code">app_user (NOBYPASSRLS)</text>
   <text x="568" y="167" class="mono code">user_id = app_current_user()</text>
-  <text x="568" y="185" class="sans body">17 tenant tables fail closed</text>
-  <text x="568" y="203" class="sans muted">user_keys: KMS DEK per user</text>
+  <text x="568" y="185" class="sans body">18 tenant tables fail closed</text>
+  <text x="568" y="203" class="sans muted">user_vaults (E2EE) + user_keys</text>
   <text x="568" y="218" class="sans muted">Cross-tenant write -&gt; 42501</text>
 
   <line x1="788" y1="167" x2="816" y2="167" stroke="#4a5552" stroke-width="1.6" marker-end="url(#arr-slate)"/>
