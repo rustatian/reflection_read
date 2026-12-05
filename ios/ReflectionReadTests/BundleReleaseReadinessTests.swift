@@ -43,11 +43,17 @@ struct BundleReleaseReadinessTests {
     ]
 
     @Test
-    func declaresNonExemptEncryptionTrueInInfoPlist() throws {
-        let value = try #require(
-            Bundle.main.object(forInfoDictionaryKey: "ITSAppUsesNonExemptEncryption") as? Bool
-        )
-        #expect(value == true)
+    func exportComplianceConfigAvoidsFalseExemptionAndMissingCode() throws {
+        let usesNonExempt = Bundle.main.object(forInfoDictionaryKey: "ITSAppUsesNonExemptEncryption") as? Bool
+        let complianceCode = (Bundle.main.object(forInfoDictionaryKey: "ITSEncryptionExportComplianceCode") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Client-side E2EE is non-exempt: omit until Apple issues an ITSEncryptionExportComplianceCode (avoids ITMS-90592).
+        #expect(usesNonExempt != false)
+        if usesNonExempt == true {
+            let code = try #require(complianceCode)
+            #expect(code.isEmpty == false)
+        }
     }
 
     @Test
