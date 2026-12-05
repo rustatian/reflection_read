@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -27,11 +28,28 @@ const (
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	logger := newCloudLogger(os.Stdout)
 	if err := run(logger); err != nil {
 		logger.Error("server exited with error", slog.Any("error", err))
 		os.Exit(1)
 	}
+}
+
+// newCloudLogger emits structured JSON using Cloud Logging severity keys.
+// Cloud Logging LogSeverity: https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry#logseverity
+func newCloudLogger(w io.Writer) *slog.Logger {
+	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) > 0 || a.Key != slog.LevelKey {
+				return a
+			}
+			a.Key = "severity"
+			if lvl, ok := a.Value.Any().(slog.Level); ok && lvl == slog.LevelWarn {
+				a.Value = slog.StringValue("WARNING")
+			}
+			return a
+		},
+	}))
 }
 
 func run(logger *slog.Logger) error {
