@@ -17,6 +17,7 @@ struct ReflectionReadApp: App {
     private let syncCoordinator: AppSyncCoordinator?
     @State private var sessionStore: AuthSessionStore
     @State private var billingCoordinator: BillingCoordinator
+    @State private var vaultCoordinator: VaultCoordinator
     @State private var selectedTab: AppTab
 
     init() {
@@ -50,6 +51,9 @@ struct ReflectionReadApp: App {
                 initialValue: BillingCoordinator.makePreview(
                     isPaywallPresented: previewMode.showsPaywallSheet
                 )
+            )
+            _vaultCoordinator = State(
+                initialValue: VaultCoordinator(apiClient: nil, initialState: .needsSetup)
             )
             _selectedTab = State(initialValue: previewMode.initialTab)
             return
@@ -110,6 +114,12 @@ struct ReflectionReadApp: App {
 
         _sessionStore = State(initialValue: sessionStore)
         _billingCoordinator = State(initialValue: billingCoordinator)
+        _vaultCoordinator = State(
+            initialValue: VaultCoordinator(
+                apiClient: apiClient,
+                keyStore: KeychainVaultKeyStore()
+            )
+        )
         _selectedTab = State(initialValue: .library)
     }
 
@@ -118,6 +128,7 @@ struct ReflectionReadApp: App {
             RootView(
                 sessionStore: sessionStore,
                 billingCoordinator: billingCoordinator,
+                vaultCoordinator: vaultCoordinator,
                 syncCoordinator: syncCoordinator,
                 googleClientID: configuration.googleClientID,
                 previewLibraryRoute: resolvedPreviewLibraryRoute,

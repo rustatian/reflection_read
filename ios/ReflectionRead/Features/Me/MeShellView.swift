@@ -16,6 +16,7 @@ struct MeShellView: View {
     let profile: ReaderProfile
     let sessionStore: AuthSessionStore
     let billingCoordinator: BillingCoordinator
+    let vaultCoordinator: VaultCoordinator
     let syncCoordinator: AppSyncCoordinator?
     @Binding var themeMode: AppThemeMode
 
@@ -29,6 +30,7 @@ struct MeShellView: View {
     @State private var showOfferCodeRedemption = false
     @State private var showManageSubscriptions = false
     @State private var aiConsentEnabled = false
+    @State private var vaultICloudSyncEnabled = false
     @State private var showRevokeConsentDialog = false
     @State private var isConfirmingConsentRevoke = false
     @State private var isExportingData = false
@@ -122,6 +124,7 @@ struct MeShellView: View {
                     readingFocusSection(palette: palette)
                     subscriptionCard(palette: palette)
                     appearanceCard(palette: palette)
+                    encryptionVaultCard(palette: palette)
                     privacyAndAccountCard(palette: palette)
                     signOutButton(palette: palette)
                 }
@@ -163,6 +166,7 @@ struct MeShellView: View {
                     await sessionStore.deleteAccount { () async throws(APIError) in
                         guard let syncCoordinator else { return }
                         try await syncCoordinator.deleteAccount()
+                        vaultCoordinator.handleAccountDeleted(userID: profile.id)
                     }
                 }
                 .interactiveDismissDisabled(sessionStore.isDeletingAccount)
@@ -175,6 +179,7 @@ struct MeShellView: View {
             .manageSubscriptionsSheet(isPresented: $showManageSubscriptions)
             .onAppear {
                 aiConsentEnabled = profile.hasAIConsent
+                vaultICloudSyncEnabled = vaultCoordinator.state.isSyncedToICloud
             }
             .onDisappear {
                 exportTask?.cancel()
@@ -185,6 +190,17 @@ struct MeShellView: View {
             }
             .onChange(of: profile.hasAIConsent) { _, newValue in
                 aiConsentEnabled = newValue
+            }
+            .onChange(of: vaultCoordinator.state) { _, newState in
+                vaultICloudSyncEnabled = newState.isSyncedToICloud
+            }
+            .onChange(of: vaultICloudSyncEnabled) { _, newValue in
+                guard vaultCoordinator.state.isUnlocked,
+                      newValue != vaultCoordinator.state.isSyncedToICloud else { return }
+                let updated = vaultCoordinator.setICloudKeychainSync(userID: profile.id, enabled: newValue)
+                if !updated {
+                    vaultICloudSyncEnabled = vaultCoordinator.state.isSyncedToICloud
+                }
             }
             .onChange(of: aiConsentEnabled) { _, newValue in
                 guard newValue != profile.hasAIConsent else { return }
@@ -605,6 +621,121 @@ struct MeShellView: View {
             .pickerStyle(.segmented)
         }
         .padding(18)
+        .editorialCard(cornerRadius: 20)
+    }
+
+    private func encryptionVaultCard(palette: AppPalette) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: vaultCoordinator.state.isUnlocked ? "lock.shield.fill" : "lock.shield")
+                    .foregroundStyle(palette.accent)
+                    .accessibilityHidden(true)
+
+                Text("Encryption Vault")
+                    .font(AppTypography.cardTitle)
+                    .foregroundStyle(palette.textPrimary)
+            }
+
+            switch vaultCoordinator.state {
+            case .unknown:
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(palette.accent)
+                    Text("Checking encryption vault status...")
+                        .font(AppTypography.footnote)
+                        .foregroundStyle(palette.textSecondary)
+                }
+
+            case let .unavailable(message):
+                Text(message)
+                    .font(AppTypography.footnote)
+                    .foregroundStyle(palette.destructive)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button("Retry") {
+                    vaultCoordinator.startRefresh(userID: profile.id, allowAutoPresentUnlock: false)
+                }
+                .buttonStyle(SecondaryButtonStyle())
+
+            case .needsSetup:
+                Text("Set up a client-side encryption key so only your devices can decrypt your synced library and voice recordings.")
+                    .font(AppTypography.footnote)
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button("Set up encryption vault") {
+                    vaultCoordinator.presentSheet(.setup)
+                }
+                .buttonStyle(SecondaryButtonStyle())
+
+            case .needsUnlock:
+                Text("Your account has an encrypted vault. Enter your Recovery Key to unlock it on this device.")
+                    .font(AppTypography.footnote)
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button("Unlock with Recovery Key") {
+                    vaultCoordinator.presentSheet(.unlock)
+                }
+                .buttonStyle(PrimaryButtonStyle())
+
+            case let .unlocked(info, _):
+                Text(
+                    info.map { "Unlocked on this device (Recovery Key v\($0.recoveryKeyVersion))." }
+                        ?? "Unlocked on this device."
+                )
+                .font(AppTypography.footnote)
+                .foregroundStyle(palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+                Toggle(isOn: $vaultICloudSyncEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("iCloud Keychain key sync")
+                            .font(AppTypography.subheadline)
+                            .foregroundStyle(palette.textPrimary)
+                        Text("Syncs your vault key across your Apple devices.")
+                            .font(AppTypography.footnote)
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .tint(palette.accent)
+
+                Divider()
+                    .overlay(palette.border)
+
+                Button {
+                    vaultCoordinator.presentSheet(.rotate)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .foregroundStyle(palette.accent)
+                            .accessibilityHidden(true)
+                        Text("Rotate Recovery Key")
+                            .font(.system(.subheadline, design: .default, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.textSecondary)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let vaultError = vaultCoordinator.errorMessage {
+                Text(vaultError)
+                    .font(AppTypography.footnote)
+                    .foregroundStyle(palette.destructive)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .editorialCard(cornerRadius: 20)
     }
 

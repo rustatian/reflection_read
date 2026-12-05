@@ -31,7 +31,7 @@ public enum GRPCErrorMapper: Sendable {
             if message.localizedStandardContains("consent_required") {
                 return .consentRequired
             }
-            return .unavailable(message.isEmpty ? "The request cannot be completed right now." : message)
+            return .failedPrecondition(message.isEmpty ? "The request cannot be completed right now." : message)
         case .invalidArgument:
             return .invalidArgument(message.isEmpty ? "Invalid request." : message)
         case .notFound:

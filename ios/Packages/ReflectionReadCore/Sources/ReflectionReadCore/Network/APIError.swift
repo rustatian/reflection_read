@@ -6,6 +6,7 @@ public enum APIError: Error, Sendable, Equatable, LocalizedError {
     case invalidArgument(String)
     case notFound(String)
     case alreadyExists(String)
+    case failedPrecondition(String)
     case resourceExhausted(String)
     case cancelled
     case unavailable(String)
@@ -51,7 +52,7 @@ public enum APIError: Error, Sendable, Equatable, LocalizedError {
             !isMonthlyQuotaExceeded
         case let .mediaTransferFailed(statusCode):
             statusCode == 408 || statusCode == 429 || statusCode >= 500
-        case .unauthenticated, .consentRequired, .invalidArgument, .notFound, .alreadyExists, .cancelled, .localStorageFailed:
+        case .unauthenticated, .consentRequired, .invalidArgument, .notFound, .alreadyExists, .failedPrecondition, .cancelled, .localStorageFailed:
             false
         }
     }
@@ -65,6 +66,7 @@ public enum APIError: Error, Sendable, Equatable, LocalizedError {
         case let .invalidArgument(message),
              let .notFound(message),
              let .alreadyExists(message),
+             let .failedPrecondition(message),
              let .resourceExhausted(message),
              let .unavailable(message),
              let .localStorageFailed(message):

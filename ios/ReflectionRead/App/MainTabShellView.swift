@@ -6,6 +6,7 @@ struct MainTabShellView: View {
     let profile: ReaderProfile
     let sessionStore: AuthSessionStore
     let billingCoordinator: BillingCoordinator
+    let vaultCoordinator: VaultCoordinator
     let syncCoordinator: AppSyncCoordinator?
     var previewLibraryRoute: LibraryRoute?
     var previewOpensTimeline: Bool = false
@@ -49,6 +50,7 @@ struct MainTabShellView: View {
                     profile: profile,
                     sessionStore: sessionStore,
                     billingCoordinator: billingCoordinator,
+                    vaultCoordinator: vaultCoordinator,
                     syncCoordinator: syncCoordinator,
                     themeMode: $themeMode
                 )
