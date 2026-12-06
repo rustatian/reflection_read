@@ -39,6 +39,8 @@
 	<string>$(REVENUECAT_APPLE_API_KEY)</string>
 	<key>RevenueCatEntitlementLookupKey</key>
 	<string>$(REVENUECAT_ENTITLEMENT_LOOKUP_KEY)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSAppTransportSecurity</key>
