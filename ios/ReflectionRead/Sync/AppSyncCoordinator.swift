@@ -654,7 +654,6 @@ final class AppSyncCoordinator {
     func wipeLocalData() async {
         stopMonitoring()
         setActiveUserID(nil)
-        cancelAllNoteSummaries()
         let syncEngine = await resolveEngine()
         do {
             try await syncEngine.wipeAllLocalData()

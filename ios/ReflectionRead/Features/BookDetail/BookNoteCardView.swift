@@ -2,7 +2,6 @@ import ReflectionReadCore
 import SwiftUI
 
 struct BookNoteCardView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -106,8 +105,12 @@ struct BookNoteCardView: View {
                                     .lineLimit(1)
                                     .fixedSize()
                                 Spacer(minLength: 4)
-                                summaryStatusBadge(palette: palette)
-                                    .fixedSize()
+                                NoteSummaryStatusBadge(
+                                    isSummarizing: isSummarizing,
+                                    hasSummary: hasSummary,
+                                    palette: palette
+                                )
+                                .fixedSize()
                             }
 
                             VStack(alignment: .leading, spacing: 4) {
@@ -115,7 +118,11 @@ struct BookNoteCardView: View {
                                     .font(AppTypography.footnote)
                                     .foregroundStyle(palette.textSecondary)
                                     .lineLimit(1)
-                                summaryStatusBadge(palette: palette)
+                                NoteSummaryStatusBadge(
+                                    isSummarizing: isSummarizing,
+                                    hasSummary: hasSummary,
+                                    palette: palette
+                                )
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -154,7 +161,11 @@ struct BookNoteCardView: View {
                 }
 
                 if dynamicTypeSize.isAccessibilitySize && hasBadge {
-                    summaryStatusBadge(palette: palette)
+                    NoteSummaryStatusBadge(
+                        isSummarizing: isSummarizing,
+                        hasSummary: hasSummary,
+                        palette: palette
+                    )
                 }
             }
 
@@ -172,7 +183,14 @@ struct BookNoteCardView: View {
             }
 
             if let summary = trimmedSummary, hasNoteContent {
-                summarizedNoteBody(summary: summary, palette: palette)
+                NoteSummaryBodyView(
+                    summary: summary,
+                    originalSectionTitle: originalSectionTitle,
+                    originalToggleTitle: originalToggleTitle,
+                    originalContent: note.content,
+                    palette: palette,
+                    isOriginalExpanded: $isOriginalExpanded
+                )
             } else if hasNoteContent {
                 Text(note.content)
                     .font(AppTypography.subheadline)
@@ -191,107 +209,6 @@ struct BookNoteCardView: View {
             if !newValue {
                 isOriginalExpanded = false
             }
-        }
-    }
-
-    @ViewBuilder
-    private func summaryStatusBadge(palette: AppPalette) -> some View {
-        if isSummarizing {
-            summarizingBadge(palette: palette)
-        } else if hasSummary {
-            aiSummaryBadge(palette: palette)
-        }
-    }
-
-    private func aiSummaryBadge(palette: AppPalette) -> some View {
-        Text("AI summary")
-            .font(AppTypography.chip)
-            .foregroundStyle(palette.chipForeground)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background {
-                Capsule()
-                    .fill(palette.reflectionStay)
-                    .stroke(palette.border.opacity(0.6), lineWidth: 1)
-            }
-            .lineLimit(1)
-    }
-
-    private func summarizingBadge(palette: AppPalette) -> some View {
-        HStack(spacing: 5) {
-            ProgressView()
-                .controlSize(.mini)
-                .tint(palette.accent)
-            Text("Summarizing")
-                .font(AppTypography.chip)
-                .foregroundStyle(palette.textSecondary)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(palette.surfaceSecondary, in: Capsule())
-        .lineLimit(1)
-        .accessibilityElement(children: .combine)
-    }
-
-    private func summarizedNoteBody(summary: String, palette: AppPalette) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(summary)
-                .font(AppTypography.cardTitle)
-                .foregroundStyle(palette.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if isOriginalExpanded {
-                Divider()
-                    .overlay(palette.border)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "doc.text")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(palette.textSecondary)
-                            .accessibilityHidden(true)
-
-                        Text(originalSectionTitle)
-                            .font(.system(.subheadline, design: .default, weight: .medium))
-                            .foregroundStyle(palette.textPrimary)
-                    }
-
-                    Text(note.content)
-                        .font(AppTypography.subheadline)
-                        .foregroundStyle(palette.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                }
-            }
-
-            Divider()
-                .overlay(palette.border)
-
-            Button {
-                if reduceMotion {
-                    isOriginalExpanded.toggle()
-                } else {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        isOriginalExpanded.toggle()
-                    }
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: isOriginalExpanded ? "chevron.up" : "chevron.down")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.textSecondary)
-                        .accessibilityHidden(true)
-
-                    Text(originalToggleTitle)
-                        .font(.system(.subheadline, design: .default, weight: .medium))
-                        .foregroundStyle(palette.textPrimary)
-
-                    Spacer()
-                }
-                .frame(minHeight: 44)
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
         }
     }
 
@@ -430,6 +347,120 @@ struct BookNoteCardView: View {
 
         case .ready:
             EmptyView()
+        }
+    }
+}
+
+private struct NoteSummaryStatusBadge: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    let isSummarizing: Bool
+    let hasSummary: Bool
+    let palette: AppPalette
+
+    var body: some View {
+        let lineLimit: Int? = dynamicTypeSize.isAccessibilitySize ? nil : 1
+        if isSummarizing {
+            HStack(spacing: 5) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(palette.accent)
+                Text("Summarizing")
+                    .font(AppTypography.chip)
+                    .foregroundStyle(palette.textSecondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(palette.surfaceSecondary, in: Capsule())
+            .lineLimit(lineLimit)
+            .accessibilityElement(children: .combine)
+        } else if hasSummary {
+            Text("AI summary")
+                .font(AppTypography.chip)
+                .foregroundStyle(palette.chipForeground)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background {
+                    Capsule()
+                        .fill(palette.reflectionStay)
+                        .stroke(palette.border.opacity(0.6), lineWidth: 1)
+                }
+                .lineLimit(lineLimit)
+        }
+    }
+}
+
+private struct NoteSummaryBodyView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let summary: String
+    let originalSectionTitle: String
+    let originalToggleTitle: String
+    let originalContent: String
+    let palette: AppPalette
+    @Binding var isOriginalExpanded: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(summary)
+                .font(AppTypography.cardTitle)
+                .foregroundStyle(palette.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if isOriginalExpanded {
+                Divider()
+                    .overlay(palette.border)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc.text")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.textSecondary)
+                            .accessibilityHidden(true)
+
+                        Text(originalSectionTitle)
+                            .font(AppTypography.subheadline.weight(.medium))
+                            .foregroundStyle(palette.textPrimary)
+                    }
+
+                    Text(originalContent)
+                        .font(AppTypography.subheadline)
+                        .foregroundStyle(palette.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+
+            Divider()
+                .overlay(palette.border)
+
+            Button(action: toggleOriginalExpansion) {
+                HStack(spacing: 8) {
+                    Image(systemName: isOriginalExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textSecondary)
+                        .accessibilityHidden(true)
+
+                    Text(originalToggleTitle)
+                        .font(AppTypography.subheadline.weight(.medium))
+                        .foregroundStyle(palette.textPrimary)
+
+                    Spacer()
+                }
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func toggleOriginalExpansion() {
+        if reduceMotion {
+            isOriginalExpanded.toggle()
+        } else {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                isOriginalExpanded.toggle()
+            }
         }
     }
 }

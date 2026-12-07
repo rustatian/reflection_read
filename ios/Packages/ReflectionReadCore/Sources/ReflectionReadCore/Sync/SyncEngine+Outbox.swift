@@ -714,7 +714,8 @@ extension SyncEngine {
                             audioBlobID: note.audioBlobID,
                             transcriptionStatusRaw: note.transcriptionStatusRaw,
                             transcriptionError: note.transcriptionError,
-                            createdAt: note.createdAt
+                            createdAt: note.createdAt,
+                            contentUpdatedAt: note.contentUpdatedAt
                         )
                     )
                 )

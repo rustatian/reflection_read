@@ -346,6 +346,7 @@ struct AppSyncCoordinatorTests {
         let bookID = "01950000-0000-7000-8000-000000000961"
         let noteID = "01950000-0000-7000-8000-000000000962"
         let originalTranscript = "I was reflecting on how generosity can be a strength, yet burnout happens without boundaries."
+        let earlierTime = Date().addingTimeInterval(-300)
 
         let seedContext = ModelContext(container)
         seedContext.insert(LocalBook(id: bookID, title: "Give and Take", author: "Adam Grant"))
@@ -355,7 +356,10 @@ struct AppSyncCoordinatorTests {
                 userBookID: bookID,
                 kind: .voice,
                 content: originalTranscript,
-                transcriptionStatus: .ready
+                transcriptionStatus: .ready,
+                createdAt: earlierTime,
+                updatedAt: earlierTime,
+                contentUpdatedAt: earlierTime
             )
         )
         try seedContext.save()
@@ -393,6 +397,8 @@ struct AppSyncCoordinatorTests {
         )
         #expect(storedNote.content == originalTranscript)
         #expect(storedNote.aiSummary == "Giving without boundaries can lead to burnout.")
+        #expect(storedNote.effectiveContentUpdatedAt == earlierTime)
+        #expect(storedNote.updatedAt > earlierTime)
         #expect(coordinator.pendingOutboxCount >= 1)
     }
 
@@ -515,8 +521,25 @@ struct AppSyncCoordinatorTests {
         #expect(storedNote.aiSummary == nil)
     }
 
-    @Test
-    func scheduleNoteSummaryDeliversQuotaAndServiceErrorsToManualCallback() async throws {
+    struct ManualSummaryErrorCase: Sendable {
+        let name: String
+        let error: APIError
+        let expectMonthlyQuotaExceeded: Bool
+    }
+
+    @Test(arguments: [
+        ManualSummaryErrorCase(
+            name: "monthly quota exceeded",
+            error: .resourceExhausted("monthly note summary quota reached"),
+            expectMonthlyQuotaExceeded: true
+        ),
+        ManualSummaryErrorCase(
+            name: "transient service unavailable",
+            error: .unavailable("Service unavailable"),
+            expectMonthlyQuotaExceeded: false
+        ),
+    ])
+    func scheduleNoteSummaryDeliversErrorToManualCallback(_ testCase: ManualSummaryErrorCase) async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let bookID = "01950000-0000-7000-8000-000000000991"
         let noteID = "01950000-0000-7000-8000-000000000992"
@@ -538,20 +561,20 @@ struct AppSyncCoordinatorTests {
         let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-callback-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let quotaRecorder = RecordingSyncAndAiClient { _ throws(APIError) in
-            throw .resourceExhausted("monthly note summary quota reached")
+        let recorder = RecordingSyncAndAiClient { _ throws(APIError) in
+            throw testCase.error
         }
-        let quotaCoordinator = AppSyncCoordinator(
+        let coordinator = AppSyncCoordinator(
             modelContainer: container,
-            apiClient: quotaRecorder,
-            aiClient: quotaRecorder,
+            apiClient: recorder,
+            aiClient: recorder,
             mediaClient: NoopStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
 
         let capturedErrors = Mutex<[APIError]>([])
-        let quotaTask = quotaCoordinator.scheduleNoteSummary(
+        let task = coordinator.scheduleNoteSummary(
             noteID: noteID,
             content: content,
             bookTitle: "Deep Work",
@@ -559,37 +582,12 @@ struct AppSyncCoordinatorTests {
         ) { error in
             capturedErrors.withLock { $0.append(error) }
         }
-        await quotaTask.value
+        await task.value
 
-        #expect(quotaCoordinator.summarizingNoteIDs.contains(noteID) == false)
-        let firstError = try #require(capturedErrors.withLock { $0.first })
-        #expect(firstError.isMonthlyQuotaExceeded)
-
-        let unavailableRecorder = RecordingSyncAndAiClient { _ throws(APIError) in
-            throw .unavailable("Service unavailable")
-        }
-        let unavailableCoordinator = AppSyncCoordinator(
-            modelContainer: container,
-            apiClient: unavailableRecorder,
-            aiClient: unavailableRecorder,
-            mediaClient: NoopStubMediaClient(),
-            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
-        )
-
-        let unavailableTask = unavailableCoordinator.scheduleNoteSummary(
-            noteID: noteID,
-            content: content,
-            bookTitle: "Deep Work",
-            bookAuthor: "Cal Newport"
-        ) { error in
-            capturedErrors.withLock { $0.append(error) }
-        }
-        await unavailableTask.value
-
-        #expect(unavailableCoordinator.summarizingNoteIDs.contains(noteID) == false)
-        let secondError = try #require(capturedErrors.withLock { $0.dropFirst().first })
-        #expect(secondError == .unavailable("Service unavailable"))
+        #expect(coordinator.summarizingNoteIDs.contains(noteID) == false)
+        let receivedError = try #require(capturedErrors.withLock { $0.first })
+        #expect(receivedError == testCase.error)
+        #expect(receivedError.isMonthlyQuotaExceeded == testCase.expectMonthlyQuotaExceeded)
     }
 
     @Test

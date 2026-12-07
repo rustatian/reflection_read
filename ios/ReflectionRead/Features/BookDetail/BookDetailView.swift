@@ -452,14 +452,11 @@ struct BookDetailView: View {
         if let syncCoordinator {
             do {
                 let noteID = try await syncCoordinator.createTextNote(mutation)
-                if hasAIConsent {
-                    syncCoordinator.scheduleNoteSummary(
-                        noteID: noteID,
-                        content: mutation.content,
-                        bookTitle: book.title,
-                        bookAuthor: book.author
-                    )
-                }
+                scheduleSummaryIfConsented(
+                    noteID: noteID,
+                    content: mutation.content,
+                    syncCoordinator: syncCoordinator
+                )
                 return nil
             } catch {
                 return AppErrorMapper.message(for: error, context: .saveNote)
@@ -473,7 +470,8 @@ struct BookDetailView: View {
             content: mutation.content,
             transcriptionStatus: .ready,
             createdAt: mutation.createdAt,
-            updatedAt: now
+            updatedAt: now,
+            contentUpdatedAt: now
         )
         modelContext.insert(localNote)
         book.notesCount = bookNotes.count + 1
@@ -574,14 +572,11 @@ struct BookDetailView: View {
         case let .transcribed(text, _):
             do {
                 try await syncCoordinator.updateNote(noteID: noteID, content: text)
-                if hasAIConsent {
-                    syncCoordinator.scheduleNoteSummary(
-                        noteID: noteID,
-                        content: text,
-                        bookTitle: book.title,
-                        bookAuthor: book.author
-                    )
-                }
+                scheduleSummaryIfConsented(
+                    noteID: noteID,
+                    content: text,
+                    syncCoordinator: syncCoordinator
+                )
             } catch .notFound {
                 // Ignore transcription results for notes deleted while transcription was in flight.
             } catch {
@@ -628,12 +623,11 @@ struct BookDetailView: View {
             let missingSummary = note.aiSummary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
             do {
                 try await syncCoordinator.updateNote(noteID: note.id, content: content)
-                if hasAIConsent && (contentChanged || missingSummary) {
-                    syncCoordinator.scheduleNoteSummary(
+                if contentChanged || missingSummary {
+                    scheduleSummaryIfConsented(
                         noteID: note.id,
                         content: content,
-                        bookTitle: book.title,
-                        bookAuthor: book.author
+                        syncCoordinator: syncCoordinator
                     )
                 }
                 return nil
@@ -642,17 +636,35 @@ struct BookDetailView: View {
             }
         }
 
+        let now = Date()
         if note.content != content {
             note.aiSummary = nil
+            note.contentUpdatedAt = now
+        } else if note.contentUpdatedAt == nil {
+            note.contentUpdatedAt = note.updatedAt
         }
         note.content = content
         if note.kind == .voice {
             note.transcriptionStatus = .ready
             note.transcriptionError = nil
         }
-        note.updatedAt = Date()
+        note.updatedAt = now
         try? modelContext.save()
         return nil
+    }
+
+    private func scheduleSummaryIfConsented(
+        noteID: String,
+        content: String,
+        syncCoordinator: AppSyncCoordinator
+    ) {
+        guard hasAIConsent else { return }
+        syncCoordinator.scheduleNoteSummary(
+            noteID: noteID,
+            content: content,
+            bookTitle: book.title,
+            bookAuthor: book.author
+        )
     }
 
     private func refreshSummary(for note: LocalNote) {

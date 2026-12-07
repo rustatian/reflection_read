@@ -334,6 +334,9 @@ extension SyncEngine {
             return inserted
         }()
 
+        let contentChanged = existing == nil || note.content != payload.content
+        let preservedContentUpdatedAt = note.contentUpdatedAt ?? note.updatedAt
+
         if note.audioBlobID != payload.audioBlobID,
            let oldLocalAudio = note.localAudioPath,
            !oldLocalAudio.isEmpty {
@@ -353,6 +356,13 @@ extension SyncEngine {
         note.transcriptionError = payload.transcriptionError
         note.createdAt = payload.createdAt
         note.updatedAt = envelope.updatedAt
+        if let remoteContentUpdatedAt = payload.contentUpdatedAt {
+            note.contentUpdatedAt = remoteContentUpdatedAt
+        } else if contentChanged {
+            note.contentUpdatedAt = envelope.updatedAt
+        } else {
+            note.contentUpdatedAt = preservedContentUpdatedAt
+        }
         note.deletedAt = nil
         note.recordVersion = max(note.recordVersion, Int64(record.version))
         note.syncSeq = max(note.syncSeq, record.syncSeq)

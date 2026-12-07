@@ -105,6 +105,7 @@ public struct NoteRecordPayload: Codable, Sendable, Equatable {
     public let transcriptionStatusRaw: String
     public let transcriptionError: String?
     public let createdAt: Date
+    public let contentUpdatedAt: Date?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -119,6 +120,7 @@ public struct NoteRecordPayload: Codable, Sendable, Equatable {
         case transcriptionStatusRaw = "transcription_status"
         case transcriptionError = "transcription_error"
         case createdAt = "created_at"
+        case contentUpdatedAt = "content_updated_at"
     }
 
     public init(
@@ -133,7 +135,8 @@ public struct NoteRecordPayload: Codable, Sendable, Equatable {
         audioBlobID: String? = nil,
         transcriptionStatusRaw: String,
         transcriptionError: String? = nil,
-        createdAt: Date
+        createdAt: Date,
+        contentUpdatedAt: Date? = nil
     ) {
         self.id = id
         self.userBookID = userBookID
@@ -147,6 +150,7 @@ public struct NoteRecordPayload: Codable, Sendable, Equatable {
         self.transcriptionStatusRaw = transcriptionStatusRaw
         self.transcriptionError = transcriptionError
         self.createdAt = createdAt
+        self.contentUpdatedAt = contentUpdatedAt
     }
 }
 

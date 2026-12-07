@@ -337,7 +337,8 @@ public actor SyncEngine {
             content: mutation.content,
             transcriptionStatus: .ready,
             createdAt: mutation.createdAt,
-            updatedAt: timestamp
+            updatedAt: timestamp,
+            contentUpdatedAt: timestamp
         )
         modelContext.insert(note)
         try recomputeBookNotesCount(bookID: mutation.userBookID)
@@ -375,7 +376,8 @@ public actor SyncEngine {
             audioBlobID: blobID,
             transcriptionStatus: initialStatus,
             createdAt: mutation.createdAt,
-            updatedAt: timestamp
+            updatedAt: timestamp,
+            contentUpdatedAt: hasTranscript ? timestamp : nil
         )
         modelContext.insert(note)
         try recomputeBookNotesCount(bookID: mutation.userBookID)
@@ -430,6 +432,9 @@ public actor SyncEngine {
         let timestamp = now()
         if note.content != content {
             note.aiSummary = nil
+            note.contentUpdatedAt = timestamp
+        } else if note.contentUpdatedAt == nil {
+            note.contentUpdatedAt = note.updatedAt
         }
         note.content = content
         if note.kind == .voice {
@@ -454,6 +459,9 @@ public actor SyncEngine {
             return
         }
         let timestamp = now()
+        if note.contentUpdatedAt == nil {
+            note.contentUpdatedAt = note.updatedAt
+        }
         note.aiSummary = trimmed
         note.updatedAt = timestamp
 

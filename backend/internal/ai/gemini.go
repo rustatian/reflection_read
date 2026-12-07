@@ -15,7 +15,7 @@ import (
 const (
 	// DefaultAIModel is the Vertex AI Gemini model for transcription, reflections, and insights.
 	DefaultAIModel = "gemini-4-hydrogen"
-	// DefaultSkillModel is the Vertex AI Gemini model for skill tag suggestions.
+	// DefaultSkillModel is the Vertex AI Gemini model for skill tag suggestions and note summaries.
 	DefaultSkillModel = "gemini-3.5-flash-lite"
 	// DefaultGeminiLocation is the EU Vertex AI endpoint location.
 	DefaultGeminiLocation = "eu"
@@ -618,11 +618,12 @@ func trimWrappingQuotes(s string) string {
 				continue
 			}
 			inner, hasSuffix := strings.CutSuffix(inner, pair[1])
-			if hasSuffix {
-				s = inner
-				changed = true
-				break
+			if !hasSuffix {
+				continue
 			}
+			s = inner
+			changed = true
+			break
 		}
 		if !changed {
 			return trimmed

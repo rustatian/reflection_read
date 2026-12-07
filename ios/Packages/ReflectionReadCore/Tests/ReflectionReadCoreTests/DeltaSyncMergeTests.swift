@@ -421,6 +421,118 @@ struct DeltaSyncMergeTests {
         let mergedNote = try #require(try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first)
         #expect(mergedNote.content == "Edited remote note text")
         #expect(mergedNote.aiSummary == nil)
+        #expect(mergedNote.effectiveContentUpdatedAt == newerTime)
         #expect(mergedNote.recordVersion == 2)
+    }
+
+    @Test("Remote summary-only note update preserves effectiveContentUpdatedAt")
+    func remoteSummaryOnlyUpdatePreservesContentUpdatedAt() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000820"
+        let explicitNoteID = "01950000-0000-7000-8000-000000000821"
+        let legacyNoteID = "01950000-0000-7000-8000-000000000822"
+        let contentTime = Self.baseTime
+        let summaryTime = Self.baseTime.addingTimeInterval(180)
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Deep Work", author: "Cal Newport", createdAt: contentTime, updatedAt: contentTime))
+        seedContext.insert(
+            LocalNote(
+                id: explicitNoteID,
+                userBookID: bookID,
+                kind: .text,
+                content: "Unchanged note body.",
+                transcriptionStatus: .ready,
+                createdAt: contentTime,
+                updatedAt: contentTime,
+                contentUpdatedAt: contentTime,
+                recordVersion: 1
+            )
+        )
+        seedContext.insert(
+            LocalNote(
+                id: legacyNoteID,
+                userBookID: bookID,
+                kind: .text,
+                content: "Another unchanged note.",
+                transcriptionStatus: .ready,
+                createdAt: contentTime,
+                updatedAt: contentTime,
+                contentUpdatedAt: contentTime,
+                recordVersion: 1
+            )
+        )
+        try seedContext.save()
+
+        let remoteWithExplicitTimestamp = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .note,
+                updatedAt: summaryTime,
+                payload: .note(
+                    NoteRecordPayload(
+                        id: explicitNoteID,
+                        userBookID: bookID,
+                        kindRaw: NoteKindValue.text.rawValue,
+                        content: "Unchanged note body.",
+                        aiSummary: "Updated remote summary.",
+                        transcriptionStatusRaw: TranscriptionStatusValue.ready.rawValue,
+                        createdAt: contentTime,
+                        contentUpdatedAt: contentTime
+                    )
+                )
+            ),
+            recordID: explicitNoteID,
+            version: 2,
+            syncSeq: 221
+        )
+        let remoteWithoutExplicitTimestamp = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .note,
+                updatedAt: summaryTime,
+                payload: .note(
+                    NoteRecordPayload(
+                        id: legacyNoteID,
+                        userBookID: bookID,
+                        kindRaw: NoteKindValue.text.rawValue,
+                        content: "Another unchanged note.",
+                        aiSummary: "Remote summary from legacy payload.",
+                        transcriptionStatusRaw: TranscriptionStatusValue.ready.rawValue,
+                        createdAt: contentTime
+                    )
+                )
+            ),
+            recordID: legacyNoteID,
+            version: 2,
+            syncSeq: 222
+        )
+
+        let apiClient = FakeAPIClient(pullRecordsHandler: { _, _ in
+            PullRecordsPageDTO(
+                nextCursor: 222,
+                hasMore: false,
+                serverTime: summaryTime,
+                records: [remoteWithExplicitTimestamp, remoteWithoutExplicitTimestamp]
+            )
+        })
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { summaryTime }
+        )
+
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        let readContext = ModelContext(container)
+        let explicitMerged = try #require(try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == explicitNoteID })).first)
+        #expect(explicitMerged.aiSummary == "Updated remote summary.")
+        #expect(explicitMerged.updatedAt == summaryTime)
+        #expect(explicitMerged.effectiveContentUpdatedAt == contentTime)
+
+        let legacyMerged = try #require(try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == legacyNoteID })).first)
+        #expect(legacyMerged.aiSummary == "Remote summary from legacy payload.")
+        #expect(legacyMerged.updatedAt == summaryTime)
+        #expect(legacyMerged.effectiveContentUpdatedAt == contentTime)
     }
 }

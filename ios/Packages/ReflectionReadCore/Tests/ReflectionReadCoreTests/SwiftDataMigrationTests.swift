@@ -157,6 +157,8 @@ struct SwiftDataMigrationTests {
         #expect(migratedNote.id == "01950000-0000-7000-8000-000000000202")
         #expect(migratedNote.content == "Giving without boundaries can lead to burnout.")
         #expect(migratedNote.aiSummary == nil)
+        #expect(migratedNote.contentUpdatedAt == nil)
+        #expect(migratedNote.effectiveContentUpdatedAt == fixedDate)
         #expect(migratedNote.audioBlobID == "01950000-0000-7000-8000-000000000203")
         #expect(migratedNote.recordVersion == 3)
         #expect(migratedNote.syncSeq == 13)

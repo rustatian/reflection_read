@@ -67,7 +67,7 @@ struct BookReflectionTabView: View {
         return bookNotes.contains { note in
             note.deletedAt == nil
                 && !note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && note.updatedAt > generatedAt
+                && note.effectiveContentUpdatedAt > generatedAt
         }
     }
 
