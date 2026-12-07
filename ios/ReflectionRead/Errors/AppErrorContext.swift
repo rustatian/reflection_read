@@ -10,6 +10,8 @@ enum AppErrorContext: Sendable, Equatable {
     case saveNote
     case deleteNote
     case saveAction
+    case saveQuote
+    case deleteQuote
     case updateBook
     case deleteBook
     case addBook
@@ -33,6 +35,8 @@ enum AppErrorContext: Sendable, Equatable {
         case .saveNote: "Could Not Save Note"
         case .deleteNote: "Could Not Delete Note"
         case .saveAction: "Could Not Save Action"
+        case .saveQuote: "Could Not Save Quote"
+        case .deleteQuote: "Could Not Delete Quote"
         case .updateBook: "Could Not Update Book"
         case .deleteBook: "Could Not Delete Book"
         case .addBook: "Could Not Add Book"

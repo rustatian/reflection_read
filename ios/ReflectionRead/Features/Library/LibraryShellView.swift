@@ -55,7 +55,11 @@ struct LibraryShellView: View {
         case .addBook:
             self.launchPreviewMode = .addBook
         case let .bookDetail(_, tab):
-            self.launchPreviewMode = tab == .reflection ? .bookReflection : .bookNotes
+            switch tab {
+            case .notes: self.launchPreviewMode = .bookNotes
+            case .quotes: self.launchPreviewMode = .bookQuotes
+            case .reflection: self.launchPreviewMode = .bookReflection
+            }
         case nil:
             self.launchPreviewMode = nil
         }
@@ -198,7 +202,7 @@ struct LibraryShellView: View {
                 }
             } message: {
                 if let book = bookPendingDeletion {
-                    Text("Remove \"\(book.title)\" and its local notes from your library?")
+                    Text("Remove \"\(book.title)\" and its local notes and quotes from your library?")
                 }
             }
             .appErrorAlert($activeError, onUpgrade: onUpgradeToPro)

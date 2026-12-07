@@ -11,6 +11,7 @@ enum LaunchPreviewMode: String, Sendable {
     case library = "library"
     case addBook = "addbook"
     case bookNotes = "booknotes"
+    case bookQuotes = "bookquotes"
     case bookReflection = "bookreflection"
     case insights = "insights"
     case timeline = "timeline"
@@ -23,7 +24,7 @@ enum LaunchPreviewMode: String, Sendable {
             .signedOut
         case .consent:
             .signedIn(Self.sampleProfile(hasConsent: false))
-        case .library, .addBook, .bookNotes, .bookReflection, .insights, .timeline, .me, .paywall:
+        case .library, .addBook, .bookNotes, .bookQuotes, .bookReflection, .insights, .timeline, .me, .paywall:
             .signedIn(Self.sampleProfile(hasConsent: true))
         }
     }
@@ -42,6 +43,8 @@ enum LaunchPreviewMode: String, Sendable {
             .addBook
         case .bookNotes:
             .bookDetail(Self.sampleGiveAndTakeBookID, .notes)
+        case .bookQuotes:
+            .bookDetail(Self.sampleGiveAndTakeBookID, .quotes)
         case .bookReflection:
             .bookDetail(Self.sampleGiveAndTakeBookID, .reflection)
         default:
@@ -57,7 +60,7 @@ enum LaunchPreviewMode: String, Sendable {
         switch self {
         case .insights, .timeline: .insights
         case .me, .paywall: .me
-        case .signIn, .consent, .library, .addBook, .bookNotes, .bookReflection: .library
+        case .signIn, .consent, .library, .addBook, .bookNotes, .bookQuotes, .bookReflection: .library
         }
     }
 
@@ -195,6 +198,31 @@ enum LaunchPreviewMode: String, Sendable {
         ]
         for note in sampleNotes {
             context.insert(note)
+        }
+
+        let sampleQuotes = [
+            LocalQuote(
+                id: "01950000-0000-7000-8000-000000000251",
+                userBookID: Self.sampleGiveAndTakeBookID,
+                text: "Generosity creates value not only for others, but also for ourselves.",
+                location: "p. 112",
+                note: "Helpful frame for sustainable teamwork.",
+                createdAt: baseDate.addingTimeInterval(-86_400 * 2),
+                updatedAt: baseDate.addingTimeInterval(-86_400 * 2),
+                syncSeq: 10
+            ),
+            LocalQuote(
+                id: "01950000-0000-7000-8000-000000000252",
+                userBookID: Self.sampleGiveAndTakeBookID,
+                text: "A more generous mindset can make collaboration easier and more effective.",
+                location: "p. 176",
+                createdAt: baseDate.addingTimeInterval(-86_400 * 4),
+                updatedAt: baseDate.addingTimeInterval(-86_400 * 4),
+                syncSeq: 11
+            ),
+        ]
+        for quote in sampleQuotes {
+            context.insert(quote)
         }
 
         let reflectionID = "01950000-0000-7000-8000-000000000301"

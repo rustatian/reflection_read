@@ -49,7 +49,7 @@
   <path d="M 28 116 Q 28 106 38 106 L 314 106 Q 324 106 324 116 L 324 134 L 28 134 Z" fill="#e7f5ed"/>
   <text x="42" y="124" class="sans card-title" fill="#1b6e42">iOS App (SwiftUI + SwiftData)</text>
   <text x="310" y="124" text-anchor="end" class="mono" font-size="9.5" fill="#1b6e42">gRPC / h2c</text>
-  <text x="42" y="153" class="sans body">Library, Notes, Reflection, Local Insights, Me</text>
+  <text x="42" y="153" class="sans body">Library, Notes, Quotes, Reflection, Insights, Me</text>
   <text x="42" y="172" class="mono code">CryptoKit AES-256-GCM + RRE1 blobs</text>
   <text x="42" y="191" class="mono code">Apple SpeechAnalyzer + Local Export</text>
   <text x="42" y="210" class="sans body">Direct GCS V4 Signed PUT / GET for .enc</text>
