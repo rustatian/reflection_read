@@ -488,6 +488,28 @@ final class AppSyncCoordinator {
         return reflectionID
     }
 
+    func askBookNotes(
+        userBookID: String,
+        question: String,
+        history: [StatelessChatTurnInput] = []
+    ) async throws(APIError) -> AskBookNotesResult {
+        guard let aiClient else {
+            throw .unavailable("Ask My Notes service is not available.")
+        }
+
+        let input = try buildAskBookNotesInput(
+            userBookID: userBookID,
+            question: question,
+            history: history
+        )
+        do {
+            return try await aiClient.askBookNotes(input)
+        } catch .unauthenticated {
+            await handleUnauthenticatedError()
+            throw .unauthenticated
+        }
+    }
+
     @discardableResult
     func createBookAction(_ mutation: CreateBookActionMutation) async throws(APIError) -> String {
         let syncEngine = await resolveEngine()
@@ -893,6 +915,64 @@ final class AppSyncCoordinator {
             notes: usableNotes,
             priorReflections: priorReflections,
             existingActions: bookActions.map(\.text)
+        )
+    }
+
+    private func buildAskBookNotesInput(
+        userBookID: String,
+        question: String,
+        history: [StatelessChatTurnInput]
+    ) throws(APIError) -> AskBookNotesInput {
+        let validQuestion: String
+        switch AskMyNotesValidation.validateQuestion(question) {
+        case let .success(clean):
+            validQuestion = clean
+        case let .failure(validationError):
+            throw .invalidArgument(validationError.localizedDescription)
+        }
+
+        let context = modelContainer.mainContext
+        let targetBookID = userBookID
+        let book: LocalBook
+        let notes: [LocalNote]
+        do {
+            guard let foundBook = try context.fetch(
+                FetchDescriptor<LocalBook>(predicate: #Predicate { $0.id == targetBookID && $0.deletedAt == nil })
+            ).first else {
+                throw APIError.notFound("Book not found locally.")
+            }
+            book = foundBook
+            notes = try context.fetch(
+                FetchDescriptor<LocalNote>(
+                    predicate: #Predicate { $0.userBookID == targetBookID && $0.deletedAt == nil },
+                    sortBy: [SortDescriptor(\.createdAt, order: .forward)]
+                )
+            )
+        } catch let apiError as APIError {
+            throw apiError
+        } catch {
+            throw .localStorageFailed("Could not read book notes.")
+        }
+
+        let noteInputs = notes.map {
+            AskBookNoteInput(
+                id: $0.id,
+                kind: $0.kind,
+                content: $0.content,
+                createdAt: $0.createdAt
+            )
+        }
+        let boundedNotes = AskMyNotesValidation.selectNotesWithinBudget(noteInputs)
+        guard !boundedNotes.isEmpty else {
+            throw .failedPrecondition("Add at least one note before asking questions.")
+        }
+
+        return AskBookNotesInput(
+            bookTitle: book.title,
+            bookAuthor: book.author,
+            question: validQuestion,
+            notes: boundedNotes,
+            history: AskMyNotesValidation.normalizeHistory(history)
         )
     }
 

@@ -1,0 +1,233 @@
+import Foundation
+import ReflectionReadCore
+import Testing
+@testable import ReflectionRead
+
+struct AskMyNotesTests {
+    struct QuestionCase: Sendable, CustomTestStringConvertible {
+        let name: String
+        let raw: String
+        let expected: String?
+        let expectedError: AskMyNotesValidation.ValidationError?
+
+        var testDescription: String { name }
+    }
+
+    @Test(arguments: [
+        QuestionCase(
+            name: "trims surrounding whitespace on valid question",
+            raw: "  What did I say about boundaries? \n",
+            expected: "What did I say about boundaries?",
+            expectedError: nil
+        ),
+        QuestionCase(
+            name: "accepts exact max question length",
+            raw: String(repeating: "q", count: AskMyNotesValidation.maxQuestionLength),
+            expected: String(repeating: "q", count: AskMyNotesValidation.maxQuestionLength),
+            expectedError: nil
+        ),
+        QuestionCase(
+            name: "accepts multi-scalar emoji within unicode scalar budget",
+            raw: String(repeating: "👨‍👩‍👧‍👦", count: 142),
+            expected: String(repeating: "👨‍👩‍👧‍👦", count: 142),
+            expectedError: nil
+        ),
+        QuestionCase(
+            name: "rejects multi-scalar emoji exceeding unicode scalar budget",
+            raw: String(repeating: "👨‍👩‍👧‍👦", count: 143),
+            expected: nil,
+            expectedError: .questionTooLong(max: AskMyNotesValidation.maxQuestionLength)
+        ),
+        QuestionCase(
+            name: "rejects whitespace-only question",
+            raw: " \n\t ",
+            expected: nil,
+            expectedError: .emptyQuestion
+        ),
+        QuestionCase(
+            name: "rejects question exceeding max length",
+            raw: String(repeating: "q", count: AskMyNotesValidation.maxQuestionLength + 1),
+            expected: nil,
+            expectedError: .questionTooLong(max: AskMyNotesValidation.maxQuestionLength)
+        ),
+    ])
+    func validatesQuestion(_ testCase: QuestionCase) {
+        let result = AskMyNotesValidation.validateQuestion(testCase.raw)
+        switch (result, testCase.expectedError) {
+        case let (.success(clean), nil):
+            #expect(clean == testCase.expected)
+        case let (.failure(error), expected?):
+            #expect(error == expected)
+        default:
+            Issue.record("Unexpected result for \(testCase.name): \(result)")
+        }
+    }
+
+    struct BudgetSelectionCase: Sendable, CustomTestStringConvertible {
+        let name: String
+        let customIDs: [String]?
+        let contents: [String]
+        let timestamps: [TimeInterval]?
+        let maxCount: Int
+        let maxTotalCharacters: Int
+        let expectedSelectedIDs: [String]
+
+        init(
+            name: String,
+            customIDs: [String]? = nil,
+            contents: [String],
+            timestamps: [TimeInterval]? = nil,
+            maxCount: Int,
+            maxTotalCharacters: Int,
+            expectedSelectedIDs: [String]
+        ) {
+            self.name = name
+            self.customIDs = customIDs
+            self.contents = contents
+            self.timestamps = timestamps
+            self.maxCount = maxCount
+            self.maxTotalCharacters = maxTotalCharacters
+            self.expectedSelectedIDs = expectedSelectedIDs
+        }
+
+        var testDescription: String { name }
+    }
+
+    @Test(arguments: [
+        BudgetSelectionCase(
+            name: "drops blank notes and keeps newest within maxCount in chronological order",
+            contents: ["Oldest note", "  ", "Middle note", "Newest note"],
+            maxCount: 2,
+            maxTotalCharacters: 1_000,
+            expectedSelectedIDs: ["note-2", "note-3"]
+        ),
+        BudgetSelectionCase(
+            name: "drops older notes exceeding character budget while keeping newest",
+            contents: ["1234567890", "abcdefghij", "klmno"],
+            maxCount: 10,
+            maxTotalCharacters: 15,
+            expectedSelectedIDs: ["note-1", "note-2"]
+        ),
+        BudgetSelectionCase(
+            name: "skips oversized middle note that breaks remaining budget while keeping smaller older note",
+            contents: ["old", "oversized-middle-note", "new"],
+            maxCount: 10,
+            maxTotalCharacters: 10,
+            expectedSelectedIDs: ["note-0", "note-2"]
+        ),
+        BudgetSelectionCase(
+            name: "retains chronological ties by deterministic id order",
+            customIDs: ["note-b", "note-a"],
+            contents: ["Beta", "Alpha"],
+            timestamps: [0, 0],
+            maxCount: 2,
+            maxTotalCharacters: 100,
+            expectedSelectedIDs: ["note-a", "note-b"]
+        ),
+        BudgetSelectionCase(
+            name: "keeps lexicographically last note id when maxCount = 1 splits equal timestamps",
+            customIDs: ["note-b", "note-a"],
+            contents: ["Beta", "Alpha"],
+            timestamps: [0, 0],
+            maxCount: 1,
+            maxTotalCharacters: 100,
+            expectedSelectedIDs: ["note-b"]
+        ),
+        BudgetSelectionCase(
+            name: "returns empty array when maxCount or maxTotalCharacters is zero or negative",
+            contents: ["Note"],
+            maxCount: 0,
+            maxTotalCharacters: 100,
+            expectedSelectedIDs: []
+        ),
+        BudgetSelectionCase(
+            name: "returns empty array when maxTotalCharacters is non-positive",
+            contents: ["Note"],
+            maxCount: 5,
+            maxTotalCharacters: 0,
+            expectedSelectedIDs: []
+        ),
+    ])
+    func selectsNotesWithinBudgetPreservingNewestChronological(_ testCase: BudgetSelectionCase) {
+        let baseDate = Date(timeIntervalSince1970: 1_800_000_000)
+        let items = testCase.contents.enumerated().map { index, content in
+            let offset = testCase.timestamps?[index] ?? Double(index * 60)
+            let id = testCase.customIDs?[index] ?? "note-\(index)"
+            return AskBookNoteInput(
+                id: id,
+                kind: .text,
+                content: content,
+                createdAt: baseDate.addingTimeInterval(offset)
+            )
+        }
+
+        let selected = AskMyNotesValidation.selectNotesWithinBudget(
+            items,
+            maxCount: testCase.maxCount,
+            maxTotalCharacters: testCase.maxTotalCharacters
+        )
+
+        #expect(selected.map(\.id) == testCase.expectedSelectedIDs)
+    }
+
+    @Test
+    func clipsSingleOversizedNewestNoteToTotalBudget() {
+        let oversized = String(repeating: "x", count: 50)
+        let selected = AskMyNotesValidation.selectNotesWithinBudget(
+            [AskBookNoteInput(id: "big", kind: .text, content: oversized, createdAt: Date())],
+            maxCount: 5,
+            maxTotalCharacters: 20
+        )
+
+        #expect(selected.count == 1)
+        #expect(selected.first?.content.count == 20)
+    }
+
+    struct HistoryTrimCase: Sendable, CustomTestStringConvertible {
+        let name: String
+        let turns: [StatelessChatTurnInput]
+        let maxTurns: Int
+        let maxTurnChars: Int
+        let maxTotalChars: Int
+        let expectedContents: [String]
+
+        var testDescription: String { name }
+    }
+
+    @Test(arguments: [
+        HistoryTrimCase(
+            name: "skips blank turns and keeps newest turns up to maxTurns in chronological order",
+            turns: [
+                StatelessChatTurnInput(role: .user, content: "First"),
+                StatelessChatTurnInput(role: .assistant, content: "   "),
+                StatelessChatTurnInput(role: .user, content: "Second"),
+                StatelessChatTurnInput(role: .assistant, content: "Third"),
+            ],
+            maxTurns: 2,
+            maxTurnChars: 100,
+            maxTotalChars: 500,
+            expectedContents: ["Second", "Third"]
+        ),
+        HistoryTrimCase(
+            name: "caps individual turn length and total history character budget",
+            turns: [
+                StatelessChatTurnInput(role: .user, content: "older"),
+                StatelessChatTurnInput(role: .assistant, content: "1234567890"),
+                StatelessChatTurnInput(role: .user, content: "abcde"),
+            ],
+            maxTurns: 8,
+            maxTurnChars: 6,
+            maxTotalChars: 11,
+            expectedContents: ["123456", "abcde"]
+        ),
+    ])
+    func normalizesChatHistoryWithinBudget(_ testCase: HistoryTrimCase) {
+        let result = AskMyNotesValidation.normalizeHistory(
+            testCase.turns,
+            maxTurns: testCase.maxTurns,
+            maxTurnCharacters: testCase.maxTurnChars,
+            maxTotalCharacters: testCase.maxTotalChars
+        )
+        #expect(result.map(\.content) == testCase.expectedContents)
+    }
+}

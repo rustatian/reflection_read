@@ -29,10 +29,12 @@ const (
 	freeReflectionsLimit   = 2
 	freeInsightsLimit      = 2
 	freeNoteSummariesLimit = 60
+	freeNoteQuestionsLimit = 15
 	proVoiceMinutesLimit   = 120
 	proReflectionsLimit    = 30
 	proInsightsLimit       = 30
 	proNoteSummariesLimit  = 600
+	proNoteQuestionsLimit  = 200
 
 	pgUniqueViolationCode = "23505"
 )
@@ -47,9 +49,11 @@ type QuotaLimits struct {
 	ProInsights       int
 	FreeNoteSummaries int
 	ProNoteSummaries  int
+	FreeNoteQuestions int
+	ProNoteQuestions  int
 }
 
-// DefaultQuotaLimits returns the default monthly Free and Pro voice, reflection, insight, and note summary limits.
+// DefaultQuotaLimits returns the default monthly Free and Pro AI feature limits.
 func DefaultQuotaLimits() QuotaLimits {
 	return QuotaLimits{
 		FreeVoiceMinutes:  freeVoiceMinutesLimit,
@@ -60,6 +64,8 @@ func DefaultQuotaLimits() QuotaLimits {
 		ProInsights:       proInsightsLimit,
 		FreeNoteSummaries: freeNoteSummariesLimit,
 		ProNoteSummaries:  proNoteSummariesLimit,
+		FreeNoteQuestions: freeNoteQuestionsLimit,
+		ProNoteQuestions:  proNoteQuestionsLimit,
 	}
 }
 
@@ -88,6 +94,12 @@ func (q QuotaLimits) Normalize() QuotaLimits {
 	}
 	if q.ProNoteSummaries <= 0 {
 		q.ProNoteSummaries = proNoteSummariesLimit
+	}
+	if q.FreeNoteQuestions <= 0 {
+		q.FreeNoteQuestions = freeNoteQuestionsLimit
+	}
+	if q.ProNoteQuestions <= 0 {
+		q.ProNoteQuestions = proNoteQuestionsLimit
 	}
 	return q
 }

@@ -46,6 +46,7 @@ type Provider interface {
 	GenerateInsight(ctx context.Context, in *InsightInput) (*InsightResult, error)
 	SuggestBookSkills(ctx context.Context, in *SkillsInput) (*SkillsResult, error)
 	SummarizeNote(ctx context.Context, in *SummarizeNoteInput) (*SummarizeNoteResult, error)
+	AskBookNotes(ctx context.Context, in *AskBookNotesInput) (*AskBookNotesResult, error)
 }
 
 // GeminiConfig configures the Vertex AI Gemini client for stateless AiService RPCs.

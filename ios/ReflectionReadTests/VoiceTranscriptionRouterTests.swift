@@ -69,6 +69,10 @@ private final class StubCloudAI: AiAPIClientProtocol, Sendable {
     func summarizeNote(_ input: SummarizeNoteInput) async throws(APIError) -> String {
         throw .unavailable("unused in test")
     }
+
+    func askBookNotes(_ input: AskBookNotesInput) async throws(APIError) -> AskBookNotesResult {
+        throw .unavailable("unused in test")
+    }
 }
 
 @Suite("VoiceTranscriptionRouter Privacy Toggle and Fallback Routing")

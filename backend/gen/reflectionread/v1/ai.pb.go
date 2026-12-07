@@ -9,6 +9,7 @@ package reflectionreadv1
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -20,6 +21,55 @@ const (
 	// Verify that runtime/protoimpl is sufficiently up-to-date.
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
+
+type ChatRole int32
+
+const (
+	ChatRole_CHAT_ROLE_UNSPECIFIED ChatRole = 0
+	ChatRole_CHAT_ROLE_USER        ChatRole = 1
+	ChatRole_CHAT_ROLE_ASSISTANT   ChatRole = 2
+)
+
+// Enum value maps for ChatRole.
+var (
+	ChatRole_name = map[int32]string{
+		0: "CHAT_ROLE_UNSPECIFIED",
+		1: "CHAT_ROLE_USER",
+		2: "CHAT_ROLE_ASSISTANT",
+	}
+	ChatRole_value = map[string]int32{
+		"CHAT_ROLE_UNSPECIFIED": 0,
+		"CHAT_ROLE_USER":        1,
+		"CHAT_ROLE_ASSISTANT":   2,
+	}
+)
+
+func (x ChatRole) Enum() *ChatRole {
+	p := new(ChatRole)
+	*p = x
+	return p
+}
+
+func (x ChatRole) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ChatRole) Descriptor() protoreflect.EnumDescriptor {
+	return file_reflectionread_v1_ai_proto_enumTypes[0].Descriptor()
+}
+
+func (ChatRole) Type() protoreflect.EnumType {
+	return &file_reflectionread_v1_ai_proto_enumTypes[0]
+}
+
+func (x ChatRole) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ChatRole.Descriptor instead.
+func (ChatRole) EnumDescriptor() ([]byte, []int) {
+	return file_reflectionread_v1_ai_proto_rawDescGZIP(), []int{0}
+}
 
 type TranscribeAudioRequest struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
@@ -917,11 +967,327 @@ func (x *SummarizeNoteResponse) GetSummary() string {
 	return ""
 }
 
+type StatelessChatTurn struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Role          ChatRole               `protobuf:"varint,1,opt,name=role,proto3,enum=reflectionread.v1.ChatRole" json:"role,omitempty"`
+	Content       string                 `protobuf:"bytes,2,opt,name=content,proto3" json:"content,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StatelessChatTurn) Reset() {
+	*x = StatelessChatTurn{}
+	mi := &file_reflectionread_v1_ai_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StatelessChatTurn) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StatelessChatTurn) ProtoMessage() {}
+
+func (x *StatelessChatTurn) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_ai_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StatelessChatTurn.ProtoReflect.Descriptor instead.
+func (*StatelessChatTurn) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_ai_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *StatelessChatTurn) GetRole() ChatRole {
+	if x != nil {
+		return x.Role
+	}
+	return ChatRole_CHAT_ROLE_UNSPECIFIED
+}
+
+func (x *StatelessChatTurn) GetContent() string {
+	if x != nil {
+		return x.Content
+	}
+	return ""
+}
+
+type AskBookNote struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Kind          NoteKind               `protobuf:"varint,2,opt,name=kind,proto3,enum=reflectionread.v1.NoteKind" json:"kind,omitempty"`
+	Content       string                 `protobuf:"bytes,3,opt,name=content,proto3" json:"content,omitempty"`
+	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AskBookNote) Reset() {
+	*x = AskBookNote{}
+	mi := &file_reflectionread_v1_ai_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AskBookNote) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AskBookNote) ProtoMessage() {}
+
+func (x *AskBookNote) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_ai_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AskBookNote.ProtoReflect.Descriptor instead.
+func (*AskBookNote) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_ai_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *AskBookNote) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *AskBookNote) GetKind() NoteKind {
+	if x != nil {
+		return x.Kind
+	}
+	return NoteKind_NOTE_KIND_UNSPECIFIED
+}
+
+func (x *AskBookNote) GetContent() string {
+	if x != nil {
+		return x.Content
+	}
+	return ""
+}
+
+func (x *AskBookNote) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+type AskBookNotesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	BookTitle     string                 `protobuf:"bytes,1,opt,name=book_title,json=bookTitle,proto3" json:"book_title,omitempty"`
+	BookAuthor    string                 `protobuf:"bytes,2,opt,name=book_author,json=bookAuthor,proto3" json:"book_author,omitempty"`
+	Question      string                 `protobuf:"bytes,3,opt,name=question,proto3" json:"question,omitempty"`
+	Notes         []*AskBookNote         `protobuf:"bytes,4,rep,name=notes,proto3" json:"notes,omitempty"`
+	History       []*StatelessChatTurn   `protobuf:"bytes,5,rep,name=history,proto3" json:"history,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AskBookNotesRequest) Reset() {
+	*x = AskBookNotesRequest{}
+	mi := &file_reflectionread_v1_ai_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AskBookNotesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AskBookNotesRequest) ProtoMessage() {}
+
+func (x *AskBookNotesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_ai_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AskBookNotesRequest.ProtoReflect.Descriptor instead.
+func (*AskBookNotesRequest) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_ai_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *AskBookNotesRequest) GetBookTitle() string {
+	if x != nil {
+		return x.BookTitle
+	}
+	return ""
+}
+
+func (x *AskBookNotesRequest) GetBookAuthor() string {
+	if x != nil {
+		return x.BookAuthor
+	}
+	return ""
+}
+
+func (x *AskBookNotesRequest) GetQuestion() string {
+	if x != nil {
+		return x.Question
+	}
+	return ""
+}
+
+func (x *AskBookNotesRequest) GetNotes() []*AskBookNote {
+	if x != nil {
+		return x.Notes
+	}
+	return nil
+}
+
+func (x *AskBookNotesRequest) GetHistory() []*StatelessChatTurn {
+	if x != nil {
+		return x.History
+	}
+	return nil
+}
+
+type AskBookNotesQuote struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NoteId        string                 `protobuf:"bytes,1,opt,name=note_id,json=noteId,proto3" json:"note_id,omitempty"`
+	Quote         string                 `protobuf:"bytes,2,opt,name=quote,proto3" json:"quote,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AskBookNotesQuote) Reset() {
+	*x = AskBookNotesQuote{}
+	mi := &file_reflectionread_v1_ai_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AskBookNotesQuote) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AskBookNotesQuote) ProtoMessage() {}
+
+func (x *AskBookNotesQuote) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_ai_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AskBookNotesQuote.ProtoReflect.Descriptor instead.
+func (*AskBookNotesQuote) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_ai_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *AskBookNotesQuote) GetNoteId() string {
+	if x != nil {
+		return x.NoteId
+	}
+	return ""
+}
+
+func (x *AskBookNotesQuote) GetQuote() string {
+	if x != nil {
+		return x.Quote
+	}
+	return ""
+}
+
+type AskBookNotesResponse struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Answer            string                 `protobuf:"bytes,1,opt,name=answer,proto3" json:"answer,omitempty"`
+	DirectQuotes      []*AskBookNotesQuote   `protobuf:"bytes,2,rep,name=direct_quotes,json=directQuotes,proto3" json:"direct_quotes,omitempty"`
+	RelatedNoteIds    []string               `protobuf:"bytes,3,rep,name=related_note_ids,json=relatedNoteIds,proto3" json:"related_note_ids,omitempty"`
+	InsufficientNotes bool                   `protobuf:"varint,4,opt,name=insufficient_notes,json=insufficientNotes,proto3" json:"insufficient_notes,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *AskBookNotesResponse) Reset() {
+	*x = AskBookNotesResponse{}
+	mi := &file_reflectionread_v1_ai_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AskBookNotesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AskBookNotesResponse) ProtoMessage() {}
+
+func (x *AskBookNotesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_ai_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AskBookNotesResponse.ProtoReflect.Descriptor instead.
+func (*AskBookNotesResponse) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_ai_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *AskBookNotesResponse) GetAnswer() string {
+	if x != nil {
+		return x.Answer
+	}
+	return ""
+}
+
+func (x *AskBookNotesResponse) GetDirectQuotes() []*AskBookNotesQuote {
+	if x != nil {
+		return x.DirectQuotes
+	}
+	return nil
+}
+
+func (x *AskBookNotesResponse) GetRelatedNoteIds() []string {
+	if x != nil {
+		return x.RelatedNoteIds
+	}
+	return nil
+}
+
+func (x *AskBookNotesResponse) GetInsufficientNotes() bool {
+	if x != nil {
+		return x.InsufficientNotes
+	}
+	return false
+}
+
 var File_reflectionread_v1_ai_proto protoreflect.FileDescriptor
 
 const file_reflectionread_v1_ai_proto_rawDesc = "" +
 	"\n" +
-	"\x1areflectionread/v1/ai.proto\x12\x11reflectionread.v1\x1a\x1ereflectionread/v1/common.proto\"\xc5\x01\n" +
+	"\x1areflectionread/v1/ai.proto\x12\x11reflectionread.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1ereflectionread/v1/common.proto\"\xc5\x01\n" +
 	"\x16TranscribeAudioRequest\x12\x1d\n" +
 	"\n" +
 	"audio_data\x18\x01 \x01(\fR\taudioData\x12!\n" +
@@ -1005,13 +1371,43 @@ const file_reflectionread_v1_ai_proto_rawDesc = "" +
 	"\vbook_author\x18\x03 \x01(\tR\n" +
 	"bookAuthor\"1\n" +
 	"\x15SummarizeNoteResponse\x12\x18\n" +
-	"\asummary\x18\x01 \x01(\tR\asummary2\xa6\x04\n" +
+	"\asummary\x18\x01 \x01(\tR\asummary\"^\n" +
+	"\x11StatelessChatTurn\x12/\n" +
+	"\x04role\x18\x01 \x01(\x0e2\x1b.reflectionread.v1.ChatRoleR\x04role\x12\x18\n" +
+	"\acontent\x18\x02 \x01(\tR\acontent\"\xa3\x01\n" +
+	"\vAskBookNote\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12/\n" +
+	"\x04kind\x18\x02 \x01(\x0e2\x1b.reflectionread.v1.NoteKindR\x04kind\x12\x18\n" +
+	"\acontent\x18\x03 \x01(\tR\acontent\x129\n" +
+	"\n" +
+	"created_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\"\xe7\x01\n" +
+	"\x13AskBookNotesRequest\x12\x1d\n" +
+	"\n" +
+	"book_title\x18\x01 \x01(\tR\tbookTitle\x12\x1f\n" +
+	"\vbook_author\x18\x02 \x01(\tR\n" +
+	"bookAuthor\x12\x1a\n" +
+	"\bquestion\x18\x03 \x01(\tR\bquestion\x124\n" +
+	"\x05notes\x18\x04 \x03(\v2\x1e.reflectionread.v1.AskBookNoteR\x05notes\x12>\n" +
+	"\ahistory\x18\x05 \x03(\v2$.reflectionread.v1.StatelessChatTurnR\ahistory\"B\n" +
+	"\x11AskBookNotesQuote\x12\x17\n" +
+	"\anote_id\x18\x01 \x01(\tR\x06noteId\x12\x14\n" +
+	"\x05quote\x18\x02 \x01(\tR\x05quote\"\xd2\x01\n" +
+	"\x14AskBookNotesResponse\x12\x16\n" +
+	"\x06answer\x18\x01 \x01(\tR\x06answer\x12I\n" +
+	"\rdirect_quotes\x18\x02 \x03(\v2$.reflectionread.v1.AskBookNotesQuoteR\fdirectQuotes\x12(\n" +
+	"\x10related_note_ids\x18\x03 \x03(\tR\x0erelatedNoteIds\x12-\n" +
+	"\x12insufficient_notes\x18\x04 \x01(\bR\x11insufficientNotes*R\n" +
+	"\bChatRole\x12\x19\n" +
+	"\x15CHAT_ROLE_UNSPECIFIED\x10\x00\x12\x12\n" +
+	"\x0eCHAT_ROLE_USER\x10\x01\x12\x17\n" +
+	"\x13CHAT_ROLE_ASSISTANT\x10\x022\x87\x05\n" +
 	"\tAiService\x12h\n" +
 	"\x0fTranscribeAudio\x12).reflectionread.v1.TranscribeAudioRequest\x1a*.reflectionread.v1.TranscribeAudioResponse\x12q\n" +
 	"\x12GenerateReflection\x12,.reflectionread.v1.GenerateReflectionRequest\x1a-.reflectionread.v1.GenerateReflectionResponse\x12h\n" +
 	"\x0fGenerateInsight\x12).reflectionread.v1.GenerateInsightRequest\x1a*.reflectionread.v1.GenerateInsightResponse\x12n\n" +
 	"\x11SuggestBookSkills\x12+.reflectionread.v1.SuggestBookSkillsRequest\x1a,.reflectionread.v1.SuggestBookSkillsResponse\x12b\n" +
-	"\rSummarizeNote\x12'.reflectionread.v1.SummarizeNoteRequest\x1a(.reflectionread.v1.SummarizeNoteResponseB\xda\x01\n" +
+	"\rSummarizeNote\x12'.reflectionread.v1.SummarizeNoteRequest\x1a(.reflectionread.v1.SummarizeNoteResponse\x12_\n" +
+	"\fAskBookNotes\x12&.reflectionread.v1.AskBookNotesRequest\x1a'.reflectionread.v1.AskBookNotesResponseB\xda\x01\n" +
 	"\x15com.reflectionread.v1B\aAiProtoP\x01ZSgithub.com/rustatian/reflection_read/backend/gen/reflectionread/v1;reflectionreadv1\xa2\x02\x03RXX\xaa\x02\x11Reflectionread.V1\xca\x02\x11Reflectionread\\V1\xe2\x02\x1dReflectionread\\V1\\GPBMetadata\xea\x02\x12Reflectionread::V1b\x06proto3"
 
 var (
@@ -1026,48 +1422,64 @@ func file_reflectionread_v1_ai_proto_rawDescGZIP() []byte {
 	return file_reflectionread_v1_ai_proto_rawDescData
 }
 
-var file_reflectionread_v1_ai_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_reflectionread_v1_ai_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_reflectionread_v1_ai_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
 var file_reflectionread_v1_ai_proto_goTypes = []any{
-	(*TranscribeAudioRequest)(nil),     // 0: reflectionread.v1.TranscribeAudioRequest
-	(*TranscribeAudioResponse)(nil),    // 1: reflectionread.v1.TranscribeAudioResponse
-	(*StatelessReaderProfile)(nil),     // 2: reflectionread.v1.StatelessReaderProfile
-	(*StatelessBookNote)(nil),          // 3: reflectionread.v1.StatelessBookNote
-	(*StatelessPriorReflection)(nil),   // 4: reflectionread.v1.StatelessPriorReflection
-	(*GenerateReflectionRequest)(nil),  // 5: reflectionread.v1.GenerateReflectionRequest
-	(*GenerateReflectionResponse)(nil), // 6: reflectionread.v1.GenerateReflectionResponse
-	(*StatelessThemeShare)(nil),        // 7: reflectionread.v1.StatelessThemeShare
-	(*GenerateInsightRequest)(nil),     // 8: reflectionread.v1.GenerateInsightRequest
-	(*GenerateInsightResponse)(nil),    // 9: reflectionread.v1.GenerateInsightResponse
-	(*SuggestBookSkillsRequest)(nil),   // 10: reflectionread.v1.SuggestBookSkillsRequest
-	(*SuggestBookSkillsResponse)(nil),  // 11: reflectionread.v1.SuggestBookSkillsResponse
-	(*SummarizeNoteRequest)(nil),       // 12: reflectionread.v1.SummarizeNoteRequest
-	(*SummarizeNoteResponse)(nil),      // 13: reflectionread.v1.SummarizeNoteResponse
-	(NoteKind)(0),                      // 14: reflectionread.v1.NoteKind
-	(InsightsPeriod)(0),                // 15: reflectionread.v1.InsightsPeriod
+	(ChatRole)(0),                      // 0: reflectionread.v1.ChatRole
+	(*TranscribeAudioRequest)(nil),     // 1: reflectionread.v1.TranscribeAudioRequest
+	(*TranscribeAudioResponse)(nil),    // 2: reflectionread.v1.TranscribeAudioResponse
+	(*StatelessReaderProfile)(nil),     // 3: reflectionread.v1.StatelessReaderProfile
+	(*StatelessBookNote)(nil),          // 4: reflectionread.v1.StatelessBookNote
+	(*StatelessPriorReflection)(nil),   // 5: reflectionread.v1.StatelessPriorReflection
+	(*GenerateReflectionRequest)(nil),  // 6: reflectionread.v1.GenerateReflectionRequest
+	(*GenerateReflectionResponse)(nil), // 7: reflectionread.v1.GenerateReflectionResponse
+	(*StatelessThemeShare)(nil),        // 8: reflectionread.v1.StatelessThemeShare
+	(*GenerateInsightRequest)(nil),     // 9: reflectionread.v1.GenerateInsightRequest
+	(*GenerateInsightResponse)(nil),    // 10: reflectionread.v1.GenerateInsightResponse
+	(*SuggestBookSkillsRequest)(nil),   // 11: reflectionread.v1.SuggestBookSkillsRequest
+	(*SuggestBookSkillsResponse)(nil),  // 12: reflectionread.v1.SuggestBookSkillsResponse
+	(*SummarizeNoteRequest)(nil),       // 13: reflectionread.v1.SummarizeNoteRequest
+	(*SummarizeNoteResponse)(nil),      // 14: reflectionread.v1.SummarizeNoteResponse
+	(*StatelessChatTurn)(nil),          // 15: reflectionread.v1.StatelessChatTurn
+	(*AskBookNote)(nil),                // 16: reflectionread.v1.AskBookNote
+	(*AskBookNotesRequest)(nil),        // 17: reflectionread.v1.AskBookNotesRequest
+	(*AskBookNotesQuote)(nil),          // 18: reflectionread.v1.AskBookNotesQuote
+	(*AskBookNotesResponse)(nil),       // 19: reflectionread.v1.AskBookNotesResponse
+	(NoteKind)(0),                      // 20: reflectionread.v1.NoteKind
+	(InsightsPeriod)(0),                // 21: reflectionread.v1.InsightsPeriod
+	(*timestamppb.Timestamp)(nil),      // 22: google.protobuf.Timestamp
 }
 var file_reflectionread_v1_ai_proto_depIdxs = []int32{
-	14, // 0: reflectionread.v1.StatelessBookNote.kind:type_name -> reflectionread.v1.NoteKind
-	2,  // 1: reflectionread.v1.GenerateReflectionRequest.profile:type_name -> reflectionread.v1.StatelessReaderProfile
-	3,  // 2: reflectionread.v1.GenerateReflectionRequest.notes:type_name -> reflectionread.v1.StatelessBookNote
-	4,  // 3: reflectionread.v1.GenerateReflectionRequest.prior_reflections:type_name -> reflectionread.v1.StatelessPriorReflection
-	15, // 4: reflectionread.v1.GenerateInsightRequest.period:type_name -> reflectionread.v1.InsightsPeriod
-	7,  // 5: reflectionread.v1.GenerateInsightRequest.themes:type_name -> reflectionread.v1.StatelessThemeShare
-	4,  // 6: reflectionread.v1.GenerateInsightRequest.reflections:type_name -> reflectionread.v1.StatelessPriorReflection
-	0,  // 7: reflectionread.v1.AiService.TranscribeAudio:input_type -> reflectionread.v1.TranscribeAudioRequest
-	5,  // 8: reflectionread.v1.AiService.GenerateReflection:input_type -> reflectionread.v1.GenerateReflectionRequest
-	8,  // 9: reflectionread.v1.AiService.GenerateInsight:input_type -> reflectionread.v1.GenerateInsightRequest
-	10, // 10: reflectionread.v1.AiService.SuggestBookSkills:input_type -> reflectionread.v1.SuggestBookSkillsRequest
-	12, // 11: reflectionread.v1.AiService.SummarizeNote:input_type -> reflectionread.v1.SummarizeNoteRequest
-	1,  // 12: reflectionread.v1.AiService.TranscribeAudio:output_type -> reflectionread.v1.TranscribeAudioResponse
-	6,  // 13: reflectionread.v1.AiService.GenerateReflection:output_type -> reflectionread.v1.GenerateReflectionResponse
-	9,  // 14: reflectionread.v1.AiService.GenerateInsight:output_type -> reflectionread.v1.GenerateInsightResponse
-	11, // 15: reflectionread.v1.AiService.SuggestBookSkills:output_type -> reflectionread.v1.SuggestBookSkillsResponse
-	13, // 16: reflectionread.v1.AiService.SummarizeNote:output_type -> reflectionread.v1.SummarizeNoteResponse
-	12, // [12:17] is the sub-list for method output_type
-	7,  // [7:12] is the sub-list for method input_type
-	7,  // [7:7] is the sub-list for extension type_name
-	7,  // [7:7] is the sub-list for extension extendee
-	0,  // [0:7] is the sub-list for field type_name
+	20, // 0: reflectionread.v1.StatelessBookNote.kind:type_name -> reflectionread.v1.NoteKind
+	3,  // 1: reflectionread.v1.GenerateReflectionRequest.profile:type_name -> reflectionread.v1.StatelessReaderProfile
+	4,  // 2: reflectionread.v1.GenerateReflectionRequest.notes:type_name -> reflectionread.v1.StatelessBookNote
+	5,  // 3: reflectionread.v1.GenerateReflectionRequest.prior_reflections:type_name -> reflectionread.v1.StatelessPriorReflection
+	21, // 4: reflectionread.v1.GenerateInsightRequest.period:type_name -> reflectionread.v1.InsightsPeriod
+	8,  // 5: reflectionread.v1.GenerateInsightRequest.themes:type_name -> reflectionread.v1.StatelessThemeShare
+	5,  // 6: reflectionread.v1.GenerateInsightRequest.reflections:type_name -> reflectionread.v1.StatelessPriorReflection
+	0,  // 7: reflectionread.v1.StatelessChatTurn.role:type_name -> reflectionread.v1.ChatRole
+	20, // 8: reflectionread.v1.AskBookNote.kind:type_name -> reflectionread.v1.NoteKind
+	22, // 9: reflectionread.v1.AskBookNote.created_at:type_name -> google.protobuf.Timestamp
+	16, // 10: reflectionread.v1.AskBookNotesRequest.notes:type_name -> reflectionread.v1.AskBookNote
+	15, // 11: reflectionread.v1.AskBookNotesRequest.history:type_name -> reflectionread.v1.StatelessChatTurn
+	18, // 12: reflectionread.v1.AskBookNotesResponse.direct_quotes:type_name -> reflectionread.v1.AskBookNotesQuote
+	1,  // 13: reflectionread.v1.AiService.TranscribeAudio:input_type -> reflectionread.v1.TranscribeAudioRequest
+	6,  // 14: reflectionread.v1.AiService.GenerateReflection:input_type -> reflectionread.v1.GenerateReflectionRequest
+	9,  // 15: reflectionread.v1.AiService.GenerateInsight:input_type -> reflectionread.v1.GenerateInsightRequest
+	11, // 16: reflectionread.v1.AiService.SuggestBookSkills:input_type -> reflectionread.v1.SuggestBookSkillsRequest
+	13, // 17: reflectionread.v1.AiService.SummarizeNote:input_type -> reflectionread.v1.SummarizeNoteRequest
+	17, // 18: reflectionread.v1.AiService.AskBookNotes:input_type -> reflectionread.v1.AskBookNotesRequest
+	2,  // 19: reflectionread.v1.AiService.TranscribeAudio:output_type -> reflectionread.v1.TranscribeAudioResponse
+	7,  // 20: reflectionread.v1.AiService.GenerateReflection:output_type -> reflectionread.v1.GenerateReflectionResponse
+	10, // 21: reflectionread.v1.AiService.GenerateInsight:output_type -> reflectionread.v1.GenerateInsightResponse
+	12, // 22: reflectionread.v1.AiService.SuggestBookSkills:output_type -> reflectionread.v1.SuggestBookSkillsResponse
+	14, // 23: reflectionread.v1.AiService.SummarizeNote:output_type -> reflectionread.v1.SummarizeNoteResponse
+	19, // 24: reflectionread.v1.AiService.AskBookNotes:output_type -> reflectionread.v1.AskBookNotesResponse
+	19, // [19:25] is the sub-list for method output_type
+	13, // [13:19] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_reflectionread_v1_ai_proto_init() }
@@ -1081,13 +1493,14 @@ func file_reflectionread_v1_ai_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_reflectionread_v1_ai_proto_rawDesc), len(file_reflectionread_v1_ai_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   14,
+			NumEnums:      1,
+			NumMessages:   19,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_reflectionread_v1_ai_proto_goTypes,
 		DependencyIndexes: file_reflectionread_v1_ai_proto_depIdxs,
+		EnumInfos:         file_reflectionread_v1_ai_proto_enumTypes,
 		MessageInfos:      file_reflectionread_v1_ai_proto_msgTypes,
 	}.Build()
 	File_reflectionread_v1_ai_proto = out.File

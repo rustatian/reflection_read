@@ -71,6 +71,26 @@ struct AppErrorMapperTests {
             expectedOpensPaywall: true
         ),
         APIMappingCase(
+            name: "monthly ask book notes quota maps to paywall-capable HIG copy",
+            error: .resourceExhausted("monthly ai quota exceeded: monthly note chat quota reached"),
+            context: .askBookNotes,
+            expectedTitle: "Monthly AI Limit Reached",
+            expectedMessageFragment: "monthly Ask My Notes limit",
+            forbiddenFragment: "monthly ai quota exceeded",
+            expectedRetryable: false,
+            expectedOpensPaywall: true
+        ),
+        APIMappingCase(
+            name: "raw lowercase ai unavailable maps to askBookNotes HIG copy",
+            error: .unavailable("ai service is temporarily unavailable"),
+            context: .askBookNotes,
+            expectedTitle: "Could Not Answer Question",
+            expectedMessageFragment: "Your notes stay saved on this device",
+            forbiddenFragment: "ai service is temporarily unavailable",
+            expectedRetryable: true,
+            expectedOpensPaywall: false
+        ),
+        APIMappingCase(
             name: "non-quota rate limit stays retryable without paywall",
             error: .resourceExhausted("rate limit exceeded"),
             context: .generateReflection,

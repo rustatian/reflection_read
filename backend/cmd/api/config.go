@@ -45,6 +45,8 @@ type apiConfig struct {
 	ProInsightsLimit               string
 	FreeNoteSummariesLimit         string
 	ProNoteSummariesLimit          string
+	FreeNoteQuestionsLimit         string
+	ProNoteQuestionsLimit          string
 	DailyAICostLimitMicros         string
 }
 
@@ -96,6 +98,8 @@ func loadAPIConfig(lookup func(string) string) (*apiConfig, error) {
 		ProInsightsLimit:               strings.TrimSpace(lookup("PRO_INSIGHTS_LIMIT")),
 		FreeNoteSummariesLimit:         strings.TrimSpace(lookup("FREE_NOTE_SUMMARIES_LIMIT")),
 		ProNoteSummariesLimit:          strings.TrimSpace(lookup("PRO_NOTE_SUMMARIES_LIMIT")),
+		FreeNoteQuestionsLimit:         strings.TrimSpace(lookup("FREE_NOTE_QUESTIONS_LIMIT")),
+		ProNoteQuestionsLimit:          strings.TrimSpace(lookup("PRO_NOTE_QUESTIONS_LIMIT")),
 		DailyAICostLimitMicros:         strings.TrimSpace(lookup("DAILY_AI_COST_LIMIT_MICROS")),
 	}, nil
 }
@@ -149,6 +153,14 @@ func (c *apiConfig) parseLimits() (apiLimits, error) {
 	if err != nil {
 		return apiLimits{}, err
 	}
+	freeNoteQuestions, err := parseOptionalPositiveInt("FREE_NOTE_QUESTIONS_LIMIT", c.FreeNoteQuestionsLimit, defaults.FreeNoteQuestions)
+	if err != nil {
+		return apiLimits{}, err
+	}
+	proNoteQuestions, err := parseOptionalPositiveInt("PRO_NOTE_QUESTIONS_LIMIT", c.ProNoteQuestionsLimit, defaults.ProNoteQuestions)
+	if err != nil {
+		return apiLimits{}, err
+	}
 	dailyMicros, err := parseOptionalPositiveInt64("DAILY_AI_COST_LIMIT_MICROS", c.DailyAICostLimitMicros, db.DefaultDailyAICostLimitMicros)
 	if err != nil {
 		return apiLimits{}, err
@@ -164,6 +176,8 @@ func (c *apiConfig) parseLimits() (apiLimits, error) {
 			ProInsights:       proInsights,
 			FreeNoteSummaries: freeNoteSummaries,
 			ProNoteSummaries:  proNoteSummaries,
+			FreeNoteQuestions: freeNoteQuestions,
+			ProNoteQuestions:  proNoteQuestions,
 		},
 		dailyAICostLimitMicros: dailyMicros,
 	}, nil

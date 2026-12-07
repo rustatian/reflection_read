@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"connectrpc.com/connect"
 
@@ -211,6 +212,68 @@ func (h *connectHandler) SummarizeNote(
 	}), nil
 }
 
+func (h *connectHandler) AskBookNotes(
+	ctx context.Context,
+	req *connect.Request[reflectionreadv1.AskBookNotesRequest],
+) (*connect.Response[reflectionreadv1.AskBookNotesResponse], error) {
+	userID, ok := auth.UserIDFromContext(ctx)
+	if !ok {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
+	}
+
+	notes := make([]AskBookNoteInput, 0, len(req.Msg.GetNotes()))
+	for _, n := range req.Msg.GetNotes() {
+		kind := "text"
+		if n.GetKind() == reflectionreadv1.NoteKind_NOTE_KIND_VOICE {
+			kind = "voice"
+		}
+		var createdAt time.Time
+		if ts := n.GetCreatedAt(); ts != nil && ts.IsValid() {
+			createdAt = ts.AsTime()
+		}
+		notes = append(notes, AskBookNoteInput{
+			ID:        n.GetId(),
+			Kind:      kind,
+			Content:   n.GetContent(),
+			CreatedAt: createdAt,
+		})
+	}
+
+	history := make([]ChatTurnInput, 0, len(req.Msg.GetHistory()))
+	for _, turn := range req.Msg.GetHistory() {
+		history = append(history, ChatTurnInput{
+			Role:    fromProtoChatRole(turn.GetRole()),
+			Content: turn.GetContent(),
+		})
+	}
+
+	res, err := h.svc.AskBookNotes(ctx, userID, &AskBookNotesInput{
+		BookTitle:  req.Msg.GetBookTitle(),
+		BookAuthor: req.Msg.GetBookAuthor(),
+		Question:   req.Msg.GetQuestion(),
+		Notes:      notes,
+		History:    history,
+	})
+	if err != nil {
+		return nil, h.mapError(ctx, "ask book notes", err)
+	}
+
+	quotes := make([]*reflectionreadv1.AskBookNotesQuote, 0, len(res.DirectQuotes))
+	for _, q := range res.DirectQuotes {
+		quotes = append(quotes, &reflectionreadv1.AskBookNotesQuote{
+			NoteId: q.NoteID,
+			Quote:  q.Quote,
+		})
+	}
+
+	return connect.NewResponse(&reflectionreadv1.AskBookNotesResponse{
+		Answer:            res.Answer,
+		DirectQuotes:      quotes,
+		RelatedNoteIds:    res.RelatedNoteIDs,
+		InsufficientNotes: res.InsufficientNotes,
+	}), nil
+}
+
 func (h *connectHandler) mapError(ctx context.Context, op string, err error) error {
 	switch {
 	case errors.Is(err, ErrInvalidInput):
@@ -237,6 +300,17 @@ func fromProtoPeriod(p reflectionreadv1.InsightsPeriod) string {
 		return "year"
 	case reflectionreadv1.InsightsPeriod_INSIGHTS_PERIOD_ALL:
 		return "all"
+	default:
+		return ""
+	}
+}
+
+func fromProtoChatRole(role reflectionreadv1.ChatRole) string {
+	switch role {
+	case reflectionreadv1.ChatRole_CHAT_ROLE_USER:
+		return "user"
+	case reflectionreadv1.ChatRole_CHAT_ROLE_ASSISTANT:
+		return "assistant"
 	default:
 		return ""
 	}

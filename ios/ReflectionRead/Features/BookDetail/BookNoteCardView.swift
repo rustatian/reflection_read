@@ -13,6 +13,7 @@ struct BookNoteCardView: View {
     let hasAIConsent: Bool
     let isSummarizing: Bool
     let canRefreshSummary: Bool
+    var isHighlighted: Bool = false
     let onTogglePlayback: () -> Void
     let onSeek: (Double) -> Void
     let onEdit: () -> Void
@@ -57,9 +58,7 @@ struct BookNoteCardView: View {
     }
 
     private var formattedTimestamp: String {
-        let datePart = note.createdAt.formatted(.dateTime.month(.abbreviated).day().year())
-        let timePart = note.createdAt.formatted(.dateTime.hour().minute())
-        return "\(datePart) · \(timePart)"
+        note.createdAt.readerTimestamp
     }
 
     private var displayedPeaks: [Float] {
@@ -205,6 +204,10 @@ struct BookNoteCardView: View {
         .padding(.top, 8)
         .padding(.bottom, 14)
         .editorialCard(cornerRadius: 16)
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(palette.accent.opacity(isHighlighted ? 1 : 0), lineWidth: 2)
+        }
         .onChange(of: hasSummary) { _, newValue in
             if !newValue {
                 isOriginalExpanded = false

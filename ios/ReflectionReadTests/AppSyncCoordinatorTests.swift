@@ -727,6 +727,216 @@ struct AppSyncCoordinatorTests {
         await coordinator.wipeLocalData()
         #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalQuote>()) == 0)
     }
+
+    @Test
+    func askBookNotesScopesToBookExcludesEmptyAndDeletedAndWritesNoOutbox() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let targetBookID = "01950000-0000-7000-8000-0000000009c1"
+        let otherBookID = "01950000-0000-7000-8000-0000000009c2"
+        let noteOlderID = "01950000-0000-7000-8000-0000000009d1"
+        let noteNewerID = "01950000-0000-7000-8000-0000000009d2"
+        let baseDate = Date(timeIntervalSince1970: 1_800_000_000)
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: targetBookID, title: "Give and Take", author: "Adam Grant"))
+        seedContext.insert(LocalBook(id: otherBookID, title: "Other Book", author: "Other Author"))
+        seedContext.insert(
+            LocalNote(
+                id: noteNewerID,
+                userBookID: targetBookID,
+                kind: .voice,
+                content: "Boundaries protect givers from burnout.",
+                transcriptionStatus: .ready,
+                createdAt: baseDate.addingTimeInterval(120)
+            )
+        )
+        seedContext.insert(
+            LocalNote(
+                id: noteOlderID,
+                userBookID: targetBookID,
+                kind: .text,
+                content: "Strategic giving beats transactional matching.",
+                transcriptionStatus: .ready,
+                createdAt: baseDate
+            )
+        )
+        seedContext.insert(
+            LocalNote(
+                id: "01950000-0000-7000-8000-0000000009d3",
+                userBookID: targetBookID,
+                kind: .text,
+                content: "   \n ",
+                transcriptionStatus: .ready,
+                createdAt: baseDate.addingTimeInterval(180)
+            )
+        )
+        seedContext.insert(
+            LocalNote(
+                id: "01950000-0000-7000-8000-0000000009d4",
+                userBookID: targetBookID,
+                kind: .text,
+                content: "Deleted note should stay excluded.",
+                transcriptionStatus: .ready,
+                createdAt: baseDate.addingTimeInterval(240),
+                deletedAt: baseDate.addingTimeInterval(300)
+            )
+        )
+        seedContext.insert(
+            LocalNote(
+                id: "01950000-0000-7000-8000-0000000009d5",
+                userBookID: otherBookID,
+                kind: .text,
+                content: "Secret note from another book.",
+                transcriptionStatus: .ready,
+                createdAt: baseDate.addingTimeInterval(60)
+            )
+        )
+        try seedContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-ask-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let recorder = RecordingSyncAndAiClient()
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            aiClient: recorder,
+            mediaClient: NoopStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        let result = try await coordinator.askBookNotes(
+            userBookID: targetBookID,
+            question: "  What did I say about boundaries?  ",
+            history: [StatelessChatTurnInput(role: .user, content: "Main theme?")]
+        )
+
+        #expect(result.answer == "Your notes emphasize healthy boundaries for sustainable giving.")
+        #expect(result.relatedNoteIDs == [noteNewerID])
+        #expect(coordinator.pendingOutboxCount == 0)
+
+        let sentInput = try #require(await recorder.lastAskNotesInput)
+        #expect(sentInput.bookTitle == "Give and Take")
+        #expect(sentInput.bookAuthor == "Adam Grant")
+        #expect(sentInput.question == "What did I say about boundaries?")
+        #expect(sentInput.notes.map(\.id) == [noteOlderID, noteNewerID])
+        #expect(sentInput.history == [StatelessChatTurnInput(role: .user, content: "Main theme?")])
+    }
+
+    @Test
+    func askBookNotesRejectsInvalidQuestionsMissingBooksAndEmptyNotes() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let activeBookID = "01950000-0000-7000-8000-0000000009e1"
+        let deletedBookID = "01950000-0000-7000-8000-0000000009e2"
+        let missingBookID = "01950000-0000-7000-8000-0000000009e3"
+        let baseDate = Date(timeIntervalSince1970: 1_800_000_000)
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: activeBookID, title: "Deep Work", author: "Cal Newport"))
+        seedContext.insert(LocalBook(id: deletedBookID, title: "Deleted Book", author: "Author", deletedAt: baseDate))
+        seedContext.insert(
+            LocalNote(
+                id: "01950000-0000-7000-8000-0000000009f1",
+                userBookID: activeBookID,
+                kind: .text,
+                content: "   \n ",
+                transcriptionStatus: .ready,
+                createdAt: baseDate
+            )
+        )
+        seedContext.insert(
+            LocalNote(
+                id: "01950000-0000-7000-8000-0000000009f2",
+                userBookID: activeBookID,
+                kind: .text,
+                content: "Deleted note should not count.",
+                transcriptionStatus: .ready,
+                createdAt: baseDate.addingTimeInterval(60),
+                deletedAt: baseDate.addingTimeInterval(120)
+            )
+        )
+        try seedContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-ask-err-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let recorder = RecordingSyncAndAiClient()
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            aiClient: recorder,
+            mediaClient: NoopStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        await #expect(throws: APIError.invalidArgument(AskMyNotesValidation.ValidationError.emptyQuestion.localizedDescription)) {
+            _ = try await coordinator.askBookNotes(userBookID: activeBookID, question: " \n ", history: [])
+        }
+        await #expect(throws: APIError.invalidArgument(
+            AskMyNotesValidation.ValidationError.questionTooLong(max: AskMyNotesValidation.maxQuestionLength).localizedDescription
+        )) {
+            _ = try await coordinator.askBookNotes(
+                userBookID: activeBookID,
+                question: String(repeating: "q", count: AskMyNotesValidation.maxQuestionLength + 1),
+                history: []
+            )
+        }
+        await #expect(throws: APIError.notFound("Book not found locally.")) {
+            _ = try await coordinator.askBookNotes(userBookID: missingBookID, question: "Main idea?", history: [])
+        }
+        await #expect(throws: APIError.notFound("Book not found locally.")) {
+            _ = try await coordinator.askBookNotes(userBookID: deletedBookID, question: "Main idea?", history: [])
+        }
+        await #expect(throws: APIError.failedPrecondition("Add at least one note before asking questions.")) {
+            _ = try await coordinator.askBookNotes(userBookID: activeBookID, question: "Main idea?", history: [])
+        }
+        #expect(await recorder.calls.isEmpty)
+    }
+
+    @Test
+    func askBookNotesWipesLocalStoreWhenUnauthenticated() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-0000000009e9"
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Give and Take", author: "Adam Grant"))
+        seedContext.insert(
+            LocalNote(
+                id: "01950000-0000-7000-8000-0000000009f9",
+                userBookID: bookID,
+                kind: .text,
+                content: "Protected time sustains generosity.",
+                transcriptionStatus: .ready
+            )
+        )
+        try seedContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-ask-unauth-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let recorder = RecordingSyncAndAiClient(
+            askNotesHandler: { _ throws(APIError) in
+                throw .unauthenticated
+            }
+        )
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            aiClient: recorder,
+            mediaClient: NoopStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        await #expect(throws: APIError.unauthenticated) {
+            _ = try await coordinator.askBookNotes(userBookID: bookID, question: "What helps sustainability?", history: [])
+        }
+
+        let readContext = ModelContext(container)
+        #expect(try readContext.fetchCount(FetchDescriptor<LocalBook>()) == 0)
+        #expect(try readContext.fetchCount(FetchDescriptor<LocalNote>()) == 0)
+    }
 }
 
 private struct StaticTestVaultKeyStore: VaultKeyStore {
@@ -759,15 +969,19 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
     private(set) var lastReflectionInput: GenerateReflectionInput?
     private(set) var lastInsightInput: GenerateInsightInput?
     private(set) var lastSummarizeInput: SummarizeNoteInput?
+    private(set) var lastAskNotesInput: AskBookNotesInput?
     private let pulledProfile: ReaderProfile?
     private let summarizeHandler: (@Sendable (SummarizeNoteInput) async throws(APIError) -> String)?
+    private let askNotesHandler: (@Sendable (AskBookNotesInput) async throws(APIError) -> AskBookNotesResult)?
 
     init(
         pulledProfile: ReaderProfile? = nil,
-        summarizeHandler: (@Sendable (SummarizeNoteInput) async throws(APIError) -> String)? = nil
+        summarizeHandler: (@Sendable (SummarizeNoteInput) async throws(APIError) -> String)? = nil,
+        askNotesHandler: (@Sendable (AskBookNotesInput) async throws(APIError) -> AskBookNotesResult)? = nil
     ) {
         self.pulledProfile = pulledProfile
         self.summarizeHandler = summarizeHandler
+        self.askNotesHandler = askNotesHandler
     }
 
     func pushRecords(_ records: [PushRecordItemDTO]) async throws(APIError) -> PushRecordsResultDTO {
@@ -845,6 +1059,23 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
             return try await summarizeHandler(input)
         }
         return "Concise summary."
+    }
+
+    func askBookNotes(_ input: AskBookNotesInput) async throws(APIError) -> AskBookNotesResult {
+        calls.append("AskBookNotes")
+        lastAskNotesInput = input
+        if let askNotesHandler {
+            return try await askNotesHandler(input)
+        }
+        let citedID = input.notes.last?.id ?? ""
+        return AskBookNotesResult(
+            answer: "Your notes emphasize healthy boundaries for sustainable giving.",
+            directQuotes: citedID.isEmpty ? [] : [
+                AskBookNotesQuote(noteID: citedID, quote: "Boundaries protect givers from burnout."),
+            ],
+            relatedNoteIDs: citedID.isEmpty ? [] : [citedID],
+            insufficientNotes: false
+        )
     }
 }
 

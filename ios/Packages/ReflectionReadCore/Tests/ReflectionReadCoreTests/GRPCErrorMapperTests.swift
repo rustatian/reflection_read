@@ -93,6 +93,12 @@ struct GRPCErrorMapperTests {
             expectedRetryable: false
         ),
         QuotaErrorCase(
+            name: "monthly note chat quota error is non-retryable quota exceeded",
+            error: .resourceExhausted("monthly ai quota exceeded: monthly note chat quota reached"),
+            expectedQuota: true,
+            expectedRetryable: false
+        ),
+        QuotaErrorCase(
             name: "60s reflection cooldown remains retryable and not monthly quota",
             error: .resourceExhausted("please wait before generating another reflection"),
             expectedQuota: false,

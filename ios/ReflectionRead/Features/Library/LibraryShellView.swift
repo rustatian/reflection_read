@@ -5,6 +5,9 @@ import SwiftUI
 enum LibraryRoute: Hashable {
     case addBook
     case bookDetail(String, BookDetailTab = .notes)
+    #if DEBUG
+    case bookAskMyNotes(String)
+    #endif
 }
 
 struct LibraryShellView: View {
@@ -60,6 +63,8 @@ struct LibraryShellView: View {
             case .quotes: self.launchPreviewMode = .bookQuotes
             case .reflection: self.launchPreviewMode = .bookReflection
             }
+        case .bookAskMyNotes:
+            self.launchPreviewMode = .bookAskMyNotes
         case nil:
             self.launchPreviewMode = nil
         }
@@ -168,6 +173,23 @@ struct LibraryShellView: View {
                             }
                         )
                     }
+                #if DEBUG
+                case let .bookAskMyNotes(bookID):
+                    if let book = activeBooks.first(where: { $0.id == bookID }) {
+                        BookDetailView(
+                            book: book,
+                            syncCoordinator: syncCoordinator,
+                            hasAIConsent: hasAIConsent,
+                            initialTab: .notes,
+                            previewAskNotesMessages: LaunchPreviewMode.sampleAskMyNotesMessages,
+                            onRequestAIConsent: onRequestAIConsent,
+                            onUpgradeToPro: onUpgradeToPro,
+                            onUpdateProgress: {
+                                progressSheetBook = book
+                            }
+                        )
+                    }
+                #endif
                 }
             }
             .onChange(of: navigationPath) { _, newPath in
