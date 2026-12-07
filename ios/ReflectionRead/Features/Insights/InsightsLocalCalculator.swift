@@ -19,8 +19,13 @@ enum InsightsLocalCalculator {
             let bookDate = book.finishedAt ?? book.updatedAt
             return matchesPeriod(date: bookDate, period: period, year: year, now: now, calendar: calendar)
         }
-        let totalPages = finishedPeriodBooks.reduce(0) { sum, book in
-            sum + max(0, book.pageCount ?? book.currentPage)
+        let totalPages = activeBooks.reduce(0) { sum, book in
+            let pages = pagesRead(for: book)
+            guard pages > 0 else { return sum }
+            guard matchesPeriod(date: pagesDate(for: book), period: period, year: year, now: now, calendar: calendar) else {
+                return sum
+            }
+            return sum + pages
         }
 
         let completedActionsCount = actions.count { action in
@@ -72,6 +77,31 @@ enum InsightsLocalCalculator {
             return book.finishedAt ?? book.updatedAt
         }
         return book.startedAt ?? book.createdAt
+    }
+
+    private static func pagesDate(for book: LocalBook) -> Date {
+        if book.status == .read {
+            return book.finishedAt ?? book.updatedAt
+        }
+        return book.updatedAt
+    }
+
+    private static func pagesRead(for book: LocalBook) -> Int {
+        switch book.status {
+        case .read:
+            if let pageCount = book.pageCount, pageCount > 0 {
+                return pageCount
+            }
+            return max(0, book.currentPage)
+        case .reading:
+            let current = max(0, book.currentPage)
+            if let pageCount = book.pageCount, pageCount > 0 {
+                return min(current, pageCount)
+            }
+            return current
+        case .wantToRead, .unspecified:
+            return 0
+        }
     }
 
     private static func matchesPeriod(
