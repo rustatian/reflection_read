@@ -337,7 +337,8 @@ public actor SyncEngine {
             content: mutation.content,
             transcriptionStatus: .ready,
             createdAt: mutation.createdAt,
-            updatedAt: timestamp
+            updatedAt: timestamp,
+            contentUpdatedAt: timestamp
         )
         modelContext.insert(note)
         try recomputeBookNotesCount(bookID: mutation.userBookID)
@@ -375,7 +376,8 @@ public actor SyncEngine {
             audioBlobID: blobID,
             transcriptionStatus: initialStatus,
             createdAt: mutation.createdAt,
-            updatedAt: timestamp
+            updatedAt: timestamp,
+            contentUpdatedAt: hasTranscript ? timestamp : nil
         )
         modelContext.insert(note)
         try recomputeBookNotesCount(bookID: mutation.userBookID)
@@ -428,11 +430,39 @@ public actor SyncEngine {
             throw .notFound("Note not found locally.")
         }
         let timestamp = now()
+        if note.content != content {
+            note.aiSummary = nil
+            note.contentUpdatedAt = timestamp
+        } else if note.contentUpdatedAt == nil {
+            note.contentUpdatedAt = note.updatedAt
+        }
         note.content = content
         if note.kind == .voice {
             note.transcriptionStatus = .ready
             note.transcriptionError = nil
         }
+        note.updatedAt = timestamp
+
+        try enqueueRecordUpsert(entityType: .note, recordID: noteID, timestamp: timestamp)
+        try saveContext()
+    }
+
+    public func saveNoteSummaryLocally(noteID: String, summary: String, expectedContent: String) throws(APIError) {
+        guard let note = try fetchNote(id: noteID), note.deletedAt == nil else {
+            return
+        }
+        guard note.content == expectedContent else {
+            return
+        }
+        let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return
+        }
+        let timestamp = now()
+        if note.contentUpdatedAt == nil {
+            note.contentUpdatedAt = note.updatedAt
+        }
+        note.aiSummary = trimmed
         note.updatedAt = timestamp
 
         try enqueueRecordUpsert(entityType: .note, recordID: noteID, timestamp: timestamp)

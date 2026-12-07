@@ -10,6 +10,7 @@ public final class LocalNote {
     public var userBookID: String
     public var kindRaw: String
     public var content: String
+    public var aiSummary: String? = nil
     public var waveformPeaks: [Float]
     public var audioDurationSec: Int?
     public var audioSizeBytes: Int?
@@ -19,6 +20,7 @@ public final class LocalNote {
     public var transcriptionError: String?
     public var createdAt: Date
     public var updatedAt: Date
+    public var contentUpdatedAt: Date? = nil
     public var deletedAt: Date?
     public var syncSeq: Int64
     public var recordVersion: Int64 = 0
@@ -28,6 +30,7 @@ public final class LocalNote {
         userBookID: String,
         kind: NoteKindValue,
         content: String = "",
+        aiSummary: String? = nil,
         waveformPeaks: [Float] = [],
         audioDurationSec: Int? = nil,
         audioSizeBytes: Int? = nil,
@@ -37,6 +40,7 @@ public final class LocalNote {
         transcriptionError: String? = nil,
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
+        contentUpdatedAt: Date? = nil,
         deletedAt: Date? = nil,
         syncSeq: Int64 = 0,
         recordVersion: Int64 = 0
@@ -45,6 +49,7 @@ public final class LocalNote {
         self.userBookID = userBookID
         self.kindRaw = kind.rawValue
         self.content = content
+        self.aiSummary = aiSummary
         self.waveformPeaks = waveformPeaks
         self.audioDurationSec = audioDurationSec
         self.audioSizeBytes = audioSizeBytes
@@ -54,9 +59,14 @@ public final class LocalNote {
         self.transcriptionError = transcriptionError
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.contentUpdatedAt = contentUpdatedAt
         self.deletedAt = deletedAt
         self.syncSeq = syncSeq
         self.recordVersion = recordVersion
+    }
+
+    public var effectiveContentUpdatedAt: Date {
+        contentUpdatedAt ?? updatedAt
     }
 
     public var kind: NoteKindValue {

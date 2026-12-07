@@ -50,6 +50,7 @@ type stubProvider struct {
 	reflectIn    *ReflectInput
 	insightIn    *InsightInput
 	skillsIn     *SkillsInput
+	summaryIn    *SummarizeNoteInput
 }
 
 func (p *stubProvider) TranscribeAudio(_ context.Context, in *TranscribeInput) (*TranscribeResult, error) {
@@ -113,6 +114,21 @@ func (p *stubProvider) SuggestBookSkills(_ context.Context, in *SkillsInput) (*S
 			InputTokens:  120,
 			OutputTokens: 30,
 			CostMicros:   24,
+		},
+	}, nil
+}
+
+func (p *stubProvider) SummarizeNote(_ context.Context, in *SummarizeNoteInput) (*SummarizeNoteResult, error) {
+	p.mu.Lock()
+	p.summaryIn = in
+	p.mu.Unlock()
+	return &SummarizeNoteResult{
+		Summary: "Giving without boundaries leads to exhaustion.",
+		Usage: Usage{
+			Model:        DefaultSkillModel,
+			InputTokens:  95,
+			OutputTokens: 18,
+			CostMicros:   17,
 		},
 	}, nil
 }
@@ -222,6 +238,23 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 					Title:  "DDIA",
 					Author: "Martin Kleppmann",
 				})
+				return err
+			},
+			wantModel:       DefaultSkillModel,
+			wantMaxOutToken: 256,
+		},
+		{
+			name:         "summarize note omits thinkingBudget and temperature with 256 maxOutputTokens",
+			responseText: `{"summary":"\"Giving without boundaries can lead to burnout.\""}`,
+			call: func(ctx context.Context, c *GeminiClient) error {
+				res, err := c.SummarizeNote(ctx, &SummarizeNoteInput{
+					Content:    "I was reflecting on generosity and burnout without boundaries.",
+					BookTitle:  "Give and Take",
+					BookAuthor: "Adam Grant",
+				})
+				if err == nil && res.Summary != "Giving without boundaries can lead to burnout." {
+					return errors.New("unexpected summary normalization: " + res.Summary)
+				}
 				return err
 			},
 			wantModel:       DefaultSkillModel,
@@ -373,6 +406,28 @@ func TestValidationRejectsInvalidInputs(t *testing.T) {
 	if _, err := svc.SuggestBookSkills(t.Context(), uid, &SkillsInput{Title: "", Author: "Author"}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("SuggestBookSkills empty title error = %v, want ErrInvalidInput", err)
 	}
+
+	summarizeCases := []struct {
+		name string
+		in   *SummarizeNoteInput
+	}{
+		{name: "nil input", in: nil},
+		{name: "empty content", in: &SummarizeNoteInput{Content: ""}},
+		{name: "whitespace content", in: &SummarizeNoteInput{Content: " \n\t "}},
+		{name: "oversized content", in: &SummarizeNoteInput{Content: strings.Repeat("a", maxNoteSummaryContentRunes+1)}},
+		{name: "oversized title", in: &SummarizeNoteInput{Content: "Valid thought.", BookTitle: strings.Repeat("t", maxTitleRunes+1)}},
+		{name: "oversized author", in: &SummarizeNoteInput{Content: "Valid thought.", BookAuthor: strings.Repeat("a", maxAuthorRunes+1)}},
+	}
+	for _, tc := range summarizeCases {
+		t.Run("summarize_"+tc.name, func(t *testing.T) {
+			if _, err := svc.SummarizeNote(t.Context(), uid, tc.in); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("SummarizeNote(%s) error = %v, want ErrInvalidInput", tc.name, err)
+			}
+		})
+	}
+	if _, err := svc.SummarizeNote(t.Context(), uid, &SummarizeNoteInput{Content: "  Generosity needs boundaries.  "}); err != nil {
+		t.Fatalf("SummarizeNote without optional metadata failed: %v", err)
+	}
 }
 
 func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
@@ -380,7 +435,7 @@ func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
 	provider := &stubProvider{}
 	svc := NewService(&ServiceConfig{Provider: provider})
 
-	// 1. Without AI consent, all 4 AiService RPCs fail with CodeFailedPrecondition (consent_required).
+	// 1. Without AI consent, all 5 AiService RPCs fail with CodeFailedPrecondition (consent_required).
 	noConsentServer := newH2CTestServer(t, server.NewHandler(nil, func(mux *http.ServeMux) {
 		RegisterConnectRoutes(mux, svc, signer, stubConsentChecker{consented: false}, nil)
 	}))
@@ -426,6 +481,16 @@ func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
 		t.Fatalf("unconsented SuggestBookSkills code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
 	}
 
+	sumNoConsent := connect.NewRequest(&reflectionreadv1.SummarizeNoteRequest{
+		Content:    "Giving without boundaries leads to burnout.",
+		BookTitle:  "Give and Take",
+		BookAuthor: "Adam Grant",
+	})
+	sumNoConsent.Header().Set("Authorization", "Bearer "+tok)
+	if _, err := noConsentClient.SummarizeNote(t.Context(), sumNoConsent); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("unconsented SummarizeNote code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
+	}
+
 	// Verify daily global cost limit maps to CodeUnavailable (not CodeResourceExhausted / Pro paywall).
 	h := &connectHandler{svc: svc}
 	mappedDaily := h.mapError(t.Context(), "transcribe audio", db.ErrDailyAICostLimitExceeded)
@@ -435,8 +500,12 @@ func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
 	if strings.Contains(strings.ToLower(mappedDaily.Error()), "limit reached") {
 		t.Fatalf("ErrDailyAICostLimitExceeded error %q must not contain 'limit reached'", mappedDaily.Error())
 	}
+	mappedSummaryDaily := h.mapError(t.Context(), "summarize note", db.ErrDailyAICostLimitExceeded)
+	if connect.CodeOf(mappedSummaryDaily) != connect.CodeUnavailable {
+		t.Fatalf("summarize note ErrDailyAICostLimitExceeded code = %v, want CodeUnavailable", connect.CodeOf(mappedSummaryDaily))
+	}
 
-	// 2. With AI consent, all 4 stateless RPCs succeed cleanly.
+	// 2. With AI consent, all 5 stateless RPCs succeed cleanly.
 	consentedServer := newH2CTestServer(t, server.NewHandler(nil, func(mux *http.ServeMux) {
 		RegisterConnectRoutes(mux, svc, signer, stubConsentChecker{consented: true}, nil)
 	}))
@@ -508,6 +577,58 @@ func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
 	if len(sResp.Msg.GetSkills()) != 3 {
 		t.Fatalf("skills count = %d, want 3", len(sResp.Msg.GetSkills()))
 	}
+
+	sumReq := connect.NewRequest(&reflectionreadv1.SummarizeNoteRequest{
+		Content:    "I was reflecting on generosity and boundaries at work.",
+		BookTitle:  "Give and Take",
+		BookAuthor: "Adam Grant",
+	})
+	sumReq.Header().Set("Authorization", "Bearer "+tok)
+	sumResp, err := client.SummarizeNote(t.Context(), sumReq)
+	if err != nil {
+		t.Fatalf("SummarizeNote: %v", err)
+	}
+	if sumResp.Msg.GetSummary() == "" {
+		t.Fatal("expected non-empty note summary")
+	}
+	if provider.summaryIn == nil || provider.summaryIn.BookTitle != "Give and Take" {
+		t.Fatalf("unexpected captured SummarizeNote input: %+v", provider.summaryIn)
+	}
+}
+
+func TestNormalizeNoteSummaryTrimsQuotesAndTruncates(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "collapses newlines and peels smart quotes",
+			raw:  "  “Generosity requires\n  clear boundaries.”  ",
+			want: "Generosity requires clear boundaries.",
+		},
+		{
+			name: "peels nested ascii quotes",
+			raw:  `"'Focus compounds over time.'"`,
+			want: "Focus compounds over time.",
+		},
+		{
+			name: "truncates over max runes",
+			raw:  strings.Repeat("a", maxNoteSummaryRunes+25),
+			want: strings.Repeat("a", maxNoteSummaryRunes),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := normalizeNoteSummary(tc.raw); got != tc.want {
+				t.Fatalf("normalizeNoteSummary(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestStatelessQuotaEnforcementAndNonContentLedger(t *testing.T) {
@@ -523,6 +644,7 @@ func TestStatelessQuotaEnforcementAndNonContentLedger(t *testing.T) {
 		FreeVoiceMinutesLimit:  1,
 		FreeReflectionsLimit:   1,
 		FreeInsightsLimit:      1,
+		FreeNoteSummariesLimit: 1,
 		DailyAICostLimitMicros: 5_000_000,
 	})
 
@@ -569,7 +691,20 @@ func TestStatelessQuotaEnforcementAndNonContentLedger(t *testing.T) {
 		t.Fatalf("second GenerateInsight error = %v, want ErrQuotaExceeded", err)
 	}
 
-	// Verify zero rows were written to encrypted_records and non-content usage_ledger recorded 3 rows.
+	// First note summary succeeds; second exceeds 1-summary free quota.
+	summaryIn := &SummarizeNoteInput{
+		Content:    "Generosity needs healthy boundaries.",
+		BookTitle:  "Give and Take",
+		BookAuthor: "Adam Grant",
+	}
+	if _, err := svc.SummarizeNote(t.Context(), uid, summaryIn); err != nil {
+		t.Fatalf("first SummarizeNote: %v", err)
+	}
+	if _, err := svc.SummarizeNote(t.Context(), uid, summaryIn); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("second SummarizeNote error = %v, want ErrQuotaExceeded", err)
+	}
+
+	// Verify zero rows were written to encrypted_records and non-content usage_ledger recorded 4 rows.
 	err := db.WithTenantTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
 		var recordsCount, ledgerCount int
 		if err := tx.QueryRow(t.Context(), `SELECT COUNT(*) FROM encrypted_records WHERE user_id = $1`, uid.String()).Scan(&recordsCount); err != nil {
@@ -581,8 +716,8 @@ func TestStatelessQuotaEnforcementAndNonContentLedger(t *testing.T) {
 		if recordsCount != 0 {
 			t.Fatalf("expected 0 encrypted_records persisted by stateless AiService, got %d", recordsCount)
 		}
-		if ledgerCount != 3 {
-			t.Fatalf("usage_ledger count = %d, want 3", ledgerCount)
+		if ledgerCount != 4 {
+			t.Fatalf("usage_ledger count = %d, want 4", ledgerCount)
 		}
 		return nil
 	})

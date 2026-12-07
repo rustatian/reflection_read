@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 548" width="1080" height="548" role="img" aria-labelledby="ai-title ai-desc">
   <title id="ai-title">On-Device Speech, Stateless Ephemeral EU AI, and Server Cost Guards</title>
-  <desc id="ai-desc">Two-track pipeline diagram: Track A shows voice capture, optional 0 MB on-device Apple SpeechAnalyzer transcription, stateless EU AiService fallback, and client-side RRE1 encrypted blob sync; Track B shows the four server-side privacy and cost gates protecting stateless EU Vertex AI reflections, insights, and skill suggestions.</desc>
+  <desc id="ai-desc">Two-track pipeline diagram: Track A shows voice capture, optional 0 MB on-device Apple SpeechAnalyzer transcription, stateless EU AiService fallback, and client-side RRE1 encrypted blob sync; Track B shows the five AiService RPCs behind server-side privacy and cost gates protecting stateless EU Vertex AI reflections, insights, note summaries, and skill suggestions.</desc>
   <defs>
     <style>
       .sans { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; }
@@ -102,7 +102,7 @@
   <text x="250" y="276" class="sans card-title" fill="#185c56">2. Consent Gate</text>
   <text x="250" y="303" class="mono code">users.ai_consent_at</text>
   <text x="250" y="320" class="mono code">NewAIConsentInterceptor</text>
-  <text x="250" y="337" class="sans body">Checks all 4 AiService</text>
+  <text x="250" y="337" class="sans body">Checks all 5 AiService RPCs</text>
   <text x="250" y="356" class="sans muted">Off = 100% local mode</text>
 
   <line x1="424" y1="317" x2="444" y2="317" stroke="#4a5552" stroke-width="1.6" marker-end="url(#arr-slate)"/>
@@ -114,7 +114,7 @@
   <text x="460" y="303" class="mono code">Free: 5m / 2 ref / 2 ins</text>
   <text x="460" y="320" class="mono code">Pro: 120m / 30 ref / 30 ins</text>
   <text x="460" y="337" class="sans body">Read-only MVCC query</text>
-  <text x="460" y="356" class="sans muted">Aggregate ledger counts</text>
+  <text x="460" y="356" class="sans muted">Notes: 60 Free / 600 Pro</text>
 
   <line x1="634" y1="317" x2="654" y2="317" stroke="#4a5552" stroke-width="1.6" marker-end="url(#arr-slate)"/>
 
@@ -133,9 +133,9 @@
   <rect x="868" y="260" width="184" height="114" rx="9" fill="#ffffff" stroke="#1b6e42" stroke-width="1.75"/>
   <path d="M 868 269 Q 868 260 877 260 L 1043 260 Q 1052 260 1052 269 L 1052 284 L 868 284 Z" fill="#e7f5ed"/>
   <text x="880" y="276" class="sans card-title" fill="#1b6e42">5. EU Vertex AI</text>
-  <text x="880" y="303" class="mono code">gemini-4-hydrogen (eu)</text>
-  <text x="880" y="320" class="mono code">Level=LOW, Max=4096</text>
-  <text x="880" y="337" class="sans body">Strict JSON -> client</text>
+  <text x="880" y="303" class="mono code">gemini-4-hydrogen (4096)</text>
+  <text x="880" y="320" class="mono code">3.5-flash-lite (256)</text>
+  <text x="880" y="337" class="sans body">EU RAM JSON -&gt; client</text>
   <text x="880" y="356" class="sans muted">iOS encrypts &amp; saves</text>
 
   <!-- ================= OUTCOME DROP-DOWN ROW ================= -->

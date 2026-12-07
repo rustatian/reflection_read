@@ -25,35 +25,41 @@ const (
 	providerApple  = "apple"
 	providerGoogle = "google"
 
-	freeVoiceMinutesLimit = 5
-	freeReflectionsLimit  = 2
-	freeInsightsLimit     = 2
-	proVoiceMinutesLimit  = 120
-	proReflectionsLimit   = 30
-	proInsightsLimit      = 30
+	freeVoiceMinutesLimit  = 5
+	freeReflectionsLimit   = 2
+	freeInsightsLimit      = 2
+	freeNoteSummariesLimit = 60
+	proVoiceMinutesLimit   = 120
+	proReflectionsLimit    = 30
+	proInsightsLimit       = 30
+	proNoteSummariesLimit  = 600
 
 	pgUniqueViolationCode = "23505"
 )
 
 // QuotaLimits holds configurable monthly AI caps for Free and Pro subscription tiers.
 type QuotaLimits struct {
-	FreeVoiceMinutes int
-	ProVoiceMinutes  int
-	FreeReflections  int
-	ProReflections   int
-	FreeInsights     int
-	ProInsights      int
+	FreeVoiceMinutes  int
+	ProVoiceMinutes   int
+	FreeReflections   int
+	ProReflections    int
+	FreeInsights      int
+	ProInsights       int
+	FreeNoteSummaries int
+	ProNoteSummaries  int
 }
 
-// DefaultQuotaLimits returns the default monthly Free and Pro voice, reflection, and insight limits.
+// DefaultQuotaLimits returns the default monthly Free and Pro voice, reflection, insight, and note summary limits.
 func DefaultQuotaLimits() QuotaLimits {
 	return QuotaLimits{
-		FreeVoiceMinutes: freeVoiceMinutesLimit,
-		ProVoiceMinutes:  proVoiceMinutesLimit,
-		FreeReflections:  freeReflectionsLimit,
-		ProReflections:   proReflectionsLimit,
-		FreeInsights:     freeInsightsLimit,
-		ProInsights:      proInsightsLimit,
+		FreeVoiceMinutes:  freeVoiceMinutesLimit,
+		ProVoiceMinutes:   proVoiceMinutesLimit,
+		FreeReflections:   freeReflectionsLimit,
+		ProReflections:    proReflectionsLimit,
+		FreeInsights:      freeInsightsLimit,
+		ProInsights:       proInsightsLimit,
+		FreeNoteSummaries: freeNoteSummariesLimit,
+		ProNoteSummaries:  proNoteSummariesLimit,
 	}
 }
 
@@ -76,6 +82,12 @@ func (q QuotaLimits) Normalize() QuotaLimits {
 	}
 	if q.ProInsights <= 0 {
 		q.ProInsights = proInsightsLimit
+	}
+	if q.FreeNoteSummaries <= 0 {
+		q.FreeNoteSummaries = freeNoteSummariesLimit
+	}
+	if q.ProNoteSummaries <= 0 {
+		q.ProNoteSummaries = proNoteSummariesLimit
 	}
 	return q
 }

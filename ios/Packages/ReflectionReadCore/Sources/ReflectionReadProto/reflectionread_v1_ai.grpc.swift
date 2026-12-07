@@ -72,12 +72,26 @@ public enum Reflectionread_V1_AiService: Sendable {
                 type: .unary
             )
         }
+        /// Namespace for "SummarizeNote" metadata.
+        public enum SummarizeNote: Sendable {
+            /// Request type for "SummarizeNote".
+            public typealias Input = Reflectionread_V1_SummarizeNoteRequest
+            /// Response type for "SummarizeNote".
+            public typealias Output = Reflectionread_V1_SummarizeNoteResponse
+            /// Descriptor for "SummarizeNote".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "reflectionread.v1.AiService"),
+                method: "SummarizeNote",
+                type: .unary
+            )
+        }
         /// Descriptors for all methods in the "reflectionread.v1.AiService" service.
         public static let descriptors: [GRPCCore.MethodDescriptor] = [
             TranscribeAudio.descriptor,
             GenerateReflection.descriptor,
             GenerateInsight.descriptor,
-            SuggestBookSkills.descriptor
+            SuggestBookSkills.descriptor,
+            SummarizeNote.descriptor
         ]
     }
 }
@@ -175,6 +189,25 @@ extension Reflectionread_V1_AiService {
             deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_SuggestBookSkillsResponse>,
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_SuggestBookSkillsResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "SummarizeNote" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_SummarizeNoteRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_SummarizeNoteRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_SummarizeNoteResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func summarizeNote<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_SummarizeNoteRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_SummarizeNoteRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_SummarizeNoteResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_SummarizeNoteResponse>) async throws -> Result
         ) async throws -> Result where Result: Sendable
     }
 
@@ -317,6 +350,36 @@ extension Reflectionread_V1_AiService {
                 onResponse: handleResponse
             )
         }
+
+        /// Call the "SummarizeNote" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_SummarizeNoteRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_SummarizeNoteRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_SummarizeNoteResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func summarizeNote<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_SummarizeNoteRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_SummarizeNoteRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_SummarizeNoteResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_SummarizeNoteResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Reflectionread_V1_AiService.Method.SummarizeNote.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
     }
 }
 
@@ -418,6 +481,31 @@ extension Reflectionread_V1_AiService.ClientProtocol {
             request: request,
             serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_SuggestBookSkillsRequest>(),
             deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_SuggestBookSkillsResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "SummarizeNote" method.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Reflectionread_V1_SummarizeNoteRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func summarizeNote<Result>(
+        request: GRPCCore.ClientRequest<Reflectionread_V1_SummarizeNoteRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_SummarizeNoteResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.summarizeNote(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_SummarizeNoteRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_SummarizeNoteResponse>(),
             options: options,
             onResponse: handleResponse
         )
@@ -537,6 +625,35 @@ extension Reflectionread_V1_AiService.ClientProtocol {
             metadata: metadata
         )
         return try await self.suggestBookSkills(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "SummarizeNote" method.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func summarizeNote<Result>(
+        _ message: Reflectionread_V1_SummarizeNoteRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_SummarizeNoteResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Reflectionread_V1_SummarizeNoteRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.summarizeNote(
             request: request,
             options: options,
             onResponse: handleResponse

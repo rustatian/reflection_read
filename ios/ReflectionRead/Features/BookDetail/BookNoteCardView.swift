@@ -3,6 +3,7 @@ import SwiftUI
 
 struct BookNoteCardView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let note: LocalNote
     let isPlaying: Bool
@@ -10,13 +11,50 @@ struct BookNoteCardView: View {
     let playbackProgress: Double
     let currentPlaybackTime: TimeInterval
     let hasAIConsent: Bool
+    let isSummarizing: Bool
+    let canRefreshSummary: Bool
     let onTogglePlayback: () -> Void
     let onSeek: (Double) -> Void
     let onEdit: () -> Void
     let onRetryTranscription: () -> Void
     let onRequestConsent: () -> Void
     let onUpgradeToPro: (String?) -> Void
+    let onRefreshSummary: () -> Void
     let onDelete: () -> Void
+
+    @State private var isOriginalExpanded = false
+
+    private var trimmedSummary: String? {
+        guard let raw = note.aiSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        return raw
+    }
+
+    private var hasNoteContent: Bool {
+        !note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var hasSummary: Bool {
+        trimmedSummary != nil && hasNoteContent
+    }
+
+    private var hasBadge: Bool {
+        isSummarizing || hasSummary
+    }
+
+    private var originalSectionTitle: String {
+        note.kind == .voice ? "Original transcript" : "Original note"
+    }
+
+    private var originalToggleTitle: String {
+        switch (note.kind, isOriginalExpanded) {
+        case (.voice, false): "View original transcript"
+        case (.voice, true): "Hide original transcript"
+        case (_, false): "View original note"
+        case (_, true): "Hide original note"
+        }
+    }
 
     private var formattedTimestamp: String {
         let datePart = note.createdAt.formatted(.dateTime.month(.abbreviated).day().year())
@@ -43,37 +81,91 @@ struct BookNoteCardView: View {
         let palette = AppPalette.forColorScheme(colorScheme)
 
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: note.kind == .voice ? "waveform.badge.mic" : "doc.text")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(palette.textSecondary)
-                    .frame(width: 24, height: 24)
-                    .background(palette.surfaceSecondary, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .accessibilityHidden(true)
-
-                Text(formattedTimestamp)
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.textSecondary)
-                    .lineLimit(1)
-
-                Spacer()
-
-                Menu {
-                    if note.kind == .text || !note.content.isEmpty {
-                        Button("Edit note", systemImage: "pencil", action: onEdit)
-                    }
-                    if note.kind == .voice && note.transcriptionStatus == .failed {
-                        Button("Retry transcription", systemImage: "arrow.clockwise", action: onRetryTranscription)
-                    }
-                    Divider()
-                    Button("Delete note", systemImage: "trash", role: .destructive, action: onDelete)
-                } label: {
-                    Label("Note options", systemImage: "ellipsis")
-                        .labelStyle(.iconOnly)
-                        .font(.system(size: 15, weight: .semibold))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: note.kind == .voice ? "waveform.badge.mic" : "doc.text")
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(palette.textSecondary)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(.rect)
+                        .frame(width: 24, height: 24)
+                        .background(palette.surfaceSecondary, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .accessibilityHidden(true)
+
+                    if dynamicTypeSize.isAccessibilitySize {
+                        Text(formattedTimestamp)
+                            .font(AppTypography.footnote)
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                    } else if hasBadge {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                Text(formattedTimestamp)
+                                    .font(AppTypography.footnote)
+                                    .foregroundStyle(palette.textSecondary)
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                Spacer(minLength: 4)
+                                NoteSummaryStatusBadge(
+                                    isSummarizing: isSummarizing,
+                                    hasSummary: hasSummary,
+                                    palette: palette
+                                )
+                                .fixedSize()
+                            }
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(formattedTimestamp)
+                                    .font(AppTypography.footnote)
+                                    .foregroundStyle(palette.textSecondary)
+                                    .lineLimit(1)
+                                NoteSummaryStatusBadge(
+                                    isSummarizing: isSummarizing,
+                                    hasSummary: hasSummary,
+                                    palette: palette
+                                )
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    } else {
+                        Text(formattedTimestamp)
+                            .font(AppTypography.footnote)
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                        Spacer()
+                    }
+
+                    Menu {
+                        if note.kind == .text || hasNoteContent {
+                            Button("Edit note", systemImage: "pencil", action: onEdit)
+                        }
+                        if canRefreshSummary && !isSummarizing {
+                            Button(
+                                hasSummary ? "Refresh AI summary" : "Generate AI summary",
+                                systemImage: "sparkles",
+                                action: onRefreshSummary
+                            )
+                        }
+                        if note.kind == .voice && note.transcriptionStatus == .failed {
+                            Button("Retry transcription", systemImage: "arrow.clockwise", action: onRetryTranscription)
+                        }
+                        Divider()
+                        Button("Delete note", systemImage: "trash", role: .destructive, action: onDelete)
+                    } label: {
+                        Label("Note options", systemImage: "ellipsis")
+                            .labelStyle(.iconOnly)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(.rect)
+                    }
+                }
+
+                if dynamicTypeSize.isAccessibilitySize && hasBadge {
+                    NoteSummaryStatusBadge(
+                        isSummarizing: isSummarizing,
+                        hasSummary: hasSummary,
+                        palette: palette
+                    )
                 }
             }
 
@@ -90,11 +182,21 @@ struct BookNoteCardView: View {
                 }
             }
 
-            if !note.content.isEmpty {
+            if let summary = trimmedSummary, hasNoteContent {
+                NoteSummaryBodyView(
+                    summary: summary,
+                    originalSectionTitle: originalSectionTitle,
+                    originalToggleTitle: originalToggleTitle,
+                    originalContent: note.content,
+                    palette: palette,
+                    isOriginalExpanded: $isOriginalExpanded
+                )
+            } else if hasNoteContent {
                 Text(note.content)
                     .font(AppTypography.subheadline)
                     .foregroundStyle(palette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
             } else if note.kind == .voice {
                 voicePlaceholderCaption(palette: palette)
             }
@@ -103,6 +205,11 @@ struct BookNoteCardView: View {
         .padding(.top, 8)
         .padding(.bottom, 14)
         .editorialCard(cornerRadius: 16)
+        .onChange(of: hasSummary) { _, newValue in
+            if !newValue {
+                isOriginalExpanded = false
+            }
+        }
     }
 
     private func voicePlaybackRow(palette: AppPalette) -> some View {
@@ -240,6 +347,120 @@ struct BookNoteCardView: View {
 
         case .ready:
             EmptyView()
+        }
+    }
+}
+
+private struct NoteSummaryStatusBadge: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    let isSummarizing: Bool
+    let hasSummary: Bool
+    let palette: AppPalette
+
+    var body: some View {
+        let lineLimit: Int? = dynamicTypeSize.isAccessibilitySize ? nil : 1
+        if isSummarizing {
+            HStack(spacing: 5) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(palette.accent)
+                Text("Summarizing")
+                    .font(AppTypography.chip)
+                    .foregroundStyle(palette.textSecondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(palette.surfaceSecondary, in: Capsule())
+            .lineLimit(lineLimit)
+            .accessibilityElement(children: .combine)
+        } else if hasSummary {
+            Text("AI summary")
+                .font(AppTypography.chip)
+                .foregroundStyle(palette.chipForeground)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background {
+                    Capsule()
+                        .fill(palette.reflectionStay)
+                        .stroke(palette.border.opacity(0.6), lineWidth: 1)
+                }
+                .lineLimit(lineLimit)
+        }
+    }
+}
+
+private struct NoteSummaryBodyView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let summary: String
+    let originalSectionTitle: String
+    let originalToggleTitle: String
+    let originalContent: String
+    let palette: AppPalette
+    @Binding var isOriginalExpanded: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(summary)
+                .font(AppTypography.cardTitle)
+                .foregroundStyle(palette.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if isOriginalExpanded {
+                Divider()
+                    .overlay(palette.border)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc.text")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.textSecondary)
+                            .accessibilityHidden(true)
+
+                        Text(originalSectionTitle)
+                            .font(AppTypography.subheadline.weight(.medium))
+                            .foregroundStyle(palette.textPrimary)
+                    }
+
+                    Text(originalContent)
+                        .font(AppTypography.subheadline)
+                        .foregroundStyle(palette.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+
+            Divider()
+                .overlay(palette.border)
+
+            Button(action: toggleOriginalExpansion) {
+                HStack(spacing: 8) {
+                    Image(systemName: isOriginalExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textSecondary)
+                        .accessibilityHidden(true)
+
+                    Text(originalToggleTitle)
+                        .font(AppTypography.subheadline.weight(.medium))
+                        .foregroundStyle(palette.textPrimary)
+
+                    Spacer()
+                }
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func toggleOriginalExpansion() {
+        if reduceMotion {
+            isOriginalExpanded.toggle()
+        } else {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                isOriginalExpanded.toggle()
+            }
         }
     }
 }

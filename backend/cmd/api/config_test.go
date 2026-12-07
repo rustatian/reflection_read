@@ -70,6 +70,8 @@ func TestAPIConfigValidate(t *testing.T) {
 				ProReflectionsLimit:            "30",
 				FreeInsightsLimit:              "2",
 				ProInsightsLimit:               "30",
+				FreeNoteSummariesLimit:         "60",
+				ProNoteSummariesLimit:          "600",
 				DailyAICostLimitMicros:         "10000000",
 			},
 			hasPool: true,
@@ -98,6 +100,16 @@ func TestAPIConfigValidate(t *testing.T) {
 			name:    "rejects non-numeric PRO_INSIGHTS_LIMIT",
 			cfg:     apiConfig{ProInsightsLimit: "many"},
 			wantErr: "PRO_INSIGHTS_LIMIT must be a positive integer",
+		},
+		{
+			name:    "rejects zero FREE_NOTE_SUMMARIES_LIMIT",
+			cfg:     apiConfig{FreeNoteSummariesLimit: "0"},
+			wantErr: "FREE_NOTE_SUMMARIES_LIMIT must be a positive integer",
+		},
+		{
+			name:    "rejects non-numeric PRO_NOTE_SUMMARIES_LIMIT",
+			cfg:     apiConfig{ProNoteSummariesLimit: "many"},
+			wantErr: "PRO_NOTE_SUMMARIES_LIMIT must be a positive integer",
 		},
 	}
 

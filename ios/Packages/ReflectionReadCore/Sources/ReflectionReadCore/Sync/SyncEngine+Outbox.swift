@@ -707,13 +707,15 @@ extension SyncEngine {
                             userBookID: note.userBookID,
                             kindRaw: note.kindRaw,
                             content: note.content,
+                            aiSummary: note.aiSummary,
                             waveformPeaks: note.waveformPeaks,
                             audioDurationSec: note.audioDurationSec,
                             audioSizeBytes: note.audioSizeBytes,
                             audioBlobID: note.audioBlobID,
                             transcriptionStatusRaw: note.transcriptionStatusRaw,
                             transcriptionError: note.transcriptionError,
-                            createdAt: note.createdAt
+                            createdAt: note.createdAt,
+                            contentUpdatedAt: note.contentUpdatedAt
                         )
                     )
                 )

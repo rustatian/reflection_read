@@ -143,6 +143,7 @@ public enum LocalDataExportBuilder {
         let bookID: String
         let kind: String
         let content: String
+        let aiSummary: String?
         let audioDurationSec: Int?
         let audioSizeBytes: Int?
         let hasLocalAudioFile: Bool
@@ -157,6 +158,7 @@ public enum LocalDataExportBuilder {
             case bookID = "book_id"
             case kind
             case content
+            case aiSummary = "ai_summary"
             case audioDurationSec = "audio_duration_sec"
             case audioSizeBytes = "audio_size_bytes"
             case hasLocalAudioFile = "has_local_audio_file"
@@ -335,6 +337,7 @@ public enum LocalDataExportBuilder {
                         bookID: $0.userBookID,
                         kind: $0.kindRaw,
                         content: $0.content,
+                        aiSummary: $0.aiSummary,
                         audioDurationSec: $0.audioDurationSec,
                         audioSizeBytes: $0.audioSizeBytes,
                         hasLocalAudioFile: hasLocalFile,

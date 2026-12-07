@@ -97,6 +97,7 @@ public struct NoteRecordPayload: Codable, Sendable, Equatable {
     public let userBookID: String
     public let kindRaw: String
     public let content: String
+    public let aiSummary: String?
     public let waveformPeaks: [Float]
     public let audioDurationSec: Int?
     public let audioSizeBytes: Int?
@@ -104,12 +105,14 @@ public struct NoteRecordPayload: Codable, Sendable, Equatable {
     public let transcriptionStatusRaw: String
     public let transcriptionError: String?
     public let createdAt: Date
+    public let contentUpdatedAt: Date?
 
     enum CodingKeys: String, CodingKey {
         case id
         case userBookID = "user_book_id"
         case kindRaw = "kind"
         case content
+        case aiSummary = "ai_summary"
         case waveformPeaks = "waveform_peaks"
         case audioDurationSec = "audio_duration_sec"
         case audioSizeBytes = "audio_size_bytes"
@@ -117,6 +120,7 @@ public struct NoteRecordPayload: Codable, Sendable, Equatable {
         case transcriptionStatusRaw = "transcription_status"
         case transcriptionError = "transcription_error"
         case createdAt = "created_at"
+        case contentUpdatedAt = "content_updated_at"
     }
 
     public init(
@@ -124,18 +128,21 @@ public struct NoteRecordPayload: Codable, Sendable, Equatable {
         userBookID: String,
         kindRaw: String,
         content: String,
+        aiSummary: String? = nil,
         waveformPeaks: [Float] = [],
         audioDurationSec: Int? = nil,
         audioSizeBytes: Int? = nil,
         audioBlobID: String? = nil,
         transcriptionStatusRaw: String,
         transcriptionError: String? = nil,
-        createdAt: Date
+        createdAt: Date,
+        contentUpdatedAt: Date? = nil
     ) {
         self.id = id
         self.userBookID = userBookID
         self.kindRaw = kindRaw
         self.content = content
+        self.aiSummary = aiSummary
         self.waveformPeaks = waveformPeaks
         self.audioDurationSec = audioDurationSec
         self.audioSizeBytes = audioSizeBytes
@@ -143,6 +150,7 @@ public struct NoteRecordPayload: Codable, Sendable, Equatable {
         self.transcriptionStatusRaw = transcriptionStatusRaw
         self.transcriptionError = transcriptionError
         self.createdAt = createdAt
+        self.contentUpdatedAt = contentUpdatedAt
     }
 }
 

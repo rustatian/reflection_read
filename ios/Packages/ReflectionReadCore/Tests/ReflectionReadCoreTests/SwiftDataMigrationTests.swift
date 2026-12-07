@@ -81,6 +81,7 @@ struct SwiftDataMigrationTests {
         #expect(notes.count == 1)
         let note = try #require(notes.first)
         #expect(note.content == "Eliminate shallow work.")
+        #expect(note.aiSummary == nil)
         #expect(note.recordVersion == 0)
         #expect(note.audioBlobID == nil)
 
@@ -98,5 +99,68 @@ struct SwiftDataMigrationTests {
 
         let syncStates = try v2Context.fetch(FetchDescriptor<LocalSyncState>())
         #expect(syncStates.first?.cursor == 42)
+    }
+
+    @Test
+    func migratesPersistedV2StoreToV3WithDefaultNilAISummary() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "swiftdata-v2-migration-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let storeURL = dir.appending(path: "reflection_read.store", directoryHint: .notDirectory)
+        let fixedDate = Date(timeIntervalSince1970: 1_790_000_000)
+
+        do {
+            let v2Schema = Schema(versionedSchema: ReflectionReadSchemaV2.self)
+            let v2Config = ModelConfiguration(schema: v2Schema, url: storeURL, cloudKitDatabase: .none)
+            let v2Container = try ModelContainer(for: v2Schema, configurations: [v2Config])
+            let v2Context = ModelContext(v2Container)
+
+            v2Context.insert(
+                LocalBook(
+                    id: "01950000-0000-7000-8000-000000000201",
+                    title: "Give and Take",
+                    author: "Adam Grant",
+                    status: .reading,
+                    notesCount: 1,
+                    createdAt: fixedDate,
+                    updatedAt: fixedDate,
+                    syncSeq: 12,
+                    recordVersion: 2
+                )
+            )
+            v2Context.insert(
+                ReflectionReadSchemaV2.LocalNote(
+                    id: "01950000-0000-7000-8000-000000000202",
+                    userBookID: "01950000-0000-7000-8000-000000000201",
+                    kindRaw: NoteKindValue.voice.rawValue,
+                    content: "Giving without boundaries can lead to burnout.",
+                    audioDurationSec: 22,
+                    audioBlobID: "01950000-0000-7000-8000-000000000203",
+                    transcriptionStatusRaw: TranscriptionStatusValue.ready.rawValue,
+                    createdAt: fixedDate,
+                    updatedAt: fixedDate,
+                    syncSeq: 13,
+                    recordVersion: 3
+                )
+            )
+            try v2Context.save()
+        }
+
+        let v3Container = try ModelContainerFactory.makePersistentContainer(storeURL: storeURL)
+        let v3Context = ModelContext(v3Container)
+
+        let notes = try v3Context.fetch(FetchDescriptor<LocalNote>())
+        #expect(notes.count == 1)
+        let migratedNote = try #require(notes.first)
+        #expect(migratedNote.id == "01950000-0000-7000-8000-000000000202")
+        #expect(migratedNote.content == "Giving without boundaries can lead to burnout.")
+        #expect(migratedNote.aiSummary == nil)
+        #expect(migratedNote.contentUpdatedAt == nil)
+        #expect(migratedNote.effectiveContentUpdatedAt == fixedDate)
+        #expect(migratedNote.audioBlobID == "01950000-0000-7000-8000-000000000203")
+        #expect(migratedNote.recordVersion == 3)
+        #expect(migratedNote.syncSeq == 13)
     }
 }

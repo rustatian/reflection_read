@@ -3,6 +3,7 @@ import Foundation
 enum AppErrorContext: Sendable, Equatable {
     case generateReflection
     case generateInsight
+    case summarizeNote
     case transcribeVoice
     case recordVoice
     case playAudio
@@ -25,6 +26,7 @@ enum AppErrorContext: Sendable, Equatable {
         switch self {
         case .generateReflection: "Could Not Generate Reflection"
         case .generateInsight: "Could Not Refresh Insights"
+        case .summarizeNote: "Could Not Summarize Note"
         case .transcribeVoice: "Could Not Transcribe Voice Note"
         case .recordVoice: "Could Not Record Voice Note"
         case .playAudio: "Could Not Play Voice Note"

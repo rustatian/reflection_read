@@ -813,6 +813,110 @@ func (x *SuggestBookSkillsResponse) GetSkills() []string {
 	return nil
 }
 
+type SummarizeNoteRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Content       string                 `protobuf:"bytes,1,opt,name=content,proto3" json:"content,omitempty"`
+	BookTitle     string                 `protobuf:"bytes,2,opt,name=book_title,json=bookTitle,proto3" json:"book_title,omitempty"`
+	BookAuthor    string                 `protobuf:"bytes,3,opt,name=book_author,json=bookAuthor,proto3" json:"book_author,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SummarizeNoteRequest) Reset() {
+	*x = SummarizeNoteRequest{}
+	mi := &file_reflectionread_v1_ai_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SummarizeNoteRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SummarizeNoteRequest) ProtoMessage() {}
+
+func (x *SummarizeNoteRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_ai_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SummarizeNoteRequest.ProtoReflect.Descriptor instead.
+func (*SummarizeNoteRequest) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_ai_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *SummarizeNoteRequest) GetContent() string {
+	if x != nil {
+		return x.Content
+	}
+	return ""
+}
+
+func (x *SummarizeNoteRequest) GetBookTitle() string {
+	if x != nil {
+		return x.BookTitle
+	}
+	return ""
+}
+
+func (x *SummarizeNoteRequest) GetBookAuthor() string {
+	if x != nil {
+		return x.BookAuthor
+	}
+	return ""
+}
+
+type SummarizeNoteResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Summary       string                 `protobuf:"bytes,1,opt,name=summary,proto3" json:"summary,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SummarizeNoteResponse) Reset() {
+	*x = SummarizeNoteResponse{}
+	mi := &file_reflectionread_v1_ai_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SummarizeNoteResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SummarizeNoteResponse) ProtoMessage() {}
+
+func (x *SummarizeNoteResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_reflectionread_v1_ai_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SummarizeNoteResponse.ProtoReflect.Descriptor instead.
+func (*SummarizeNoteResponse) Descriptor() ([]byte, []int) {
+	return file_reflectionread_v1_ai_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *SummarizeNoteResponse) GetSummary() string {
+	if x != nil {
+		return x.Summary
+	}
+	return ""
+}
+
 var File_reflectionread_v1_ai_proto protoreflect.FileDescriptor
 
 const file_reflectionread_v1_ai_proto_rawDesc = "" +
@@ -893,12 +997,21 @@ const file_reflectionread_v1_ai_proto_rawDesc = "" +
 	"\x06author\x18\x02 \x01(\tR\x06author\x12\x1a\n" +
 	"\bsubjects\x18\x03 \x03(\tR\bsubjects\"3\n" +
 	"\x19SuggestBookSkillsResponse\x12\x16\n" +
-	"\x06skills\x18\x01 \x03(\tR\x06skills2\xc2\x03\n" +
+	"\x06skills\x18\x01 \x03(\tR\x06skills\"p\n" +
+	"\x14SummarizeNoteRequest\x12\x18\n" +
+	"\acontent\x18\x01 \x01(\tR\acontent\x12\x1d\n" +
+	"\n" +
+	"book_title\x18\x02 \x01(\tR\tbookTitle\x12\x1f\n" +
+	"\vbook_author\x18\x03 \x01(\tR\n" +
+	"bookAuthor\"1\n" +
+	"\x15SummarizeNoteResponse\x12\x18\n" +
+	"\asummary\x18\x01 \x01(\tR\asummary2\xa6\x04\n" +
 	"\tAiService\x12h\n" +
 	"\x0fTranscribeAudio\x12).reflectionread.v1.TranscribeAudioRequest\x1a*.reflectionread.v1.TranscribeAudioResponse\x12q\n" +
 	"\x12GenerateReflection\x12,.reflectionread.v1.GenerateReflectionRequest\x1a-.reflectionread.v1.GenerateReflectionResponse\x12h\n" +
 	"\x0fGenerateInsight\x12).reflectionread.v1.GenerateInsightRequest\x1a*.reflectionread.v1.GenerateInsightResponse\x12n\n" +
-	"\x11SuggestBookSkills\x12+.reflectionread.v1.SuggestBookSkillsRequest\x1a,.reflectionread.v1.SuggestBookSkillsResponseB\xda\x01\n" +
+	"\x11SuggestBookSkills\x12+.reflectionread.v1.SuggestBookSkillsRequest\x1a,.reflectionread.v1.SuggestBookSkillsResponse\x12b\n" +
+	"\rSummarizeNote\x12'.reflectionread.v1.SummarizeNoteRequest\x1a(.reflectionread.v1.SummarizeNoteResponseB\xda\x01\n" +
 	"\x15com.reflectionread.v1B\aAiProtoP\x01ZSgithub.com/rustatian/reflection_read/backend/gen/reflectionread/v1;reflectionreadv1\xa2\x02\x03RXX\xaa\x02\x11Reflectionread.V1\xca\x02\x11Reflectionread\\V1\xe2\x02\x1dReflectionread\\V1\\GPBMetadata\xea\x02\x12Reflectionread::V1b\x06proto3"
 
 var (
@@ -913,7 +1026,7 @@ func file_reflectionread_v1_ai_proto_rawDescGZIP() []byte {
 	return file_reflectionread_v1_ai_proto_rawDescData
 }
 
-var file_reflectionread_v1_ai_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_reflectionread_v1_ai_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_reflectionread_v1_ai_proto_goTypes = []any{
 	(*TranscribeAudioRequest)(nil),     // 0: reflectionread.v1.TranscribeAudioRequest
 	(*TranscribeAudioResponse)(nil),    // 1: reflectionread.v1.TranscribeAudioResponse
@@ -927,27 +1040,31 @@ var file_reflectionread_v1_ai_proto_goTypes = []any{
 	(*GenerateInsightResponse)(nil),    // 9: reflectionread.v1.GenerateInsightResponse
 	(*SuggestBookSkillsRequest)(nil),   // 10: reflectionread.v1.SuggestBookSkillsRequest
 	(*SuggestBookSkillsResponse)(nil),  // 11: reflectionread.v1.SuggestBookSkillsResponse
-	(NoteKind)(0),                      // 12: reflectionread.v1.NoteKind
-	(InsightsPeriod)(0),                // 13: reflectionread.v1.InsightsPeriod
+	(*SummarizeNoteRequest)(nil),       // 12: reflectionread.v1.SummarizeNoteRequest
+	(*SummarizeNoteResponse)(nil),      // 13: reflectionread.v1.SummarizeNoteResponse
+	(NoteKind)(0),                      // 14: reflectionread.v1.NoteKind
+	(InsightsPeriod)(0),                // 15: reflectionread.v1.InsightsPeriod
 }
 var file_reflectionread_v1_ai_proto_depIdxs = []int32{
-	12, // 0: reflectionread.v1.StatelessBookNote.kind:type_name -> reflectionread.v1.NoteKind
+	14, // 0: reflectionread.v1.StatelessBookNote.kind:type_name -> reflectionread.v1.NoteKind
 	2,  // 1: reflectionread.v1.GenerateReflectionRequest.profile:type_name -> reflectionread.v1.StatelessReaderProfile
 	3,  // 2: reflectionread.v1.GenerateReflectionRequest.notes:type_name -> reflectionread.v1.StatelessBookNote
 	4,  // 3: reflectionread.v1.GenerateReflectionRequest.prior_reflections:type_name -> reflectionread.v1.StatelessPriorReflection
-	13, // 4: reflectionread.v1.GenerateInsightRequest.period:type_name -> reflectionread.v1.InsightsPeriod
+	15, // 4: reflectionread.v1.GenerateInsightRequest.period:type_name -> reflectionread.v1.InsightsPeriod
 	7,  // 5: reflectionread.v1.GenerateInsightRequest.themes:type_name -> reflectionread.v1.StatelessThemeShare
 	4,  // 6: reflectionread.v1.GenerateInsightRequest.reflections:type_name -> reflectionread.v1.StatelessPriorReflection
 	0,  // 7: reflectionread.v1.AiService.TranscribeAudio:input_type -> reflectionread.v1.TranscribeAudioRequest
 	5,  // 8: reflectionread.v1.AiService.GenerateReflection:input_type -> reflectionread.v1.GenerateReflectionRequest
 	8,  // 9: reflectionread.v1.AiService.GenerateInsight:input_type -> reflectionread.v1.GenerateInsightRequest
 	10, // 10: reflectionread.v1.AiService.SuggestBookSkills:input_type -> reflectionread.v1.SuggestBookSkillsRequest
-	1,  // 11: reflectionread.v1.AiService.TranscribeAudio:output_type -> reflectionread.v1.TranscribeAudioResponse
-	6,  // 12: reflectionread.v1.AiService.GenerateReflection:output_type -> reflectionread.v1.GenerateReflectionResponse
-	9,  // 13: reflectionread.v1.AiService.GenerateInsight:output_type -> reflectionread.v1.GenerateInsightResponse
-	11, // 14: reflectionread.v1.AiService.SuggestBookSkills:output_type -> reflectionread.v1.SuggestBookSkillsResponse
-	11, // [11:15] is the sub-list for method output_type
-	7,  // [7:11] is the sub-list for method input_type
+	12, // 11: reflectionread.v1.AiService.SummarizeNote:input_type -> reflectionread.v1.SummarizeNoteRequest
+	1,  // 12: reflectionread.v1.AiService.TranscribeAudio:output_type -> reflectionread.v1.TranscribeAudioResponse
+	6,  // 13: reflectionread.v1.AiService.GenerateReflection:output_type -> reflectionread.v1.GenerateReflectionResponse
+	9,  // 14: reflectionread.v1.AiService.GenerateInsight:output_type -> reflectionread.v1.GenerateInsightResponse
+	11, // 15: reflectionread.v1.AiService.SuggestBookSkills:output_type -> reflectionread.v1.SuggestBookSkillsResponse
+	13, // 16: reflectionread.v1.AiService.SummarizeNote:output_type -> reflectionread.v1.SummarizeNoteResponse
+	12, // [12:17] is the sub-list for method output_type
+	7,  // [7:12] is the sub-list for method input_type
 	7,  // [7:7] is the sub-list for extension type_name
 	7,  // [7:7] is the sub-list for extension extendee
 	0,  // [0:7] is the sub-list for field type_name
@@ -965,7 +1082,7 @@ func file_reflectionread_v1_ai_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_reflectionread_v1_ai_proto_rawDesc), len(file_reflectionread_v1_ai_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   12,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

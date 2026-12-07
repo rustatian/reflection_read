@@ -45,6 +45,8 @@ const (
 	// AiServiceSuggestBookSkillsProcedure is the fully-qualified name of the AiService's
 	// SuggestBookSkills RPC.
 	AiServiceSuggestBookSkillsProcedure = "/reflectionread.v1.AiService/SuggestBookSkills"
+	// AiServiceSummarizeNoteProcedure is the fully-qualified name of the AiService's SummarizeNote RPC.
+	AiServiceSummarizeNoteProcedure = "/reflectionread.v1.AiService/SummarizeNote"
 )
 
 // AiServiceClient is a client for the reflectionread.v1.AiService service.
@@ -53,6 +55,7 @@ type AiServiceClient interface {
 	GenerateReflection(context.Context, *connect.Request[v1.GenerateReflectionRequest]) (*connect.Response[v1.GenerateReflectionResponse], error)
 	GenerateInsight(context.Context, *connect.Request[v1.GenerateInsightRequest]) (*connect.Response[v1.GenerateInsightResponse], error)
 	SuggestBookSkills(context.Context, *connect.Request[v1.SuggestBookSkillsRequest]) (*connect.Response[v1.SuggestBookSkillsResponse], error)
+	SummarizeNote(context.Context, *connect.Request[v1.SummarizeNoteRequest]) (*connect.Response[v1.SummarizeNoteResponse], error)
 }
 
 // NewAiServiceClient constructs a client for the reflectionread.v1.AiService service. By default,
@@ -90,6 +93,12 @@ func NewAiServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...c
 			connect.WithSchema(aiServiceMethods.ByName("SuggestBookSkills")),
 			connect.WithClientOptions(opts...),
 		),
+		summarizeNote: connect.NewClient[v1.SummarizeNoteRequest, v1.SummarizeNoteResponse](
+			httpClient,
+			baseURL+AiServiceSummarizeNoteProcedure,
+			connect.WithSchema(aiServiceMethods.ByName("SummarizeNote")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -99,6 +108,7 @@ type aiServiceClient struct {
 	generateReflection *connect.Client[v1.GenerateReflectionRequest, v1.GenerateReflectionResponse]
 	generateInsight    *connect.Client[v1.GenerateInsightRequest, v1.GenerateInsightResponse]
 	suggestBookSkills  *connect.Client[v1.SuggestBookSkillsRequest, v1.SuggestBookSkillsResponse]
+	summarizeNote      *connect.Client[v1.SummarizeNoteRequest, v1.SummarizeNoteResponse]
 }
 
 // TranscribeAudio calls reflectionread.v1.AiService.TranscribeAudio.
@@ -121,12 +131,18 @@ func (c *aiServiceClient) SuggestBookSkills(ctx context.Context, req *connect.Re
 	return c.suggestBookSkills.CallUnary(ctx, req)
 }
 
+// SummarizeNote calls reflectionread.v1.AiService.SummarizeNote.
+func (c *aiServiceClient) SummarizeNote(ctx context.Context, req *connect.Request[v1.SummarizeNoteRequest]) (*connect.Response[v1.SummarizeNoteResponse], error) {
+	return c.summarizeNote.CallUnary(ctx, req)
+}
+
 // AiServiceHandler is an implementation of the reflectionread.v1.AiService service.
 type AiServiceHandler interface {
 	TranscribeAudio(context.Context, *connect.Request[v1.TranscribeAudioRequest]) (*connect.Response[v1.TranscribeAudioResponse], error)
 	GenerateReflection(context.Context, *connect.Request[v1.GenerateReflectionRequest]) (*connect.Response[v1.GenerateReflectionResponse], error)
 	GenerateInsight(context.Context, *connect.Request[v1.GenerateInsightRequest]) (*connect.Response[v1.GenerateInsightResponse], error)
 	SuggestBookSkills(context.Context, *connect.Request[v1.SuggestBookSkillsRequest]) (*connect.Response[v1.SuggestBookSkillsResponse], error)
+	SummarizeNote(context.Context, *connect.Request[v1.SummarizeNoteRequest]) (*connect.Response[v1.SummarizeNoteResponse], error)
 }
 
 // NewAiServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -160,6 +176,12 @@ func NewAiServiceHandler(svc AiServiceHandler, opts ...connect.HandlerOption) (s
 		connect.WithSchema(aiServiceMethods.ByName("SuggestBookSkills")),
 		connect.WithHandlerOptions(opts...),
 	)
+	aiServiceSummarizeNoteHandler := connect.NewUnaryHandler(
+		AiServiceSummarizeNoteProcedure,
+		svc.SummarizeNote,
+		connect.WithSchema(aiServiceMethods.ByName("SummarizeNote")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/reflectionread.v1.AiService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AiServiceTranscribeAudioProcedure:
@@ -170,6 +192,8 @@ func NewAiServiceHandler(svc AiServiceHandler, opts ...connect.HandlerOption) (s
 			aiServiceGenerateInsightHandler.ServeHTTP(w, r)
 		case AiServiceSuggestBookSkillsProcedure:
 			aiServiceSuggestBookSkillsHandler.ServeHTTP(w, r)
+		case AiServiceSummarizeNoteProcedure:
+			aiServiceSummarizeNoteHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -193,4 +217,8 @@ func (UnimplementedAiServiceHandler) GenerateInsight(context.Context, *connect.R
 
 func (UnimplementedAiServiceHandler) SuggestBookSkills(context.Context, *connect.Request[v1.SuggestBookSkillsRequest]) (*connect.Response[v1.SuggestBookSkillsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("reflectionread.v1.AiService.SuggestBookSkills is not implemented"))
+}
+
+func (UnimplementedAiServiceHandler) SummarizeNote(context.Context, *connect.Request[v1.SummarizeNoteRequest]) (*connect.Response[v1.SummarizeNoteResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("reflectionread.v1.AiService.SummarizeNote is not implemented"))
 }

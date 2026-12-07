@@ -368,6 +368,7 @@ struct BookDetailView: View {
                 LazyVStack(spacing: 12) {
                     ForEach(filteredNotes, id: \.id) { note in
                         let isThisNoteActive = audioPlayer.playingNoteID == note.id
+                        let hasNoteText = !note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         BookNoteCardView(
                             note: note,
                             isPlaying: isThisNoteActive && audioPlayer.isPlaying,
@@ -375,6 +376,8 @@ struct BookDetailView: View {
                             playbackProgress: isThisNoteActive ? audioPlayer.progress : 0,
                             currentPlaybackTime: isThisNoteActive ? audioPlayer.currentTime : 0,
                             hasAIConsent: hasAIConsent,
+                            isSummarizing: syncCoordinator?.summarizingNoteIDs.contains(note.id) ?? false,
+                            canRefreshSummary: hasAIConsent && syncCoordinator != nil && hasNoteText,
                             onTogglePlayback: {
                                 Task {
                                     await audioPlayer.togglePlayback(
@@ -397,6 +400,9 @@ struct BookDetailView: View {
                             onRequestConsent: onRequestAIConsent,
                             onUpgradeToPro: { reason in
                                 onUpgradeToPro(reason)
+                            },
+                            onRefreshSummary: {
+                                refreshSummary(for: note)
                             },
                             onDelete: {
                                 notePendingDeletion = note
@@ -445,7 +451,12 @@ struct BookDetailView: View {
 
         if let syncCoordinator {
             do {
-                _ = try await syncCoordinator.createTextNote(mutation)
+                let noteID = try await syncCoordinator.createTextNote(mutation)
+                scheduleSummaryIfConsented(
+                    noteID: noteID,
+                    content: mutation.content,
+                    syncCoordinator: syncCoordinator
+                )
                 return nil
             } catch {
                 return AppErrorMapper.message(for: error, context: .saveNote)
@@ -459,7 +470,8 @@ struct BookDetailView: View {
             content: mutation.content,
             transcriptionStatus: .ready,
             createdAt: mutation.createdAt,
-            updatedAt: now
+            updatedAt: now,
+            contentUpdatedAt: now
         )
         modelContext.insert(localNote)
         book.notesCount = bookNotes.count + 1
@@ -560,6 +572,11 @@ struct BookDetailView: View {
         case let .transcribed(text, _):
             do {
                 try await syncCoordinator.updateNote(noteID: noteID, content: text)
+                scheduleSummaryIfConsented(
+                    noteID: noteID,
+                    content: text,
+                    syncCoordinator: syncCoordinator
+                )
             } catch .notFound {
                 // Ignore transcription results for notes deleted while transcription was in flight.
             } catch {
@@ -602,22 +619,74 @@ struct BookDetailView: View {
     private func updateNote(_ note: LocalNote, content: String) async -> String? {
         activeError = nil
         if let syncCoordinator {
+            let contentChanged = note.content != content
+            let missingSummary = note.aiSummary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
             do {
                 try await syncCoordinator.updateNote(noteID: note.id, content: content)
+                if contentChanged || missingSummary {
+                    scheduleSummaryIfConsented(
+                        noteID: note.id,
+                        content: content,
+                        syncCoordinator: syncCoordinator
+                    )
+                }
                 return nil
             } catch {
                 return AppErrorMapper.message(for: error, context: .saveNote)
             }
         }
 
+        let now = Date()
+        if note.content != content {
+            note.aiSummary = nil
+            note.contentUpdatedAt = now
+        } else if note.contentUpdatedAt == nil {
+            note.contentUpdatedAt = note.updatedAt
+        }
         note.content = content
         if note.kind == .voice {
             note.transcriptionStatus = .ready
             note.transcriptionError = nil
         }
-        note.updatedAt = Date()
+        note.updatedAt = now
         try? modelContext.save()
         return nil
+    }
+
+    private func scheduleSummaryIfConsented(
+        noteID: String,
+        content: String,
+        syncCoordinator: AppSyncCoordinator
+    ) {
+        guard hasAIConsent else { return }
+        syncCoordinator.scheduleNoteSummary(
+            noteID: noteID,
+            content: content,
+            bookTitle: book.title,
+            bookAuthor: book.author
+        )
+    }
+
+    private func refreshSummary(for note: LocalNote) {
+        guard let syncCoordinator else { return }
+        let content = note.content
+        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        activeError = nil
+        syncCoordinator.scheduleNoteSummary(
+            noteID: note.id,
+            content: content,
+            bookTitle: book.title,
+            bookAuthor: book.author
+        ) { apiError in
+            if apiError == .consentRequired {
+                onRequestAIConsent()
+            } else if apiError.isMonthlyQuotaExceeded {
+                onUpgradeToPro(AppErrorMapper.message(for: apiError, context: .summarizeNote))
+            } else {
+                activeError = AppErrorMapper.map(apiError, context: .summarizeNote)
+                    .withRetry { refreshSummary(for: note) }
+            }
+        }
     }
 
     private func retryTranscription(_ note: LocalNote) async {
