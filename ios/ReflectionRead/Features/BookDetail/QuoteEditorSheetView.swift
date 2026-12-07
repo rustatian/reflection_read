@@ -136,18 +136,15 @@ struct QuoteEditorSheetView: View {
                     }
                 }
             }
+            .interactiveDismissDisabled(isSaving)
         }
     }
 
     private func startSubmit() {
+        guard !isSaving else { return }
         focusedField = nil
-        Task {
-            await submit()
-        }
-    }
-
-    private func submit() async {
         errorMessage = nil
+
         let validated: ValidatedQuoteInput
         switch QuoteFormValidator.validate(text: text, location: location, note: note) {
         case let .success(clean):
@@ -158,6 +155,12 @@ struct QuoteEditorSheetView: View {
         }
 
         isSaving = true
+        Task {
+            await saveValidated(validated)
+        }
+    }
+
+    private func saveValidated(_ validated: ValidatedQuoteInput) async {
         let saveError = await onSave(validated)
         isSaving = false
         if let saveError {

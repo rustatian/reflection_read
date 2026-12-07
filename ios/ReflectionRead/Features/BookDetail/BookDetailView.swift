@@ -1,7 +1,6 @@
 import ReflectionReadCore
 import SwiftData
 import SwiftUI
-import UIKit
 
 private enum QuoteDetailFollowUp {
     case edit(LocalQuote)
@@ -36,6 +35,7 @@ struct BookDetailView: View {
     @State private var viewingQuote: LocalQuote?
     @State private var editingQuote: LocalQuote?
     @State private var quotePendingDeletion: LocalQuote?
+    @State private var showDeleteQuoteDialog = false
     @State private var pendingQuoteDetailAction: QuoteDetailFollowUp?
     @State private var retryingNoteIDs: Set<String> = []
     @State private var activeError: AppErrorPresentation?
@@ -105,10 +105,11 @@ struct BookDetailView: View {
                             editingQuote = quote
                         },
                         onCopyQuote: { quote in
-                            copyQuoteToPasteboard(quote)
+                            quote.copyToPasteboard()
                         },
                         onDeleteQuote: { quote in
                             quotePendingDeletion = quote
+                            showDeleteQuoteDialog = true
                         }
                     )
                 case .reflection:
@@ -310,24 +311,20 @@ struct BookDetailView: View {
         }
         .confirmationDialog(
             "Delete Quote?",
-            isPresented: Binding(
-                get: { quotePendingDeletion != nil },
-                set: { if !$0 { quotePendingDeletion = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
+            isPresented: $showDeleteQuoteDialog,
+            titleVisibility: .visible,
+            presenting: quotePendingDeletion
+        ) { quote in
             Button("Delete quote", role: .destructive) {
-                if let quote = quotePendingDeletion {
-                    quotePendingDeletion = nil
-                    Task {
-                        await deleteQuote(quote)
-                    }
+                quotePendingDeletion = nil
+                Task {
+                    await deleteQuote(quote)
                 }
             }
             Button("Cancel", role: .cancel) {
                 quotePendingDeletion = nil
             }
-        } message: {
+        } message: { _ in
             Text("This removes the saved quote from your library.")
         }
         .onChange(of: recorder.errorMessage) { _, message in
@@ -383,35 +380,53 @@ struct BookDetailView: View {
         }
     }
 
+    @ViewBuilder
     private func segmentedToggle(palette: AppPalette) -> some View {
-        HStack(spacing: 4) {
-            segmentButton(
-                tab: .notes,
-                title: bookNotes.isEmpty ? "Notes" : "Notes (\(bookNotes.count))",
-                systemImage: nil,
-                palette: palette
-            )
-
-            segmentButton(
-                tab: .quotes,
-                title: bookQuotes.isEmpty ? "Quotes" : "Quotes (\(bookQuotes.count))",
-                systemImage: nil,
-                palette: palette
-            )
-
-            segmentButton(
-                tab: .reflection,
-                title: "Reflection",
-                systemImage: "sparkles",
-                palette: palette
-            )
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(spacing: 4) {
+                segmentButtons(palette: palette)
+            }
+            .padding(4)
+            .background {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(palette.surfaceSecondary)
+                    .stroke(palette.border.opacity(0.8), lineWidth: 1)
+            }
+        } else {
+            HStack(spacing: 4) {
+                segmentButtons(palette: palette)
+            }
+            .padding(4)
+            .background {
+                Capsule()
+                    .fill(palette.surfaceSecondary)
+                    .stroke(palette.border.opacity(0.8), lineWidth: 1)
+            }
         }
-        .padding(4)
-        .background {
-            Capsule()
-                .fill(palette.surfaceSecondary)
-                .stroke(palette.border.opacity(0.8), lineWidth: 1)
-        }
+    }
+
+    @ViewBuilder
+    private func segmentButtons(palette: AppPalette) -> some View {
+        segmentButton(
+            tab: .notes,
+            title: bookNotes.isEmpty ? "Notes" : "Notes (\(bookNotes.count))",
+            systemImage: nil,
+            palette: palette
+        )
+
+        segmentButton(
+            tab: .quotes,
+            title: bookQuotes.isEmpty ? "Quotes" : "Quotes (\(bookQuotes.count))",
+            systemImage: nil,
+            palette: palette
+        )
+
+        segmentButton(
+            tab: .reflection,
+            title: "Reflection",
+            systemImage: "sparkles",
+            palette: palette
+        )
     }
 
     private func segmentButton(
@@ -421,6 +436,7 @@ struct BookDetailView: View {
         palette: AppPalette
     ) -> some View {
         let isSelected = selectedTab == tab
+        let isAccessibilitySize = dynamicTypeSize.isAccessibilitySize
         return Button {
             selectedTab = tab
             if tab != .notes {
@@ -435,23 +451,31 @@ struct BookDetailView: View {
             HStack(spacing: 4) {
                 Text(title)
                     .font(AppTypography.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                if let systemImage, !dynamicTypeSize.isAccessibilitySize {
+                    .lineLimit(isAccessibilitySize ? nil : 1)
+                    .minimumScaleFactor(isAccessibilitySize ? 1 : 0.8)
+                    .fixedSize(horizontal: false, vertical: isAccessibilitySize)
+                if let systemImage, !isAccessibilitySize {
                     Image(systemName: systemImage)
                         .font(.caption.weight(.semibold))
                         .accessibilityHidden(true)
                 }
             }
+            .padding(.horizontal, 10)
             .foregroundStyle(isSelected ? palette.onAccent : palette.textSecondary)
             .frame(maxWidth: .infinity)
             .frame(minHeight: 44)
             .background {
                 if isSelected {
-                    Capsule()
-                        .fill(palette.accentGradient)
+                    if isAccessibilitySize {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(palette.accentGradient)
+                    } else {
+                        Capsule()
+                            .fill(palette.accentGradient)
+                    }
                 }
             }
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -898,11 +922,8 @@ struct BookDetailView: View {
             editingQuote = quote
         case let .delete(quote):
             quotePendingDeletion = quote
+            showDeleteQuoteDialog = true
         }
-    }
-
-    private func copyQuoteToPasteboard(_ quote: LocalQuote) {
-        UIPasteboard.general.string = quote.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func createQuote(_ input: ValidatedQuoteInput) async -> String? {

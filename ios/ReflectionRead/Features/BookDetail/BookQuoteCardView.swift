@@ -12,18 +12,6 @@ struct BookQuoteCardView: View {
     let onCopy: () -> Void
     let onDelete: () -> Void
 
-    private var formattedQuote: String {
-        QuoteFormValidator.formatDisplayQuote(quote.text)
-    }
-
-    private var displayLocation: String? {
-        QuoteFormValidator.formatDisplayLocation(quote.location)
-    }
-
-    private var personalNote: String? {
-        QuoteFormValidator.normalizedOptionalField(quote.note)
-    }
-
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
         let metadataLineLimit: Int? = dynamicTypeSize.isAccessibilitySize ? nil : 1
@@ -55,13 +43,13 @@ struct BookQuoteCardView: View {
 
             Button(action: onOpen) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(formattedQuote)
+                    Text(quote.formattedDisplayQuote)
                         .font(.system(.title3, design: .serif).italic())
                         .foregroundStyle(palette.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
-                    if let personalNote {
+                    if let personalNote = quote.normalizedPersonalNote {
                         Divider()
                             .overlay(palette.border)
 
@@ -78,7 +66,7 @@ struct BookQuoteCardView: View {
                             .foregroundStyle(palette.textSecondary)
                             .accessibilityHidden(true)
 
-                        Text(displayLocation.map { "\(bookTitle) · \($0)" } ?? bookTitle)
+                        Text(quote.displayLocation.map { "\(bookTitle) · \($0)" } ?? bookTitle)
                             .font(AppTypography.footnote)
                             .foregroundStyle(palette.textSecondary)
                             .lineLimit(metadataLineLimit)

@@ -3,8 +3,8 @@ import ReflectionReadCore
 import Testing
 @testable import ReflectionRead
 
-struct QuoteHelpersTests {
-    struct ValidationCase: Sendable {
+struct BookQuotesTests {
+    struct ValidationCase: Sendable, CustomTestStringConvertible {
         let name: String
         let text: String
         let location: String
@@ -13,6 +13,8 @@ struct QuoteHelpersTests {
         let expectedLocation: String?
         let expectedNote: String?
         let expectedError: QuoteFormValidator.ValidationError?
+
+        var testDescription: String { name }
     }
 
     @Test(arguments: [
@@ -34,6 +36,16 @@ struct QuoteHelpersTests {
             expectedText: "Focus is built by saying no.",
             expectedLocation: nil,
             expectedNote: nil,
+            expectedError: nil
+        ),
+        ValidationCase(
+            name: "accepts exact maximum field lengths",
+            text: String(repeating: "a", count: QuoteFormValidator.maxQuoteTextLength),
+            location: String(repeating: "b", count: QuoteFormValidator.maxLocationLength),
+            note: String(repeating: "c", count: QuoteFormValidator.maxPersonalNoteLength),
+            expectedText: String(repeating: "a", count: QuoteFormValidator.maxQuoteTextLength),
+            expectedLocation: String(repeating: "b", count: QuoteFormValidator.maxLocationLength),
+            expectedNote: String(repeating: "c", count: QuoteFormValidator.maxPersonalNoteLength),
             expectedError: nil
         ),
         ValidationCase(
@@ -95,61 +107,96 @@ struct QuoteHelpersTests {
         }
     }
 
-    struct DisplayLocationCase: Sendable {
+    struct DisplayLocationCase: Sendable, CustomTestStringConvertible {
+        let name: String
         let raw: String?
         let expected: String?
+
+        var testDescription: String { name }
     }
 
     @Test(arguments: [
-        DisplayLocationCase(raw: "112", expected: "p. 112"),
-        DisplayLocationCase(raw: " p. 112 ", expected: "p. 112"),
-        DisplayLocationCase(raw: "Ch. 4", expected: "Ch. 4"),
-        DisplayLocationCase(raw: "   ", expected: nil),
-        DisplayLocationCase(raw: nil, expected: nil),
+        DisplayLocationCase(name: "numeric page gets p. prefix", raw: "112", expected: "p. 112"),
+        DisplayLocationCase(name: "trims surrounding whitespace around prefixed page", raw: " p. 112 ", expected: "p. 112"),
+        DisplayLocationCase(name: "keeps non-numeric chapter label intact", raw: "Ch. 4", expected: "Ch. 4"),
+        DisplayLocationCase(name: "whitespace-only returns nil", raw: "   ", expected: nil),
+        DisplayLocationCase(name: "nil returns nil", raw: nil, expected: nil),
     ])
     func formatsDisplayLocation(_ testCase: DisplayLocationCase) {
         #expect(QuoteFormValidator.formatDisplayLocation(testCase.raw) == testCase.expected)
     }
 
-    @Test
-    func formatsDisplayQuoteWithoutDoubleQuoting() {
-        #expect(QuoteFormValidator.formatDisplayQuote("Simple line") == "“Simple line”")
-        #expect(QuoteFormValidator.formatDisplayQuote("“Already quoted”") == "“Already quoted”")
-        #expect(QuoteFormValidator.formatDisplayQuote("\"ASCII quoted\"") == "\"ASCII quoted\"")
-        #expect(QuoteFormValidator.formatDisplayQuote("   ") == "")
+    struct DisplayQuoteCase: Sendable, CustomTestStringConvertible {
+        let name: String
+        let raw: String
+        let expected: String
+
+        var testDescription: String { name }
+    }
+
+    @Test(arguments: [
+        DisplayQuoteCase(name: "wraps plain quote text in typographic quotes", raw: "Simple line", expected: "“Simple line”"),
+        DisplayQuoteCase(name: "preserves existing typographic quotes", raw: "“Already quoted”", expected: "“Already quoted”"),
+        DisplayQuoteCase(name: "preserves existing ASCII double quotes", raw: "\"ASCII quoted\"", expected: "\"ASCII quoted\""),
+        DisplayQuoteCase(name: "trims blank quote text to empty string", raw: "   ", expected: ""),
+    ])
+    func formatsDisplayQuoteWithoutDoubleQuoting(_ testCase: DisplayQuoteCase) {
+        #expect(QuoteFormValidator.formatDisplayQuote(testCase.raw) == testCase.expected)
     }
 
     @Test
-    func sortsQuotesByNewestOldestAndLocation() {
+    func sortsQuotesByNewestOldestAndLocationIncludingFormattedPagesAndTies() {
         let bookID = "01950000-0000-7000-8000-000000000901"
         let baseDate = Date(timeIntervalSince1970: 1_800_000_000)
 
-        let quoteMiddle = LocalQuote(
+        let quoteMiddleNoLocation = LocalQuote(
             id: "01950000-0000-7000-8000-000000000911",
             userBookID: bookID,
             text: "Middle date without location",
             location: nil,
             createdAt: baseDate.addingTimeInterval(60)
         )
-        let quoteNewestPage112 = LocalQuote(
+        let quoteNewestRawPage12 = LocalQuote(
             id: "01950000-0000-7000-8000-000000000912",
             userBookID: bookID,
-            text: "Newest page 112",
-            location: "p. 112",
+            text: "Newest numeric 12 (displays as p. 12)",
+            location: "12",
             createdAt: baseDate.addingTimeInterval(120)
         )
-        let quoteOldestPage12 = LocalQuote(
+        let quoteSameTimeTieB = LocalQuote(
+            id: "01950000-0000-7000-8000-000000000914",
+            userBookID: bookID,
+            text: "Tie page 5 newer id",
+            location: "p. 5",
+            createdAt: baseDate
+        )
+        let quoteSameTimeTieA = LocalQuote(
             id: "01950000-0000-7000-8000-000000000913",
             userBookID: bookID,
-            text: "Oldest page 12",
-            location: "p. 12",
+            text: "Tie page 5 older id",
+            location: "p. 5",
             createdAt: baseDate
         )
 
-        let quotes = [quoteMiddle, quoteNewestPage112, quoteOldestPage12]
+        let quotes = [quoteMiddleNoLocation, quoteNewestRawPage12, quoteSameTimeTieA, quoteSameTimeTieB]
 
-        #expect(BookQuotesSort.newest.sort(quotes).map(\.id) == [quoteNewestPage112.id, quoteMiddle.id, quoteOldestPage12.id])
-        #expect(BookQuotesSort.oldest.sort(quotes).map(\.id) == [quoteOldestPage12.id, quoteMiddle.id, quoteNewestPage112.id])
-        #expect(BookQuotesSort.location.sort(quotes).map(\.id) == [quoteOldestPage12.id, quoteNewestPage112.id, quoteMiddle.id])
+        #expect(BookQuotesSort.newest.sort(quotes).map(\.id) == [
+            quoteNewestRawPage12.id,
+            quoteMiddleNoLocation.id,
+            quoteSameTimeTieB.id,
+            quoteSameTimeTieA.id,
+        ])
+        #expect(BookQuotesSort.oldest.sort(quotes).map(\.id) == [
+            quoteSameTimeTieA.id,
+            quoteSameTimeTieB.id,
+            quoteMiddleNoLocation.id,
+            quoteNewestRawPage12.id,
+        ])
+        #expect(BookQuotesSort.location.sort(quotes).map(\.id) == [
+            quoteSameTimeTieB.id,
+            quoteSameTimeTieA.id,
+            quoteNewestRawPage12.id,
+            quoteMiddleNoLocation.id,
+        ])
     }
 }

@@ -1,6 +1,5 @@
 import ReflectionReadCore
 import SwiftUI
-import UIKit
 
 struct QuoteDetailSheetView: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -14,24 +13,6 @@ struct QuoteDetailSheetView: View {
 
     @State private var copyFeedbackToken = 0
     @State private var didCopyQuote = false
-
-    private var formattedQuote: String {
-        QuoteFormValidator.formatDisplayQuote(quote.text)
-    }
-
-    private var displayLocation: String? {
-        QuoteFormValidator.formatDisplayLocation(quote.location)
-    }
-
-    private var personalNote: String? {
-        QuoteFormValidator.normalizedOptionalField(quote.note)
-    }
-
-    private var formattedTimestamp: String {
-        let datePart = quote.createdAt.formatted(.dateTime.month(.abbreviated).day().year())
-        let timePart = quote.createdAt.formatted(.dateTime.hour().minute())
-        return "\(datePart) · \(timePart)"
-    }
 
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
@@ -48,12 +29,12 @@ struct QuoteDetailSheetView: View {
 
                             Spacer()
 
-                            Text(formattedTimestamp)
+                            Text(quote.formattedTimestamp)
                                 .font(AppTypography.footnote)
                                 .foregroundStyle(palette.textSecondary)
                         }
 
-                        Text(formattedQuote)
+                        Text(quote.formattedDisplayQuote)
                             .font(.system(.title3, design: .serif).italic())
                             .foregroundStyle(palette.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -67,7 +48,7 @@ struct QuoteDetailSheetView: View {
                                 .font(AppTypography.subheadline.weight(.semibold))
                                 .foregroundStyle(palette.textPrimary)
 
-                            Text(displayLocation.map { "\(bookAuthor) · \($0)" } ?? bookAuthor)
+                            Text(quote.displayLocation.map { "\(bookAuthor) · \($0)" } ?? bookAuthor)
                                 .font(AppTypography.footnote)
                                 .foregroundStyle(palette.textSecondary)
                         }
@@ -76,7 +57,7 @@ struct QuoteDetailSheetView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .editorialCard(cornerRadius: 18)
 
-                    if let personalNote {
+                    if let personalNote = quote.normalizedPersonalNote {
                         VStack(alignment: .leading, spacing: 8) {
                             Label("Personal note", systemImage: "note.text")
                                 .font(AppTypography.subheadline.weight(.semibold))
@@ -116,6 +97,7 @@ struct QuoteDetailSheetView: View {
                                 .foregroundStyle(palette.destructive)
                                 .frame(maxWidth: .infinity)
                                 .frame(minHeight: 46)
+                                .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
                     }
@@ -144,7 +126,7 @@ struct QuoteDetailSheetView: View {
     }
 
     private func copyQuote() {
-        UIPasteboard.general.string = quote.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        quote.copyToPasteboard()
         didCopyQuote = true
         copyFeedbackToken += 1
     }
