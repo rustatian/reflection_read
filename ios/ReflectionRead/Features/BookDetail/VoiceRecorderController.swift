@@ -211,7 +211,10 @@ final class VoiceRecorderController {
                 recorder.updateMeters()
                 let normalized = WaveformPeakSampler.normalizedPower(decibels: recorder.averagePower(forChannel: 0))
                 self.rawSamples.append(normalized)
-                self.liveWaveform = Array(self.liveWaveform.dropFirst()) + [normalized]
+                if !self.liveWaveform.isEmpty {
+                    self.liveWaveform.removeFirst()
+                }
+                self.liveWaveform.append(normalized)
 
                 let currentSec = Int(recorder.currentTime.rounded(.down))
                 if currentSec != self.elapsedSeconds {

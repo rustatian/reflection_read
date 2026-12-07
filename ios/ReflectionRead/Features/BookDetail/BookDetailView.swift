@@ -301,9 +301,7 @@ struct BookDetailView: View {
             switch selectedTab {
             case .notes:
                 VoiceRecorderDockView(
-                    isRecording: recorder.isRecording,
-                    elapsedSeconds: recorder.elapsedSeconds,
-                    liveWaveform: recorder.liveWaveform,
+                    recorder: recorder,
                     onStartRecording: {
                         audioPlayer.stop()
                         activeError = nil
@@ -608,11 +606,13 @@ struct BookDetailView: View {
     }
 
     private func notesSection(palette: AppPalette) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let notes = filteredNotes
+
+        return VStack(alignment: .leading, spacing: 12) {
             askMyNotesButton(palette: palette)
 
             HStack {
-                Text("My notes (\(filteredNotes.count))")
+                Text("My notes (\(notes.count))")
                     .font(AppTypography.cardTitle)
                     .foregroundStyle(palette.textPrimary)
 
@@ -644,19 +644,15 @@ struct BookDetailView: View {
                 }
             }
 
-            if filteredNotes.isEmpty {
+            if notes.isEmpty {
                 emptyNotesCard(palette: palette)
             } else {
                 LazyVStack(spacing: 12) {
-                    ForEach(filteredNotes, id: \.id) { note in
-                        let isThisNoteActive = audioPlayer.playingNoteID == note.id
+                    ForEach(notes, id: \.id) { note in
                         let hasNoteText = !note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         BookNoteCardView(
                             note: note,
-                            isPlaying: isThisNoteActive && audioPlayer.isPlaying,
-                            isLoadingAudio: audioPlayer.loadingNoteID == note.id,
-                            playbackProgress: isThisNoteActive ? audioPlayer.progress : 0,
-                            currentPlaybackTime: isThisNoteActive ? audioPlayer.currentTime : 0,
+                            audioPlayer: audioPlayer,
                             hasAIConsent: hasAIConsent,
                             isSummarizing: syncCoordinator?.summarizingNoteIDs.contains(note.id) ?? false,
                             canRefreshSummary: hasAIConsent && syncCoordinator != nil && hasNoteText,
@@ -1068,7 +1064,9 @@ struct BookDetailView: View {
 
         if let syncCoordinator {
             let audioURL: URL
-            if let localPath = note.localAudioPath, FileManager.default.fileExists(atPath: localPath) {
+            if let localPath = note.localAudioPath,
+               !localPath.isEmpty,
+               await VoiceAudioPlayerController.fileExists(atPath: localPath) {
                 audioURL = URL(fileURLWithPath: localPath)
             } else {
                 do {
@@ -1091,7 +1089,10 @@ struct BookDetailView: View {
             return
         }
 
-        if let localPath = note.localAudioPath, FileManager.default.fileExists(atPath: localPath), preferOnDeviceSpeech {
+        if preferOnDeviceSpeech,
+           let localPath = note.localAudioPath,
+           !localPath.isEmpty,
+           await VoiceAudioPlayerController.fileExists(atPath: localPath) {
             let fileURL = URL(fileURLWithPath: localPath)
             let transcript = try? await AppleSpeechAnalyzerTranscriber.shared.transcribeFile(
                 at: fileURL,

@@ -8,6 +8,7 @@ import ReflectionReadCore
 @Observable
 final class VoiceAudioPlayerController {
     typealias DownloadAudioAction = @MainActor (String) async throws(APIError) -> URL
+    typealias FileExistsAction = @Sendable (String) async -> Bool
 
     private static let logger = Logger(
         subsystem: "com.rustatian.reflectionread",
@@ -23,6 +24,7 @@ final class VoiceAudioPlayerController {
     var errorMessage: String?
 
     private let downloadAudioAction: DownloadAudioAction
+    private let fileExistsAction: FileExistsAction
     private var player: AVAudioPlayer?
     private var playerDelegate: PlayerDelegate?
     private var downloadTask: Task<URL, Error>?
@@ -31,8 +33,12 @@ final class VoiceAudioPlayerController {
     private var routeChangeObserver: NSObjectProtocol?
     private var playbackGeneration = 0
 
-    init(downloadAudio: @escaping DownloadAudioAction) {
+    init(
+        downloadAudio: @escaping DownloadAudioAction,
+        fileExists: @escaping FileExistsAction = VoiceAudioPlayerController.fileExists(atPath:)
+    ) {
         self.downloadAudioAction = downloadAudio
+        self.fileExistsAction = fileExists
     }
 
     isolated deinit {
@@ -84,23 +90,25 @@ final class VoiceAudioPlayerController {
         stop()
         playbackGeneration += 1
         let generation = playbackGeneration
+        loadingNoteID = noteID
+        defer {
+            if playbackGeneration == generation {
+                loadingNoteID = nil
+                downloadTask = nil
+            }
+        }
 
         let audioURL: URL
-        if let localAudioPath, !localAudioPath.isEmpty, FileManager.default.fileExists(atPath: localAudioPath) {
+        if let localAudioPath, !localAudioPath.isEmpty, await fileExistsAction(localAudioPath) {
+            guard !Task.isCancelled, playbackGeneration == generation else { return }
             audioURL = URL(fileURLWithPath: localAudioPath)
         } else {
-            loadingNoteID = noteID
+            guard !Task.isCancelled, playbackGeneration == generation else { return }
             let action = downloadAudioAction
             let task = Task<URL, Error> {
                 try await action(noteID)
             }
             downloadTask = task
-            defer {
-                if playbackGeneration == generation {
-                    loadingNoteID = nil
-                    downloadTask = nil
-                }
-            }
             do {
                 audioURL = try await task.value
             } catch APIError.cancelled, is CancellationError {
@@ -122,10 +130,18 @@ final class VoiceAudioPlayerController {
         do {
             try await AudioSessionManager.shared.activateForPlayback()
             guard !Task.isCancelled, playbackGeneration == generation else {
-                await AudioSessionManager.shared.deactivate()
+                if playbackGeneration == generation {
+                    await AudioSessionManager.shared.deactivate()
+                }
                 return
             }
-            let audioPlayer = try AVAudioPlayer(contentsOf: audioURL)
+            let audioPlayer = try await Self.preparePlayer(contentsOf: audioURL)
+            guard !Task.isCancelled, playbackGeneration == generation else {
+                if playbackGeneration == generation {
+                    await AudioSessionManager.shared.deactivate()
+                }
+                return
+            }
             let delegate = PlayerDelegate(
                 onFinish: { [weak self] in
                     self?.stop()
@@ -136,7 +152,6 @@ final class VoiceAudioPlayerController {
                 }
             )
             audioPlayer.delegate = delegate
-            audioPlayer.prepareToPlay()
             guard audioPlayer.play() else {
                 stop()
                 errorMessage = "Could not start audio playback."
@@ -153,10 +168,16 @@ final class VoiceAudioPlayerController {
 
             installSessionObservers()
             startProgressLoop()
+        } catch is CancellationError {
+            if playbackGeneration == generation {
+                await AudioSessionManager.shared.deactivate()
+            }
         } catch {
-            Self.logger.error("Voice playback failed: \(error.localizedDescription, privacy: .private)")
-            errorMessage = "Could not open the voice recording."
-            stop()
+            if playbackGeneration == generation {
+                Self.logger.error("Voice playback failed: \(error.localizedDescription, privacy: .private)")
+                errorMessage = "Could not open the voice recording."
+                stop()
+            }
         }
     }
 
@@ -192,6 +213,24 @@ final class VoiceAudioPlayerController {
         }
     }
 
+    nonisolated static func fileExists(atPath path: String) async -> Bool {
+        let task = Task.detached(priority: .userInitiated) {
+            FileManager.default.fileExists(atPath: path)
+        }
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private nonisolated static func preparePlayer(contentsOf url: URL) async throws -> sending AVAudioPlayer {
+        try Task.checkCancellation()
+        let audioPlayer = try AVAudioPlayer(contentsOf: url)
+        audioPlayer.prepareToPlay()
+        return audioPlayer
+    }
+
     private func startProgressLoop() {
         progressTask?.cancel()
         progressTask = Task { [weak self] in
@@ -200,9 +239,19 @@ final class VoiceAudioPlayerController {
                 guard !Task.isCancelled, let self, let player = self.player, self.isPlaying else {
                     break
                 }
-                self.currentTime = player.currentTime
-                self.duration = player.duration
-                self.progress = player.duration > 0 ? min(1, max(0, player.currentTime / player.duration)) : 0
+                let nextTime = player.currentTime
+                let nextDuration = player.duration
+                let nextProgress = nextDuration > 0 ? min(1, max(0, nextTime / nextDuration)) : 0
+
+                if nextTime != self.currentTime {
+                    self.currentTime = nextTime
+                }
+                if nextDuration != self.duration {
+                    self.duration = nextDuration
+                }
+                if nextProgress != self.progress {
+                    self.progress = nextProgress
+                }
             }
         }
     }

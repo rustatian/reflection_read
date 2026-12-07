@@ -3,9 +3,7 @@ import SwiftUI
 struct VoiceRecorderDockView: View {
     @Environment(\.colorScheme) private var colorScheme
 
-    let isRecording: Bool
-    let elapsedSeconds: Int
-    let liveWaveform: [Float]
+    let recorder: VoiceRecorderController
     let onStartRecording: () -> Void
     let onStopAndSave: () -> Void
     let onCancelRecording: () -> Void
@@ -18,8 +16,13 @@ struct VoiceRecorderDockView: View {
         let palette = AppPalette.forColorScheme(colorScheme)
 
         Group {
-            if isRecording {
-                recordingControls(palette: palette)
+            if recorder.isRecording {
+                VoiceRecorderActiveControlsView(
+                    recorder: recorder,
+                    palette: palette,
+                    onStopAndSave: onStopAndSave,
+                    onCancelRecording: onCancelRecording
+                )
             } else {
                 idleControls(palette: palette)
             }
@@ -86,12 +89,20 @@ struct VoiceRecorderDockView: View {
                 .buttonStyle(.plain)
         }
     }
+}
 
-    private func recordingControls(palette: AppPalette) -> some View {
+private struct VoiceRecorderActiveControlsView: View {
+    let recorder: VoiceRecorderController
+    let palette: AppPalette
+    let onStopAndSave: () -> Void
+    let onCancelRecording: () -> Void
+
+    var body: some View {
+        let elapsedSeconds = recorder.elapsedSeconds
         let remaining = max(0, WaveformPeakSampler.maxRecordingDurationSec - elapsedSeconds)
         let isNearLimit = remaining <= 30
 
-        return HStack(spacing: 10) {
+        HStack(spacing: 10) {
             Button("Cancel recording", systemImage: "xmark", action: onCancelRecording)
                 .labelStyle(.iconOnly)
                 .font(.system(size: 15, weight: .semibold))
@@ -117,7 +128,7 @@ struct VoiceRecorderDockView: View {
                 }
 
                 WaveformBarsView(
-                    peaks: Array(liveWaveform.suffix(22)),
+                    peaks: Array(recorder.liveWaveform.suffix(22)),
                     progress: 1.0,
                     activeColor: palette.voiceWaveform,
                     inactiveColor: palette.voiceWaveform.opacity(0.55),
