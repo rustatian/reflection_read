@@ -39,6 +39,7 @@ const (
 	maxSkillNameRunes     = 60
 	maxProfileFieldRunes  = 1_000
 	skillSuggestTimeout   = 20 * time.Second
+	noteSummaryTimeout    = 20 * time.Second
 	transcribeCallTimeout = 60 * time.Second
 	generateCallTimeout   = 60 * time.Second
 )
@@ -60,6 +61,8 @@ type ServiceConfig struct {
 	ProReflectionsLimit    int
 	FreeInsightsLimit      int
 	ProInsightsLimit       int
+	FreeNoteSummariesLimit int
+	ProNoteSummariesLimit  int
 	DailyAICostLimitMicros int64
 	Logger                 *slog.Logger
 	Now                    func() time.Time
@@ -75,6 +78,8 @@ type Service struct {
 	proReflectionsLimit    int
 	freeInsightsLimit      int
 	proInsightsLimit       int
+	freeNoteSummariesLimit int
+	proNoteSummariesLimit  int
 	dailyAICostLimitMicros int64
 	logger                 *slog.Logger
 	now                    func() time.Time
@@ -148,6 +153,13 @@ type SkillsInput struct {
 	Subjects []string
 }
 
+// SummarizeNoteInput carries transient note text and book metadata for one-sentence summarization.
+type SummarizeNoteInput struct {
+	Content    string
+	BookTitle  string
+	BookAuthor string
+}
+
 // NewService constructs a stateless AiService.
 func NewService(cfg *ServiceConfig) *Service {
 	defaults := auth.DefaultQuotaLimits()
@@ -158,6 +170,8 @@ func NewService(cfg *ServiceConfig) *Service {
 		proReflectionsLimit:    defaults.ProReflections,
 		freeInsightsLimit:      defaults.FreeInsights,
 		proInsightsLimit:       defaults.ProInsights,
+		freeNoteSummariesLimit: defaults.FreeNoteSummaries,
+		proNoteSummariesLimit:  defaults.ProNoteSummaries,
 		dailyAICostLimitMicros: db.DefaultDailyAICostLimitMicros,
 		logger:                 slog.Default(),
 		now:                    time.Now,
@@ -188,6 +202,12 @@ func NewService(cfg *ServiceConfig) *Service {
 	}
 	if cfg.ProInsightsLimit > 0 {
 		svc.proInsightsLimit = cfg.ProInsightsLimit
+	}
+	if cfg.FreeNoteSummariesLimit > 0 {
+		svc.freeNoteSummariesLimit = cfg.FreeNoteSummariesLimit
+	}
+	if cfg.ProNoteSummariesLimit > 0 {
+		svc.proNoteSummariesLimit = cfg.ProNoteSummariesLimit
 	}
 	if cfg.DailyAICostLimitMicros > 0 {
 		svc.dailyAICostLimitMicros = cfg.DailyAICostLimitMicros
@@ -303,6 +323,33 @@ func (s *Service) SuggestBookSkills(ctx context.Context, userID uuid.UUID, in *S
 	return res, nil
 }
 
+// SummarizeNote checks monthly quota and daily cost limit, summarizes a note in memory, and records non-content usage.
+func (s *Service) SummarizeNote(ctx context.Context, userID uuid.UUID, in *SummarizeNoteInput) (*SummarizeNoteResult, error) {
+	if s.provider == nil {
+		return nil, errors.New("ai provider is not configured")
+	}
+	validated, err := validateSummarizeNoteInput(in)
+	if err != nil {
+		return nil, err
+	}
+
+	now := s.now().UTC()
+	if err := s.checkNoteSummaryQuotaAndDailyCost(ctx, userID, now); err != nil {
+		return nil, err
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, noteSummaryTimeout)
+	defer cancel()
+
+	res, err := s.provider.SummarizeNote(callCtx, validated)
+	if err != nil {
+		return nil, err
+	}
+
+	s.recordUsageBestEffort(ctx, userID, "summarize_note", 0, res.Usage)
+	return res, nil
+}
+
 func (s *Service) checkVoiceQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, requestedSec int32, now time.Time) error {
 	if s.pool == nil {
 		return nil
@@ -341,6 +388,10 @@ func (s *Service) checkReflectionQuotaAndDailyCost(ctx context.Context, userID u
 
 func (s *Service) checkInsightQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, now time.Time) error {
 	return s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "insight", s.freeInsightsLimit, s.proInsightsLimit, "monthly insight quota reached")
+}
+
+func (s *Service) checkNoteSummaryQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, now time.Time) error {
+	return s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "summarize_note", s.freeNoteSummariesLimit, s.proNoteSummariesLimit, "monthly note summary quota reached")
 }
 
 func (s *Service) checkOperationCountQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, now time.Time, operation string, freeLimit, proLimit int, exceededMsg string) error {
@@ -589,6 +640,30 @@ func validateSkillsInput(in *SkillsInput) (*SkillsInput, error) {
 		Title:    title,
 		Author:   author,
 		Subjects: trimList(in.Subjects, maxSubjects, maxSubjectRunes),
+	}, nil
+}
+
+func validateSummarizeNoteInput(in *SummarizeNoteInput) (*SummarizeNoteInput, error) {
+	if in == nil {
+		return nil, fmt.Errorf("%w: input is required", ErrInvalidInput)
+	}
+	content := strings.TrimSpace(in.Content)
+	contentRunes := utf8.RuneCountInString(content)
+	if contentRunes < 1 || contentRunes > maxNoteSummaryContentRunes {
+		return nil, fmt.Errorf("%w: content must be 1 to %d characters", ErrInvalidInput, maxNoteSummaryContentRunes)
+	}
+	title := strings.TrimSpace(in.BookTitle)
+	author := strings.TrimSpace(in.BookAuthor)
+	if utf8.RuneCountInString(title) > maxTitleRunes {
+		return nil, fmt.Errorf("%w: book_title must be at most %d characters", ErrInvalidInput, maxTitleRunes)
+	}
+	if utf8.RuneCountInString(author) > maxAuthorRunes {
+		return nil, fmt.Errorf("%w: book_author must be at most %d characters", ErrInvalidInput, maxAuthorRunes)
+	}
+	return &SummarizeNoteInput{
+		Content:    content,
+		BookTitle:  title,
+		BookAuthor: author,
 	}, nil
 }
 

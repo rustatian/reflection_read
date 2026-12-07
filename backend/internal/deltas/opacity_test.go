@@ -203,6 +203,13 @@ func (p opacityAIProvider) SuggestBookSkills(_ context.Context, _ *ai.SkillsInpu
 	}, nil
 }
 
+func (p opacityAIProvider) SummarizeNote(_ context.Context, _ *ai.SummarizeNoteInput) (*ai.SummarizeNoteResult, error) {
+	return &ai.SummarizeNoteResult{
+		Summary: p.reflection.SummaryShort,
+		Usage:   ai.Usage{Model: ai.DefaultSkillModel, InputTokens: 50, OutputTokens: 12, CostMicros: 10},
+	}, nil
+}
+
 func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 	pool := openAppPool(t)
 	now := time.Date(2026, 12, 5, 19, 30, 0, 0, time.UTC)
@@ -454,6 +461,16 @@ func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 		t.Fatalf("SuggestBookSkills: %v", err)
 	}
 
+	sumReq := connect.NewRequest(&reflectionreadv1.SummarizeNoteRequest{
+		Content:    sentinelPolishNote,
+		BookTitle:  sentinelBookTitle,
+		BookAuthor: sentinelAuthor,
+	})
+	withAuth(sumReq)
+	if _, err := aiCli.SummarizeNote(t.Context(), sumReq); err != nil {
+		t.Fatalf("SummarizeNote: %v", err)
+	}
+
 	// 5. Inspect raw PostgreSQL bytes, GCS object bytes, and server logs for zero plaintext or raw media leakage.
 	forbidden := [][]byte{
 		[]byte(sentinelBookTitle),
@@ -533,8 +550,8 @@ func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 		if err := tx.QueryRow(t.Context(), "SELECT count(*) FROM usage_ledger WHERE user_id = $1", uid.String()).Scan(&usageCount); err != nil {
 			return fmt.Errorf("count usage_ledger: %w", err)
 		}
-		if usageCount != 4 {
-			t.Fatalf("usage_ledger row count = %d, want 4 (transcribe + reflect + insight + suggest_skills)", usageCount)
+		if usageCount != 5 {
+			t.Fatalf("usage_ledger row count = %d, want 5 (transcribe + reflect + insight + suggest_skills + summarize_note)", usageCount)
 		}
 		return nil
 	}); err != nil {

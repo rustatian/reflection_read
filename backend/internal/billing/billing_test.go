@@ -883,6 +883,10 @@ func (stubAIProvider) SuggestBookSkills(context.Context, *ai.SkillsInput) (*ai.S
 	return &ai.SkillsResult{Skills: []string{"Systems"}, Usage: ai.Usage{Model: ai.DefaultSkillModel}}, nil
 }
 
+func (stubAIProvider) SummarizeNote(context.Context, *ai.SummarizeNoteInput) (*ai.SummarizeNoteResult, error) {
+	return &ai.SummarizeNoteResult{Summary: "Summary", Usage: ai.Usage{Model: ai.DefaultSkillModel}}, nil
+}
+
 type billingTestHarness struct {
 	pool          *pgxpool.Pool
 	rc            *fakeSubscriberClient
@@ -942,14 +946,16 @@ func newBillingHarness(t *testing.T, initialNow time.Time) *billingTestHarness {
 		Logger:      logger,
 	})
 	aiSvc := ai.NewService(&ai.ServiceConfig{
-		Pool:                  pool,
-		Provider:              stubAIProvider{},
-		FreeVoiceMinutesLimit: limits.FreeVoiceMinutes,
-		ProVoiceMinutesLimit:  limits.ProVoiceMinutes,
-		FreeReflectionsLimit:  limits.FreeReflections,
-		ProReflectionsLimit:   limits.ProReflections,
-		Now:                   h.currentNow,
-		Logger:                logger,
+		Pool:                   pool,
+		Provider:               stubAIProvider{},
+		FreeVoiceMinutesLimit:  limits.FreeVoiceMinutes,
+		ProVoiceMinutesLimit:   limits.ProVoiceMinutes,
+		FreeReflectionsLimit:   limits.FreeReflections,
+		ProReflectionsLimit:    limits.ProReflections,
+		FreeNoteSummariesLimit: limits.FreeNoteSummaries,
+		ProNoteSummariesLimit:  limits.ProNoteSummaries,
+		Now:                    h.currentNow,
+		Logger:                 logger,
 	})
 	billingSvc := billing.NewService(&billing.ServiceConfig{
 		Pool:                 pool,

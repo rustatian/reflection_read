@@ -146,6 +146,10 @@ func (stubAIProvider) SuggestBookSkills(context.Context, *ai.SkillsInput) (*ai.S
 	return &ai.SkillsResult{Skills: []string{"Systems"}}, nil
 }
 
+func (stubAIProvider) SummarizeNote(context.Context, *ai.SummarizeNoteInput) (*ai.SummarizeNoteResult, error) {
+	return &ai.SummarizeNoteResult{Summary: "Summary"}, nil
+}
+
 func TestMeGetConsentLifecycleAndAIGating(t *testing.T) {
 	pool := openAppPool(t)
 	now := time.Date(2026, 12, 5, 14, 0, 0, 0, time.UTC)
@@ -216,11 +220,20 @@ func TestMeGetConsentLifecycleAndAIGating(t *testing.T) {
 		t.Fatalf("unexpected initial profile: %+v", getResp.Msg.GetProfile())
 	}
 
+	if !slices.Contains(me.AIProcedures(), reflectionreadv1connect.AiServiceSummarizeNoteProcedure) {
+		t.Fatalf("AIProcedures() missing %s", reflectionreadv1connect.AiServiceSummarizeNoteProcedure)
+	}
+
 	// 2. Without AI consent, AiService RPC fails with CodeFailedPrecondition.
 	sReq := connect.NewRequest(&reflectionreadv1.SuggestBookSkillsRequest{Title: "DDIA", Author: "Martin Kleppmann"})
 	withAuth(sReq)
 	if _, err := aiCli.SuggestBookSkills(t.Context(), sReq); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("unconsented SuggestBookSkills code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
+	}
+	sumReq := connect.NewRequest(&reflectionreadv1.SummarizeNoteRequest{Content: "Boundaries protect energy."})
+	withAuth(sumReq)
+	if _, err := aiCli.SummarizeNote(t.Context(), sumReq); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("unconsented SummarizeNote code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
 	}
 
 	// 3. RecordAiConsent rejects blank consent_version and succeeds with valid version (idempotent on retry).
@@ -261,6 +274,11 @@ func TestMeGetConsentLifecycleAndAIGating(t *testing.T) {
 	withAuth(sReq3)
 	if _, err := aiCli.SuggestBookSkills(t.Context(), sReq3); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("post-revoke SuggestBookSkills code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
+	}
+	sumReq2 := connect.NewRequest(&reflectionreadv1.SummarizeNoteRequest{Content: "Boundaries protect energy."})
+	withAuth(sumReq2)
+	if _, err := aiCli.SummarizeNote(t.Context(), sumReq2); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("post-revoke SummarizeNote code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
 	}
 
 	var actions []string

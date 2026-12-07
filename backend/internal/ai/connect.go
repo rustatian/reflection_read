@@ -189,6 +189,28 @@ func (h *connectHandler) SuggestBookSkills(
 	}), nil
 }
 
+func (h *connectHandler) SummarizeNote(
+	ctx context.Context,
+	req *connect.Request[reflectionreadv1.SummarizeNoteRequest],
+) (*connect.Response[reflectionreadv1.SummarizeNoteResponse], error) {
+	userID, ok := auth.UserIDFromContext(ctx)
+	if !ok {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
+	}
+
+	res, err := h.svc.SummarizeNote(ctx, userID, &SummarizeNoteInput{
+		Content:    req.Msg.GetContent(),
+		BookTitle:  req.Msg.GetBookTitle(),
+		BookAuthor: req.Msg.GetBookAuthor(),
+	})
+	if err != nil {
+		return nil, h.mapError(ctx, "summarize note", err)
+	}
+	return connect.NewResponse(&reflectionreadv1.SummarizeNoteResponse{
+		Summary: res.Summary,
+	}), nil
+}
+
 func (h *connectHandler) mapError(ctx context.Context, op string, err error) error {
 	switch {
 	case errors.Is(err, ErrInvalidInput):

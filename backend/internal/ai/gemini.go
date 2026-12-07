@@ -25,16 +25,18 @@ const (
 	defaultSkillInputMicrosPerMillion  int64 = 100_000
 	defaultSkillOutputMicrosPerMillion int64 = 400_000
 
-	maxTranscriptRunes       = 20_000
-	maxSectionTextRunes      = 4_000
-	maxSummaryShortRunes     = 1_000
-	maxActionTextRunes       = 500
-	maxKeyInsightRunes       = 1_000
-	minSuggestedActionsCount = 1
-	maxSuggestedActionsCount = 3
-	minSuggestedSkillsCount  = 3
-	maxSuggestedSkillsCount  = 4
-	maxSuggestedSkillRunes   = 60
+	maxTranscriptRunes         = 20_000
+	maxSectionTextRunes        = 4_000
+	maxSummaryShortRunes       = 1_000
+	maxActionTextRunes         = 500
+	maxKeyInsightRunes         = 1_000
+	maxNoteSummaryContentRunes = 20_000
+	maxNoteSummaryRunes        = 240
+	minSuggestedActionsCount   = 1
+	maxSuggestedActionsCount   = 3
+	minSuggestedSkillsCount    = 3
+	maxSuggestedSkillsCount    = 4
+	maxSuggestedSkillRunes     = 60
 )
 
 // Provider executes stateless EU Vertex AI operations in memory without storing payloads.
@@ -43,6 +45,7 @@ type Provider interface {
 	GenerateReflection(ctx context.Context, in *ReflectInput) (*ReflectResult, error)
 	GenerateInsight(ctx context.Context, in *InsightInput) (*InsightResult, error)
 	SuggestBookSkills(ctx context.Context, in *SkillsInput) (*SkillsResult, error)
+	SummarizeNote(ctx context.Context, in *SummarizeNoteInput) (*SummarizeNoteResult, error)
 }
 
 // GeminiConfig configures the Vertex AI Gemini client for stateless AiService RPCs.
@@ -88,6 +91,12 @@ type InsightResult struct {
 type SkillsResult struct {
 	Skills []string
 	Usage  Usage
+}
+
+// SummarizeNoteResult holds a concise one-sentence note summary and token usage.
+type SummarizeNoteResult struct {
+	Summary string
+	Usage   Usage
 }
 
 // GeminiClient calls Vertex AI Gemini synchronously using in-memory inputs only.
@@ -333,6 +342,65 @@ func (g *GeminiClient) SuggestBookSkills(ctx context.Context, in *SkillsInput) (
 	}, nil
 }
 
+type structuredNoteSummaryJSON struct {
+	Summary string `json:"summary"`
+}
+
+// SummarizeNote returns one concise sentence capturing the single main idea of a reader note.
+func (g *GeminiClient) SummarizeNote(ctx context.Context, in *SummarizeNoteInput) (*SummarizeNoteResult, error) {
+	var prompt strings.Builder
+	prompt.WriteString("Summarize the reader's book note into one concise sentence (at most 20 words) capturing its single main idea.\n")
+	prompt.WriteString("Use the exact same language as the note. Stay strictly faithful to what the reader wrote or said without inventing claims or importing outside facts from the book.\n")
+	prompt.WriteString("Write plain prose with no quotation marks, no bullets, no markdown, and no meta prefixes such as 'The reader says'.\n")
+	if title := strings.TrimSpace(in.BookTitle); title != "" {
+		fmt.Fprintf(&prompt, "Book title (context only): %s\n", title)
+	}
+	if author := strings.TrimSpace(in.BookAuthor); author != "" {
+		fmt.Fprintf(&prompt, "Book author (context only): %s\n", author)
+	}
+	fmt.Fprintf(&prompt, "\nNote:\n%s", in.Content)
+
+	genCfg := &genai.GenerateContentConfig{
+		MaxOutputTokens:  256,
+		ResponseMIMEType: "application/json",
+		ResponseSchema: &genai.Schema{
+			Type: genai.TypeObject,
+			Properties: map[string]*genai.Schema{
+				"summary": {
+					Type:        genai.TypeString,
+					Description: "One concise sentence summarizing the single main idea of the note in the same language.",
+				},
+			},
+			Required: []string{"summary"},
+		},
+	}
+
+	resp, err := g.client.Models.GenerateContent(
+		ctx,
+		g.skillModel,
+		[]*genai.Content{genai.NewContentFromText(prompt.String(), genai.RoleUser)},
+		genCfg,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("gemini summarize note: %w", err)
+	}
+
+	var parsed structuredNoteSummaryJSON
+	if err := json.Unmarshal([]byte(resp.Text()), &parsed); err != nil {
+		return nil, fmt.Errorf("decode gemini note summary output: %w", err)
+	}
+
+	cleaned := normalizeNoteSummary(parsed.Summary)
+	if cleaned == "" {
+		return nil, errors.New("gemini returned empty note summary")
+	}
+
+	return &SummarizeNoteResult{
+		Summary: cleaned,
+		Usage:   usageFromResponse(g.skillModel, resp, defaultSkillInputMicrosPerMillion, defaultSkillOutputMicrosPerMillion),
+	}, nil
+}
+
 func reflectionResponseSchema() *genai.Schema {
 	return &genai.Schema{
 		Type: genai.TypeObject,
@@ -525,6 +593,41 @@ func normalizeSkills(raw []string) []string {
 		}
 	}
 	return out
+}
+
+func normalizeNoteSummary(raw string) string {
+	collapsed := strings.Join(strings.Fields(raw), " ")
+	unquoted := trimWrappingQuotes(collapsed)
+	return truncateRunes(strings.TrimSpace(unquoted), maxNoteSummaryRunes)
+}
+
+func trimWrappingQuotes(s string) string {
+	pairs := [][2]string{
+		{`"`, `"`},
+		{`'`, `'`},
+		{`“`, `”`},
+		{`„`, `”`},
+		{`«`, `»`},
+	}
+	for {
+		trimmed := strings.TrimSpace(s)
+		changed := false
+		for _, pair := range pairs {
+			inner, hasPrefix := strings.CutPrefix(trimmed, pair[0])
+			if !hasPrefix {
+				continue
+			}
+			inner, hasSuffix := strings.CutSuffix(inner, pair[1])
+			if hasSuffix {
+				s = inner
+				changed = true
+				break
+			}
+		}
+		if !changed {
+			return trimmed
+		}
+	}
 }
 
 func truncateRunes(s string, limit int) string {
