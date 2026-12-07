@@ -721,6 +721,30 @@ extension SyncEngine {
                 )
             }
 
+        case .quote:
+            guard let quote = try fetchQuote(id: recordID) else { return nil }
+            currentVersion = quote.recordVersion
+            updatedAt = quote.updatedAt
+            deletedAt = quote.deletedAt
+            if isDelete || quote.deletedAt != nil {
+                envelope = .tombstone(entityType: .quote, deletedAt: quote.deletedAt ?? quote.updatedAt, updatedAt: quote.updatedAt)
+            } else {
+                envelope = EncryptedRecordEnvelope(
+                    entityType: .quote,
+                    updatedAt: quote.updatedAt,
+                    payload: .quote(
+                        QuoteRecordPayload(
+                            id: quote.id,
+                            userBookID: quote.userBookID,
+                            text: quote.text,
+                            location: quote.location,
+                            note: quote.note,
+                            createdAt: quote.createdAt
+                        )
+                    )
+                )
+            }
+
         case .reflection:
             guard let reflection = try fetchReflection(id: recordID) else { return nil }
             currentVersion = reflection.recordVersion
@@ -876,6 +900,11 @@ extension SyncEngine {
             if let note = try fetchNote(id: recordID) {
                 note.recordVersion = max(note.recordVersion, nextVersion)
                 note.syncSeq = max(note.syncSeq, syncSeq)
+            }
+        case .quote:
+            if let quote = try fetchQuote(id: recordID) {
+                quote.recordVersion = max(quote.recordVersion, nextVersion)
+                quote.syncSeq = max(quote.syncSeq, syncSeq)
             }
         case .reflection:
             if let reflection = try fetchReflection(id: recordID) {

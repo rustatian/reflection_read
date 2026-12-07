@@ -14,6 +14,7 @@ public enum LocalDataExportBuilder {
         let skills: [SkillPayload]
         let books: [BookPayload]
         let notes: [NotePayload]
+        let quotes: [QuotePayload]
         let reflections: [ReflectionPayload]
         let reflectionActions: [ActionPayload]
         let insights: [InsightPayload]
@@ -28,6 +29,7 @@ public enum LocalDataExportBuilder {
             case skills
             case books
             case notes
+            case quotes
             case reflections
             case reflectionActions = "reflection_actions"
             case insights
@@ -170,6 +172,28 @@ public enum LocalDataExportBuilder {
         }
     }
 
+    private struct QuotePayload: Encodable {
+        let id: String
+        let bookID: String
+        let text: String
+        let location: String?
+        let note: String?
+        let createdAt: Date
+        let updatedAt: Date
+        let deletedAt: Date?
+
+        enum CodingKeys: String, CodingKey {
+            case id
+            case bookID = "book_id"
+            case text
+            case location
+            case note
+            case createdAt = "created_at"
+            case updatedAt = "updated_at"
+            case deletedAt = "deleted_at"
+        }
+    }
+
     private struct ReflectionPayload: Encodable {
         let id: String
         let bookID: String
@@ -257,6 +281,7 @@ public enum LocalDataExportBuilder {
             let skills = try context.fetch(FetchDescriptor<LocalSkill>(sortBy: [SortDescriptor(\.id)]))
             let books = try context.fetch(FetchDescriptor<LocalBook>(sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]))
             let notes = try context.fetch(FetchDescriptor<LocalNote>(sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]))
+            let quotes = try context.fetch(FetchDescriptor<LocalQuote>(sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]))
             let reflections = try context.fetch(FetchDescriptor<LocalReflection>(sortBy: [SortDescriptor(\.userBookID), SortDescriptor(\.version), SortDescriptor(\.id)]))
             let actions = try context.fetch(FetchDescriptor<LocalReflectionAction>(sortBy: [SortDescriptor(\.userBookID), SortDescriptor(\.sortOrder), SortDescriptor(\.id)]))
             let insights = try context.fetch(FetchDescriptor<LocalInsightSnapshot>(sortBy: [SortDescriptor(\.periodRaw), SortDescriptor(\.id)]))
@@ -343,6 +368,18 @@ public enum LocalDataExportBuilder {
                         hasLocalAudioFile: hasLocalFile,
                         transcriptionStatus: $0.transcriptionStatusRaw,
                         transcriptionError: $0.transcriptionError,
+                        createdAt: $0.createdAt,
+                        updatedAt: $0.updatedAt,
+                        deletedAt: $0.deletedAt
+                    )
+                },
+                quotes: quotes.map {
+                    QuotePayload(
+                        id: $0.id,
+                        bookID: $0.userBookID,
+                        text: $0.text,
+                        location: $0.location,
+                        note: $0.note,
                         createdAt: $0.createdAt,
                         updatedAt: $0.updatedAt,
                         deletedAt: $0.deletedAt

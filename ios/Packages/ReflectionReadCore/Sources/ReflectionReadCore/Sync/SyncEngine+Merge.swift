@@ -107,6 +107,16 @@ extension SyncEngine {
                 pendingEntityKeys: pendingEntityKeys
             )
 
+        case .quote:
+            try applyRemoteQuoteEnvelope(
+                envelope,
+                record: record,
+                isTombstone: isTombstone,
+                deletedAt: effectiveDeletedAt,
+                pendingEntityKeys: pendingEntityKeys
+            )
+            return nil
+
         case .reflection:
             try applyRemoteReflectionEnvelope(
                 envelope,
@@ -223,6 +233,11 @@ extension SyncEngine {
                 action.deletedAt = existing.deletedAt
                 action.updatedAt = envelope.updatedAt
                 try prunePendingOutbox(entityType: .action, entityID: action.id)
+            }
+            for quote in try fetchQuotes(forBookID: record.recordID) where quote.deletedAt == nil {
+                quote.deletedAt = existing.deletedAt
+                quote.updatedAt = envelope.updatedAt
+                try prunePendingOutbox(entityType: .quote, entityID: quote.id)
             }
             return
         }
@@ -480,6 +495,59 @@ extension SyncEngine {
         action.deletedAt = nil
         action.recordVersion = max(action.recordVersion, Int64(record.version))
         action.syncSeq = max(action.syncSeq, record.syncSeq)
+    }
+
+    private func applyRemoteQuoteEnvelope(
+        _ envelope: EncryptedRecordEnvelope,
+        record: EncryptedRecordDTO,
+        isTombstone: Bool,
+        deletedAt: Date?,
+        pendingEntityKeys: Set<String>
+    ) throws(APIError) {
+        let key = entityKey(.quote, id: record.recordID)
+        let existing = try fetchQuote(id: record.recordID)
+
+        if let existing, shouldSkipStaleRemote(localSyncSeq: existing.syncSeq, localVersion: existing.recordVersion, remote: record) {
+            return
+        }
+
+        if isTombstone {
+            guard let existing else { return }
+            existing.deletedAt = deletedAt ?? envelope.updatedAt
+            existing.updatedAt = envelope.updatedAt
+            existing.recordVersion = max(existing.recordVersion, Int64(record.version))
+            existing.syncSeq = max(existing.syncSeq, record.syncSeq)
+            try prunePendingOutbox(entityType: .quote, entityID: record.recordID)
+            return
+        }
+
+        guard case let .quote(payload) = envelope.payload else { return }
+
+        if let existing, pendingEntityKeys.contains(key) {
+            let localWins = existing.deletedAt != nil ? existing.updatedAt >= envelope.updatedAt : existing.updatedAt > envelope.updatedAt
+            if localWins {
+                existing.recordVersion = max(existing.recordVersion, Int64(record.version))
+                existing.syncSeq = max(existing.syncSeq, record.syncSeq)
+                return
+            }
+            try prunePendingOutbox(entityType: .quote, entityID: record.recordID)
+        }
+
+        let quote = existing ?? {
+            let inserted = LocalQuote(id: payload.id, userBookID: payload.userBookID, text: payload.text)
+            modelContext.insert(inserted)
+            return inserted
+        }()
+
+        quote.userBookID = payload.userBookID
+        quote.text = payload.text
+        quote.location = payload.location
+        quote.note = payload.note
+        quote.createdAt = payload.createdAt
+        quote.updatedAt = envelope.updatedAt
+        quote.deletedAt = nil
+        quote.recordVersion = max(quote.recordVersion, Int64(record.version))
+        quote.syncSeq = max(quote.syncSeq, record.syncSeq)
     }
 
     private func applyRemoteInsightSnapshotEnvelope(
@@ -767,6 +835,22 @@ extension SyncEngine {
         let targetBookID = bookID
         let descriptor = FetchDescriptor<LocalNote>(predicate: #Predicate { $0.userBookID == targetBookID })
         do { return try modelContext.fetch(descriptor) } catch { throw .localStorageFailed("Could not fetch book notes.") }
+    }
+
+    func fetchAllQuotes() throws(APIError) -> [LocalQuote] {
+        do { return try modelContext.fetch(FetchDescriptor<LocalQuote>()) } catch { throw .localStorageFailed("Could not fetch quotes.") }
+    }
+
+    func fetchQuote(id: String) throws(APIError) -> LocalQuote? {
+        let targetID = id
+        let descriptor = FetchDescriptor<LocalQuote>(predicate: #Predicate { $0.id == targetID })
+        do { return try modelContext.fetch(descriptor).first } catch { throw .localStorageFailed("Could not fetch quote.") }
+    }
+
+    func fetchQuotes(forBookID bookID: String) throws(APIError) -> [LocalQuote] {
+        let targetBookID = bookID
+        let descriptor = FetchDescriptor<LocalQuote>(predicate: #Predicate { $0.userBookID == targetBookID })
+        do { return try modelContext.fetch(descriptor) } catch { throw .localStorageFailed("Could not fetch book quotes.") }
     }
 
     func fetchAllReflections() throws(APIError) -> [LocalReflection] {

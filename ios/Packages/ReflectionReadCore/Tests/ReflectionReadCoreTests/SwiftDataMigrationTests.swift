@@ -163,4 +163,77 @@ struct SwiftDataMigrationTests {
         #expect(migratedNote.recordVersion == 3)
         #expect(migratedNote.syncSeq == 13)
     }
+
+    @Test
+    func migratesPersistedV3StoreToV4WithLocalQuoteTable() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "swiftdata-v3-migration-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let storeURL = dir.appending(path: "reflection_read.store", directoryHint: .notDirectory)
+        let fixedDate = Date(timeIntervalSince1970: 1_795_000_000)
+
+        do {
+            let v3Schema = Schema(versionedSchema: ReflectionReadSchemaV3.self)
+            let v3Config = ModelConfiguration(schema: v3Schema, url: storeURL, cloudKitDatabase: .none)
+            let v3Container = try ModelContainer(for: v3Schema, configurations: [v3Config])
+            let v3Context = ModelContext(v3Container)
+
+            v3Context.insert(
+                LocalBook(
+                    id: "01950000-0000-7000-8000-000000000301",
+                    title: "Deep Work",
+                    author: "Cal Newport",
+                    status: .reading,
+                    notesCount: 1,
+                    createdAt: fixedDate,
+                    updatedAt: fixedDate,
+                    syncSeq: 20,
+                    recordVersion: 2
+                )
+            )
+            v3Context.insert(
+                LocalNote(
+                    id: "01950000-0000-7000-8000-000000000302",
+                    userBookID: "01950000-0000-7000-8000-000000000301",
+                    kind: .text,
+                    content: "Clarity about what matters provides clarity about what does not.",
+                    aiSummary: "Focus clarifies priorities.",
+                    transcriptionStatus: .ready,
+                    createdAt: fixedDate,
+                    updatedAt: fixedDate,
+                    contentUpdatedAt: fixedDate,
+                    syncSeq: 21,
+                    recordVersion: 3
+                )
+            )
+            try v3Context.save()
+        }
+
+        let v4Container = try ModelContainerFactory.makePersistentContainer(storeURL: storeURL)
+        let v4Context = ModelContext(v4Container)
+
+        let notes = try v4Context.fetch(FetchDescriptor<LocalNote>())
+        #expect(notes.count == 1)
+        #expect(notes.first?.aiSummary == "Focus clarifies priorities.")
+
+        v4Context.insert(
+            LocalQuote(
+                id: "01950000-0000-7000-8000-000000000303",
+                userBookID: "01950000-0000-7000-8000-000000000301",
+                text: "What we choose to focus on and what we choose to ignore defines the quality of our life.",
+                location: "p. 14",
+                note: "Key anchor line",
+                createdAt: fixedDate,
+                updatedAt: fixedDate
+            )
+        )
+        try v4Context.save()
+
+        let quotes = try v4Context.fetch(FetchDescriptor<LocalQuote>())
+        #expect(quotes.count == 1)
+        #expect(quotes.first?.location == "p. 14")
+        #expect(quotes.first?.note == "Key anchor line")
+    }
 }

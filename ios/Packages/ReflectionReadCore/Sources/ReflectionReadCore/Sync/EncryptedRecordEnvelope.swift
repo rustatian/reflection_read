@@ -3,6 +3,7 @@ import Foundation
 public enum EncryptedRecordType: String, Codable, Sendable, Equatable, CaseIterable {
     case book
     case note
+    case quote
     case reflection
     case action
     case insightSnapshot = "insight_snapshot"
@@ -13,6 +14,7 @@ public enum EncryptedRecordType: String, Codable, Sendable, Equatable, CaseItera
         switch self {
         case .book: .book
         case .note: .note
+        case .quote: .quote
         case .reflection: .reflection
         case .action: .action
         case .insightSnapshot: .insightSnapshot
@@ -151,6 +153,40 @@ public struct NoteRecordPayload: Codable, Sendable, Equatable {
         self.transcriptionError = transcriptionError
         self.createdAt = createdAt
         self.contentUpdatedAt = contentUpdatedAt
+    }
+}
+
+public struct QuoteRecordPayload: Codable, Sendable, Equatable {
+    public let id: String
+    public let userBookID: String
+    public let text: String
+    public let location: String?
+    public let note: String?
+    public let createdAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case userBookID = "user_book_id"
+        case text
+        case location
+        case note
+        case createdAt = "created_at"
+    }
+
+    public init(
+        id: String,
+        userBookID: String,
+        text: String,
+        location: String? = nil,
+        note: String? = nil,
+        createdAt: Date
+    ) {
+        self.id = id
+        self.userBookID = userBookID
+        self.text = text
+        self.location = location
+        self.note = note
+        self.createdAt = createdAt
     }
 }
 
@@ -319,6 +355,7 @@ public struct SkillRecordPayload: Codable, Sendable, Equatable {
 public enum EncryptedRecordPayload: Sendable, Equatable {
     case book(BookRecordPayload)
     case note(NoteRecordPayload)
+    case quote(QuoteRecordPayload)
     case reflection(ReflectionRecordPayload)
     case action(ActionRecordPayload)
     case insightSnapshot(InsightSnapshotRecordPayload)
@@ -393,6 +430,8 @@ public struct EncryptedRecordEnvelope: Codable, Sendable, Equatable {
             self.payload = .book(try container.decode(BookRecordPayload.self, forKey: .payload))
         case .note:
             self.payload = .note(try container.decode(NoteRecordPayload.self, forKey: .payload))
+        case .quote:
+            self.payload = .quote(try container.decode(QuoteRecordPayload.self, forKey: .payload))
         case .reflection:
             self.payload = .reflection(try container.decode(ReflectionRecordPayload.self, forKey: .payload))
         case .action:
@@ -419,6 +458,8 @@ public struct EncryptedRecordEnvelope: Codable, Sendable, Equatable {
         case let .book(value):
             try container.encode(value, forKey: .payload)
         case let .note(value):
+            try container.encode(value, forKey: .payload)
+        case let .quote(value):
             try container.encode(value, forKey: .payload)
         case let .reflection(value):
             try container.encode(value, forKey: .payload)
