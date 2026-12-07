@@ -660,6 +660,73 @@ struct AppSyncCoordinatorTests {
         #expect(storedNote.deletedAt != nil)
         #expect(storedNote.aiSummary == nil)
     }
+
+    @Test
+    func quoteCreateUpdateDeleteAndWipePersistOfflineAndEnqueueOutbox() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-0000000009b1"
+        let quoteID = "01950000-0000-7000-8000-0000000009b2"
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Give and Take", author: "Adam Grant"))
+        try seedContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-quote-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let recorder = RecordingSyncAndAiClient()
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            aiClient: recorder,
+            mediaClient: NoopStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        let createdID = try await coordinator.createQuote(
+            CreateQuoteMutation(
+                id: quoteID,
+                userBookID: bookID,
+                text: "Generosity creates value.",
+                location: "p. 112",
+                note: "Initial note"
+            )
+        )
+        #expect(createdID == quoteID)
+        #expect(coordinator.pendingOutboxCount >= 1)
+
+        var storedQuote = try #require(
+            try container.mainContext.fetch(FetchDescriptor<LocalQuote>(predicate: #Predicate { $0.id == quoteID })).first
+        )
+        #expect(storedQuote.text == "Generosity creates value.")
+        #expect(storedQuote.location == "p. 112")
+        #expect(storedQuote.note == "Initial note")
+
+        try await coordinator.updateQuote(
+            UpdateQuoteMutation(
+                id: quoteID,
+                text: "Generosity creates value not only for others, but also for ourselves.",
+                location: "p. 113",
+                note: nil
+            )
+        )
+        storedQuote = try #require(
+            try container.mainContext.fetch(FetchDescriptor<LocalQuote>(predicate: #Predicate { $0.id == quoteID })).first
+        )
+        #expect(storedQuote.text == "Generosity creates value not only for others, but also for ourselves.")
+        #expect(storedQuote.location == "p. 113")
+        #expect(storedQuote.note == nil)
+
+        try await coordinator.deleteQuote(quoteID: quoteID)
+        storedQuote = try #require(
+            try container.mainContext.fetch(FetchDescriptor<LocalQuote>(predicate: #Predicate { $0.id == quoteID })).first
+        )
+        #expect(storedQuote.deletedAt != nil)
+
+        await coordinator.wipeLocalData()
+        #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalQuote>()) == 0)
+    }
 }
 
 private struct StaticTestVaultKeyStore: VaultKeyStore {

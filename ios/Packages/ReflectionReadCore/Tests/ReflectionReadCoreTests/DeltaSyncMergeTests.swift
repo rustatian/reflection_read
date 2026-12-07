@@ -535,4 +535,116 @@ struct DeltaSyncMergeTests {
         #expect(legacyMerged.updatedAt == summaryTime)
         #expect(legacyMerged.effectiveContentUpdatedAt == contentTime)
     }
+
+    @Test("Remote quote pull resolves LWW conflicts and book tombstone cascades onto child quotes")
+    func remoteQuotePullLWWAndBookTombstoneCascade() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookA = "01950000-0000-7000-8000-000000000830"
+        let bookB = "01950000-0000-7000-8000-000000000831"
+        let quoteKeepLocal = "01950000-0000-7000-8000-000000000832"
+        let quoteRemoteWins = "01950000-0000-7000-8000-000000000833"
+        let quoteCascadedDelete = "01950000-0000-7000-8000-000000000834"
+
+        let localTime = Self.baseTime.addingTimeInterval(30)
+        let olderRemoteTime = Self.baseTime.addingTimeInterval(10)
+        let newerRemoteTime = Self.baseTime.addingTimeInterval(90)
+
+        let recRemoteOlder = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .quote,
+                updatedAt: olderRemoteTime,
+                payload: .quote(
+                    QuoteRecordPayload(
+                        id: quoteKeepLocal,
+                        userBookID: bookA,
+                        text: "Stale remote quote",
+                        location: "p. 10",
+                        note: nil,
+                        createdAt: Self.baseTime
+                    )
+                )
+            ),
+            recordID: quoteKeepLocal,
+            version: 2,
+            syncSeq: 301
+        )
+        let recRemoteNewer = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .quote,
+                updatedAt: newerRemoteTime,
+                payload: .quote(
+                    QuoteRecordPayload(
+                        id: quoteRemoteWins,
+                        userBookID: bookA,
+                        text: "Authoritative remote quote",
+                        location: "p. 44",
+                        note: "Updated elsewhere",
+                        createdAt: Self.baseTime
+                    )
+                )
+            ),
+            recordID: quoteRemoteWins,
+            version: 2,
+            syncSeq: 302
+        )
+        let recBookBTombstone = try Self.encrypt(
+            EncryptedRecordEnvelope.tombstone(entityType: .book, deletedAt: newerRemoteTime),
+            recordID: bookB,
+            version: 2,
+            syncSeq: 303,
+            deletedAt: newerRemoteTime
+        )
+
+        let apiClient = FakeAPIClient(
+            pushRecordsHandler: { _ throws(APIError) in
+                throw .unavailable("offline during push")
+            },
+            pullRecordsHandler: { _, _ in
+                PullRecordsPageDTO(
+                    nextCursor: 303,
+                    hasMore: false,
+                    serverTime: newerRemoteTime,
+                    records: [recRemoteOlder, recRemoteNewer, recBookBTombstone]
+                )
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { localTime }
+        )
+
+        try await engine.addBookLocally(AddBookMutation(id: bookA, title: "Book A", author: "Author A"))
+        try await engine.addBookLocally(AddBookMutation(id: bookB, title: "Book B", author: "Author B"))
+        try await engine.createQuoteLocally(
+            CreateQuoteMutation(id: quoteKeepLocal, userBookID: bookA, text: "Newer local quote", location: "p. 11", createdAt: localTime)
+        )
+        try await engine.createQuoteLocally(
+            CreateQuoteMutation(id: quoteRemoteWins, userBookID: bookA, text: "Older local quote", location: "p. 40", createdAt: Self.baseTime)
+        )
+        try await engine.createQuoteLocally(
+            CreateQuoteMutation(id: quoteCascadedDelete, userBookID: bookB, text: "Child quote on book B", location: nil, createdAt: Self.baseTime)
+        )
+
+        let report = try await engine.syncNow(ignoreBackoff: true)
+        #expect(report.finalCursor == 303)
+
+        let readContext = ModelContext(container)
+        let quotes = try readContext.fetch(FetchDescriptor<LocalQuote>())
+
+        let kept = try #require(quotes.first(where: { $0.id == quoteKeepLocal }))
+        #expect(kept.text == "Newer local quote")
+        #expect(kept.location == "p. 11")
+
+        let overwritten = try #require(quotes.first(where: { $0.id == quoteRemoteWins }))
+        #expect(overwritten.text == "Authoritative remote quote")
+        #expect(overwritten.location == "p. 44")
+        #expect(overwritten.note == "Updated elsewhere")
+        #expect(overwritten.recordVersion == 2)
+
+        let cascaded = try #require(quotes.first(where: { $0.id == quoteCascadedDelete }))
+        #expect(cascaded.deletedAt != nil)
+    }
 }

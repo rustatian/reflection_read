@@ -61,6 +61,15 @@ struct LocalDataExportBuilderTests {
             createdAt: fixedDate,
             updatedAt: fixedDate
         )
+        let quote = LocalQuote(
+            id: "quote-1",
+            userBookID: "book-1",
+            text: "Nawyki są procentem składanym samodoskonalenia.",
+            location: "p. 16",
+            note: "Ulubione zdanie z rozdziału 1",
+            createdAt: fixedDate,
+            updatedAt: fixedDate
+        )
         let reflection = LocalReflection(
             id: "ref-1",
             userBookID: "book-1",
@@ -99,6 +108,7 @@ struct LocalDataExportBuilderTests {
         context.insert(skill)
         context.insert(book)
         context.insert(note)
+        context.insert(quote)
         context.insert(reflection)
         context.insert(action)
         context.insert(insight)
@@ -128,6 +138,12 @@ struct LocalDataExportBuilderTests {
         #expect(exportedNotes.count == 1)
         #expect(exportedNotes[0]["content"] as? String == "Reguła dwóch minut działa codziennie.")
         #expect(exportedNotes[0]["ai_summary"] as? String == "Małe kroki budują codzienny nawyk.")
+
+        let exportedQuotes = try #require(decoded["quotes"] as? [[String: Any]])
+        #expect(exportedQuotes.count == 1)
+        #expect(exportedQuotes[0]["text"] as? String == "Nawyki są procentem składanym samodoskonalenia.")
+        #expect(exportedQuotes[0]["location"] as? String == "p. 16")
+        #expect(exportedQuotes[0]["note"] as? String == "Ulubione zdanie z rozdziału 1")
 
         let exportedReflections = try #require(decoded["reflections"] as? [[String: Any]])
         #expect(exportedReflections.count == 1)

@@ -122,7 +122,7 @@
   <text x="568" y="329" class="mono code">REPEATABLE READ snapshot</text>
   <text x="568" y="347" class="mono code">WHERE sync_seq &gt; cursor</text>
   <text x="568" y="365" class="sans body">Single opaque ciphertext</text>
-  <text x="568" y="383" class="sans body">table for all 7 entity types</text>
+  <text x="568" y="383" class="sans body">table for all 8 entity types</text>
   <text x="568" y="401" class="mono code">Returns next_cursor, has_more</text>
   <text x="568" y="416" class="mono code">+ UserProfile + entitlement</text>
 

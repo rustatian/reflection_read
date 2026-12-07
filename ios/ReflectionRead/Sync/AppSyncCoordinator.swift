@@ -518,6 +518,35 @@ final class AppSyncCoordinator {
     }
 
     @discardableResult
+    func createQuote(_ mutation: CreateQuoteMutation) async throws(APIError) -> String {
+        let syncEngine = await resolveEngine()
+        let quoteID = try await syncEngine.createQuoteLocally(mutation)
+        if let count = try? await syncEngine.pendingOutboxCount() {
+            pendingOutboxCount = count
+        }
+        triggerBackgroundSync()
+        return quoteID
+    }
+
+    func updateQuote(_ mutation: UpdateQuoteMutation) async throws(APIError) {
+        let syncEngine = await resolveEngine()
+        try await syncEngine.updateQuoteLocally(mutation)
+        if let count = try? await syncEngine.pendingOutboxCount() {
+            pendingOutboxCount = count
+        }
+        triggerBackgroundSync()
+    }
+
+    func deleteQuote(quoteID: String) async throws(APIError) {
+        let syncEngine = await resolveEngine()
+        try await syncEngine.deleteQuoteLocally(quoteID: quoteID)
+        if let count = try? await syncEngine.pendingOutboxCount() {
+            pendingOutboxCount = count
+        }
+        triggerBackgroundSync()
+    }
+
+    @discardableResult
     func refreshInsights(period: InsightsPeriodValue) async throws(APIError) -> String {
         guard let aiClient else {
             throw .unavailable("AI insights service is not available.")

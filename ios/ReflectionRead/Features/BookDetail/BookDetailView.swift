@@ -2,12 +2,19 @@ import ReflectionReadCore
 import SwiftData
 import SwiftUI
 
+private enum QuoteDetailFollowUp {
+    case edit(LocalQuote)
+    case delete(LocalQuote)
+}
+
 struct BookDetailView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.modelContext) private var modelContext
     @AppStorage("preferOnDeviceSpeech") private var preferOnDeviceSpeech = false
 
     @Query private var bookNotes: [LocalNote]
+    @Query private var bookQuotes: [LocalQuote]
 
     let book: LocalBook
     let syncCoordinator: AppSyncCoordinator?
@@ -23,6 +30,13 @@ struct BookDetailView: View {
     @State private var showNewTextNoteSheet = false
     @State private var editingNote: LocalNote?
     @State private var notePendingDeletion: LocalNote?
+    @State private var selectedQuotesSort: BookQuotesSort = .newest
+    @State private var showNewQuoteSheet = false
+    @State private var viewingQuote: LocalQuote?
+    @State private var editingQuote: LocalQuote?
+    @State private var quotePendingDeletion: LocalQuote?
+    @State private var showDeleteQuoteDialog = false
+    @State private var pendingQuoteDetailAction: QuoteDetailFollowUp?
     @State private var retryingNoteIDs: Set<String> = []
     @State private var activeError: AppErrorPresentation?
 
@@ -47,6 +61,10 @@ struct BookDetailView: View {
         _bookNotes = Query(
             filter: #Predicate<LocalNote> { $0.userBookID == targetBookID && $0.deletedAt == nil },
             sort: [SortDescriptor(\LocalNote.createdAt, order: .reverse)]
+        )
+        _bookQuotes = Query(
+            filter: #Predicate<LocalQuote> { $0.userBookID == targetBookID && $0.deletedAt == nil },
+            sort: [SortDescriptor(\LocalQuote.createdAt, order: .reverse)]
         )
         _recorder = State(initialValue: VoiceRecorderController())
         _audioPlayer = State(
@@ -75,6 +93,25 @@ struct BookDetailView: View {
                 switch selectedTab {
                 case .notes:
                     notesSection(palette: palette)
+                case .quotes:
+                    BookQuotesTabView(
+                        quotes: bookQuotes,
+                        bookTitle: book.title,
+                        selectedSort: $selectedQuotesSort,
+                        onOpenQuote: { quote in
+                            viewingQuote = quote
+                        },
+                        onEditQuote: { quote in
+                            editingQuote = quote
+                        },
+                        onCopyQuote: { quote in
+                            quote.copyToPasteboard()
+                        },
+                        onDeleteQuote: { quote in
+                            quotePendingDeletion = quote
+                            showDeleteQuoteDialog = true
+                        }
+                    )
                 case .reflection:
                     BookReflectionTabView(
                         book: book,
@@ -105,6 +142,10 @@ struct BookDetailView: View {
                         audioPlayer.stop()
                         showNewTextNoteSheet = true
                     }
+                    Button("Add quote", systemImage: "quote.opening") {
+                        audioPlayer.stop()
+                        showNewQuoteSheet = true
+                    }
                     Button("Update progress", systemImage: "slider.horizontal.3", action: onUpdateProgress)
                     if syncCoordinator != nil {
                         Button("Sync now", systemImage: "arrow.triangle.2.circlepath") {
@@ -120,7 +161,8 @@ struct BookDetailView: View {
             }
         }
         .safeAreaBar(edge: .bottom) {
-            if selectedTab == .notes {
+            switch selectedTab {
+            case .notes:
                 VoiceRecorderDockView(
                     isRecording: recorder.isRecording,
                     elapsedSeconds: recorder.elapsedSeconds,
@@ -148,6 +190,29 @@ struct BookDetailView: View {
                     }
                 )
                 .padding(.top, 6)
+
+            case .quotes:
+                Button {
+                    showNewQuoteSheet = true
+                } label: {
+                    Label("Add quote", systemImage: "plus")
+                        .font(AppTypography.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 50)
+                        .background {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(palette.surface)
+                                .stroke(palette.border, lineWidth: 1)
+                        }
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 6)
+
+            case .reflection:
+                EmptyView()
             }
         }
         .onAppear {
@@ -209,6 +274,59 @@ struct BookDetailView: View {
         } message: {
             Text("This removes the note and any local voice recording from your device.")
         }
+        .sheet(isPresented: $showNewQuoteSheet) {
+            QuoteEditorSheetView(
+                title: "Add quote",
+                saveButtonTitle: "Save quote"
+            ) { input in
+                await createQuote(input)
+            }
+            .presentationDetents([.large])
+        }
+        .sheet(item: $viewingQuote, onDismiss: handleQuoteDetailDismiss) { quote in
+            QuoteDetailSheetView(
+                quote: quote,
+                bookTitle: book.title,
+                bookAuthor: book.author,
+                onEdit: {
+                    pendingQuoteDetailAction = .edit(quote)
+                },
+                onDelete: {
+                    pendingQuoteDetailAction = .delete(quote)
+                }
+            )
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $editingQuote) { quote in
+            QuoteEditorSheetView(
+                title: "Edit quote",
+                initialText: quote.text,
+                initialLocation: quote.location ?? "",
+                initialNote: quote.note ?? "",
+                saveButtonTitle: "Save changes"
+            ) { updatedInput in
+                await updateQuote(quote, input: updatedInput)
+            }
+            .presentationDetents([.large])
+        }
+        .confirmationDialog(
+            "Delete Quote?",
+            isPresented: $showDeleteQuoteDialog,
+            titleVisibility: .visible,
+            presenting: quotePendingDeletion
+        ) { quote in
+            Button("Delete quote", role: .destructive) {
+                quotePendingDeletion = nil
+                Task {
+                    await deleteQuote(quote)
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                quotePendingDeletion = nil
+            }
+        } message: { _ in
+            Text("This removes the saved quote from your library.")
+        }
         .onChange(of: recorder.errorMessage) { _, message in
             guard let message else { return }
             recorder.errorMessage = nil
@@ -262,28 +380,53 @@ struct BookDetailView: View {
         }
     }
 
+    @ViewBuilder
     private func segmentedToggle(palette: AppPalette) -> some View {
-        HStack(spacing: 4) {
-            segmentButton(
-                tab: .notes,
-                title: bookNotes.isEmpty ? "Notes" : "Notes (\(bookNotes.count))",
-                systemImage: nil,
-                palette: palette
-            )
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(spacing: 4) {
+                segmentButtons(palette: palette)
+            }
+            .padding(4)
+            .background {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(palette.surfaceSecondary)
+                    .stroke(palette.border.opacity(0.8), lineWidth: 1)
+            }
+        } else {
+            HStack(spacing: 4) {
+                segmentButtons(palette: palette)
+            }
+            .padding(4)
+            .background {
+                Capsule()
+                    .fill(palette.surfaceSecondary)
+                    .stroke(palette.border.opacity(0.8), lineWidth: 1)
+            }
+        }
+    }
 
-            segmentButton(
-                tab: .reflection,
-                title: "Reflection",
-                systemImage: "sparkles",
-                palette: palette
-            )
-        }
-        .padding(4)
-        .background {
-            Capsule()
-                .fill(palette.surfaceSecondary)
-                .stroke(palette.border.opacity(0.8), lineWidth: 1)
-        }
+    @ViewBuilder
+    private func segmentButtons(palette: AppPalette) -> some View {
+        segmentButton(
+            tab: .notes,
+            title: bookNotes.isEmpty ? "Notes" : "Notes (\(bookNotes.count))",
+            systemImage: nil,
+            palette: palette
+        )
+
+        segmentButton(
+            tab: .quotes,
+            title: bookQuotes.isEmpty ? "Quotes" : "Quotes (\(bookQuotes.count))",
+            systemImage: nil,
+            palette: palette
+        )
+
+        segmentButton(
+            tab: .reflection,
+            title: "Reflection",
+            systemImage: "sparkles",
+            palette: palette
+        )
     }
 
     private func segmentButton(
@@ -293,6 +436,7 @@ struct BookDetailView: View {
         palette: AppPalette
     ) -> some View {
         let isSelected = selectedTab == tab
+        let isAccessibilitySize = dynamicTypeSize.isAccessibilitySize
         return Button {
             selectedTab = tab
             if tab != .notes {
@@ -304,24 +448,34 @@ struct BookDetailView: View {
                 }
             }
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 Text(title)
-                    .font(.system(.subheadline, design: .default, weight: .semibold))
-                if let systemImage {
+                    .font(AppTypography.subheadline.weight(.semibold))
+                    .lineLimit(isAccessibilitySize ? nil : 1)
+                    .minimumScaleFactor(isAccessibilitySize ? 1 : 0.8)
+                    .fixedSize(horizontal: false, vertical: isAccessibilitySize)
+                if let systemImage, !isAccessibilitySize {
                     Image(systemName: systemImage)
                         .font(.caption.weight(.semibold))
                         .accessibilityHidden(true)
                 }
             }
+            .padding(.horizontal, 10)
             .foregroundStyle(isSelected ? palette.onAccent : palette.textSecondary)
             .frame(maxWidth: .infinity)
             .frame(minHeight: 44)
             .background {
                 if isSelected {
-                    Capsule()
-                        .fill(palette.accentGradient)
+                    if isAccessibilitySize {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(palette.accentGradient)
+                    } else {
+                        Capsule()
+                            .fill(palette.accentGradient)
+                    }
                 }
             }
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -756,6 +910,96 @@ struct BookDetailView: View {
                 try? FileManager.default.removeItem(atPath: path)
             }
             note.deletedAt = Date()
+            try? modelContext.save()
+        }
+    }
+
+    private func handleQuoteDetailDismiss() {
+        guard let followUp = pendingQuoteDetailAction else { return }
+        pendingQuoteDetailAction = nil
+        switch followUp {
+        case let .edit(quote):
+            editingQuote = quote
+        case let .delete(quote):
+            quotePendingDeletion = quote
+            showDeleteQuoteDialog = true
+        }
+    }
+
+    private func createQuote(_ input: ValidatedQuoteInput) async -> String? {
+        activeError = nil
+        let now = Date()
+        let mutation = CreateQuoteMutation(
+            id: UUIDv7.generate(now: now),
+            userBookID: book.id,
+            text: input.text,
+            location: input.location,
+            note: input.note,
+            createdAt: now
+        )
+
+        if let syncCoordinator {
+            do {
+                _ = try await syncCoordinator.createQuote(mutation)
+                return nil
+            } catch {
+                return AppErrorMapper.message(for: error, context: .saveQuote)
+            }
+        }
+
+        let localQuote = LocalQuote(
+            id: mutation.id,
+            userBookID: mutation.userBookID,
+            text: mutation.text,
+            location: mutation.location,
+            note: mutation.note,
+            createdAt: mutation.createdAt,
+            updatedAt: now
+        )
+        modelContext.insert(localQuote)
+        try? modelContext.save()
+        return nil
+    }
+
+    private func updateQuote(_ quote: LocalQuote, input: ValidatedQuoteInput) async -> String? {
+        activeError = nil
+        if let syncCoordinator {
+            let mutation = UpdateQuoteMutation(
+                id: quote.id,
+                text: input.text,
+                location: input.location,
+                note: input.note
+            )
+            do {
+                try await syncCoordinator.updateQuote(mutation)
+                return nil
+            } catch {
+                return AppErrorMapper.message(for: error, context: .saveQuote)
+            }
+        }
+
+        quote.text = input.text
+        quote.location = input.location
+        quote.note = input.note
+        quote.updatedAt = Date()
+        try? modelContext.save()
+        return nil
+    }
+
+    private func deleteQuote(_ quote: LocalQuote) async {
+        activeError = nil
+        if let syncCoordinator {
+            do {
+                try await syncCoordinator.deleteQuote(quoteID: quote.id)
+            } catch {
+                guard !AppErrorMapper.isCancellation(error) else { return }
+                activeError = AppErrorMapper.map(error, context: .deleteQuote)
+                    .withRetry { await deleteQuote(quote) }
+            }
+        } else {
+            let now = Date()
+            quote.deletedAt = now
+            quote.updatedAt = now
             try? modelContext.save()
         }
     }

@@ -311,6 +311,24 @@ public actor SyncEngine {
             }
         }
 
+        for quote in try fetchQuotes(forBookID: bookID) {
+            let quoteKey = entityKey(.quote, id: quote.id)
+            let quoteSynced = quote.recordVersion > 0 || quote.syncSeq > 0 || inFlightOutboxEntityKeys.contains(quoteKey)
+            if quote.deletedAt == nil {
+                quote.deletedAt = timestamp
+                quote.updatedAt = timestamp
+            }
+            try prunePendingOutbox(entityType: .quote, entityID: quote.id)
+            if quoteSynced {
+                try enqueueOutbox(
+                    entityType: .quote,
+                    entityID: quote.id,
+                    operation: .deleteRecord(entityType: .quote, recordID: quote.id),
+                    timestamp: timestamp
+                )
+            }
+        }
+
         try prunePendingOutbox(entityType: .book, entityID: bookID)
         if bookSynced {
             try enqueueOutbox(
@@ -581,6 +599,64 @@ public actor SyncEngine {
                 entityType: .action,
                 entityID: actionID,
                 operation: .deleteRecord(entityType: .action, recordID: actionID),
+                timestamp: timestamp
+            )
+        }
+        try saveContext()
+    }
+
+    @discardableResult
+    public func createQuoteLocally(_ mutation: CreateQuoteMutation) throws(APIError) -> String {
+        let timestamp = now()
+        let quote = LocalQuote(
+            id: mutation.id,
+            userBookID: mutation.userBookID,
+            text: mutation.text,
+            location: mutation.location,
+            note: mutation.note,
+            createdAt: mutation.createdAt,
+            updatedAt: timestamp
+        )
+        modelContext.insert(quote)
+
+        try enqueueRecordUpsert(entityType: .quote, recordID: mutation.id, timestamp: timestamp)
+        try saveContext()
+        return mutation.id
+    }
+
+    public func updateQuoteLocally(_ mutation: UpdateQuoteMutation) throws(APIError) {
+        guard let quote = try fetchQuote(id: mutation.id), quote.deletedAt == nil else {
+            throw .notFound("Quote not found locally.")
+        }
+        let timestamp = now()
+        quote.text = mutation.text
+        quote.location = mutation.location
+        quote.note = mutation.note
+        quote.updatedAt = timestamp
+
+        try enqueueRecordUpsert(entityType: .quote, recordID: mutation.id, timestamp: timestamp)
+        try saveContext()
+    }
+
+    public func deleteQuoteLocally(quoteID: String) throws(APIError) {
+        let timestamp = now()
+        let existingQuote = try fetchQuote(id: quoteID)
+        let quoteKey = entityKey(.quote, id: quoteID)
+        let quoteSynced = (existingQuote?.recordVersion ?? 0) > 0
+            || (existingQuote?.syncSeq ?? 0) > 0
+            || inFlightOutboxEntityKeys.contains(quoteKey)
+
+        if let existingQuote {
+            existingQuote.deletedAt = timestamp
+            existingQuote.updatedAt = timestamp
+        }
+
+        try prunePendingOutbox(entityType: .quote, entityID: quoteID)
+        if quoteSynced {
+            try enqueueOutbox(
+                entityType: .quote,
+                entityID: quoteID,
+                operation: .deleteRecord(entityType: .quote, recordID: quoteID),
                 timestamp: timestamp
             )
         }
@@ -898,6 +974,10 @@ public actor SyncEngine {
             try enqueueRecordUpsert(entityType: .action, recordID: action.id, timestamp: timestamp)
         }
 
+        for quote in try fetchAllQuotes() where quote.deletedAt == nil && quote.recordVersion == 0 {
+            try enqueueRecordUpsert(entityType: .quote, recordID: quote.id, timestamp: timestamp)
+        }
+
         for snapshot in try fetchAllInsightSnapshots() where snapshot.deletedAt == nil && snapshot.recordVersion == 0 {
             try enqueueRecordUpsert(entityType: .insightSnapshot, recordID: snapshot.id, timestamp: timestamp)
         }
@@ -1022,6 +1102,7 @@ public actor SyncEngine {
             try modelContext.delete(model: LocalBook.self)
             try modelContext.delete(model: LocalSkill.self)
             try modelContext.delete(model: LocalNote.self)
+            try modelContext.delete(model: LocalQuote.self)
             try modelContext.delete(model: LocalReflection.self)
             try modelContext.delete(model: LocalReflectionAction.self)
             try modelContext.delete(model: LocalInsightSnapshot.self)

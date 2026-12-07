@@ -67,6 +67,23 @@ struct EncryptedRecordCodecTests {
             )
         ),
         RoundTripCase(
+            name: "quote payload",
+            envelope: EncryptedRecordEnvelope(
+                entityType: .quote,
+                updatedAt: timestamp,
+                payload: .quote(
+                    QuoteRecordPayload(
+                        id: recordID,
+                        userBookID: "01950000-0000-7000-8000-000000000010",
+                        text: "Generosity creates value not only for others, but also for ourselves.",
+                        location: "p. 112",
+                        note: "Core thesis of Chapter 4",
+                        createdAt: timestamp
+                    )
+                )
+            )
+        ),
+        RoundTripCase(
             name: "reflection payload",
             envelope: EncryptedRecordEnvelope(
                 entityType: .reflection,

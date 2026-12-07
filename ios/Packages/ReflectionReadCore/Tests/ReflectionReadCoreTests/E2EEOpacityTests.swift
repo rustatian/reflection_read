@@ -19,6 +19,8 @@ struct E2EEOpacityTests {
         let sentinelReflection = "PrivateAhaMoment_6d0e"
         let sentinelAction = "PrivateActionStep_1c7d"
         let sentinelInsight = "PrivateReadingInsight_2b5e"
+        let sentinelQuote = "ConfidentialQuoteText_9d3a"
+        let sentinelQuoteNote = "ConfidentialQuoteNote_4c1f"
         let sentinelAudioBody = "SecretVoiceBytes_5a8e"
 
         // Realistic ISO BMFF .m4a and JPEG JFIF magic headers + sentinel bodies.
@@ -73,6 +75,7 @@ struct E2EEOpacityTests {
         let bookID = "01950000-0000-7000-8000-000000000901"
         let textNoteID = "01950000-0000-7000-8000-000000000902"
         let voiceNoteID = "01950000-0000-7000-8000-000000000903"
+        let quoteID = "01950000-0000-7000-8000-000000000904"
 
         try await deviceAEngine.updateProfileLocally(
             UpdateMeMutation(displayName: sentinelProfileName, roleHeadline: .set("Staff Reader"), bio: .set(sentinelPolishNote)),
@@ -110,10 +113,20 @@ struct E2EEOpacityTests {
             )
         )
         try await deviceAEngine.saveGeneratedInsightLocally(period: .year, keyInsight: sentinelInsight)
+        try await deviceAEngine.createQuoteLocally(
+            CreateQuoteMutation(
+                id: quoteID,
+                userBookID: bookID,
+                text: sentinelQuote,
+                location: "p. 88",
+                note: sentinelQuoteNote,
+                createdAt: Self.fixedNow
+            )
+        )
 
         let pushReport = try await deviceAEngine.syncNow(ignoreBackoff: true)
         #expect(pushReport.pendingOutboxCount == 0)
-        #expect(pushReport.flushedCount >= 9)
+        #expect(pushReport.flushedCount >= 10)
 
         let forbiddenPayloads: [Data] = [
             Data(sentinelTitle.utf8),
@@ -124,6 +137,8 @@ struct E2EEOpacityTests {
             Data(sentinelReflection.utf8),
             Data(sentinelAction.utf8),
             Data(sentinelInsight.utf8),
+            Data(sentinelQuote.utf8),
+            Data(sentinelQuoteNote.utf8),
             Data(sentinelAudioBody.utf8),
             Data("ftypM4A".utf8),
             Data("JFIF".utf8),
@@ -220,6 +235,12 @@ struct E2EEOpacityTests {
 
         let restoredInsight = try #require(try readContext.fetch(FetchDescriptor<LocalInsightSnapshot>()).first)
         #expect(restoredInsight.keyInsight == sentinelInsight)
+
+        let restoredQuote = try #require(try readContext.fetch(FetchDescriptor<LocalQuote>()).first)
+        #expect(restoredQuote.id == quoteID)
+        #expect(restoredQuote.text == sentinelQuote)
+        #expect(restoredQuote.location == "p. 88")
+        #expect(restoredQuote.note == sentinelQuoteNote)
 
         let restoredProfile = try #require(try readContext.fetch(FetchDescriptor<LocalReaderProfile>()).first)
         #expect(restoredProfile.displayName == sentinelProfileName)

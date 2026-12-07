@@ -257,6 +257,7 @@ struct OutboxSyncTests {
 
         let bookID = "01950000-0000-7000-8000-000000000301"
         let noteID = "01950000-0000-7000-8000-000000000302"
+        let quoteID = "01950000-0000-7000-8000-000000000303"
         let coverURL = FileManager.default.temporaryDirectory.appending(path: "test-cover-\(UUID().uuidString).jpg")
         try Data("fake-jpeg".utf8).write(to: coverURL)
         defer { try? FileManager.default.removeItem(at: coverURL) }
@@ -267,6 +268,9 @@ struct OutboxSyncTests {
         )
         try await engine.createTextNoteLocally(
             CreateTextNoteMutation(id: noteID, userBookID: bookID, content: "Focus blocks", createdAt: Self.fixedNow)
+        )
+        try await engine.createQuoteLocally(
+            CreateQuoteMutation(id: quoteID, userBookID: bookID, text: "Attention is scarce.", location: "p. 19", createdAt: Self.fixedNow)
         )
         _ = try await engine.syncNow(ignoreBackoff: true)
 
@@ -280,7 +284,7 @@ struct OutboxSyncTests {
 
         let lastBatch = try #require(await apiClient.pushedBatches.last)
         let deletedIDs = Set(lastBatch.filter(\.deleted).map(\.recordID))
-        #expect(deletedIDs == [bookID, noteID])
+        #expect(deletedIDs == [bookID, noteID, quoteID])
     }
 
     @Test("saveGeneratedReflectionLocally preserves completed and user-edited actions while replacing stale AI actions")
@@ -345,7 +349,9 @@ struct OutboxSyncTests {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let setupContext = ModelContext(container)
         let bookID = "01950000-0000-7000-8000-000000000501"
+        let quoteID = "01950000-0000-7000-8000-000000000502"
         setupContext.insert(LocalBook(id: bookID, title: "Legacy Book", author: "Author", updatedAt: Self.fixedNow))
+        setupContext.insert(LocalQuote(id: quoteID, userBookID: bookID, text: "Legacy quote", createdAt: Self.fixedNow, updatedAt: Self.fixedNow))
         setupContext.insert(LocalReaderProfile(id: "me", displayName: "Valery", updatedAt: Self.fixedNow))
         setupContext.insert(LocalSyncState(cursor: 999))
         setupContext.insert(
@@ -371,14 +377,14 @@ struct OutboxSyncTests {
 
         try await engine.enqueueInitialEncryptedMigration(userID: Self.userID)
         #expect(try await engine.currentCursor() == 0)
-        #expect(try await engine.pendingOutboxCount() == 2)
+        #expect(try await engine.pendingOutboxCount() == 3)
 
         let report = try await engine.syncNow(ignoreBackoff: true)
-        #expect(report.flushedCount == 2)
+        #expect(report.flushedCount == 3)
         #expect(report.pendingOutboxCount == 0)
 
         let pushedIDs = Set((await apiClient.pushedBatches.first ?? []).map(\.recordID))
-        #expect(pushedIDs == [bookID, Self.userID])
+        #expect(pushedIDs == [bookID, quoteID, Self.userID])
     }
 
     @Test("wipeAllLocalData removes SwiftData rows and cached audio, cover, and avatar files")
@@ -418,6 +424,14 @@ struct OutboxSyncTests {
             )
         )
         try await engine.enqueueAvatarUploadLocally(userID: Self.userID, localFilePath: avatarURL.path)
+        try await engine.createQuoteLocally(
+            CreateQuoteMutation(
+                id: "01950000-0000-7000-8000-000000000603",
+                userBookID: bookID,
+                text: "Wiped quote",
+                createdAt: Self.fixedNow
+            )
+        )
 
         try await engine.wipeAllLocalData()
 
@@ -428,6 +442,7 @@ struct OutboxSyncTests {
         let readContext = ModelContext(container)
         #expect(try readContext.fetch(FetchDescriptor<LocalBook>()).isEmpty)
         #expect(try readContext.fetch(FetchDescriptor<LocalNote>()).isEmpty)
+        #expect(try readContext.fetch(FetchDescriptor<LocalQuote>()).isEmpty)
         #expect(try readContext.fetch(FetchDescriptor<LocalReaderProfile>()).isEmpty)
         #expect(try readContext.fetch(FetchDescriptor<LocalOutboxEntry>()).isEmpty)
     }
@@ -608,5 +623,82 @@ struct OutboxSyncTests {
         #expect(payload.content == editedContent)
         #expect(payload.aiSummary == "Boundaries sustain generosity.")
         #expect(payload.contentUpdatedAt == editTime)
+    }
+
+    @Test("Quote CRUD encrypts payloads, pushes updates and tombstones, and rejects edits to deleted quotes")
+    func quoteLifecycleUpdateDeleteAndMissingUpdateThrows() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let apiClient = FakeAPIClient()
+        let currentNow = Mutex(Self.fixedNow)
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { currentNow.withLock { $0 } }
+        )
+
+        let bookID = "01950000-0000-7000-8000-000000000901"
+        let quoteID = "01950000-0000-7000-8000-000000000902"
+
+        try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Give and Take", author: "Adam Grant"))
+        try await engine.createQuoteLocally(
+            CreateQuoteMutation(
+                id: quoteID,
+                userBookID: bookID,
+                text: "Generosity creates value.",
+                location: "p. 112",
+                note: "Chapter 4",
+                createdAt: Self.fixedNow
+            )
+        )
+
+        currentNow.withLock { $0 = Self.fixedNow.addingTimeInterval(60) }
+        try await engine.updateQuoteLocally(
+            UpdateQuoteMutation(
+                id: quoteID,
+                text: "Generosity creates value not only for others, but also for ourselves.",
+                location: "p. 112",
+                note: nil
+            )
+        )
+        let pushReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(pushReport.pendingOutboxCount == 0)
+
+        let firstBatch = try #require(await apiClient.pushedBatches.last)
+        let pushedQuote = try #require(firstBatch.first(where: { $0.recordID == quoteID }))
+        #expect(pushedQuote.deleted == false)
+        let decrypted = try EncryptedRecordEnvelope.decrypt(
+            pushedQuote.ciphertext,
+            masterKey: Self.masterKey,
+            userID: Self.userID,
+            recordID: quoteID,
+            version: pushedQuote.version
+        )
+        guard case let .quote(payload) = decrypted.payload else {
+            Issue.record("Expected decrypted quote payload")
+            return
+        }
+        #expect(payload.text == "Generosity creates value not only for others, but also for ourselves.")
+        #expect(payload.location == "p. 112")
+        #expect(payload.note == nil)
+
+        currentNow.withLock { $0 = Self.fixedNow.addingTimeInterval(120) }
+        try await engine.deleteQuoteLocally(quoteID: quoteID)
+        let deleteReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(deleteReport.pendingOutboxCount == 0)
+        let tombstoneBatch = try #require(await apiClient.pushedBatches.last)
+        #expect(tombstoneBatch.contains(where: { $0.recordID == quoteID && $0.deleted }))
+
+        let missingError = await #expect(throws: APIError.self) {
+            try await engine.updateQuoteLocally(
+                UpdateQuoteMutation(id: quoteID, text: "Edit after delete", location: nil, note: nil)
+            )
+        }
+        if case .notFound = missingError {
+            // Expected missing quote error.
+        } else {
+            Issue.record("Expected .notFound, got \(String(describing: missingError))")
+        }
     }
 }
