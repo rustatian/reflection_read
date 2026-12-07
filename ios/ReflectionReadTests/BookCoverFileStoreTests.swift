@@ -1,0 +1,440 @@
+import Foundation
+import ImageIO
+import Synchronization
+import Testing
+import UIKit
+@testable import ReflectionRead
+
+struct BookCoverFileStoreTests {
+    private final class StubCoverURLProtocol: URLProtocol, @unchecked Sendable {
+        typealias Handler = @Sendable (URLRequest) async -> (Int, Data)?
+
+        static let handlers = Mutex<[String: Handler]>([:])
+
+        private let cancelled = Mutex(false)
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            let key = request.url?.absoluteString ?? ""
+            guard let handler = Self.handlers.withLock({ $0[key] }) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+
+            let capturedRequest = request
+            Task {
+                guard let (statusCode, data) = await handler(capturedRequest) else {
+                    if !self.cancelled.withLock({ $0 }) {
+                        self.client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                    }
+                    return
+                }
+                guard !self.cancelled.withLock({ $0 }), let url = capturedRequest.url,
+                      let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: nil) else {
+                    return
+                }
+                self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                self.client?.urlProtocol(self, didLoad: data)
+                self.client?.urlProtocolDidFinishLoading(self)
+            }
+        }
+
+        override func stopLoading() {
+            cancelled.withLock { $0 = true }
+        }
+    }
+
+    private actor AsyncGate {
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        private var isOpen = false
+
+        func wait() async {
+            if isOpen { return }
+            await withCheckedContinuation { continuation in
+                waiters.append(continuation)
+            }
+        }
+
+        func open() {
+            isOpen = true
+            let pending = waiters
+            waiters.removeAll()
+            for continuation in pending {
+                continuation.resume()
+            }
+        }
+    }
+
+    @Test
+    func sourceKeyAndMaxPixelSizeIsolateMemoryCacheEntries() async throws {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = BookCoverFileStore(baseDirectory: tempDir)
+        let jpegData = try makeSolidJPEGData(width: 600, height: 900, color: .systemRed)
+        let fileURL = try store.saveCustomCover(bookID: "book-isolation", jpegData: jpegData)
+
+        let small = try #require(
+            await store.loadOrFetchCoverImage(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 162)
+        )
+        let smallPixels = pixelDimensions(of: small)
+        #expect(max(smallPixels.width, smallPixels.height) <= 162)
+
+        // Smaller cached thumbnail must never satisfy a larger pixel-size lookup.
+        #expect(store.cachedCoverImage(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 474) == nil)
+        #expect(store.cachedCoverImage(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 162) != nil)
+
+        let large = try #require(
+            await store.loadOrFetchCoverImage(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 474)
+        )
+        let largePixels = pixelDimensions(of: large)
+        #expect(max(largePixels.width, largePixels.height) <= 474)
+        #expect(max(largePixels.width, largePixels.height) > max(smallPixels.width, smallPixels.height))
+
+        #expect(store.cachedCoverImage(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 162) != nil)
+        #expect(store.cachedCoverImage(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 474) != nil)
+    }
+
+    @Test
+    func memoryCacheHitReturnsImageWithoutDiskReDecode() async throws {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = BookCoverFileStore(baseDirectory: tempDir)
+        let jpegData = try makeSolidJPEGData(width: 400, height: 600, color: .systemBlue)
+        let fileURL = try store.saveCustomCover(bookID: "book-mem-hit", jpegData: jpegData)
+
+        let initial = await store.loadOrFetchCoverImage(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 210)
+        #expect(initial != nil)
+
+        // Delete the file from disk so any disk decode would fail.
+        try FileManager.default.removeItem(at: fileURL)
+
+        let syncCached = store.cachedCoverImage(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 210)
+        #expect(syncCached != nil)
+
+        let asyncCached = await store.loadOrFetchCoverImage(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 210)
+        #expect(asyncCached != nil)
+
+        // An uncached pixel size has neither memory hit nor disk file.
+        #expect(store.cachedCoverImage(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 342) == nil)
+        #expect(await store.loadOrFetchCoverImage(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 342) == nil)
+    }
+
+    @Test
+    func invalidateCacheAndSaveOverwritesEvictAllPixelVariants() async throws {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = BookCoverFileStore(baseDirectory: tempDir)
+        let redJPEG = try makeSolidJPEGData(width: 500, height: 750, color: .red)
+        let blueJPEG = try makeSolidJPEGData(width: 500, height: 750, color: .blue)
+
+        let coverURL = try store.saveCustomCover(bookID: "book-overwrite", jpegData: redJPEG)
+        _ = try #require(await store.loadOrFetchCoverImage(localPath: coverURL.path, remoteURL: nil, maxPixelSize: 162))
+        _ = try #require(await store.loadOrFetchCoverImage(localPath: coverURL.path, remoteURL: nil, maxPixelSize: 420))
+
+        store.invalidateCache(forLocalPath: coverURL.path)
+        #expect(store.cachedCoverImage(localPath: coverURL.path, remoteURL: nil, maxPixelSize: 162) == nil)
+        #expect(store.cachedCoverImage(localPath: coverURL.path, remoteURL: nil, maxPixelSize: 420) == nil)
+
+        // Re-populate cache, then overwrite via saveCustomCover.
+        let beforeOverwrite = try #require(
+            await store.loadOrFetchCoverImage(localPath: coverURL.path, remoteURL: nil, maxPixelSize: 162)
+        )
+        #expect(dominantChannel(of: beforeOverwrite) == .red)
+
+        _ = try store.saveCustomCover(bookID: "book-overwrite", jpegData: blueJPEG)
+        #expect(store.cachedCoverImage(localPath: coverURL.path, remoteURL: nil, maxPixelSize: 162) == nil)
+        let afterOverwrite = try #require(
+            await store.loadOrFetchCoverImage(localPath: coverURL.path, remoteURL: nil, maxPixelSize: 162)
+        )
+        #expect(dominantChannel(of: afterOverwrite) == .blue)
+
+        // Overwrite via saveAvatar must also evict cached avatar variants.
+        let avatarURL = try store.saveAvatar(userID: "user-1", jpegData: redJPEG)
+        _ = try #require(await store.loadOrFetchCoverImage(localPath: avatarURL.path, remoteURL: nil, maxPixelSize: 180))
+        _ = try store.saveAvatar(userID: "user-1", jpegData: blueJPEG)
+        #expect(store.cachedCoverImage(localPath: avatarURL.path, remoteURL: nil, maxPixelSize: 180) == nil)
+        let updatedAvatar = try #require(
+            await store.loadOrFetchCoverImage(localPath: avatarURL.path, remoteURL: nil, maxPixelSize: 180)
+        )
+        #expect(dominantChannel(of: updatedAvatar) == .blue)
+    }
+
+    @Test
+    func wipeAllStoredCoversClearsFilesAndMemoryCache() async throws {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let jpegData = try makeSolidJPEGData(width: 300, height: 450, color: .systemGreen)
+        let remoteURL = URL(string: "https://storage.googleapis.com/covers/wipe-\(UUID().uuidString).jpg")!
+        StubCoverURLProtocol.handlers.withLock {
+            $0[remoteURL.absoluteString] = { _ in (200, jpegData) }
+        }
+        defer {
+            StubCoverURLProtocol.handlers.withLock { _ = $0.removeValue(forKey: remoteURL.absoluteString) }
+        }
+
+        let store = BookCoverFileStore(baseDirectory: tempDir, urlSession: makeStubSession())
+        let coverURL = try store.saveCustomCover(bookID: "book-wipe", jpegData: jpegData)
+        let avatarURL = try store.saveAvatar(userID: "user-wipe", jpegData: jpegData)
+
+        #expect(await store.loadOrFetchCoverImage(localPath: coverURL.path, remoteURL: nil, maxPixelSize: 162) != nil)
+        #expect(await store.loadOrFetchCoverImage(localPath: avatarURL.path, remoteURL: nil, maxPixelSize: 162) != nil)
+        #expect(await store.loadOrFetchCoverImage(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162) != nil)
+
+        store.wipeAllStoredCovers()
+
+        #expect(store.cachedCoverImage(localPath: coverURL.path, remoteURL: nil, maxPixelSize: 162) == nil)
+        #expect(store.cachedCoverImage(localPath: avatarURL.path, remoteURL: nil, maxPixelSize: 162) == nil)
+        #expect(store.cachedCoverImage(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162) == nil)
+        #expect(FileManager.default.fileExists(atPath: coverURL.path) == false)
+        #expect(FileManager.default.fileExists(atPath: avatarURL.path) == false)
+    }
+
+    @Test(arguments: [120, 162, 210, 420, 474])
+    func downsampledPixelBoundsRespectMaxPixelSize(maxPixelSize: Int) async throws {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = BookCoverFileStore(baseDirectory: tempDir)
+        let largeJPEG = try makeSolidJPEGData(width: 1200, height: 1800, color: .systemTeal)
+        let coverURL = try store.saveCustomCover(bookID: "book-bounds-\(maxPixelSize)", jpegData: largeJPEG)
+
+        let diskThumb = try #require(
+            await store.loadOrFetchCoverImage(localPath: coverURL.path, remoteURL: nil, maxPixelSize: maxPixelSize)
+        )
+        let diskPixels = pixelDimensions(of: diskThumb)
+        #expect(max(diskPixels.width, diskPixels.height) == maxPixelSize)
+
+        let inlineThumb = try #require(
+            BookCoverFileStore.decodeThumbnail(from: largeJPEG, maxPixelSize: maxPixelSize)
+        )
+        let inlinePixels = pixelDimensions(of: inlineThumb)
+        #expect(max(inlinePixels.width, inlinePixels.height) == maxPixelSize)
+    }
+
+    @Test
+    func remoteURLDeduplicatesConcurrentDownloadsAndKeepsActiveWaiterWhenOneCancels() async throws {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let jpegData = try makeSolidJPEGData(width: 600, height: 900, color: .systemOrange)
+        let baseString = "https://storage.googleapis.com/covers/dedup-\(UUID().uuidString).jpg"
+        let urlSig1 = URL(string: "\(baseString)?sig=1")!
+        let urlSig2 = URL(string: "\(baseString)?sig=2")!
+        let gate = AsyncGate()
+        let startedGate = AsyncGate()
+        let requestCount = Mutex(0)
+
+        StubCoverURLProtocol.handlers.withLock {
+            $0[urlSig1.absoluteString] = { _ in
+                requestCount.withLock { $0 += 1 }
+                await startedGate.open()
+                await gate.wait()
+                return (200, jpegData)
+            }
+            $0[urlSig2.absoluteString] = { _ in
+                requestCount.withLock { $0 += 1 }
+                return (200, jpegData)
+            }
+        }
+        defer {
+            StubCoverURLProtocol.handlers.withLock { map in
+                map.removeValue(forKey: urlSig1.absoluteString)
+                map.removeValue(forKey: urlSig2.absoluteString)
+            }
+        }
+
+        let store = BookCoverFileStore(baseDirectory: tempDir, urlSession: makeStubSession())
+
+        let activeTask = Task {
+            await store.loadOrFetchCoverImage(localPath: nil, remoteURL: urlSig1, maxPixelSize: 474)
+        }
+        await startedGate.wait()
+
+        let cancelledStarted = AsyncGate()
+        let cancelledTask = Task {
+            await cancelledStarted.open()
+            return await store.loadOrFetchCoverImage(localPath: nil, remoteURL: urlSig1, maxPixelSize: 162)
+        }
+        await cancelledStarted.wait()
+        await Task.yield()
+        cancelledTask.cancel()
+
+        let cancelledResult = await cancelledTask.value
+        #expect(cancelledResult == nil)
+
+        await gate.open()
+        let activeImage = try #require(await activeTask.value)
+        let activePixels = pixelDimensions(of: activeImage)
+        #expect(max(activePixels.width, activePixels.height) == 474)
+        #expect(requestCount.withLock { $0 } == 1)
+
+        // Renewed signed query URL reuses the cached disk file with zero extra HTTP requests.
+        let rotatedResult = try #require(
+            await store.loadOrFetchCoverImage(localPath: nil, remoteURL: urlSig2, maxPixelSize: 210)
+        )
+        #expect(max(pixelDimensions(of: rotatedResult).width, pixelDimensions(of: rotatedResult).height) == 210)
+        #expect(requestCount.withLock { $0 } == 1)
+    }
+
+    @Test
+    func synchronousLookupDoesNotShortCircuitLocalPathWhenRemoteURLIsCached() async throws {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let redLocalJPEG = try makeSolidJPEGData(width: 400, height: 600, color: .red)
+        let blueRemoteJPEG = try makeSolidJPEGData(width: 400, height: 600, color: .blue)
+        let remoteURL = URL(string: "https://storage.googleapis.com/covers/c1-regression-\(UUID().uuidString).jpg")!
+        StubCoverURLProtocol.handlers.withLock {
+            $0[remoteURL.absoluteString] = { _ in (200, blueRemoteJPEG) }
+        }
+        defer {
+            StubCoverURLProtocol.handlers.withLock { _ = $0.removeValue(forKey: remoteURL.absoluteString) }
+        }
+
+        let store = BookCoverFileStore(baseDirectory: tempDir, urlSession: makeStubSession())
+        let remoteImage = try #require(
+            await store.loadOrFetchCoverImage(localPath: nil, remoteURL: remoteURL, maxPixelSize: 342)
+        )
+        #expect(dominantChannel(of: remoteImage) == .blue)
+
+        let localCoverURL = try store.saveCustomCover(bookID: "book-c1", jpegData: redLocalJPEG)
+        #expect(
+            BookCoverView.synchronousCachedCoverImage(
+                localPath: localCoverURL.path,
+                remoteURL: remoteURL,
+                encryptedBlobID: nil,
+                maxPixelSize: 342,
+                store: store
+            ) == nil
+        )
+        #expect(
+            BookCoverView.synchronousCachedCoverImage(
+                localPath: nil,
+                remoteURL: remoteURL,
+                encryptedBlobID: "blob-1",
+                maxPixelSize: 342,
+                store: store
+            ) == nil
+        )
+        #expect(
+            BookCoverView.synchronousCachedCoverImage(
+                localPath: nil,
+                remoteURL: remoteURL,
+                encryptedBlobID: nil,
+                maxPixelSize: 342,
+                store: store
+            ) != nil
+        )
+
+        let resolvedLocal = try #require(
+            await store.loadOrFetchCoverImage(localPath: localCoverURL.path, remoteURL: remoteURL, maxPixelSize: 342)
+        )
+        #expect(dominantChannel(of: resolvedLocal) == .red)
+
+        let nonStandardizedPath = localCoverURL
+            .deletingLastPathComponent()
+            .appending(path: "../Covers/\(localCoverURL.lastPathComponent)")
+            .path
+        let cachedFromNormalizedPath = try #require(
+            BookCoverView.synchronousCachedCoverImage(
+                localPath: nonStandardizedPath,
+                remoteURL: remoteURL,
+                encryptedBlobID: nil,
+                maxPixelSize: 342,
+                store: store
+            )
+        )
+        #expect(dominantChannel(of: cachedFromNormalizedPath) == .red)
+    }
+
+    @Test
+    @MainActor
+    func missingLocalPathReturnsFalseAndFallsBackToRemoteURL() async throws {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let jpegData = try makeSolidJPEGData(width: 300, height: 450, color: .systemPurple)
+        let remoteURL = URL(string: "https://storage.googleapis.com/covers/fallback-\(UUID().uuidString).jpg")!
+        StubCoverURLProtocol.handlers.withLock {
+            $0[remoteURL.absoluteString] = { _ in (200, jpegData) }
+        }
+        defer {
+            StubCoverURLProtocol.handlers.withLock { _ = $0.removeValue(forKey: remoteURL.absoluteString) }
+        }
+
+        let store = BookCoverFileStore(baseDirectory: tempDir, urlSession: makeStubSession())
+        let missingPath = tempDir.appending(path: "missing-cover.jpg").path
+
+        #expect(await store.localFileExists(atPath: missingPath) == false)
+        #expect(await store.localFileExists(atPath: nil) == false)
+        #expect(await store.localFileExists(atPath: "") == false)
+        #expect(await store.loadOrFetchCoverImage(localPath: missingPath, remoteURL: nil) == nil)
+
+        let fallback = await store.loadOrFetchCoverImage(localPath: missingPath, remoteURL: remoteURL, maxPixelSize: 210)
+        #expect(fallback != nil)
+        #expect(store.cachedCoverImage(localPath: missingPath, remoteURL: remoteURL, maxPixelSize: 210) != nil)
+    }
+
+    private func makeTempDirectory() -> URL {
+        FileManager.default.temporaryDirectory
+            .appending(path: "book-cover-store-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+    }
+
+    private func makeStubSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubCoverURLProtocol.self]
+        return URLSession(configuration: config)
+    }
+
+    private func makeSolidJPEGData(width: Int, height: Int, color: UIColor) throws -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
+        let image = renderer.image { context in
+            color.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return try #require(image.jpegData(compressionQuality: 0.9))
+    }
+
+    private func pixelDimensions(of image: UIImage) -> (width: Int, height: Int) {
+        if let cgImage = image.cgImage {
+            return (cgImage.width, cgImage.height)
+        }
+        return (Int(image.size.width * image.scale), Int(image.size.height * image.scale))
+    }
+
+    private enum Channel {
+        case red
+        case blue
+        case other
+    }
+
+    private func dominantChannel(of image: UIImage) -> Channel {
+        guard let cgImage = image.cgImage else { return .other }
+        var pixel: [UInt8] = [0, 0, 0, 0]
+        guard let context = CGContext(
+            data: &pixel,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return .other
+        }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let r = pixel[0]
+        let b = pixel[2]
+        if r > 200 && b < 60 { return .red }
+        if b > 200 && r < 60 { return .blue }
+        return .other
+    }
+}
