@@ -3,6 +3,7 @@ import ReflectionReadCore
 import SwiftData
 import Synchronization
 import Testing
+import UIKit
 @testable import ReflectionRead
 
 @MainActor
@@ -936,6 +937,200 @@ struct AppSyncCoordinatorTests {
         let readContext = ModelContext(container)
         #expect(try readContext.fetchCount(FetchDescriptor<LocalBook>()) == 0)
         #expect(try readContext.fetchCount(FetchDescriptor<LocalNote>()) == 0)
+    }
+
+    @Test
+    func downloadCustomCoverAndAvatarOverwriteFilesAndInvalidateCoverCache() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let overwriteBookID = "01950000-0000-7000-8000-000000000aa1"
+        let freshBookID = "01950000-0000-7000-8000-000000000aa2"
+        let coverBlobID = "01950000-0000-7000-8000-000000000ab1"
+        let freshCoverBlobID = "01950000-0000-7000-8000-000000000ab2"
+        let avatarBlobID = "01950000-0000-7000-8000-000000000ab3"
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalReaderProfile(id: Self.testUserID, displayName: "Ada"))
+        seedContext.insert(LocalBook(id: overwriteBookID, title: "Book One", author: "Author"))
+        seedContext.insert(LocalBook(id: freshBookID, title: "Book Two", author: "Author"))
+        try seedContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "sync-coord-blob-cache-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let coverStore = BookCoverFileStore(baseDirectory: tempDir)
+        let redJPEG = try makeSolidJPEGData(width: 400, height: 600, color: .red)
+        let blueJPEG = try makeSolidJPEGData(width: 400, height: 600, color: .blue)
+
+        let existingCoverURL = try coverStore.saveCustomCover(bookID: overwriteBookID, jpegData: redJPEG)
+        let existingAvatarURL = try coverStore.saveAvatar(userID: Self.testUserID, jpegData: redJPEG)
+
+        let cachedCoverBefore = try #require(
+            await coverStore.loadOrFetchCoverImage(localPath: existingCoverURL.path, remoteURL: nil, maxPixelSize: 162)
+        )
+        _ = try #require(
+            await coverStore.loadOrFetchCoverImage(localPath: existingCoverURL.path, remoteURL: nil, maxPixelSize: 420)
+        )
+        let cachedAvatarBefore = try #require(
+            await coverStore.loadOrFetchCoverImage(localPath: existingAvatarURL.path, remoteURL: nil, maxPixelSize: 162)
+        )
+        #expect(dominantColorChannel(of: cachedCoverBefore) == .red)
+        #expect(dominantColorChannel(of: cachedAvatarBefore) == .red)
+        #expect(coverStore.cachedCoverImage(localPath: existingCoverURL.path, remoteURL: nil, maxPixelSize: 162) != nil)
+        #expect(coverStore.cachedCoverImage(localPath: existingAvatarURL.path, remoteURL: nil, maxPixelSize: 162) != nil)
+
+        let sourcePlainURL = tempDir.appending(path: "blue-plain.jpg")
+        try blueJPEG.write(to: sourcePlainURL)
+
+        let encCoverURL = tempDir.appending(path: "enc-cover.bin")
+        let encFreshCoverURL = tempDir.appending(path: "enc-fresh-cover.bin")
+        let encAvatarURL = tempDir.appending(path: "enc-avatar.bin")
+        try VaultCrypto.encryptBlobFile(
+            from: sourcePlainURL,
+            to: encCoverURL,
+            masterKey: Self.testMasterKey,
+            userID: Self.testUserID,
+            blobID: coverBlobID
+        )
+        try VaultCrypto.encryptBlobFile(
+            from: sourcePlainURL,
+            to: encFreshCoverURL,
+            masterKey: Self.testMasterKey,
+            userID: Self.testUserID,
+            blobID: freshCoverBlobID
+        )
+        try VaultCrypto.encryptBlobFile(
+            from: sourcePlainURL,
+            to: encAvatarURL,
+            masterKey: Self.testMasterKey,
+            userID: Self.testUserID,
+            blobID: avatarBlobID
+        )
+
+        let encryptedFilesByURL: [URL: URL] = [
+            URL(string: "https://storage.example.invalid/\(coverBlobID)")!: encCoverURL,
+            URL(string: "https://storage.example.invalid/\(freshCoverBlobID)")!: encFreshCoverURL,
+            URL(string: "https://storage.example.invalid/\(avatarBlobID)")!: encAvatarURL,
+        ]
+        let apiClient = StubBlobDownloadAPIClient { blobID in
+            SignedBlobDownloadURL(
+                downloadURL: URL(string: "https://storage.example.invalid/\(blobID)")!,
+                expiresAt: Date().addingTimeInterval(300)
+            )
+        }
+        let mediaClient = StubBlobMediaClient(encryptedFilesByURL: encryptedFilesByURL)
+        let keyStore = StaticTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: mediaClient,
+            vaultKeyStore: keyStore,
+            initialUserID: Self.testUserID,
+            coverFileStore: coverStore,
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        let overwrittenCoverURL = try await coordinator.downloadCustomCover(bookID: overwriteBookID, blobID: coverBlobID)
+        #expect(overwrittenCoverURL.standardizedFileURL == existingCoverURL.standardizedFileURL)
+        #expect(coverStore.cachedCoverImage(localPath: overwrittenCoverURL.path, remoteURL: nil, maxPixelSize: 162) == nil)
+        #expect(coverStore.cachedCoverImage(localPath: overwrittenCoverURL.path, remoteURL: nil, maxPixelSize: 420) == nil)
+        let updatedCover = try #require(
+            await coverStore.loadOrFetchCoverImage(localPath: overwrittenCoverURL.path, remoteURL: nil, maxPixelSize: 162)
+        )
+        #expect(dominantColorChannel(of: updatedCover) == .blue)
+
+        let overwrittenAvatarURL = try await coordinator.downloadAvatar(userID: Self.testUserID, blobID: avatarBlobID)
+        #expect(overwrittenAvatarURL.standardizedFileURL == existingAvatarURL.standardizedFileURL)
+        #expect(coverStore.cachedCoverImage(localPath: overwrittenAvatarURL.path, remoteURL: nil, maxPixelSize: 162) == nil)
+        let updatedAvatar = try #require(
+            await coverStore.loadOrFetchCoverImage(localPath: overwrittenAvatarURL.path, remoteURL: nil, maxPixelSize: 162)
+        )
+        #expect(dominantColorChannel(of: updatedAvatar) == .blue)
+
+        let freshCoverURL = try await coordinator.downloadCustomCover(bookID: freshBookID, blobID: freshCoverBlobID)
+        let freshCover = try #require(
+            await coverStore.loadOrFetchCoverImage(localPath: freshCoverURL.path, remoteURL: nil, maxPixelSize: 162)
+        )
+        #expect(dominantColorChannel(of: freshCover) == .blue)
+
+        let readContext = ModelContext(container)
+        let storedFreshBook = try #require(
+            try readContext.fetch(FetchDescriptor<LocalBook>(predicate: #Predicate { $0.id == freshBookID })).first
+        )
+        #expect(storedFreshBook.customCoverLocalPath == freshCoverURL.path)
+    }
+
+    private func makeSolidJPEGData(width: Int, height: Int, color: UIColor) throws -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
+        let image = renderer.image { context in
+            color.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return try #require(image.jpegData(compressionQuality: 0.9))
+    }
+
+    private enum ColorChannel {
+        case red
+        case blue
+        case other
+    }
+
+    private func dominantColorChannel(of image: UIImage) -> ColorChannel {
+        guard let cgImage = image.cgImage else { return .other }
+        var pixel: [UInt8] = [0, 0, 0, 0]
+        guard let context = CGContext(
+            data: &pixel,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return .other
+        }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let r = pixel[0]
+        let b = pixel[2]
+        if r > 200 && b < 60 { return .red }
+        if b > 200 && r < 60 { return .blue }
+        return .other
+    }
+}
+
+private struct StubBlobDownloadAPIClient: APIClientProtocol {
+    let downloadURLHandler: @Sendable (String) async throws(APIError) -> SignedBlobDownloadURL
+
+    func pushRecords(_ records: [PushRecordItemDTO]) async throws(APIError) -> PushRecordsResultDTO { throw .unavailable("unused") }
+    func pullRecords(cursor: Int64, limit: Int) async throws(APIError) -> PullRecordsPageDTO { throw .unavailable("unused") }
+    func initBlobUpload(blobID: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unavailable("unused") }
+    func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL {
+        try await downloadURLHandler(blobID)
+    }
+    func deleteBlob(blobID: String) async throws(APIError) {}
+    func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { [] }
+    func getMe() async throws(APIError) -> ReaderProfile { throw .unavailable("unused") }
+    func deleteMe() async throws(APIError) {}
+    func syncBilling() async throws(APIError) -> BillingSyncResult { throw .unavailable("unused") }
+}
+
+private struct StubBlobMediaClient: MediaTransferClientProtocol {
+    let encryptedFilesByURL: [URL: URL]
+
+    func uploadFile(from localFileURL: URL, to upload: SignedUploadInfo) async throws(APIError) {}
+    func downloadFile(from remoteURL: URL, to destinationURL: URL) async throws(APIError) {
+        guard let sourceURL = encryptedFilesByURL[remoteURL] else {
+            throw .notFound("Missing encrypted stub blob")
+        }
+        let data: Data
+        do {
+            data = try Data(contentsOf: sourceURL)
+            try data.write(to: destinationURL, options: .atomic)
+        } catch {
+            throw .mediaTransferFailed(500)
+        }
     }
 }
 

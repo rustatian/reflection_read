@@ -43,6 +43,8 @@ struct MeShellView: View {
     @State private var focusSkillValidationError: String?
     @State private var activeError: AppErrorPresentation?
 
+    private nonisolated static let avatarMaxPixelSize = 288
+
     private var localProfile: LocalReaderProfile? {
         storedProfiles.first
     }
@@ -128,25 +130,40 @@ struct MeShellView: View {
             .background(palette.canvas.ignoresSafeArea())
             .toolbarVisibility(.hidden, for: .navigationBar)
             .task(id: avatarLoadKey) {
-                if let localPath = localProfile?.avatarLocalPath,
-                   !localPath.isEmpty,
-                   FileManager.default.fileExists(atPath: localPath) {
-                    avatarImage = await BookCoverFileStore.shared.loadOrFetchCoverImage(
+                if let localPath = localProfile?.avatarLocalPath, !localPath.isEmpty {
+                    if let cached = BookCoverFileStore.shared.cachedCoverImage(
                         localPath: localPath,
-                        remoteURL: nil
-                    )
-                    return
+                        remoteURL: nil,
+                        maxPixelSize: Self.avatarMaxPixelSize
+                    ) {
+                        avatarImage = cached
+                        return
+                    }
+                    if let loaded = await BookCoverFileStore.shared.loadOrFetchCoverImage(
+                        localPath: localPath,
+                        remoteURL: nil,
+                        maxPixelSize: Self.avatarMaxPixelSize
+                    ) {
+                        guard !Task.isCancelled else { return }
+                        avatarImage = loaded
+                        return
+                    }
                 }
+                guard !Task.isCancelled else { return }
                 if let blobID = localProfile?.avatarBlobID,
                    !blobID.isEmpty,
                    let syncCoordinator,
                    let downloaded = try? await syncCoordinator.downloadAvatar(userID: profile.id, blobID: blobID) {
-                    avatarImage = await BookCoverFileStore.shared.loadOrFetchCoverImage(
+                    let loaded = await BookCoverFileStore.shared.loadOrFetchCoverImage(
                         localPath: downloaded.path,
-                        remoteURL: nil
+                        remoteURL: nil,
+                        maxPixelSize: Self.avatarMaxPixelSize
                     )
+                    guard !Task.isCancelled else { return }
+                    avatarImage = loaded
                     return
                 }
+                guard !Task.isCancelled else { return }
                 avatarImage = nil
             }
             .task(id: selectedAvatarPhoto) {
@@ -958,11 +975,22 @@ struct MeShellView: View {
             }
             guard !Task.isCancelled else { return }
 
-            let normalized = await Task.detached(priority: .userInitiated) {
-                BookCoverFileStore.normalizeCoverJPEG(from: rawData, maxDimension: 512, compressionQuality: 0.85)
+            let processed: (jpegData: Data, previewImage: UIImage?)? = await Task.detached(priority: .userInitiated) {
+                guard let jpegData = BookCoverFileStore.normalizeCoverJPEG(
+                    from: rawData,
+                    maxDimension: 512,
+                    compressionQuality: 0.85
+                ) else {
+                    return nil
+                }
+                let previewImage = BookCoverFileStore.decodeThumbnail(
+                    from: jpegData,
+                    maxPixelSize: Self.avatarMaxPixelSize
+                )
+                return (jpegData, previewImage)
             }.value
             guard !Task.isCancelled else { return }
-            guard let jpegData = normalized else {
+            guard let (jpegData, previewImage) = processed else {
                 activeError = AppErrorMapper.fromMessage(
                     "Selected image could not be processed. Choose another photo.",
                     context: .updateProfile
@@ -970,7 +998,6 @@ struct MeShellView: View {
                 return
             }
 
-            let previewImage = UIImage(data: jpegData)
             if let syncCoordinator {
                 _ = try await syncCoordinator.uploadAvatar(
                     userID: profile.id,
@@ -1077,32 +1104,33 @@ struct MeShellView: View {
     }
 
     private func startExportMyData() {
-        guard !isExportingData else { return }
-        exportTask?.cancel()
+        guard !isExportingData, exportTask == nil else { return }
+        activeError = nil
+        isExportingData = true
         exportTask = Task {
             await handleExportMyData()
         }
     }
 
     private func handleExportMyData() async {
-        guard !isExportingData else { return }
-        activeError = nil
-        isExportingData = true
         defer {
             isExportingData = false
             exportTask = nil
         }
 
         do {
-            let archive = try LocalDataExportBuilder.buildArchive(
-                from: modelContext,
-                fallbackProfile: profile
-            )
+            try modelContext.save()
             guard !Task.isCancelled, case .signedIn = sessionStore.state else { return }
             cleanupExportFile()
-            let fileURL = try DataExportFileWriter.writeTemporaryFile(for: archive)
+            let container = modelContext.container
+            let fileURL = try await DataExportFileWriter.writeTemporaryFile(
+                from: container,
+                fallbackProfile: profile
+            )
             guard !Task.isCancelled, case .signedIn = sessionStore.state else {
-                DataExportFileWriter.removeTemporaryFile(at: fileURL)
+                Task.detached(priority: .utility) {
+                    DataExportFileWriter.removeTemporaryFile(at: fileURL)
+                }
                 return
             }
             pendingExportCleanupURL = fileURL
@@ -1118,9 +1146,10 @@ struct MeShellView: View {
     }
 
     private func cleanupExportFile() {
-        if let pendingExportCleanupURL {
-            DataExportFileWriter.removeTemporaryFile(at: pendingExportCleanupURL)
-            self.pendingExportCleanupURL = nil
+        guard let urlToRemove = pendingExportCleanupURL else { return }
+        pendingExportCleanupURL = nil
+        Task.detached(priority: .utility) {
+            DataExportFileWriter.removeTemporaryFile(at: urlToRemove)
         }
     }
 
