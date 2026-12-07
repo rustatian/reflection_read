@@ -6,10 +6,7 @@ struct BookNoteCardView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let note: LocalNote
-    let isPlaying: Bool
-    let isLoadingAudio: Bool
-    let playbackProgress: Double
-    let currentPlaybackTime: TimeInterval
+    let audioPlayer: VoiceAudioPlayerController
     let hasAIConsent: Bool
     let isSummarizing: Bool
     let canRefreshSummary: Bool
@@ -59,21 +56,6 @@ struct BookNoteCardView: View {
 
     private var formattedTimestamp: String {
         note.createdAt.readerTimestamp
-    }
-
-    private var displayedPeaks: [Float] {
-        let source = note.waveformPeaks
-        if source.count > 24 {
-            return WaveformPeakSampler.resample(source, to: 24)
-        }
-        return source
-    }
-
-    private var durationLabel: String {
-        if isPlaying, currentPlaybackTime > 0 {
-            return WaveformPeakSampler.formatDuration(Int(currentPlaybackTime.rounded(.down)))
-        }
-        return WaveformPeakSampler.formatDuration(note.audioDurationSec ?? 0)
     }
 
     var body: some View {
@@ -169,7 +151,21 @@ struct BookNoteCardView: View {
             }
 
             if note.kind == .voice {
-                voicePlaybackRow(palette: palette)
+                let rawPeaks = note.waveformPeaks
+                let displayedPeaks = rawPeaks.count > 24
+                    ? WaveformPeakSampler.resample(rawPeaks, to: 24)
+                    : rawPeaks
+                VoiceNotePlaybackRow(
+                    noteID: note.id,
+                    displayedPeaks: displayedPeaks,
+                    audioDurationSec: note.audioDurationSec,
+                    transcriptionStatus: note.transcriptionStatus,
+                    audioPlayer: audioPlayer,
+                    palette: palette,
+                    onTogglePlayback: onTogglePlayback,
+                    onSeek: onSeek,
+                    onRetryTranscription: onRetryTranscription
+                )
 
                 if !hasAIConsent && note.transcriptionStatus != .ready {
                     Button("Enable AI transcription", systemImage: "sparkles", action: onRequestConsent)
@@ -215,7 +211,69 @@ struct BookNoteCardView: View {
         }
     }
 
-    private func voicePlaybackRow(palette: AppPalette) -> some View {
+    @ViewBuilder
+    private func voicePlaceholderCaption(palette: AppPalette) -> some View {
+        switch note.transcriptionStatus {
+        case .failed:
+            let rawErrorText = note.transcriptionError ?? "Transcription failed. Tap Retry to transcribe this recording again."
+            let errorText = AppErrorMapper.fromMessage(rawErrorText, context: .transcribeVoice).message
+            let isQuotaError = rawErrorText.localizedCaseInsensitiveContains("quota")
+                || rawErrorText.localizedCaseInsensitiveContains("limit reached")
+                || errorText.localizedCaseInsensitiveContains("monthly voice transcription limit")
+
+            VStack(alignment: .leading, spacing: 6) {
+                InlineErrorBannerView(message: errorText, style: .error)
+
+                if isQuotaError {
+                    Button("Upgrade to Pro") {
+                        onUpgradeToPro(errorText)
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                    .frame(minHeight: 44, alignment: .leading)
+                    .contentShape(.rect)
+                    .buttonStyle(.plain)
+                }
+            }
+
+        case .pendingUpload, .processing, .unspecified:
+            Text(hasAIConsent
+                ? "Audio saved on device. Your transcript will appear here once transcription completes."
+                : "Audio saved on device. Enable AI consent or on-device speech to transcribe voice notes.")
+                .font(AppTypography.footnote)
+                .foregroundStyle(palette.textSecondary)
+                .italic()
+                .fixedSize(horizontal: false, vertical: true)
+
+        case .ready:
+            EmptyView()
+        }
+    }
+}
+
+private struct VoiceNotePlaybackRow: View {
+    let noteID: String
+    let displayedPeaks: [Float]
+    let audioDurationSec: Int?
+    let transcriptionStatus: TranscriptionStatusValue
+    let audioPlayer: VoiceAudioPlayerController
+    let palette: AppPalette
+    let onTogglePlayback: () -> Void
+    let onSeek: (Double) -> Void
+    let onRetryTranscription: () -> Void
+
+    var body: some View {
+        let isThisNoteActive = audioPlayer.playingNoteID == noteID
+        let isLoadingAudio = audioPlayer.loadingNoteID == noteID
+        let isPlaying = isThisNoteActive && audioPlayer.isPlaying
+        let playbackProgress = isThisNoteActive ? audioPlayer.progress : 0
+        let currentPlaybackTime = isThisNoteActive ? audioPlayer.currentTime : 0
+        let durationLabel = if isPlaying, currentPlaybackTime > 0 {
+            WaveformPeakSampler.formatDuration(Int(currentPlaybackTime.rounded(.down)))
+        } else {
+            WaveformPeakSampler.formatDuration(audioDurationSec ?? 0)
+        }
+
         HStack(spacing: 10) {
             Button(action: onTogglePlayback) {
                 Group {
@@ -248,7 +306,7 @@ struct BookNoteCardView: View {
                 onSeek: isPlaying ? onSeek : nil
             )
 
-            statusBadge(palette: palette)
+            statusBadge
 
             Spacer(minLength: 0)
 
@@ -260,8 +318,8 @@ struct BookNoteCardView: View {
     }
 
     @ViewBuilder
-    private func statusBadge(palette: AppPalette) -> some View {
-        switch note.transcriptionStatus {
+    private var statusBadge: some View {
+        switch transcriptionStatus {
         case .ready:
             Text("Voice → transcript")
                 .font(.caption.weight(.medium))
@@ -311,45 +369,6 @@ struct BookNoteCardView: View {
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
-        }
-    }
-
-    @ViewBuilder
-    private func voicePlaceholderCaption(palette: AppPalette) -> some View {
-        switch note.transcriptionStatus {
-        case .failed:
-            let rawErrorText = note.transcriptionError ?? "Transcription failed. Tap Retry to transcribe this recording again."
-            let errorText = AppErrorMapper.fromMessage(rawErrorText, context: .transcribeVoice).message
-            let isQuotaError = rawErrorText.localizedCaseInsensitiveContains("quota")
-                || rawErrorText.localizedCaseInsensitiveContains("limit reached")
-                || errorText.localizedCaseInsensitiveContains("monthly voice transcription limit")
-
-            VStack(alignment: .leading, spacing: 6) {
-                InlineErrorBannerView(message: errorText, style: .error)
-
-                if isQuotaError {
-                    Button("Upgrade to Pro") {
-                        onUpgradeToPro(errorText)
-                    }
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(palette.accent)
-                    .frame(minHeight: 44, alignment: .leading)
-                    .contentShape(.rect)
-                    .buttonStyle(.plain)
-                }
-            }
-
-        case .pendingUpload, .processing, .unspecified:
-            Text(hasAIConsent
-                ? "Audio saved on device. Your transcript will appear here once transcription completes."
-                : "Audio saved on device. Enable AI consent or on-device speech to transcribe voice notes.")
-                .font(AppTypography.footnote)
-                .foregroundStyle(palette.textSecondary)
-                .italic()
-                .fixedSize(horizontal: false, vertical: true)
-
-        case .ready:
-            EmptyView()
         }
     }
 }

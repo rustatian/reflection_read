@@ -1,5 +1,6 @@
 import Foundation
 import ReflectionReadCore
+import SwiftData
 import Testing
 @testable import ReflectionRead
 
@@ -198,5 +199,24 @@ struct BookQuotesTests {
             quoteNewestRawPage12.id,
             quoteMiddleNoLocation.id,
         ])
+    }
+
+    struct ReaderTimestampCase: Sendable, CustomTestStringConvertible {
+        let name: String
+        let date: Date
+
+        var testDescription: String { name }
+    }
+
+    @Test(arguments: [
+        ReaderTimestampCase(name: "standard afternoon timestamp", date: Date(timeIntervalSince1970: 1_800_000_000)),
+        ReaderTimestampCase(name: "unix epoch boundary", date: Date(timeIntervalSince1970: 0)),
+        ReaderTimestampCase(name: "midnight transition", date: Date(timeIntervalSince1970: 1_735_689_600)),
+        ReaderTimestampCase(name: "leap day timestamp", date: Date(timeIntervalSince1970: 1_709_212_530)),
+    ])
+    func readerTimestampMatchesReferenceDateFormatStyles(_ testCase: ReaderTimestampCase) {
+        let expectedDate = testCase.date.formatted(.dateTime.month(.abbreviated).day().year())
+        let expectedTime = testCase.date.formatted(.dateTime.hour().minute())
+        #expect(testCase.date.readerTimestamp == "\(expectedDate) · \(expectedTime)")
     }
 }

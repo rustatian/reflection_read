@@ -2,6 +2,113 @@ import ReflectionReadCore
 import SwiftData
 import SwiftUI
 
+struct InsightsBookFingerprint: Equatable {
+    let id: String
+    let statusRaw: String
+    let pageCount: Int?
+    let currentPage: Int
+    let skillNames: [String]
+    let startedAt: Date?
+    let finishedAt: Date?
+    let createdAt: Date
+    let updatedAt: Date
+    let deletedAt: Date?
+
+    init(_ book: LocalBook) {
+        id = book.id
+        statusRaw = book.statusRaw
+        pageCount = book.pageCount
+        currentPage = book.currentPage
+        skillNames = book.skillNames
+        startedAt = book.startedAt
+        finishedAt = book.finishedAt
+        createdAt = book.createdAt
+        updatedAt = book.updatedAt
+        deletedAt = book.deletedAt
+    }
+}
+
+struct InsightsActionFingerprint: Equatable {
+    let id: String
+    let userBookID: String
+    let isCompleted: Bool
+    let completedAt: Date?
+    let updatedAt: Date
+    let deletedAt: Date?
+
+    init(_ action: LocalReflectionAction) {
+        id = action.id
+        userBookID = action.userBookID
+        isCompleted = action.isCompleted
+        completedAt = action.completedAt
+        updatedAt = action.updatedAt
+        deletedAt = action.deletedAt
+    }
+}
+
+struct InsightsSnapshotFingerprint: Equatable {
+    let id: String
+    let periodRaw: String
+    let statusRaw: String
+    let keyInsight: String?
+    let generatedAt: Date?
+    let updatedAt: Date
+    let deletedAt: Date?
+    let syncSeq: Int64
+
+    init(_ snapshot: LocalInsightSnapshot) {
+        id = snapshot.id
+        periodRaw = snapshot.periodRaw
+        statusRaw = snapshot.statusRaw
+        keyInsight = snapshot.keyInsight
+        generatedAt = snapshot.generatedAt
+        updatedAt = snapshot.updatedAt
+        deletedAt = snapshot.deletedAt
+        syncSeq = snapshot.syncSeq
+    }
+}
+
+struct InsightsOverviewCacheKey: Equatable {
+    let period: InsightsPeriodSelection
+    let year: Int
+    let books: [InsightsBookFingerprint]
+    let actions: [InsightsActionFingerprint]
+    let snapshot: InsightsSnapshotFingerprint?
+
+    init(
+        period: InsightsPeriodSelection,
+        year: Int,
+        books: [LocalBook],
+        actions: [LocalReflectionAction],
+        snapshot: LocalInsightSnapshot?
+    ) {
+        self.period = period
+        self.year = year
+        self.books = books.map(InsightsBookFingerprint.init)
+        self.actions = actions.map(InsightsActionFingerprint.init)
+        self.snapshot = snapshot.map(InsightsSnapshotFingerprint.init)
+    }
+}
+
+@MainActor
+final class InsightsOverviewCache {
+    private var cachedKey: InsightsOverviewCacheKey?
+    private var cachedOverview: InsightsOverviewDTO?
+
+    func resolve(
+        for key: InsightsOverviewCacheKey,
+        compute: () -> InsightsOverviewDTO
+    ) -> InsightsOverviewDTO {
+        if cachedKey == key, let cachedOverview {
+            return cachedOverview
+        }
+        let overview = compute()
+        cachedKey = key
+        cachedOverview = overview
+        return overview
+    }
+}
+
 enum InsightsRoute: Hashable {
     case timeline
 }
@@ -31,6 +138,7 @@ struct InsightsShellView: View {
     @State private var navigationPath: [InsightsRoute]
     @State private var isRefreshingInsight = false
     @State private var activeError: AppErrorPresentation?
+    @State private var overviewCache = InsightsOverviewCache()
 
     init(
         syncCoordinator: AppSyncCoordinator?,
@@ -58,19 +166,26 @@ struct InsightsShellView: View {
         activeSnapshots.first { $0.period == selectedPeriod.apiPeriod }
     }
 
-    private var displayedOverview: InsightsOverviewDTO {
-        InsightsLocalCalculator.compute(
-            books: activeBooks,
-            actions: activeActions,
-            snapshot: activeLocalSnapshot,
-            period: selectedPeriod.apiPeriod,
-            year: currentYear
-        )
-    }
-
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
-        let overview = displayedOverview
+        let year = currentYear
+        let snapshot = activeLocalSnapshot
+        let cacheKey = InsightsOverviewCacheKey(
+            period: selectedPeriod,
+            year: year,
+            books: activeBooks,
+            actions: activeActions,
+            snapshot: snapshot
+        )
+        let overview = overviewCache.resolve(for: cacheKey) {
+            InsightsLocalCalculator.compute(
+                books: activeBooks,
+                actions: activeActions,
+                snapshot: snapshot,
+                period: selectedPeriod.apiPeriod,
+                year: year
+            )
+        }
 
         NavigationStack(path: $navigationPath) {
             ScrollView {

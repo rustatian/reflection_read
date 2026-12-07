@@ -386,7 +386,10 @@ final class AppSyncCoordinator {
 
         let destinationURL: URL
         do {
-            destinationURL = try voiceAudioFileStore.audioFileURL(noteID: noteID)
+            let audioStore = self.voiceAudioFileStore
+            destinationURL = try await Task.detached(priority: .userInitiated) {
+                try audioStore.audioFileURL(noteID: noteID)
+            }.value
         } catch {
             throw .localStorageFailed("Could not prepare local audio cache.")
         }
@@ -403,7 +406,9 @@ final class AppSyncCoordinator {
         do {
             try await syncEngine.setNoteLocalAudioPath(noteID: noteID, localAudioPath: destinationURL.path)
         } catch {
-            try? FileManager.default.removeItem(at: destinationURL)
+            Task.detached(priority: .utility) {
+                try? FileManager.default.removeItem(at: destinationURL)
+            }
             throw error
         }
         return destinationURL
@@ -412,7 +417,10 @@ final class AppSyncCoordinator {
     func downloadCustomCover(bookID: String, blobID: String) async throws(APIError) -> URL {
         let destinationURL: URL
         do {
-            destinationURL = try coverFileStore.customCoverFileURL(bookID: bookID)
+            let coverStore = self.coverFileStore
+            destinationURL = try await Task.detached(priority: .userInitiated) {
+                try coverStore.customCoverFileURL(bookID: bookID)
+            }.value
         } catch {
             throw .localStorageFailed("Could not prepare local cover cache.")
         }
@@ -420,6 +428,7 @@ final class AppSyncCoordinator {
         try await downloadAndDecryptBlob(
             blobID: blobID,
             destinationURL: destinationURL,
+            invalidateCoverCache: true,
             applyProtection: { [coverFileStore] url in
                 try? coverFileStore.applyProtection(to: url)
             }
@@ -429,7 +438,11 @@ final class AppSyncCoordinator {
         do {
             try await syncEngine.setBookCustomCoverLocalPath(bookID: bookID, localPath: destinationURL.path)
         } catch {
-            try? FileManager.default.removeItem(at: destinationURL)
+            let coverStore = self.coverFileStore
+            Task.detached(priority: .utility) {
+                try? FileManager.default.removeItem(at: destinationURL)
+                coverStore.invalidateCache(forLocalPath: destinationURL.path)
+            }
             throw error
         }
         return destinationURL
@@ -438,7 +451,10 @@ final class AppSyncCoordinator {
     func downloadAvatar(userID: String, blobID: String) async throws(APIError) -> URL {
         let destinationURL: URL
         do {
-            destinationURL = try coverFileStore.avatarFileURL(userID: userID)
+            let coverStore = self.coverFileStore
+            destinationURL = try await Task.detached(priority: .userInitiated) {
+                try coverStore.avatarFileURL(userID: userID)
+            }.value
         } catch {
             throw .localStorageFailed("Could not prepare local avatar cache.")
         }
@@ -446,6 +462,7 @@ final class AppSyncCoordinator {
         try await downloadAndDecryptBlob(
             blobID: blobID,
             destinationURL: destinationURL,
+            invalidateCoverCache: true,
             applyProtection: { [coverFileStore] url in
                 try? coverFileStore.applyProtection(to: url)
             }
@@ -455,7 +472,11 @@ final class AppSyncCoordinator {
         do {
             try await syncEngine.setProfileAvatarLocalPath(userID: userID, localPath: destinationURL.path)
         } catch {
-            try? FileManager.default.removeItem(at: destinationURL)
+            let coverStore = self.coverFileStore
+            Task.detached(priority: .utility) {
+                try? FileManager.default.removeItem(at: destinationURL)
+                coverStore.invalidateCache(forLocalPath: destinationURL.path)
+            }
             throw error
         }
         return destinationURL
@@ -726,6 +747,7 @@ final class AppSyncCoordinator {
     private func downloadAndDecryptBlob(
         blobID: String,
         destinationURL: URL,
+        invalidateCoverCache: Bool = false,
         applyProtection: @escaping @Sendable (URL) -> Void
     ) async throws(APIError) {
         let downloadKey = "\(blobID):\(destinationURL.path)"
@@ -747,6 +769,7 @@ final class AppSyncCoordinator {
             try await self.performDownloadAndDecryptBlob(
                 blobID: blobID,
                 destinationURL: destinationURL,
+                invalidateCoverCache: invalidateCoverCache,
                 applyProtection: applyProtection
             )
             return destinationURL
@@ -767,6 +790,7 @@ final class AppSyncCoordinator {
     private func performDownloadAndDecryptBlob(
         blobID: String,
         destinationURL: URL,
+        invalidateCoverCache: Bool = false,
         applyProtection: @escaping @Sendable (URL) -> Void
     ) async throws(APIError) {
         guard let credentials = resolveVaultCredentials() else {
@@ -783,25 +807,53 @@ final class AppSyncCoordinator {
 
         let tempEncURL = FileManager.default.temporaryDirectory
             .appending(path: "enc-download-\(blobID)-\(UUIDv7.generate()).enc")
-        defer { try? FileManager.default.removeItem(at: tempEncURL) }
 
-        try await mediaClient.downloadFile(from: signedDownload.downloadURL, to: tempEncURL)
-
-        let destinationDir = destinationURL.deletingLastPathComponent()
         do {
-            try FileManager.default.createDirectory(
-                at: destinationDir,
-                withIntermediateDirectories: true
-            )
+            try await mediaClient.downloadFile(from: signedDownload.downloadURL, to: tempEncURL)
         } catch {
-            throw .localStorageFailed("Could not create local cache directory.")
+            Task.detached(priority: .utility) {
+                try? FileManager.default.removeItem(at: tempEncURL)
+            }
+            throw error
         }
 
-        let stagingURL = destinationDir.appending(path: ".staging-\(UUIDv7.generate()).tmp")
-        defer { try? FileManager.default.removeItem(at: stagingURL) }
+        try await Self.decryptAndInstallBlob(
+            from: tempEncURL,
+            to: destinationURL,
+            credentials: credentials,
+            blobID: blobID,
+            applyProtection: applyProtection,
+            coverFileStore: invalidateCoverCache ? self.coverFileStore : nil
+        )
+    }
 
-        do {
-            try await Task.detached(priority: .userInitiated) {
+    private nonisolated static func decryptAndInstallBlob(
+        from tempEncURL: URL,
+        to destinationURL: URL,
+        credentials: VaultSyncCredentials,
+        blobID: String,
+        applyProtection: @escaping @Sendable (URL) -> Void,
+        coverFileStore: BookCoverFileStore?
+    ) async throws(APIError) {
+        let task = Task.detached(priority: .userInitiated) {
+            defer { try? FileManager.default.removeItem(at: tempEncURL) }
+
+            try Task.checkCancellation()
+            let fileManager = FileManager.default
+            let destinationDir = destinationURL.deletingLastPathComponent()
+            do {
+                try fileManager.createDirectory(
+                    at: destinationDir,
+                    withIntermediateDirectories: true
+                )
+            } catch {
+                throw APIError.localStorageFailed("Could not create local cache directory.")
+            }
+
+            let stagingURL = destinationDir.appending(path: ".staging-\(UUIDv7.generate()).tmp")
+            defer { try? fileManager.removeItem(at: stagingURL) }
+
+            do {
                 try VaultCrypto.decryptBlobFile(
                     from: tempEncURL,
                     to: stagingURL,
@@ -810,17 +862,33 @@ final class AppSyncCoordinator {
                     blobID: blobID
                 )
                 applyProtection(stagingURL)
-            }.value
-        } catch {
-            throw .failedPrecondition("Could not decrypt synced media. Verify your Recovery Key.")
+            } catch {
+                throw APIError.failedPrecondition("Could not decrypt synced media. Verify your Recovery Key.")
+            }
+
+            try Task.checkCancellation()
+            do {
+                if fileManager.fileExists(atPath: destinationURL.path) {
+                    _ = try fileManager.replaceItemAt(destinationURL, withItemAt: stagingURL)
+                } else {
+                    try fileManager.moveItem(at: stagingURL, to: destinationURL)
+                }
+                coverFileStore?.invalidateCache(forLocalPath: destinationURL.path)
+            } catch {
+                throw APIError.localStorageFailed("Could not save decrypted media to local cache.")
+            }
         }
 
         do {
-            if FileManager.default.fileExists(atPath: destinationURL.path) {
-                _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: stagingURL)
-            } else {
-                try FileManager.default.moveItem(at: stagingURL, to: destinationURL)
+            try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
             }
+        } catch let apiError as APIError {
+            throw apiError
+        } catch is CancellationError {
+            throw .cancelled
         } catch {
             throw .localStorageFailed("Could not save decrypted media to local cache.")
         }

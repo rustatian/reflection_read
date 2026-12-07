@@ -173,6 +173,46 @@ struct VoiceNotesFlowTests {
     }
 
     @Test
+    func audioPlayerCancelsLocalPlaybackPreparationOnSecondTap() async throws {
+        let gate = PlaybackTestGate()
+        let localCheckCount = Mutex<Int>(0)
+        let downloadCount = Mutex<Int>(0)
+        let tempWAV = FileManager.default.temporaryDirectory.appending(path: "local-cancel-\(UUID().uuidString).wav")
+        try Self.writeSilentWAVFile(to: tempWAV, durationSeconds: 2.0)
+        defer { try? FileManager.default.removeItem(at: tempWAV) }
+
+        let player = VoiceAudioPlayerController(
+            downloadAudio: { _ throws(APIError) in
+                downloadCount.withLock { $0 += 1 }
+                throw .unavailable("should not download local file")
+            },
+            fileExists: { _ in
+                localCheckCount.withLock { $0 += 1 }
+                await gate.signalStartedAndWaitToResume()
+                return true
+            }
+        )
+
+        let firstPlay = Task {
+            await player.togglePlayback(noteID: "local-cancel-1", localAudioPath: tempWAV.path)
+        }
+        await gate.waitUntilStarted()
+        #expect(player.loadingNoteID == "local-cancel-1")
+
+        // Second tap while local file preparation is suspended cancels playback cleanly.
+        await player.togglePlayback(noteID: "local-cancel-1", localAudioPath: tempWAV.path)
+        await gate.resume()
+        await firstPlay.value
+
+        #expect(localCheckCount.withLock { $0 } == 1)
+        #expect(downloadCount.withLock { $0 } == 0)
+        #expect(player.loadingNoteID == nil)
+        #expect(player.playingNoteID == nil)
+        #expect(player.isPlaying == false)
+        #expect(player.errorMessage == nil)
+    }
+
+    @Test
     func audioPlayerPlaysPausesSeeksAndStopsLocalRecording() async throws {
         let tempWAV = FileManager.default.temporaryDirectory.appending(path: "local-tone-\(UUID().uuidString).wav")
         try Self.writeSilentWAVFile(to: tempWAV, durationSeconds: 2.0)
