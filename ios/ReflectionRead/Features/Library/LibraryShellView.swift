@@ -410,6 +410,16 @@ struct LibraryShellView: View {
                 if let status = mutation.status { book.status = status }
                 if case let .set(pages) = mutation.pageCount { book.pageCount = pages }
                 if case .clear = mutation.pageCount { book.pageCount = nil }
+                switch mutation.startedAt {
+                case .unchanged: break
+                case let .set(date): book.startedAt = date
+                case .clear: book.startedAt = nil
+                }
+                switch mutation.finishedAt {
+                case .unchanged: break
+                case let .set(date): book.finishedAt = date
+                case .clear: book.finishedAt = nil
+                }
                 book.progressPercent = book.status == .read
                     ? 100
                     : (book.pageCount.map { $0 > 0 ? min(100, Int((Double(book.currentPage) * 100.0 / Double($0)).rounded())) : 0 } ?? 0)

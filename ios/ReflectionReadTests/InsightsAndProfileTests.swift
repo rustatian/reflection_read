@@ -274,7 +274,7 @@ struct InsightsAndProfileTests {
         )
 
         #expect(yearOverview.totals.books == 1)
-        #expect(yearOverview.totals.pages == 304)
+        #expect(yearOverview.totals.pages == 464)
         #expect(yearOverview.totals.actionsCompleted == 1)
         #expect(yearOverview.themes.map(\.name) == ["Focus", "Leadership", "Productivity"])
         #expect(yearOverview.themes.map(\.percentage) == [50, 25, 25])
@@ -291,7 +291,200 @@ struct InsightsAndProfileTests {
             calendar: calendar
         )
         #expect(allTimeOverview.totals.books == 2)
-        #expect(allTimeOverview.totals.pages == 504)
+        #expect(allTimeOverview.totals.pages == 664)
+    }
+
+    private struct CalendarDay: Sendable {
+        let year: Int
+        let month: Int
+        let day: Int
+    }
+
+    private struct PagesReadCase: Sendable, CustomTestStringConvertible {
+        let name: String
+        let status: ReadingStatusValue
+        let pageCount: Int?
+        let currentPage: Int
+        let startedAt: CalendarDay?
+        let finishedAt: CalendarDay?
+        let updatedAt: CalendarDay
+        let deletedAt: CalendarDay?
+        let period: InsightsPeriodValue
+        let expectedBooks: Int
+        let expectedPages: Int
+
+        var testDescription: String { name }
+    }
+
+    private static let pagesReadCases: [PagesReadCase] = [
+        PagesReadCase(
+            name: "single reading book with over 200 pages counts currentPage in year",
+            status: .reading,
+            pageCount: 336,
+            currentPage: 204,
+            startedAt: CalendarDay(year: 2026, month: 10, day: 1),
+            finishedAt: nil,
+            updatedAt: CalendarDay(year: 2026, month: 10, day: 15),
+            deletedAt: nil,
+            period: .year,
+            expectedBooks: 0,
+            expectedPages: 204
+        ),
+        PagesReadCase(
+            name: "reading book started last year with progress updated recently counts in threeMonths",
+            status: .reading,
+            pageCount: 336,
+            currentPage: 204,
+            startedAt: CalendarDay(year: 2025, month: 11, day: 15),
+            finishedAt: nil,
+            updatedAt: CalendarDay(year: 2026, month: 10, day: 15),
+            deletedAt: nil,
+            period: .threeMonths,
+            expectedBooks: 0,
+            expectedPages: 204
+        ),
+        PagesReadCase(
+            name: "stale reading book last updated in prior year excluded from current year",
+            status: .reading,
+            pageCount: 336,
+            currentPage: 120,
+            startedAt: CalendarDay(year: 2024, month: 5, day: 1),
+            finishedAt: nil,
+            updatedAt: CalendarDay(year: 2024, month: 5, day: 10),
+            deletedAt: nil,
+            period: .year,
+            expectedBooks: 0,
+            expectedPages: 0
+        ),
+        PagesReadCase(
+            name: "stale reading book last updated in prior year included in all-time period",
+            status: .reading,
+            pageCount: 336,
+            currentPage: 120,
+            startedAt: CalendarDay(year: 2024, month: 5, day: 1),
+            finishedAt: nil,
+            updatedAt: CalendarDay(year: 2024, month: 5, day: 10),
+            deletedAt: nil,
+            period: .all,
+            expectedBooks: 0,
+            expectedPages: 120
+        ),
+        PagesReadCase(
+            name: "reading book without total pageCount counts currentPage",
+            status: .reading,
+            pageCount: nil,
+            currentPage: 215,
+            startedAt: CalendarDay(year: 2026, month: 10, day: 1),
+            finishedAt: nil,
+            updatedAt: CalendarDay(year: 2026, month: 10, day: 15),
+            deletedAt: nil,
+            period: .year,
+            expectedBooks: 0,
+            expectedPages: 215
+        ),
+        PagesReadCase(
+            name: "reading book clamps currentPage above pageCount",
+            status: .reading,
+            pageCount: 300,
+            currentPage: 350,
+            startedAt: CalendarDay(year: 2026, month: 10, day: 1),
+            finishedAt: nil,
+            updatedAt: CalendarDay(year: 2026, month: 10, day: 15),
+            deletedAt: nil,
+            period: .year,
+            expectedBooks: 0,
+            expectedPages: 300
+        ),
+        PagesReadCase(
+            name: "read book without pageCount falls back to currentPage",
+            status: .read,
+            pageCount: nil,
+            currentPage: 240,
+            startedAt: nil,
+            finishedAt: CalendarDay(year: 2026, month: 9, day: 12),
+            updatedAt: CalendarDay(year: 2026, month: 9, day: 12),
+            deletedAt: nil,
+            period: .year,
+            expectedBooks: 1,
+            expectedPages: 240
+        ),
+        PagesReadCase(
+            name: "read book with pageCount and zero currentPage counts full pageCount",
+            status: .read,
+            pageCount: 320,
+            currentPage: 0,
+            startedAt: nil,
+            finishedAt: CalendarDay(year: 2026, month: 9, day: 12),
+            updatedAt: CalendarDay(year: 2026, month: 9, day: 12),
+            deletedAt: nil,
+            period: .year,
+            expectedBooks: 1,
+            expectedPages: 320
+        ),
+        PagesReadCase(
+            name: "wantToRead book contributes zero pages even with non-zero currentPage",
+            status: .wantToRead,
+            pageCount: 400,
+            currentPage: 90,
+            startedAt: nil,
+            finishedAt: nil,
+            updatedAt: CalendarDay(year: 2026, month: 10, day: 15),
+            deletedAt: nil,
+            period: .all,
+            expectedBooks: 0,
+            expectedPages: 0
+        ),
+        PagesReadCase(
+            name: "soft-deleted reading book contributes zero pages",
+            status: .reading,
+            pageCount: 320,
+            currentPage: 210,
+            startedAt: nil,
+            finishedAt: nil,
+            updatedAt: CalendarDay(year: 2026, month: 10, day: 15),
+            deletedAt: CalendarDay(year: 2026, month: 10, day: 15),
+            period: .all,
+            expectedBooks: 0,
+            expectedPages: 0
+        ),
+    ]
+
+    @Test(arguments: pagesReadCases)
+    private func computesPagesReadAcrossReadingStatusesAndPeriods(_ testCase: PagesReadCase) throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+
+        func makeDate(_ day: CalendarDay) throws -> Date {
+            try #require(calendar.date(from: DateComponents(year: day.year, month: day.month, day: day.day)))
+        }
+
+        let now = try makeDate(CalendarDay(year: 2026, month: 10, day: 15))
+        let updatedAt = try makeDate(testCase.updatedAt)
+        let book = LocalBook(
+            id: "01950000-0000-7000-8000-000000000699",
+            title: "Give and Take",
+            author: "Adam Grant",
+            pageCount: testCase.pageCount,
+            currentPage: testCase.currentPage,
+            status: testCase.status,
+            startedAt: try testCase.startedAt.map(makeDate),
+            finishedAt: try testCase.finishedAt.map(makeDate),
+            createdAt: updatedAt,
+            updatedAt: updatedAt,
+            deletedAt: try testCase.deletedAt.map(makeDate)
+        )
+
+        let overview = InsightsLocalCalculator.compute(
+            books: [book],
+            actions: [],
+            snapshot: nil,
+            period: testCase.period,
+            year: 2026,
+            now: now,
+            calendar: calendar
+        )
+        #expect(overview.totals.books == testCase.expectedBooks)
+        #expect(overview.totals.pages == testCase.expectedPages)
     }
 
     @Test

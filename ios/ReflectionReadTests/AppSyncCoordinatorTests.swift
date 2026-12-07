@@ -264,6 +264,81 @@ struct AppSyncCoordinatorTests {
         #expect(storedProfile.insightsUsed == 1)
         #expect(storedProfile.insightsLimit == 2)
     }
+
+    @Test
+    func updateBookProgressUpdatesInsightsPagesReadAndGenerateInsightInput() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000951"
+        let now = Date()
+        let calendar = Calendar.current
+        let currentYear = calendar.component(.year, from: now)
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(
+            LocalBook(
+                id: bookID,
+                title: "Give and Take",
+                author: "Adam Grant",
+                pageCount: 336,
+                currentPage: 0,
+                progressPercent: 0,
+                status: .reading,
+                startedAt: now,
+                createdAt: now,
+                updatedAt: now
+            )
+        )
+        try seedContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-pages-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let recorder = RecordingSyncAndAiClient()
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            aiClient: recorder,
+            mediaClient: NoopStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        let initialBooks = try container.mainContext.fetch(FetchDescriptor<LocalBook>(predicate: #Predicate { $0.deletedAt == nil }))
+        let initialOverview = InsightsLocalCalculator.compute(
+            books: initialBooks,
+            actions: [],
+            snapshot: nil,
+            period: .year,
+            year: currentYear,
+            now: now,
+            calendar: calendar
+        )
+        #expect(initialOverview.totals.pages == 0)
+        #expect(initialOverview.totals.books == 0)
+
+        try await coordinator.updateBook(UpdateBookMutation(id: bookID, currentPage: 214, status: .reading))
+
+        let updatedBooks = try container.mainContext.fetch(FetchDescriptor<LocalBook>(predicate: #Predicate { $0.deletedAt == nil }))
+        let updatedBook = try #require(updatedBooks.first(where: { $0.id == bookID }))
+        #expect(updatedBook.currentPage == 214)
+
+        let updatedOverview = InsightsLocalCalculator.compute(
+            books: updatedBooks,
+            actions: [],
+            snapshot: nil,
+            period: .year,
+            year: currentYear,
+            now: now,
+            calendar: calendar
+        )
+        #expect(updatedOverview.totals.pages == 214)
+        #expect(updatedOverview.totals.books == 0)
+
+        _ = try await coordinator.refreshInsights(period: .year)
+        let capturedInput = try #require(await recorder.lastInsightInput)
+        #expect(capturedInput.pagesRead == 214)
+        #expect(capturedInput.booksRead == 0)
+    }
 }
 
 private struct StaticTestVaultKeyStore: VaultKeyStore {
@@ -294,6 +369,7 @@ private struct UnauthenticatedStubAPIClient: APIClientProtocol {
 private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
     private(set) var calls: [String] = []
     private(set) var lastReflectionInput: GenerateReflectionInput?
+    private(set) var lastInsightInput: GenerateInsightInput?
     private let pulledProfile: ReaderProfile?
 
     init(pulledProfile: ReaderProfile? = nil) {
@@ -360,6 +436,7 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
 
     func generateInsight(_ input: GenerateInsightInput) async throws(APIError) -> String {
         calls.append("GenerateInsight")
+        lastInsightInput = input
         return "Your reading centers on deep focus and calm execution."
     }
 
