@@ -85,13 +85,27 @@ public enum Reflectionread_V1_AiService: Sendable {
                 type: .unary
             )
         }
+        /// Namespace for "AskBookNotes" metadata.
+        public enum AskBookNotes: Sendable {
+            /// Request type for "AskBookNotes".
+            public typealias Input = Reflectionread_V1_AskBookNotesRequest
+            /// Response type for "AskBookNotes".
+            public typealias Output = Reflectionread_V1_AskBookNotesResponse
+            /// Descriptor for "AskBookNotes".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "reflectionread.v1.AiService"),
+                method: "AskBookNotes",
+                type: .unary
+            )
+        }
         /// Descriptors for all methods in the "reflectionread.v1.AiService" service.
         public static let descriptors: [GRPCCore.MethodDescriptor] = [
             TranscribeAudio.descriptor,
             GenerateReflection.descriptor,
             GenerateInsight.descriptor,
             SuggestBookSkills.descriptor,
-            SummarizeNote.descriptor
+            SummarizeNote.descriptor,
+            AskBookNotes.descriptor
         ]
     }
 }
@@ -208,6 +222,25 @@ extension Reflectionread_V1_AiService {
             deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_SummarizeNoteResponse>,
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_SummarizeNoteResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "AskBookNotes" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_AskBookNotesRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_AskBookNotesRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_AskBookNotesResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func askBookNotes<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_AskBookNotesRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_AskBookNotesRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_AskBookNotesResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_AskBookNotesResponse>) async throws -> Result
         ) async throws -> Result where Result: Sendable
     }
 
@@ -380,6 +413,36 @@ extension Reflectionread_V1_AiService {
                 onResponse: handleResponse
             )
         }
+
+        /// Call the "AskBookNotes" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_AskBookNotesRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_AskBookNotesRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_AskBookNotesResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func askBookNotes<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_AskBookNotesRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_AskBookNotesRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_AskBookNotesResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_AskBookNotesResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Reflectionread_V1_AiService.Method.AskBookNotes.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
     }
 }
 
@@ -506,6 +569,31 @@ extension Reflectionread_V1_AiService.ClientProtocol {
             request: request,
             serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_SummarizeNoteRequest>(),
             deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_SummarizeNoteResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "AskBookNotes" method.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Reflectionread_V1_AskBookNotesRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func askBookNotes<Result>(
+        request: GRPCCore.ClientRequest<Reflectionread_V1_AskBookNotesRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_AskBookNotesResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.askBookNotes(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_AskBookNotesRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_AskBookNotesResponse>(),
             options: options,
             onResponse: handleResponse
         )
@@ -654,6 +742,35 @@ extension Reflectionread_V1_AiService.ClientProtocol {
             metadata: metadata
         )
         return try await self.summarizeNote(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "AskBookNotes" method.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func askBookNotes<Result>(
+        _ message: Reflectionread_V1_AskBookNotesRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_AskBookNotesResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Reflectionread_V1_AskBookNotesRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.askBookNotes(
             request: request,
             options: options,
             onResponse: handleResponse

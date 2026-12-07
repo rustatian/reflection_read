@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package reflectionread.v1;
 
+import "google/protobuf/timestamp.proto";
 import "reflectionread/v1/common.proto";
 
 // AiService provides ephemeral, stateless EU Vertex AI operations with zero server persistence.
@@ -11,6 +12,7 @@ service AiService {
   rpc GenerateInsight(GenerateInsightRequest) returns (GenerateInsightResponse);
   rpc SuggestBookSkills(SuggestBookSkillsRequest) returns (SuggestBookSkillsResponse);
   rpc SummarizeNote(SummarizeNoteRequest) returns (SummarizeNoteResponse);
+  rpc AskBookNotes(AskBookNotesRequest) returns (AskBookNotesResponse);
 }
 
 message TranscribeAudioRequest {
@@ -102,4 +104,42 @@ message SummarizeNoteRequest {
 
 message SummarizeNoteResponse {
   string summary = 1;
+}
+
+enum ChatRole {
+  CHAT_ROLE_UNSPECIFIED = 0;
+  CHAT_ROLE_USER = 1;
+  CHAT_ROLE_ASSISTANT = 2;
+}
+
+message StatelessChatTurn {
+  ChatRole role = 1;
+  string content = 2;
+}
+
+message AskBookNote {
+  string id = 1;
+  NoteKind kind = 2;
+  string content = 3;
+  google.protobuf.Timestamp created_at = 4;
+}
+
+message AskBookNotesRequest {
+  string book_title = 1;
+  string book_author = 2;
+  string question = 3;
+  repeated AskBookNote notes = 4;
+  repeated StatelessChatTurn history = 5;
+}
+
+message AskBookNotesQuote {
+  string note_id = 1;
+  string quote = 2;
+}
+
+message AskBookNotesResponse {
+  string answer = 1;
+  repeated AskBookNotesQuote direct_quotes = 2;
+  repeated string related_note_ids = 3;
+  bool insufficient_notes = 4;
 }
