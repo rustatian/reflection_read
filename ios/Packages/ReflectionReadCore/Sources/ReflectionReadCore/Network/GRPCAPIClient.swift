@@ -301,6 +301,24 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
         return response.skills
     }
 
+    public func summarizeNote(_ input: SummarizeNoteInput) async throws(APIError) -> String {
+        let request = Reflectionread_V1_SummarizeNoteRequest.with {
+            $0.content = input.content
+            $0.bookTitle = input.bookTitle
+            $0.bookAuthor = input.bookAuthor
+        }
+        let options = callOptions(timeout: max(timeout, .seconds(25)))
+        let response = try await runAuthenticatedRPC { grpcClient in
+            let client = Reflectionread_V1_AiService.Client(wrapping: grpcClient)
+            return try await client.summarizeNote(request, options: options)
+        }
+        let trimmed = response.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw .unavailable("Received an empty note summary from the server.")
+        }
+        return trimmed
+    }
+
     private func syncCallOptions() -> CallOptions {
         var options = callOptions(timeout: max(timeout, .seconds(30)))
         // Set both limits: grpc-swift-nio-transport 2.13.3 passes maxRequestMessageBytes to the inbound decoder.

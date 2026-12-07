@@ -97,6 +97,7 @@ public struct NoteRecordPayload: Codable, Sendable, Equatable {
     public let userBookID: String
     public let kindRaw: String
     public let content: String
+    public let aiSummary: String?
     public let waveformPeaks: [Float]
     public let audioDurationSec: Int?
     public let audioSizeBytes: Int?
@@ -110,6 +111,7 @@ public struct NoteRecordPayload: Codable, Sendable, Equatable {
         case userBookID = "user_book_id"
         case kindRaw = "kind"
         case content
+        case aiSummary = "ai_summary"
         case waveformPeaks = "waveform_peaks"
         case audioDurationSec = "audio_duration_sec"
         case audioSizeBytes = "audio_size_bytes"
@@ -124,6 +126,7 @@ public struct NoteRecordPayload: Codable, Sendable, Equatable {
         userBookID: String,
         kindRaw: String,
         content: String,
+        aiSummary: String? = nil,
         waveformPeaks: [Float] = [],
         audioDurationSec: Int? = nil,
         audioSizeBytes: Int? = nil,
@@ -136,6 +139,7 @@ public struct NoteRecordPayload: Codable, Sendable, Equatable {
         self.userBookID = userBookID
         self.kindRaw = kindRaw
         self.content = content
+        self.aiSummary = aiSummary
         self.waveformPeaks = waveformPeaks
         self.audioDurationSec = audioDurationSec
         self.audioSizeBytes = audioSizeBytes

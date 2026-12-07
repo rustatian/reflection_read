@@ -53,6 +53,7 @@ struct LocalDataExportBuilderTests {
             userBookID: "book-1",
             kind: .voice,
             content: "Reguła dwóch minut działa codziennie.",
+            aiSummary: "Małe kroki budują codzienny nawyk.",
             audioDurationSec: 25,
             audioSizeBytes: 98_000,
             localAudioPath: nil,
@@ -126,6 +127,7 @@ struct LocalDataExportBuilderTests {
         let exportedNotes = try #require(decoded["notes"] as? [[String: Any]])
         #expect(exportedNotes.count == 1)
         #expect(exportedNotes[0]["content"] as? String == "Reguła dwóch minut działa codziennie.")
+        #expect(exportedNotes[0]["ai_summary"] as? String == "Małe kroki budują codzienny nawyk.")
 
         let exportedReflections = try #require(decoded["reflections"] as? [[String: Any]])
         #expect(exportedReflections.count == 1)

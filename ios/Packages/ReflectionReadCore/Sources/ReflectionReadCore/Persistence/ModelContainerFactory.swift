@@ -3,7 +3,7 @@ import SwiftData
 
 public enum ModelContainerFactory: Sendable {
     public static var schema: Schema {
-        Schema(versionedSchema: ReflectionReadSchemaV2.self)
+        Schema(versionedSchema: ReflectionReadSchemaV3.self)
     }
 
     public static func makeInMemoryContainer() throws -> ModelContainer {

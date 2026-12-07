@@ -344,6 +344,7 @@ extension SyncEngine {
         note.userBookID = payload.userBookID
         note.kindRaw = payload.kindRaw
         note.content = payload.content
+        note.aiSummary = payload.aiSummary
         note.waveformPeaks = payload.waveformPeaks
         note.audioDurationSec = payload.audioDurationSec
         note.audioSizeBytes = payload.audioSizeBytes

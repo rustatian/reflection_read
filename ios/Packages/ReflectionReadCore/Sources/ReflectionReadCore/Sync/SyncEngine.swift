@@ -428,11 +428,33 @@ public actor SyncEngine {
             throw .notFound("Note not found locally.")
         }
         let timestamp = now()
+        if note.content != content {
+            note.aiSummary = nil
+        }
         note.content = content
         if note.kind == .voice {
             note.transcriptionStatus = .ready
             note.transcriptionError = nil
         }
+        note.updatedAt = timestamp
+
+        try enqueueRecordUpsert(entityType: .note, recordID: noteID, timestamp: timestamp)
+        try saveContext()
+    }
+
+    public func saveNoteSummaryLocally(noteID: String, summary: String, expectedContent: String) throws(APIError) {
+        guard let note = try fetchNote(id: noteID), note.deletedAt == nil else {
+            return
+        }
+        guard note.content == expectedContent else {
+            return
+        }
+        let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return
+        }
+        let timestamp = now()
+        note.aiSummary = trimmed
         note.updatedAt = timestamp
 
         try enqueueRecordUpsert(entityType: .note, recordID: noteID, timestamp: timestamp)

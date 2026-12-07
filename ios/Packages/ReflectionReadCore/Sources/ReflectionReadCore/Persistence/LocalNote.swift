@@ -10,6 +10,7 @@ public final class LocalNote {
     public var userBookID: String
     public var kindRaw: String
     public var content: String
+    public var aiSummary: String? = nil
     public var waveformPeaks: [Float]
     public var audioDurationSec: Int?
     public var audioSizeBytes: Int?
@@ -28,6 +29,7 @@ public final class LocalNote {
         userBookID: String,
         kind: NoteKindValue,
         content: String = "",
+        aiSummary: String? = nil,
         waveformPeaks: [Float] = [],
         audioDurationSec: Int? = nil,
         audioSizeBytes: Int? = nil,
@@ -45,6 +47,7 @@ public final class LocalNote {
         self.userBookID = userBookID
         self.kindRaw = kind.rawValue
         self.content = content
+        self.aiSummary = aiSummary
         self.waveformPeaks = waveformPeaks
         self.audioDurationSec = audioDurationSec
         self.audioSizeBytes = audioSizeBytes

@@ -88,6 +88,7 @@ struct DeltaSyncMergeTests {
                         userBookID: bookA,
                         kindRaw: NoteKindValue.text.rawValue,
                         content: "Encrypted note from Device A",
+                        aiSummary: "Summary from Device A",
                         transcriptionStatusRaw: TranscriptionStatusValue.ready.rawValue,
                         createdAt: Self.baseTime
                     )
@@ -174,6 +175,10 @@ struct DeltaSyncMergeTests {
         #expect(activeBooks.map(\.id) == [bookA])
         #expect(activeBooks.first?.notesCount == 1)
         #expect(activeBooks.first?.recordVersion == 1)
+
+        let activeNotes = try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.deletedAt == nil }))
+        let syncedNote = try #require(activeNotes.first(where: { $0.id == noteA }))
+        #expect(syncedNote.aiSummary == "Summary from Device A")
 
         let allBooks = try readContext.fetch(FetchDescriptor<LocalBook>())
         let deletedBook = try #require(allBooks.first(where: { $0.id == bookB }))
@@ -346,5 +351,76 @@ struct DeltaSyncMergeTests {
         #expect(report.pulledPages == 0)
         #expect(report.pendingOutboxCount == 1)
         #expect(await apiClient.calls.isEmpty)
+    }
+
+    @Test("Newer remote note update with nil aiSummary clears stale local summary")
+    func remoteNoteUpdateWithNilAISummaryClearsStaleLocalSummary() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000810"
+        let noteID = "01950000-0000-7000-8000-000000000811"
+        let olderTime = Self.baseTime
+        let newerTime = Self.baseTime.addingTimeInterval(60)
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Give and Take", author: "Adam Grant", createdAt: olderTime, updatedAt: olderTime))
+        seedContext.insert(
+            LocalNote(
+                id: noteID,
+                userBookID: bookID,
+                kind: .text,
+                content: "Old local note text",
+                aiSummary: "Stale local summary",
+                transcriptionStatus: .ready,
+                createdAt: olderTime,
+                updatedAt: olderTime,
+                recordVersion: 1
+            )
+        )
+        try seedContext.save()
+
+        let remoteUpdatedNote = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .note,
+                updatedAt: newerTime,
+                payload: .note(
+                    NoteRecordPayload(
+                        id: noteID,
+                        userBookID: bookID,
+                        kindRaw: NoteKindValue.text.rawValue,
+                        content: "Edited remote note text",
+                        aiSummary: nil,
+                        transcriptionStatusRaw: TranscriptionStatusValue.ready.rawValue,
+                        createdAt: olderTime
+                    )
+                )
+            ),
+            recordID: noteID,
+            version: 2,
+            syncSeq: 220
+        )
+
+        let apiClient = FakeAPIClient(pullRecordsHandler: { _, _ in
+            PullRecordsPageDTO(
+                nextCursor: 220,
+                hasMore: false,
+                serverTime: newerTime,
+                records: [remoteUpdatedNote]
+            )
+        })
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { newerTime }
+        )
+
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        let readContext = ModelContext(container)
+        let mergedNote = try #require(try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first)
+        #expect(mergedNote.content == "Edited remote note text")
+        #expect(mergedNote.aiSummary == nil)
+        #expect(mergedNote.recordVersion == 2)
     }
 }

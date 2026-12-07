@@ -517,4 +517,81 @@ struct OutboxSyncTests {
         #expect(renewedReport.pendingOutboxCount == 0)
         #expect(await apiClient.pushedBatches.count == 2)
     }
+
+    @Test("saveNoteSummaryLocally persists matching summaries, drops stale summaries, and updateNoteLocally clears summaries on content change")
+    func noteSummaryLifecycleAndContentMismatchProtection() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let apiClient = FakeAPIClient()
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { Self.fixedNow }
+        )
+
+        let bookID = "01950000-0000-7000-8000-000000000801"
+        let noteID = "01950000-0000-7000-8000-000000000802"
+        let originalContent = "Generosity needs clear boundaries at work."
+        let editedContent = "Healthy boundaries protect long-term generosity."
+
+        try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Give and Take", author: "Adam Grant"))
+        try await engine.createTextNoteLocally(
+            CreateTextNoteMutation(id: noteID, userBookID: bookID, content: originalContent, createdAt: Self.fixedNow)
+        )
+
+        try await engine.saveNoteSummaryLocally(
+            noteID: noteID,
+            summary: "  Generosity needs boundaries.  ",
+            expectedContent: originalContent
+        )
+
+        let readContext = ModelContext(container)
+        var note = try #require(try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first)
+        #expect(note.aiSummary == "Generosity needs boundaries.")
+
+        // Saving with identical content preserves the existing summary.
+        try await engine.updateNoteLocally(noteID: noteID, content: originalContent)
+        note = try #require(try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first)
+        #expect(note.aiSummary == "Generosity needs boundaries.")
+
+        // Editing content clears the stale summary.
+        try await engine.updateNoteLocally(noteID: noteID, content: editedContent)
+        note = try #require(try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first)
+        #expect(note.content == editedContent)
+        #expect(note.aiSummary == nil)
+
+        // Late summary for the previous content is dropped instead of re-attaching stale text.
+        try await engine.saveNoteSummaryLocally(
+            noteID: noteID,
+            summary: "Stale summary from old text.",
+            expectedContent: originalContent
+        )
+        note = try #require(try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first)
+        #expect(note.aiSummary == nil)
+
+        // Summary matching the edited content persists and is included in the E2EE push payload.
+        try await engine.saveNoteSummaryLocally(
+            noteID: noteID,
+            summary: "Boundaries sustain generosity.",
+            expectedContent: editedContent
+        )
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        let lastBatch = try #require(await apiClient.pushedBatches.last)
+        let pushedNoteItem = try #require(lastBatch.first(where: { $0.recordID == noteID }))
+        let decrypted = try EncryptedRecordEnvelope.decrypt(
+            pushedNoteItem.ciphertext,
+            masterKey: Self.masterKey,
+            userID: Self.userID,
+            recordID: noteID,
+            version: pushedNoteItem.version
+        )
+        guard case let .note(payload) = decrypted.payload else {
+            Issue.record("Expected decrypted note payload")
+            return
+        }
+        #expect(payload.content == editedContent)
+        #expect(payload.aiSummary == "Boundaries sustain generosity.")
+    }
 }
