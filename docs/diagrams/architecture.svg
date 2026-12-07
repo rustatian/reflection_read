@@ -51,7 +51,7 @@
   <text x="310" y="124" text-anchor="end" class="mono" font-size="9.5" fill="#1b6e42">gRPC / h2c</text>
   <text x="42" y="153" class="sans body">Library, Notes, Quotes, Reflection, Insights, Me</text>
   <text x="42" y="172" class="mono code">CryptoKit AES-256-GCM + RRE1 blobs</text>
-  <text x="42" y="191" class="mono code">Apple SpeechAnalyzer + Local Export</text>
+  <text x="42" y="191" class="mono code">SpeechAnalyzer, Ask My Notes, Export</text>
   <text x="42" y="210" class="sans body">Direct GCS V4 Signed PUT / GET for .enc</text>
   <rect x="42" y="226" width="106" height="18" rx="4" fill="#e7f5ed" stroke="#96c7b1" stroke-width="0.9"/>
   <text x="95" y="238.5" text-anchor="middle" class="mono" font-size="9.2" font-weight="700" fill="#1b6e42">iOS E2EE Sync</text>
@@ -124,7 +124,7 @@
   <path d="M 392 476 Q 392 466 402 466 L 678 466 Q 688 466 688 476 L 688 492 L 392 492 Z" fill="#e7f0fb"/>
   <text x="406" y="483" class="sans card-title" fill="#1c559c">Migration Job (cmd/migrate)</text>
   <text x="674" y="483" text-anchor="end" class="mono" font-size="9.5" fill="#1c559c">Goose SQL</text>
-  <text x="406" y="508" class="sans muted">Separate migrator role, 00001..00011, advisory lock</text>
+  <text x="406" y="508" class="sans muted">Separate migrator role, 00001..00012, advisory lock</text>
 
   <!-- ================= COLUMN 3: GCP DATA, STORAGE & EXTERNAL ================= -->
   <rect x="756" y="78" width="212" height="20" rx="10" fill="#e7f0fb" stroke="#9bbbe6" stroke-width="1"/>

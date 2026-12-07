@@ -8,6 +8,7 @@ private enum QuoteDetailFollowUp {
 }
 
 struct BookDetailView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.modelContext) private var modelContext
@@ -37,6 +38,10 @@ struct BookDetailView: View {
     @State private var quotePendingDeletion: LocalQuote?
     @State private var showDeleteQuoteDialog = false
     @State private var pendingQuoteDetailAction: QuoteDetailFollowUp?
+    @State private var showAskMyNotesSheet: Bool
+    @State private var askNotesMessages: [AskMyNotesMessage]
+    @State private var pendingJumpToNoteID: String?
+    @State private var highlightedNoteID: String?
     @State private var retryingNoteIDs: Set<String> = []
     @State private var activeError: AppErrorPresentation?
 
@@ -45,6 +50,8 @@ struct BookDetailView: View {
         syncCoordinator: AppSyncCoordinator?,
         hasAIConsent: Bool,
         initialTab: BookDetailTab = .notes,
+        initialShowAskMyNotes: Bool = false,
+        initialAskNotesMessages: [AskMyNotesMessage] = [],
         onRequestAIConsent: @escaping () -> Void,
         onUpgradeToPro: @escaping (String?) -> Void = { _ in },
         onUpdateProgress: @escaping () -> Void
@@ -56,6 +63,8 @@ struct BookDetailView: View {
         self.onUpgradeToPro = onUpgradeToPro
         self.onUpdateProgress = onUpdateProgress
         _selectedTab = State(initialValue: initialTab)
+        _showAskMyNotesSheet = State(initialValue: initialShowAskMyNotes)
+        _askNotesMessages = State(initialValue: initialAskNotesMessages)
 
         let targetBookID = book.id
         _bookNotes = Query(
@@ -85,6 +94,55 @@ struct BookDetailView: View {
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
 
+        ScrollViewReader { scrollProxy in
+            scrollContent(palette: palette)
+                .sheet(isPresented: $showAskMyNotesSheet) {
+                    handleAskMyNotesDismiss(using: scrollProxy)
+                } content: {
+                    AskMyNotesSheetView(
+                        bookTitle: book.title,
+                        notes: bookNotes,
+                        hasAIConsent: hasAIConsent,
+                        messages: $askNotesMessages,
+                        onAsk: { question, history throws(APIError) in
+                            try await askBookNotes(question: question, history: history)
+                        },
+                        onSelectNote: { noteID in
+                            pendingJumpToNoteID = noteID
+                        },
+                        onRequestAIConsent: onRequestAIConsent,
+                        onUpgradeToPro: onUpgradeToPro
+                    )
+                    .presentationDetents([.large])
+                }
+        }
+        .task(id: highlightedNoteID) {
+            guard let currentID = highlightedNoteID else { return }
+            try? await Task.sleep(for: .seconds(2.5))
+            if !Task.isCancelled, highlightedNoteID == currentID {
+                if reduceMotion {
+                    highlightedNoteID = nil
+                } else {
+                    withAnimation(.easeOut(duration: 0.3)) {
+                        highlightedNoteID = nil
+                    }
+                }
+            }
+        }
+        .onChange(of: recorder.errorMessage) { _, message in
+            guard let message else { return }
+            recorder.errorMessage = nil
+            activeError = AppErrorMapper.fromMessage(message, context: .recordVoice)
+        }
+        .onChange(of: audioPlayer.errorMessage) { _, message in
+            guard let message else { return }
+            audioPlayer.errorMessage = nil
+            activeError = AppErrorMapper.fromMessage(message, context: .playAudio)
+        }
+        .appErrorAlert($activeError, onUpgrade: onUpgradeToPro)
+    }
+
+    private func scrollContent(palette: AppPalette) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 bookHeader(palette: palette)
@@ -327,17 +385,6 @@ struct BookDetailView: View {
         } message: { _ in
             Text("This removes the saved quote from your library.")
         }
-        .onChange(of: recorder.errorMessage) { _, message in
-            guard let message else { return }
-            recorder.errorMessage = nil
-            activeError = AppErrorMapper.fromMessage(message, context: .recordVoice)
-        }
-        .onChange(of: audioPlayer.errorMessage) { _, message in
-            guard let message else { return }
-            audioPlayer.errorMessage = nil
-            activeError = AppErrorMapper.fromMessage(message, context: .playAudio)
-        }
-        .appErrorAlert($activeError, onUpgrade: onUpgradeToPro)
     }
 
     private func bookHeader(palette: AppPalette) -> some View {
@@ -483,6 +530,8 @@ struct BookDetailView: View {
 
     private func notesSection(palette: AppPalette) -> some View {
         VStack(alignment: .leading, spacing: 12) {
+            askMyNotesButton(palette: palette)
+
             HStack {
                 Text("My notes (\(filteredNotes.count))")
                     .font(AppTypography.cardTitle)
@@ -532,6 +581,7 @@ struct BookDetailView: View {
                             hasAIConsent: hasAIConsent,
                             isSummarizing: syncCoordinator?.summarizingNoteIDs.contains(note.id) ?? false,
                             canRefreshSummary: hasAIConsent && syncCoordinator != nil && hasNoteText,
+                            isHighlighted: highlightedNoteID == note.id,
                             onTogglePlayback: {
                                 Task {
                                     await audioPlayer.togglePlayback(
@@ -562,9 +612,95 @@ struct BookDetailView: View {
                                 notePendingDeletion = note
                             }
                         )
+                        .id(note.id)
                     }
                 }
             }
+        }
+    }
+
+    private func askMyNotesButton(palette: AppPalette) -> some View {
+        Button {
+            audioPlayer.stop()
+            showAskMyNotesSheet = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "bubble.left.and.text.bubble.right")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(palette.onAccent)
+                    .frame(width: 38, height: 38)
+                    .background(palette.accentGradient, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Ask My Notes")
+                        .font(AppTypography.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+
+                    Text(askMyNotesSubtitle)
+                        .font(AppTypography.footnote)
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.textSecondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .frame(minHeight: 56)
+            .editorialCard(cornerRadius: 16)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens chat to ask questions across this book's notes")
+    }
+
+    private var askMyNotesSubtitle: String {
+        if !hasAIConsent {
+            return "Cloud AI is off. Tap to review settings."
+        }
+        if bookNotes.isEmpty {
+            return "Save a note first to ask questions."
+        }
+        return "Ask questions across your saved thoughts"
+    }
+
+    private func askBookNotes(
+        question: String,
+        history: [StatelessChatTurnInput]
+    ) async throws(APIError) -> AskBookNotesResult {
+        guard let syncCoordinator else {
+            throw .unavailable("Ask My Notes is unavailable in preview mode.")
+        }
+        return try await syncCoordinator.askBookNotes(
+            userBookID: book.id,
+            question: question,
+            history: history
+        )
+    }
+
+    @MainActor
+    private func handleAskMyNotesDismiss(using scrollProxy: ScrollViewProxy) {
+        guard let targetNoteID = pendingJumpToNoteID else { return }
+        pendingJumpToNoteID = nil
+        selectedTab = .notes
+        if !filteredNotes.contains(where: { $0.id == targetNoteID }) {
+            selectedFilter = .allTime
+        }
+        Task { @MainActor in
+            await Task.yield()
+            if reduceMotion {
+                scrollProxy.scrollTo(targetNoteID, anchor: .center)
+            } else {
+                withAnimation(.easeInOut(duration: 0.3)) {
+                    scrollProxy.scrollTo(targetNoteID, anchor: .center)
+                }
+            }
+            highlightedNoteID = targetNoteID
         }
     }
 

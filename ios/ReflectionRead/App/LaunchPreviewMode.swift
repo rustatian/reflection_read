@@ -11,6 +11,7 @@ enum LaunchPreviewMode: String, Sendable {
     case library = "library"
     case addBook = "addbook"
     case bookNotes = "booknotes"
+    case bookAskMyNotes = "bookasknotes"
     case bookQuotes = "bookquotes"
     case bookReflection = "bookreflection"
     case insights = "insights"
@@ -24,7 +25,7 @@ enum LaunchPreviewMode: String, Sendable {
             .signedOut
         case .consent:
             .signedIn(Self.sampleProfile(hasConsent: false))
-        case .library, .addBook, .bookNotes, .bookQuotes, .bookReflection, .insights, .timeline, .me, .paywall:
+        case .library, .addBook, .bookNotes, .bookAskMyNotes, .bookQuotes, .bookReflection, .insights, .timeline, .me, .paywall:
             .signedIn(Self.sampleProfile(hasConsent: true))
         }
     }
@@ -43,6 +44,8 @@ enum LaunchPreviewMode: String, Sendable {
             .addBook
         case .bookNotes:
             .bookDetail(Self.sampleGiveAndTakeBookID, .notes)
+        case .bookAskMyNotes:
+            .bookDetail(Self.sampleGiveAndTakeBookID, .notes, opensAskMyNotes: true)
         case .bookQuotes:
             .bookDetail(Self.sampleGiveAndTakeBookID, .quotes)
         case .bookReflection:
@@ -60,7 +63,7 @@ enum LaunchPreviewMode: String, Sendable {
         switch self {
         case .insights, .timeline: .insights
         case .me, .paywall: .me
-        case .signIn, .consent, .library, .addBook, .bookNotes, .bookQuotes, .bookReflection: .library
+        case .signIn, .consent, .library, .addBook, .bookNotes, .bookAskMyNotes, .bookQuotes, .bookReflection: .library
         }
     }
 
@@ -314,6 +317,27 @@ enum LaunchPreviewMode: String, Sendable {
 
         try? context.save()
     }
+
+    static let sampleAskMyNotesMessages: [AskMyNotesMessage] = [
+        AskMyNotesMessage(
+            id: "01950000-0000-7000-8000-000000000501",
+            role: .user,
+            text: "What did I say about boundaries when I was reading Give and Take?"
+        ),
+        AskMyNotesMessage(
+            id: "01950000-0000-7000-8000-000000000502",
+            role: .assistant,
+            text: "You noted uncertainty around staying open and generous without letting people take advantage of your time.",
+            directQuotes: [
+                AskBookNotesQuote(
+                    noteID: "01950000-0000-7000-8000-000000000203",
+                    quote: "How do you stay open and generous without being taken advantage of?"
+                ),
+            ],
+            relatedNoteIDs: ["01950000-0000-7000-8000-000000000203"],
+            insufficientNotes: false
+        ),
+    ]
 
     private static func sampleProfile(hasConsent: Bool) -> ReaderProfile {
         ReaderProfile(
