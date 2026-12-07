@@ -319,6 +319,48 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
         return trimmed
     }
 
+    public func askBookNotes(_ input: AskBookNotesInput) async throws(APIError) -> AskBookNotesResult {
+        let request = Reflectionread_V1_AskBookNotesRequest.with {
+            $0.bookTitle = input.bookTitle
+            $0.bookAuthor = input.bookAuthor
+            $0.question = input.question
+            $0.notes = input.notes.map { note in
+                Reflectionread_V1_AskBookNote.with { n in
+                    n.id = note.id
+                    n.kind = note.kind == .voice ? .voice : .text
+                    n.content = note.content
+                    n.createdAt = Google_Protobuf_Timestamp(date: note.createdAt)
+                }
+            }
+            $0.history = input.history.map { turn in
+                Reflectionread_V1_StatelessChatTurn.with { t in
+                    t.role = turn.role == .user ? .user : .assistant
+                    t.content = turn.content
+                }
+            }
+        }
+        let options = callOptions(timeout: max(timeout, .seconds(50)))
+        let response = try await runAuthenticatedRPC { grpcClient in
+            let client = Reflectionread_V1_AiService.Client(wrapping: grpcClient)
+            return try await client.askBookNotes(request, options: options)
+        }
+        let answer = response.answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !answer.isEmpty else {
+            throw .unavailable("Received an empty answer from the server.")
+        }
+        let quotes = response.directQuotes.compactMap { item -> AskBookNotesQuote? in
+            let quote = item.quote.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !item.noteID.isEmpty, !quote.isEmpty else { return nil }
+            return AskBookNotesQuote(noteID: item.noteID, quote: quote)
+        }
+        return AskBookNotesResult(
+            answer: answer,
+            directQuotes: quotes,
+            relatedNoteIDs: response.relatedNoteIds,
+            insufficientNotes: response.insufficientNotes
+        )
+    }
+
     private func syncCallOptions() -> CallOptions {
         var options = callOptions(timeout: max(timeout, .seconds(30)))
         // Set both limits: grpc-swift-nio-transport 2.13.3 passes maxRequestMessageBytes to the inbound decoder.
