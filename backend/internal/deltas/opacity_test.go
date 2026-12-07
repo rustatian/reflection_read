@@ -210,6 +210,15 @@ func (p opacityAIProvider) SummarizeNote(_ context.Context, _ *ai.SummarizeNoteI
 	}, nil
 }
 
+func (p opacityAIProvider) AskBookNotes(_ context.Context, _ *ai.AskBookNotesInput) (*ai.AskBookNotesResult, error) {
+	return &ai.AskBookNotesResult{
+		Answer:         p.reflection.WhatStayed,
+		DirectQuotes:   []ai.AskBookNotesQuote{{NoteID: "n1", Quote: p.transcript}},
+		RelatedNoteIDs: []string{"n1"},
+		Usage:          ai.Usage{Model: ai.DefaultAIModel, InputTokens: 110, OutputTokens: 35, CostMicros: 42},
+	}, nil
+}
+
 func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 	pool := openAppPool(t)
 	now := time.Date(2026, 12, 5, 19, 30, 0, 0, time.UTC)
@@ -471,6 +480,20 @@ func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 		t.Fatalf("SummarizeNote: %v", err)
 	}
 
+	askReq := connect.NewRequest(&reflectionreadv1.AskBookNotesRequest{
+		BookTitle:  sentinelBookTitle,
+		BookAuthor: sentinelAuthor,
+		Question:   "Co zanotowałem o " + sentinelPolishNote + "?",
+		Notes: []*reflectionreadv1.AskBookNote{
+			{Id: "n1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: sentinelPolishNote},
+			{Id: "n2", Kind: reflectionreadv1.NoteKind_NOTE_KIND_VOICE, Content: sentinelTranscript},
+		},
+	})
+	withAuth(askReq)
+	if _, err := aiCli.AskBookNotes(t.Context(), askReq); err != nil {
+		t.Fatalf("AskBookNotes: %v", err)
+	}
+
 	// 5. Inspect raw PostgreSQL bytes, GCS object bytes, and server logs for zero plaintext or raw media leakage.
 	forbidden := [][]byte{
 		[]byte(sentinelBookTitle),
@@ -550,8 +573,8 @@ func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 		if err := tx.QueryRow(t.Context(), "SELECT count(*) FROM usage_ledger WHERE user_id = $1", uid.String()).Scan(&usageCount); err != nil {
 			return fmt.Errorf("count usage_ledger: %w", err)
 		}
-		if usageCount != 5 {
-			t.Fatalf("usage_ledger row count = %d, want 5 (transcribe + reflect + insight + suggest_skills + summarize_note)", usageCount)
+		if usageCount != 6 {
+			t.Fatalf("usage_ledger row count = %d, want 6 (transcribe + reflect + insight + suggest_skills + summarize_note + ask_notes)", usageCount)
 		}
 		return nil
 	}); err != nil {

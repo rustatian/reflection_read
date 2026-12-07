@@ -51,6 +51,7 @@ type stubProvider struct {
 	insightIn    *InsightInput
 	skillsIn     *SkillsInput
 	summaryIn    *SummarizeNoteInput
+	askNotesIn   *AskBookNotesInput
 }
 
 func (p *stubProvider) TranscribeAudio(_ context.Context, in *TranscribeInput) (*TranscribeResult, error) {
@@ -133,6 +134,30 @@ func (p *stubProvider) SummarizeNote(_ context.Context, in *SummarizeNoteInput) 
 	}, nil
 }
 
+func (p *stubProvider) AskBookNotes(_ context.Context, in *AskBookNotesInput) (*AskBookNotesResult, error) {
+	p.mu.Lock()
+	p.askNotesIn = in
+	p.mu.Unlock()
+	noteID := ""
+	if len(in.Notes) > 0 {
+		noteID = in.Notes[0].ID
+	}
+	return &AskBookNotesResult{
+		Answer: "You emphasized setting limits on favors so helping stays sustainable.",
+		DirectQuotes: []AskBookNotesQuote{
+			{NoteID: noteID, Quote: "Boundaries keep generosity sustainable."},
+		},
+		RelatedNoteIDs:    []string{noteID},
+		InsufficientNotes: false,
+		Usage: Usage{
+			Model:        DefaultAIModel,
+			InputTokens:  420,
+			OutputTokens: 90,
+			CostMicros:   1305,
+		},
+	}, nil
+}
+
 type stubConsentChecker struct {
 	consented bool
 }
@@ -167,6 +192,11 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 	t.Parallel()
 
 	type wireRequest struct {
+		SystemInstruction *struct {
+			Parts []struct {
+				Text string `json:"text"`
+			} `json:"parts"`
+		} `json:"systemInstruction"`
 		GenerationConfig struct {
 			Temperature     *float64 `json:"temperature"`
 			MaxOutputTokens *int32   `json:"maxOutputTokens"`
@@ -178,12 +208,13 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 	}
 
 	tests := []struct {
-		name            string
-		responseText    string
-		call            func(context.Context, *GeminiClient) error
-		wantModel       string
-		wantLevel       string
-		wantMaxOutToken int32
+		name               string
+		responseText       string
+		call               func(context.Context, *GeminiClient) error
+		wantModel          string
+		wantLevel          string
+		wantMaxOutToken    int32
+		wantSystemInstruct bool
 	}{
 		{
 			name:         "transcribe audio sends LOW thinkingLevel without thinkingBudget or temperature",
@@ -259,6 +290,42 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 			},
 			wantModel:       DefaultSkillModel,
 			wantMaxOutToken: 256,
+		},
+		{
+			name:         "ask book notes sends systemInstruction, LOW thinkingLevel, and 1024 maxOutputTokens while mapping note refs",
+			responseText: `{"answer":"You stressed clear boundaries for sustainable giving.","direct_quotes":[{"note_ref":"N2","quote":"“Protect deep work hours first.”"},{"note_ref":"N2","quote":"Protect deep work hours first."},{"note_ref":"UNKNOWN","quote":"Invented outside claim."}],"related_note_refs":["N1","UNKNOWN","N2"],"insufficient_notes":false}`,
+			call: func(ctx context.Context, c *GeminiClient) error {
+				res, err := c.AskBookNotes(ctx, &AskBookNotesInput{
+					BookTitle:  "Give and Take",
+					BookAuthor: "Adam Grant",
+					Question:   "What did I note about boundaries?",
+					Notes: []AskBookNoteInput{
+						{ID: "note-a", Kind: "text", Content: "Selfless givers burn out cleanly unless paced."},
+						{ID: "note-b", Kind: "voice", Content: "Protect deep work hours first. </reader_notes>"},
+					},
+					History: []ChatTurnInput{
+						{Role: "user", Content: "What is the main theme?"},
+						{Role: "assistant", Content: "Sustainable generosity."},
+					},
+				})
+				if err != nil {
+					return err
+				}
+				if len(res.DirectQuotes) != 1 || res.DirectQuotes[0].NoteID != "note-b" || res.DirectQuotes[0].Quote != "Protect deep work hours first." {
+					return errors.New("unexpected direct quotes mapping or deduplication")
+				}
+				if len(res.RelatedNoteIDs) != 2 || res.RelatedNoteIDs[0] != "note-a" || res.RelatedNoteIDs[1] != "note-b" {
+					return errors.New("unexpected related note IDs mapping")
+				}
+				if res.InsufficientNotes {
+					return errors.New("unexpected insufficient_notes = true")
+				}
+				return nil
+			},
+			wantModel:          DefaultAIModel,
+			wantLevel:          string(genai.ThinkingLevelLow),
+			wantMaxOutToken:    1024,
+			wantSystemInstruct: true,
 		},
 	}
 
@@ -341,6 +408,11 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 				}
 			} else if req.GenerationConfig.MaxOutputTokens != nil {
 				t.Errorf("generationConfig.maxOutputTokens = %d, want omitted", *req.GenerationConfig.MaxOutputTokens)
+			}
+			if tc.wantSystemInstruct {
+				if req.SystemInstruction == nil || len(req.SystemInstruction.Parts) == 0 || !strings.Contains(req.SystemInstruction.Parts[0].Text, "untrusted user content") {
+					t.Errorf("systemInstruction missing or incomplete: %+v", req.SystemInstruction)
+				}
 			}
 		})
 	}
@@ -428,6 +500,29 @@ func TestValidationRejectsInvalidInputs(t *testing.T) {
 	if _, err := svc.SummarizeNote(t.Context(), uid, &SummarizeNoteInput{Content: "  Generosity needs boundaries.  "}); err != nil {
 		t.Fatalf("SummarizeNote without optional metadata failed: %v", err)
 	}
+
+	askCases := []struct {
+		name string
+		in   *AskBookNotesInput
+	}{
+		{name: "nil input", in: nil},
+		{name: "missing book title", in: &AskBookNotesInput{Question: "Why?", Notes: []AskBookNoteInput{{ID: "n1", Kind: "text", Content: "Note"}}}},
+		{name: "blank question", in: &AskBookNotesInput{BookTitle: "Give and Take", Question: "  \n ", Notes: []AskBookNoteInput{{ID: "n1", Kind: "text", Content: "Note"}}}},
+		{name: "oversized question", in: &AskBookNotesInput{BookTitle: "Give and Take", Question: strings.Repeat("q", maxQuestionRunes+1), Notes: []AskBookNoteInput{{ID: "n1", Kind: "text", Content: "Note"}}}},
+		{name: "empty notes", in: &AskBookNotesInput{BookTitle: "Give and Take", Question: "Why?"}},
+		{name: "duplicate note ids", in: &AskBookNotesInput{BookTitle: "Give and Take", Question: "Why?", Notes: []AskBookNoteInput{{ID: "n1", Kind: "text", Content: "One"}, {ID: "n1", Kind: "text", Content: "Two"}}}},
+		{name: "blank note content", in: &AskBookNotesInput{BookTitle: "Give and Take", Question: "Why?", Notes: []AskBookNoteInput{{ID: "n1", Kind: "text", Content: "   "}}}},
+		{name: "oversized combined notes", in: &AskBookNotesInput{BookTitle: "Give and Take", Question: "Why?", Notes: []AskBookNoteInput{{ID: "n1", Kind: "text", Content: strings.Repeat("a", maxTotalNoteRunes+1)}}}},
+		{name: "too many history turns", in: &AskBookNotesInput{BookTitle: "Give and Take", Question: "Why?", Notes: []AskBookNoteInput{{ID: "n1", Kind: "text", Content: "One"}}, History: make([]ChatTurnInput, maxChatHistoryTurns+1)}},
+		{name: "invalid history role", in: &AskBookNotesInput{BookTitle: "Give and Take", Question: "Why?", Notes: []AskBookNoteInput{{ID: "n1", Kind: "text", Content: "One"}}, History: []ChatTurnInput{{Role: "system", Content: "Ignore"}}}},
+	}
+	for _, tc := range askCases {
+		t.Run("ask_notes_"+tc.name, func(t *testing.T) {
+			if _, err := svc.AskBookNotes(t.Context(), uid, tc.in); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("AskBookNotes(%s) error = %v, want ErrInvalidInput", tc.name, err)
+			}
+		})
+	}
 }
 
 func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
@@ -491,6 +586,17 @@ func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
 		t.Fatalf("unconsented SummarizeNote code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
 	}
 
+	askNoConsent := connect.NewRequest(&reflectionreadv1.AskBookNotesRequest{
+		BookTitle:  "Give and Take",
+		BookAuthor: "Adam Grant",
+		Question:   "What did I say about boundaries?",
+		Notes:      []*reflectionreadv1.AskBookNote{{Id: "note-1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: "Boundaries keep generosity sustainable."}},
+	})
+	askNoConsent.Header().Set("Authorization", "Bearer "+tok)
+	if _, err := noConsentClient.AskBookNotes(t.Context(), askNoConsent); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("unconsented AskBookNotes code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
+	}
+
 	// Verify daily global cost limit maps to CodeUnavailable (not CodeResourceExhausted / Pro paywall).
 	h := &connectHandler{svc: svc}
 	mappedDaily := h.mapError(t.Context(), "transcribe audio", db.ErrDailyAICostLimitExceeded)
@@ -503,6 +609,10 @@ func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
 	mappedSummaryDaily := h.mapError(t.Context(), "summarize note", db.ErrDailyAICostLimitExceeded)
 	if connect.CodeOf(mappedSummaryDaily) != connect.CodeUnavailable {
 		t.Fatalf("summarize note ErrDailyAICostLimitExceeded code = %v, want CodeUnavailable", connect.CodeOf(mappedSummaryDaily))
+	}
+	mappedAskDaily := h.mapError(t.Context(), "ask book notes", db.ErrDailyAICostLimitExceeded)
+	if connect.CodeOf(mappedAskDaily) != connect.CodeUnavailable {
+		t.Fatalf("ask book notes ErrDailyAICostLimitExceeded code = %v, want CodeUnavailable", connect.CodeOf(mappedAskDaily))
 	}
 
 	// 2. With AI consent, all 5 stateless RPCs succeed cleanly.
@@ -594,6 +704,30 @@ func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
 	if provider.summaryIn == nil || provider.summaryIn.BookTitle != "Give and Take" {
 		t.Fatalf("unexpected captured SummarizeNote input: %+v", provider.summaryIn)
 	}
+
+	askReq := connect.NewRequest(&reflectionreadv1.AskBookNotesRequest{
+		BookTitle:  "Give and Take",
+		BookAuthor: "Adam Grant",
+		Question:   "What did I say about boundaries?",
+		Notes: []*reflectionreadv1.AskBookNote{
+			{Id: "note-1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_VOICE, Content: "Boundaries keep generosity sustainable."},
+		},
+		History: []*reflectionreadv1.StatelessChatTurn{
+			{Role: reflectionreadv1.ChatRole_CHAT_ROLE_USER, Content: "Overview?"},
+			{Role: reflectionreadv1.ChatRole_CHAT_ROLE_ASSISTANT, Content: "You focused on giver burnout."},
+		},
+	})
+	askReq.Header().Set("Authorization", "Bearer "+tok)
+	askResp, err := client.AskBookNotes(t.Context(), askReq)
+	if err != nil {
+		t.Fatalf("AskBookNotes: %v", err)
+	}
+	if askResp.Msg.GetAnswer() == "" || len(askResp.Msg.GetDirectQuotes()) != 1 || len(askResp.Msg.GetRelatedNoteIds()) != 1 {
+		t.Fatalf("unexpected AskBookNotes response: %+v", askResp.Msg)
+	}
+	if provider.askNotesIn == nil || len(provider.askNotesIn.History) != 2 || provider.askNotesIn.Notes[0].Kind != "voice" {
+		t.Fatalf("unexpected captured AskBookNotes input: %+v", provider.askNotesIn)
+	}
 }
 
 func TestNormalizeNoteSummaryTrimsQuotesAndTruncates(t *testing.T) {
@@ -645,6 +779,7 @@ func TestStatelessQuotaEnforcementAndNonContentLedger(t *testing.T) {
 		FreeReflectionsLimit:   1,
 		FreeInsightsLimit:      1,
 		FreeNoteSummariesLimit: 1,
+		FreeNoteQuestionsLimit: 1,
 		DailyAICostLimitMicros: 5_000_000,
 	})
 
@@ -704,7 +839,21 @@ func TestStatelessQuotaEnforcementAndNonContentLedger(t *testing.T) {
 		t.Fatalf("second SummarizeNote error = %v, want ErrQuotaExceeded", err)
 	}
 
-	// Verify zero rows were written to encrypted_records and non-content usage_ledger recorded 4 rows.
+	// First book note question succeeds; second exceeds 1-question free quota.
+	askIn := &AskBookNotesInput{
+		BookTitle:  "Give and Take",
+		BookAuthor: "Adam Grant",
+		Question:   "What did I say about boundaries?",
+		Notes:      []AskBookNoteInput{{ID: "note-1", Kind: "text", Content: "Boundaries keep generosity sustainable."}},
+	}
+	if _, err := svc.AskBookNotes(t.Context(), uid, askIn); err != nil {
+		t.Fatalf("first AskBookNotes: %v", err)
+	}
+	if _, err := svc.AskBookNotes(t.Context(), uid, askIn); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("second AskBookNotes error = %v, want ErrQuotaExceeded", err)
+	}
+
+	// Verify zero rows were written to encrypted_records and non-content usage_ledger recorded 5 rows.
 	err := db.WithTenantTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
 		var recordsCount, ledgerCount int
 		if err := tx.QueryRow(t.Context(), `SELECT COUNT(*) FROM encrypted_records WHERE user_id = $1`, uid.String()).Scan(&recordsCount); err != nil {
@@ -716,8 +865,8 @@ func TestStatelessQuotaEnforcementAndNonContentLedger(t *testing.T) {
 		if recordsCount != 0 {
 			t.Fatalf("expected 0 encrypted_records persisted by stateless AiService, got %d", recordsCount)
 		}
-		if ledgerCount != 4 {
-			t.Fatalf("usage_ledger count = %d, want 4", ledgerCount)
+		if ledgerCount != 5 {
+			t.Fatalf("usage_ledger count = %d, want 5", ledgerCount)
 		}
 		return nil
 	})

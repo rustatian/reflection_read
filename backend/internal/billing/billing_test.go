@@ -887,6 +887,10 @@ func (stubAIProvider) SummarizeNote(context.Context, *ai.SummarizeNoteInput) (*a
 	return &ai.SummarizeNoteResult{Summary: "Summary", Usage: ai.Usage{Model: ai.DefaultSkillModel}}, nil
 }
 
+func (stubAIProvider) AskBookNotes(context.Context, *ai.AskBookNotesInput) (*ai.AskBookNotesResult, error) {
+	return &ai.AskBookNotesResult{Answer: "Grounded answer", Usage: ai.Usage{Model: ai.DefaultAIModel}}, nil
+}
+
 type billingTestHarness struct {
 	pool          *pgxpool.Pool
 	rc            *fakeSubscriberClient
@@ -954,6 +958,8 @@ func newBillingHarness(t *testing.T, initialNow time.Time) *billingTestHarness {
 		ProReflectionsLimit:    limits.ProReflections,
 		FreeNoteSummariesLimit: limits.FreeNoteSummaries,
 		ProNoteSummariesLimit:  limits.ProNoteSummaries,
+		FreeNoteQuestionsLimit: limits.FreeNoteQuestions,
+		ProNoteQuestionsLimit:  limits.ProNoteQuestions,
 		Now:                    h.currentNow,
 		Logger:                 logger,
 	})

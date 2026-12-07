@@ -150,6 +150,10 @@ func (stubAIProvider) SummarizeNote(context.Context, *ai.SummarizeNoteInput) (*a
 	return &ai.SummarizeNoteResult{Summary: "Summary"}, nil
 }
 
+func (stubAIProvider) AskBookNotes(context.Context, *ai.AskBookNotesInput) (*ai.AskBookNotesResult, error) {
+	return &ai.AskBookNotesResult{Answer: "Grounded answer"}, nil
+}
+
 func TestMeGetConsentLifecycleAndAIGating(t *testing.T) {
 	pool := openAppPool(t)
 	now := time.Date(2026, 12, 5, 14, 0, 0, 0, time.UTC)
@@ -223,6 +227,9 @@ func TestMeGetConsentLifecycleAndAIGating(t *testing.T) {
 	if !slices.Contains(me.AIProcedures(), reflectionreadv1connect.AiServiceSummarizeNoteProcedure) {
 		t.Fatalf("AIProcedures() missing %s", reflectionreadv1connect.AiServiceSummarizeNoteProcedure)
 	}
+	if !slices.Contains(me.AIProcedures(), reflectionreadv1connect.AiServiceAskBookNotesProcedure) {
+		t.Fatalf("AIProcedures() missing %s", reflectionreadv1connect.AiServiceAskBookNotesProcedure)
+	}
 
 	// 2. Without AI consent, AiService RPC fails with CodeFailedPrecondition.
 	sReq := connect.NewRequest(&reflectionreadv1.SuggestBookSkillsRequest{Title: "DDIA", Author: "Martin Kleppmann"})
@@ -234,6 +241,15 @@ func TestMeGetConsentLifecycleAndAIGating(t *testing.T) {
 	withAuth(sumReq)
 	if _, err := aiCli.SummarizeNote(t.Context(), sumReq); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("unconsented SummarizeNote code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
+	}
+	askReq := connect.NewRequest(&reflectionreadv1.AskBookNotesRequest{
+		BookTitle: "Give and Take",
+		Question:  "What did I note about boundaries?",
+		Notes:     []*reflectionreadv1.AskBookNote{{Id: "note-1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: "Boundaries protect energy."}},
+	})
+	withAuth(askReq)
+	if _, err := aiCli.AskBookNotes(t.Context(), askReq); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("unconsented AskBookNotes code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
 	}
 
 	// 3. RecordAiConsent rejects blank consent_version and succeeds with valid version (idempotent on retry).

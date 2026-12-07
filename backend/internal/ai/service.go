@@ -40,6 +40,7 @@ const (
 	maxProfileFieldRunes  = 1_000
 	skillSuggestTimeout   = 20 * time.Second
 	noteSummaryTimeout    = 20 * time.Second
+	noteChatTimeout       = 45 * time.Second
 	transcribeCallTimeout = 60 * time.Second
 	generateCallTimeout   = 60 * time.Second
 )
@@ -63,6 +64,8 @@ type ServiceConfig struct {
 	ProInsightsLimit       int
 	FreeNoteSummariesLimit int
 	ProNoteSummariesLimit  int
+	FreeNoteQuestionsLimit int
+	ProNoteQuestionsLimit  int
 	DailyAICostLimitMicros int64
 	Logger                 *slog.Logger
 	Now                    func() time.Time
@@ -80,6 +83,8 @@ type Service struct {
 	proInsightsLimit       int
 	freeNoteSummariesLimit int
 	proNoteSummariesLimit  int
+	freeNoteQuestionsLimit int
+	proNoteQuestionsLimit  int
 	dailyAICostLimitMicros int64
 	logger                 *slog.Logger
 	now                    func() time.Time
@@ -172,6 +177,8 @@ func NewService(cfg *ServiceConfig) *Service {
 		proInsightsLimit:       defaults.ProInsights,
 		freeNoteSummariesLimit: defaults.FreeNoteSummaries,
 		proNoteSummariesLimit:  defaults.ProNoteSummaries,
+		freeNoteQuestionsLimit: defaults.FreeNoteQuestions,
+		proNoteQuestionsLimit:  defaults.ProNoteQuestions,
 		dailyAICostLimitMicros: db.DefaultDailyAICostLimitMicros,
 		logger:                 slog.Default(),
 		now:                    time.Now,
@@ -208,6 +215,12 @@ func NewService(cfg *ServiceConfig) *Service {
 	}
 	if cfg.ProNoteSummariesLimit > 0 {
 		svc.proNoteSummariesLimit = cfg.ProNoteSummariesLimit
+	}
+	if cfg.FreeNoteQuestionsLimit > 0 {
+		svc.freeNoteQuestionsLimit = cfg.FreeNoteQuestionsLimit
+	}
+	if cfg.ProNoteQuestionsLimit > 0 {
+		svc.proNoteQuestionsLimit = cfg.ProNoteQuestionsLimit
 	}
 	if cfg.DailyAICostLimitMicros > 0 {
 		svc.dailyAICostLimitMicros = cfg.DailyAICostLimitMicros

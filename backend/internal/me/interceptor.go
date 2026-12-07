@@ -21,6 +21,7 @@ func AIProcedures() []string {
 		reflectionreadv1connect.AiServiceGenerateInsightProcedure,
 		reflectionreadv1connect.AiServiceSuggestBookSkillsProcedure,
 		reflectionreadv1connect.AiServiceSummarizeNoteProcedure,
+		reflectionreadv1connect.AiServiceAskBookNotesProcedure,
 	}
 }
 
