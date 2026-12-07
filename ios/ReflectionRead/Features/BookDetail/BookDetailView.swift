@@ -7,6 +7,17 @@ private enum QuoteDetailFollowUp {
     case delete(LocalQuote)
 }
 
+private enum AskNotesDismissAction {
+    case jumpToNote(String)
+    case requestConsent
+    case upgradeToPro(String?)
+}
+
+private struct NoteHighlightRequest: Equatable {
+    let noteID: String
+    let token = UUID()
+}
+
 struct BookDetailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -40,8 +51,9 @@ struct BookDetailView: View {
     @State private var pendingQuoteDetailAction: QuoteDetailFollowUp?
     @State private var showAskMyNotesSheet: Bool
     @State private var askNotesMessages: [AskMyNotesMessage]
-    @State private var pendingJumpToNoteID: String?
-    @State private var highlightedNoteID: String?
+    @State private var pendingAskNotesAction: AskNotesDismissAction?
+    @State private var pendingScrollRequest: NoteHighlightRequest?
+    @State private var activeHighlight: NoteHighlightRequest?
     @State private var retryingNoteIDs: Set<String> = []
     @State private var activeError: AppErrorPresentation?
 
@@ -50,10 +62,57 @@ struct BookDetailView: View {
         syncCoordinator: AppSyncCoordinator?,
         hasAIConsent: Bool,
         initialTab: BookDetailTab = .notes,
-        initialShowAskMyNotes: Bool = false,
-        initialAskNotesMessages: [AskMyNotesMessage] = [],
         onRequestAIConsent: @escaping () -> Void,
         onUpgradeToPro: @escaping (String?) -> Void = { _ in },
+        onUpdateProgress: @escaping () -> Void
+    ) {
+        self.init(
+            book: book,
+            syncCoordinator: syncCoordinator,
+            hasAIConsent: hasAIConsent,
+            initialTab: initialTab,
+            initialShowAskMyNotes: false,
+            initialAskNotesMessages: [],
+            onRequestAIConsent: onRequestAIConsent,
+            onUpgradeToPro: onUpgradeToPro,
+            onUpdateProgress: onUpdateProgress
+        )
+    }
+
+    #if DEBUG
+    init(
+        book: LocalBook,
+        syncCoordinator: AppSyncCoordinator?,
+        hasAIConsent: Bool,
+        initialTab: BookDetailTab = .notes,
+        previewAskNotesMessages: [AskMyNotesMessage],
+        onRequestAIConsent: @escaping () -> Void,
+        onUpgradeToPro: @escaping (String?) -> Void = { _ in },
+        onUpdateProgress: @escaping () -> Void
+    ) {
+        self.init(
+            book: book,
+            syncCoordinator: syncCoordinator,
+            hasAIConsent: hasAIConsent,
+            initialTab: initialTab,
+            initialShowAskMyNotes: true,
+            initialAskNotesMessages: previewAskNotesMessages,
+            onRequestAIConsent: onRequestAIConsent,
+            onUpgradeToPro: onUpgradeToPro,
+            onUpdateProgress: onUpdateProgress
+        )
+    }
+    #endif
+
+    private init(
+        book: LocalBook,
+        syncCoordinator: AppSyncCoordinator?,
+        hasAIConsent: Bool,
+        initialTab: BookDetailTab,
+        initialShowAskMyNotes: Bool,
+        initialAskNotesMessages: [AskMyNotesMessage],
+        onRequestAIConsent: @escaping () -> Void,
+        onUpgradeToPro: @escaping (String?) -> Void,
         onUpdateProgress: @escaping () -> Void
     ) {
         self.book = book
@@ -96,8 +155,22 @@ struct BookDetailView: View {
 
         ScrollViewReader { scrollProxy in
             scrollContent(palette: palette)
+                .task(id: pendingScrollRequest) {
+                    guard let request = pendingScrollRequest else { return }
+                    try? await Task.sleep(for: .milliseconds(50))
+                    guard !Task.isCancelled else { return }
+                    if reduceMotion {
+                        scrollProxy.scrollTo(request.noteID, anchor: .center)
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.3)) {
+                            scrollProxy.scrollTo(request.noteID, anchor: .center)
+                        }
+                    }
+                    activeHighlight = request
+                    pendingScrollRequest = nil
+                }
                 .sheet(isPresented: $showAskMyNotesSheet) {
-                    handleAskMyNotesDismiss(using: scrollProxy)
+                    handleAskMyNotesDismiss()
                 } content: {
                     AskMyNotesSheetView(
                         bookTitle: book.title,
@@ -108,23 +181,29 @@ struct BookDetailView: View {
                             try await askBookNotes(question: question, history: history)
                         },
                         onSelectNote: { noteID in
-                            pendingJumpToNoteID = noteID
+                            pendingAskNotesAction = .jumpToNote(noteID)
                         },
-                        onRequestAIConsent: onRequestAIConsent,
-                        onUpgradeToPro: onUpgradeToPro
+                        onRequestAIConsent: {
+                            pendingAskNotesAction = .requestConsent
+                            showAskMyNotesSheet = false
+                        },
+                        onUpgradeToPro: { reason in
+                            pendingAskNotesAction = .upgradeToPro(reason)
+                            showAskMyNotesSheet = false
+                        }
                     )
                     .presentationDetents([.large])
                 }
         }
-        .task(id: highlightedNoteID) {
-            guard let currentID = highlightedNoteID else { return }
+        .task(id: activeHighlight) {
+            guard let current = activeHighlight else { return }
             try? await Task.sleep(for: .seconds(2.5))
-            if !Task.isCancelled, highlightedNoteID == currentID {
+            if !Task.isCancelled, activeHighlight == current {
                 if reduceMotion {
-                    highlightedNoteID = nil
+                    activeHighlight = nil
                 } else {
                     withAnimation(.easeOut(duration: 0.3)) {
-                        highlightedNoteID = nil
+                        activeHighlight = nil
                     }
                 }
             }
@@ -581,7 +660,7 @@ struct BookDetailView: View {
                             hasAIConsent: hasAIConsent,
                             isSummarizing: syncCoordinator?.summarizingNoteIDs.contains(note.id) ?? false,
                             canRefreshSummary: hasAIConsent && syncCoordinator != nil && hasNoteText,
-                            isHighlighted: highlightedNoteID == note.id,
+                            isHighlighted: activeHighlight?.noteID == note.id,
                             onTogglePlayback: {
                                 Task {
                                     await audioPlayer.togglePlayback(
@@ -663,7 +742,7 @@ struct BookDetailView: View {
         if !hasAIConsent {
             return "Cloud AI is off. Tap to review settings."
         }
-        if bookNotes.isEmpty {
+        if !bookNotes.contains(where: { !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
             return "Save a note first to ask questions."
         }
         return "Ask questions across your saved thoughts"
@@ -684,23 +763,21 @@ struct BookDetailView: View {
     }
 
     @MainActor
-    private func handleAskMyNotesDismiss(using scrollProxy: ScrollViewProxy) {
-        guard let targetNoteID = pendingJumpToNoteID else { return }
-        pendingJumpToNoteID = nil
-        selectedTab = .notes
-        if !filteredNotes.contains(where: { $0.id == targetNoteID }) {
-            selectedFilter = .allTime
-        }
-        Task { @MainActor in
-            await Task.yield()
-            if reduceMotion {
-                scrollProxy.scrollTo(targetNoteID, anchor: .center)
-            } else {
-                withAnimation(.easeInOut(duration: 0.3)) {
-                    scrollProxy.scrollTo(targetNoteID, anchor: .center)
-                }
+    private func handleAskMyNotesDismiss() {
+        guard let action = pendingAskNotesAction else { return }
+        pendingAskNotesAction = nil
+
+        switch action {
+        case let .jumpToNote(targetNoteID):
+            selectedTab = .notes
+            if !filteredNotes.contains(where: { $0.id == targetNoteID }) {
+                selectedFilter = .allTime
             }
-            highlightedNoteID = targetNoteID
+            pendingScrollRequest = NoteHighlightRequest(noteID: targetNoteID)
+        case .requestConsent:
+            onRequestAIConsent()
+        case let .upgradeToPro(reason):
+            onUpgradeToPro(reason)
         }
     }
 

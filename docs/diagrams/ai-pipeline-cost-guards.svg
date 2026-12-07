@@ -134,8 +134,8 @@
   <rect x="868" y="260" width="184" height="126" rx="9" fill="#ffffff" stroke="#1b6e42" stroke-width="1.75"/>
   <path d="M 868 269 Q 868 260 877 260 L 1043 260 Q 1052 260 1052 269 L 1052 284 L 868 284 Z" fill="#e7f5ed"/>
   <text x="880" y="276" class="sans card-title" fill="#1b6e42">5. EU Vertex AI</text>
-  <text x="880" y="302" class="mono code">gemini-4-hydrogen</text>
-  <text x="880" y="318" class="sans muted">Ref/Ins 4096, Ask 1024</text>
+  <text x="880" y="302" class="mono code">gemini-4-hydrogen (4096)</text>
+  <text x="880" y="318" class="sans muted">Reflect, Insight, AskBookNotes</text>
   <text x="880" y="336" class="mono code">3.5-flash-lite (256)</text>
   <text x="880" y="354" class="sans body">EU RAM JSON -&gt; client</text>
   <text x="880" y="371" class="sans muted">iOS encrypts or displays</text>

@@ -4,7 +4,10 @@ import SwiftUI
 
 enum LibraryRoute: Hashable {
     case addBook
-    case bookDetail(String, BookDetailTab = .notes, opensAskMyNotes: Bool = false)
+    case bookDetail(String, BookDetailTab = .notes)
+    #if DEBUG
+    case bookAskMyNotes(String)
+    #endif
 }
 
 struct LibraryShellView: View {
@@ -54,12 +57,14 @@ struct LibraryShellView: View {
         switch previewInitialRoute {
         case .addBook:
             self.launchPreviewMode = .addBook
-        case let .bookDetail(_, tab, opensAskMyNotes):
+        case let .bookDetail(_, tab):
             switch tab {
-            case .notes: self.launchPreviewMode = opensAskMyNotes ? .bookAskMyNotes : .bookNotes
+            case .notes: self.launchPreviewMode = .bookNotes
             case .quotes: self.launchPreviewMode = .bookQuotes
             case .reflection: self.launchPreviewMode = .bookReflection
             }
+        case .bookAskMyNotes:
+            self.launchPreviewMode = .bookAskMyNotes
         case nil:
             self.launchPreviewMode = nil
         }
@@ -154,20 +159,13 @@ struct LibraryShellView: View {
                                 activeAddBookViewModel = makeAddBookViewModel()
                             }
                     }
-                case let .bookDetail(bookID, initialTab, opensAskMyNotes):
+                case let .bookDetail(bookID, initialTab):
                     if let book = activeBooks.first(where: { $0.id == bookID }) {
-                        #if DEBUG
-                        let previewMessages = opensAskMyNotes ? LaunchPreviewMode.sampleAskMyNotesMessages : []
-                        #else
-                        let previewMessages: [AskMyNotesMessage] = []
-                        #endif
                         BookDetailView(
                             book: book,
                             syncCoordinator: syncCoordinator,
                             hasAIConsent: hasAIConsent,
                             initialTab: initialTab,
-                            initialShowAskMyNotes: opensAskMyNotes,
-                            initialAskNotesMessages: previewMessages,
                             onRequestAIConsent: onRequestAIConsent,
                             onUpgradeToPro: onUpgradeToPro,
                             onUpdateProgress: {
@@ -175,6 +173,23 @@ struct LibraryShellView: View {
                             }
                         )
                     }
+                #if DEBUG
+                case let .bookAskMyNotes(bookID):
+                    if let book = activeBooks.first(where: { $0.id == bookID }) {
+                        BookDetailView(
+                            book: book,
+                            syncCoordinator: syncCoordinator,
+                            hasAIConsent: hasAIConsent,
+                            initialTab: .notes,
+                            previewAskNotesMessages: LaunchPreviewMode.sampleAskMyNotesMessages,
+                            onRequestAIConsent: onRequestAIConsent,
+                            onUpgradeToPro: onUpgradeToPro,
+                            onUpdateProgress: {
+                                progressSheetBook = book
+                            }
+                        )
+                    }
+                #endif
                 }
             }
             .onChange(of: navigationPath) { _, newPath in

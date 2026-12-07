@@ -1,13 +1,6 @@
 import Foundation
 import ReflectionReadCore
 
-struct AskMyNotesNoteItem: Sendable, Equatable {
-    let id: String
-    let kind: NoteKindValue
-    let content: String
-    let createdAt: Date
-}
-
 enum AskMyNotesValidation {
     static let maxQuestionLength = 1_000
     static let maxNotesPerRequest = 200
@@ -41,23 +34,23 @@ enum AskMyNotesValidation {
         guard !trimmed.isEmpty else {
             return .failure(.emptyQuestion)
         }
-        guard trimmed.count <= maxQuestionLength else {
+        guard trimmed.unicodeScalars.count <= maxQuestionLength else {
             return .failure(.questionTooLong(max: maxQuestionLength))
         }
         return .success(trimmed)
     }
 
     static func selectNotesWithinBudget(
-        _ notes: [AskMyNotesNoteItem],
+        _ notes: [AskBookNoteInput],
         maxCount: Int = maxNotesPerRequest,
         maxTotalCharacters: Int = maxTotalNoteCharacters
-    ) -> [AskMyNotesNoteItem] {
+    ) -> [AskBookNoteInput] {
         guard maxCount > 0, maxTotalCharacters > 0 else { return [] }
 
-        let usable = notes.compactMap { item -> AskMyNotesNoteItem? in
+        let usable = notes.compactMap { item -> AskBookNoteInput? in
             let trimmed = item.content.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
-            return AskMyNotesNoteItem(
+            return AskBookNoteInput(
                 id: item.id,
                 kind: item.kind,
                 content: trimmed,
@@ -71,18 +64,18 @@ enum AskMyNotesValidation {
             return lhs.id < rhs.id
         }
 
-        var selectedReversed: [AskMyNotesNoteItem] = []
+        var selectedReversed: [AskBookNoteInput] = []
         selectedReversed.reserveCapacity(min(chronological.count, maxCount))
-        var totalChars = 0
+        var totalScalars = 0
 
         for item in chronological.reversed() {
             guard selectedReversed.count < maxCount else { break }
-            let length = item.content.count
-            if totalChars + length > maxTotalCharacters {
+            let length = item.content.unicodeScalars.count
+            if totalScalars + length > maxTotalCharacters {
                 if selectedReversed.isEmpty {
-                    let prefix = String(item.content.prefix(maxTotalCharacters))
+                    let prefix = clipScalars(item.content, limit: maxTotalCharacters)
                     selectedReversed.append(
-                        AskMyNotesNoteItem(
+                        AskBookNoteInput(
                             id: item.id,
                             kind: item.kind,
                             content: prefix,
@@ -93,7 +86,7 @@ enum AskMyNotesValidation {
                 }
                 continue
             }
-            totalChars += length
+            totalScalars += length
             selectedReversed.append(item)
         }
 
@@ -126,24 +119,24 @@ enum AskMyNotesValidation {
         guard maxTurns > 0, maxTurnCharacters > 0, maxTotalCharacters > 0 else { return [] }
 
         var selectedReversed: [StatelessChatTurnInput] = []
-        var totalChars = 0
+        var totalScalars = 0
 
         for turn in turns.reversed() {
             guard selectedReversed.count < maxTurns else { break }
             let trimmed = turn.content.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            let clipped = String(trimmed.prefix(maxTurnCharacters))
-            guard totalChars + clipped.count <= maxTotalCharacters else { break }
-            totalChars += clipped.count
+            let clipped = clipScalars(trimmed, limit: maxTurnCharacters)
+            let clippedCount = clipped.unicodeScalars.count
+            guard totalScalars + clippedCount <= maxTotalCharacters else { break }
+            totalScalars += clippedCount
             selectedReversed.append(StatelessChatTurnInput(role: turn.role, content: clipped))
         }
 
         return Array(selectedReversed.reversed())
     }
 
-    static func formattedTimestamp(for date: Date) -> String {
-        let datePart = date.formatted(.dateTime.month(.abbreviated).day().year())
-        let timePart = date.formatted(.dateTime.hour().minute())
-        return "\(datePart) · \(timePart)"
+    private static func clipScalars(_ text: String, limit: Int) -> String {
+        guard text.unicodeScalars.count > limit else { return text }
+        return String(String.UnicodeScalarView(text.unicodeScalars.prefix(limit)))
     }
 }

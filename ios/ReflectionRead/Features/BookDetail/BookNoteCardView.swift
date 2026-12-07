@@ -58,7 +58,7 @@ struct BookNoteCardView: View {
     }
 
     private var formattedTimestamp: String {
-        AskMyNotesValidation.formattedTimestamp(for: note.createdAt)
+        note.createdAt.readerTimestamp
     }
 
     private var displayedPeaks: [Float] {
@@ -205,10 +205,8 @@ struct BookNoteCardView: View {
         .padding(.bottom, 14)
         .editorialCard(cornerRadius: 16)
         .overlay {
-            if isHighlighted {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(palette.accent, lineWidth: 2)
-            }
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(palette.accent.opacity(isHighlighted ? 1 : 0), lineWidth: 2)
         }
         .onChange(of: hasSummary) { _, newValue in
             if !newValue {

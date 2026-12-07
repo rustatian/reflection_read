@@ -27,6 +27,18 @@ struct AskMyNotesTests {
             expectedError: nil
         ),
         QuestionCase(
+            name: "accepts multi-scalar emoji within unicode scalar budget",
+            raw: String(repeating: "👨‍👩‍👧‍👦", count: 142),
+            expected: String(repeating: "👨‍👩‍👧‍👦", count: 142),
+            expectedError: nil
+        ),
+        QuestionCase(
+            name: "rejects multi-scalar emoji exceeding unicode scalar budget",
+            raw: String(repeating: "👨‍👩‍👧‍👦", count: 143),
+            expected: nil,
+            expectedError: .questionTooLong(max: AskMyNotesValidation.maxQuestionLength)
+        ),
+        QuestionCase(
             name: "rejects whitespace-only question",
             raw: " \n\t ",
             expected: nil,
@@ -53,10 +65,30 @@ struct AskMyNotesTests {
 
     struct BudgetSelectionCase: Sendable, CustomTestStringConvertible {
         let name: String
+        let customIDs: [String]?
         let contents: [String]
+        let timestamps: [TimeInterval]?
         let maxCount: Int
         let maxTotalCharacters: Int
-        let expectedSelectedIndices: [Int]
+        let expectedSelectedIDs: [String]
+
+        init(
+            name: String,
+            customIDs: [String]? = nil,
+            contents: [String],
+            timestamps: [TimeInterval]? = nil,
+            maxCount: Int,
+            maxTotalCharacters: Int,
+            expectedSelectedIDs: [String]
+        ) {
+            self.name = name
+            self.customIDs = customIDs
+            self.contents = contents
+            self.timestamps = timestamps
+            self.maxCount = maxCount
+            self.maxTotalCharacters = maxTotalCharacters
+            self.expectedSelectedIDs = expectedSelectedIDs
+        }
 
         var testDescription: String { name }
     }
@@ -67,31 +99,65 @@ struct AskMyNotesTests {
             contents: ["Oldest note", "  ", "Middle note", "Newest note"],
             maxCount: 2,
             maxTotalCharacters: 1_000,
-            expectedSelectedIndices: [2, 3]
+            expectedSelectedIDs: ["note-2", "note-3"]
         ),
         BudgetSelectionCase(
             name: "drops older notes exceeding character budget while keeping newest",
             contents: ["1234567890", "abcdefghij", "klmno"],
             maxCount: 10,
             maxTotalCharacters: 15,
-            expectedSelectedIndices: [1, 2]
+            expectedSelectedIDs: ["note-1", "note-2"]
+        ),
+        BudgetSelectionCase(
+            name: "skips oversized middle note that breaks remaining budget while keeping smaller older note",
+            contents: ["old", "oversized-middle-note", "new"],
+            maxCount: 10,
+            maxTotalCharacters: 10,
+            expectedSelectedIDs: ["note-0", "note-2"]
         ),
         BudgetSelectionCase(
             name: "retains chronological ties by deterministic id order",
-            contents: ["Alpha", "Beta"],
+            customIDs: ["note-b", "note-a"],
+            contents: ["Beta", "Alpha"],
+            timestamps: [0, 0],
             maxCount: 2,
             maxTotalCharacters: 100,
-            expectedSelectedIndices: [0, 1]
+            expectedSelectedIDs: ["note-a", "note-b"]
+        ),
+        BudgetSelectionCase(
+            name: "keeps lexicographically last note id when maxCount = 1 splits equal timestamps",
+            customIDs: ["note-b", "note-a"],
+            contents: ["Beta", "Alpha"],
+            timestamps: [0, 0],
+            maxCount: 1,
+            maxTotalCharacters: 100,
+            expectedSelectedIDs: ["note-b"]
+        ),
+        BudgetSelectionCase(
+            name: "returns empty array when maxCount or maxTotalCharacters is zero or negative",
+            contents: ["Note"],
+            maxCount: 0,
+            maxTotalCharacters: 100,
+            expectedSelectedIDs: []
+        ),
+        BudgetSelectionCase(
+            name: "returns empty array when maxTotalCharacters is non-positive",
+            contents: ["Note"],
+            maxCount: 5,
+            maxTotalCharacters: 0,
+            expectedSelectedIDs: []
         ),
     ])
     func selectsNotesWithinBudgetPreservingNewestChronological(_ testCase: BudgetSelectionCase) {
         let baseDate = Date(timeIntervalSince1970: 1_800_000_000)
         let items = testCase.contents.enumerated().map { index, content in
-            AskMyNotesNoteItem(
-                id: "note-\(index)",
+            let offset = testCase.timestamps?[index] ?? Double(index * 60)
+            let id = testCase.customIDs?[index] ?? "note-\(index)"
+            return AskBookNoteInput(
+                id: id,
                 kind: .text,
                 content: content,
-                createdAt: baseDate.addingTimeInterval(Double(index * 60))
+                createdAt: baseDate.addingTimeInterval(offset)
             )
         }
 
@@ -101,14 +167,14 @@ struct AskMyNotesTests {
             maxTotalCharacters: testCase.maxTotalCharacters
         )
 
-        #expect(selected.map(\.id) == testCase.expectedSelectedIndices.map { "note-\($0)" })
+        #expect(selected.map(\.id) == testCase.expectedSelectedIDs)
     }
 
     @Test
     func clipsSingleOversizedNewestNoteToTotalBudget() {
         let oversized = String(repeating: "x", count: 50)
         let selected = AskMyNotesValidation.selectNotesWithinBudget(
-            [AskMyNotesNoteItem(id: "big", kind: .text, content: oversized, createdAt: Date())],
+            [AskBookNoteInput(id: "big", kind: .text, content: oversized, createdAt: Date())],
             maxCount: 5,
             maxTotalCharacters: 20
         )

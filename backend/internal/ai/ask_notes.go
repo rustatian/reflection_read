@@ -25,7 +25,7 @@ const (
 	maxDirectQuoteRunes      = 600
 	maxDirectQuotesCount     = 4
 	maxRelatedNoteIDsCount   = 8
-	askBookNotesMaxTokens    = 1024
+	askBookNotesMaxTokens    = 4096
 )
 
 // AskBookNoteInput carries one client note or transcript scoped to a single book.

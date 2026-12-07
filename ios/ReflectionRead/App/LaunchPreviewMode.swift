@@ -45,7 +45,7 @@ enum LaunchPreviewMode: String, Sendable {
         case .bookNotes:
             .bookDetail(Self.sampleGiveAndTakeBookID, .notes)
         case .bookAskMyNotes:
-            .bookDetail(Self.sampleGiveAndTakeBookID, .notes, opensAskMyNotes: true)
+            .bookAskMyNotes(Self.sampleGiveAndTakeBookID)
         case .bookQuotes:
             .bookDetail(Self.sampleGiveAndTakeBookID, .quotes)
         case .bookReflection:

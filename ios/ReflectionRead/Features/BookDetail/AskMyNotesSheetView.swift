@@ -22,14 +22,11 @@ struct AskMyNotesSheetView: View {
     @State private var canRetryLastQuestion = false
     @State private var lastAttemptedQuestion: String?
     @State private var lastAttemptedHistory: [StatelessChatTurnInput] = []
+    @State private var pendingUserMessageID: String?
     @State private var askTask: Task<Void, Never>?
     @FocusState private var isInputFocused: Bool
 
     private static let loadingRowID = "ask-my-notes-loading"
-
-    private var notesByID: [String: LocalNote] {
-        Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0) })
-    }
 
     private var notesWithTextCount: Int {
         notes.count { !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -41,6 +38,10 @@ struct AskMyNotesSheetView: View {
 
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
+        let notesByID = Dictionary(
+            notes.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
 
         NavigationStack {
             VStack(spacing: 0) {
@@ -58,7 +59,7 @@ struct AskMyNotesSheetView: View {
                             }
 
                             ForEach(messages) { message in
-                                messageRow(message, palette: palette)
+                                messageRow(message, notesByID: notesByID, palette: palette)
                                     .id(message.id)
                             }
 
@@ -94,16 +95,8 @@ struct AskMyNotesSheetView: View {
             .toolbar {
                 if !messages.isEmpty {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button("Clear") {
-                            askTask?.cancel()
-                            askTask = nil
-                            isAsking = false
-                            errorMessage = nil
-                            canRetryLastQuestion = false
-                            lastAttemptedQuestion = nil
-                            messages.removeAll()
-                        }
-                        .disabled(isAsking)
+                        Button("Clear", action: clearConversation)
+                            .disabled(isAsking)
                     }
                 }
 
@@ -123,6 +116,7 @@ struct AskMyNotesSheetView: View {
             .onDisappear {
                 askTask?.cancel()
                 askTask = nil
+                removePendingUserMessageIfNeeded()
             }
         }
     }
@@ -245,7 +239,11 @@ struct AskMyNotesSheetView: View {
     }
 
     @ViewBuilder
-    private func messageRow(_ message: AskMyNotesMessage, palette: AppPalette) -> some View {
+    private func messageRow(
+        _ message: AskMyNotesMessage,
+        notesByID: [String: LocalNote],
+        palette: AppPalette
+    ) -> some View {
         if message.role == .user {
             HStack {
                 Spacer(minLength: 36)
@@ -259,11 +257,15 @@ struct AskMyNotesSheetView: View {
                     .background(palette.accent, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
         } else {
-            assistantCard(message, palette: palette)
+            assistantCard(message, notesByID: notesByID, palette: palette)
         }
     }
 
-    private func assistantCard(_ message: AskMyNotesMessage, palette: AppPalette) -> some View {
+    private func assistantCard(
+        _ message: AskMyNotesMessage,
+        notesByID: [String: LocalNote],
+        palette: AppPalette
+    ) -> some View {
         let resolvedRelatedNotes = message.relatedNoteIDs.compactMap { notesByID[$0] }
 
         return VStack(alignment: .leading, spacing: 14) {
@@ -305,8 +307,8 @@ struct AskMyNotesSheetView: View {
                         .font(AppTypography.footnote.weight(.semibold))
                         .foregroundStyle(palette.textSecondary)
 
-                    ForEach(Array(message.directQuotes.enumerated()), id: \.offset) { _, quote in
-                        quoteExcerptRow(quote, palette: palette)
+                    ForEach(message.directQuotes.enumerated(), id: \.offset) { _, quote in
+                        quoteExcerptRow(quote, notesByID: notesByID, palette: palette)
                     }
                 }
             }
@@ -331,7 +333,11 @@ struct AskMyNotesSheetView: View {
         .editorialCard(cornerRadius: 18)
     }
 
-    private func quoteExcerptRow(_ quote: AskBookNotesQuote, palette: AppPalette) -> some View {
+    private func quoteExcerptRow(
+        _ quote: AskBookNotesQuote,
+        notesByID: [String: LocalNote],
+        palette: AppPalette
+    ) -> some View {
         let sourceNote = notesByID[quote.noteID]
 
         return HStack(alignment: .top, spacing: 10) {
@@ -348,7 +354,7 @@ struct AskMyNotesSheetView: View {
                     .textSelection(.enabled)
 
                 if let sourceNote {
-                    Text(AskMyNotesValidation.formattedTimestamp(for: sourceNote.createdAt))
+                    Text(sourceNote.createdAt.readerTimestamp)
                         .font(.caption)
                         .foregroundStyle(palette.textSecondary)
                 }
@@ -358,7 +364,7 @@ struct AskMyNotesSheetView: View {
     }
 
     private func relatedNoteRow(_ note: LocalNote, palette: AppPalette) -> some View {
-        let timestamp = AskMyNotesValidation.formattedTimestamp(for: note.createdAt)
+        let timestamp = note.createdAt.readerTimestamp
         let previewText = notePreviewText(note)
 
         return Button {
@@ -471,11 +477,11 @@ struct AskMyNotesSheetView: View {
                 } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(palette.onAccent)
+                        .foregroundStyle(canSubmitQuestion ? palette.onAccent : palette.textSecondary)
                         .frame(width: 44, height: 44)
                         .background(
                             canSubmitQuestion ? palette.accentGradient : LinearGradient(
-                                colors: [palette.border, palette.border],
+                                colors: [palette.surfaceSecondary, palette.surfaceSecondary],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             ),
@@ -513,10 +519,27 @@ struct AskMyNotesSheetView: View {
             return
         }
 
-        let priorHistory = AskMyNotesValidation.buildHistory(from: messages)
+        let priorHistory = AskMyNotesValidation.buildHistory(
+            from: messages.filter { $0.id != pendingUserMessageID }
+        )
         draftQuestion = ""
         isInputFocused = false
         submitQuestion(cleanQuestion, history: priorHistory, appendUserMessage: true)
+    }
+
+    private func clearConversation() {
+        errorMessage = nil
+        canRetryLastQuestion = false
+        lastAttemptedQuestion = nil
+        lastAttemptedHistory = []
+        pendingUserMessageID = nil
+        messages.removeAll()
+    }
+
+    private func removePendingUserMessageIfNeeded() {
+        guard let pendingID = pendingUserMessageID else { return }
+        pendingUserMessageID = nil
+        messages.removeAll { $0.id == pendingID }
     }
 
     private func submitQuestion(
@@ -531,7 +554,10 @@ struct AskMyNotesSheetView: View {
         lastAttemptedHistory = history
 
         if appendUserMessage {
-            messages.append(AskMyNotesMessage(role: .user, text: question))
+            removePendingUserMessageIfNeeded()
+            let userMessage = AskMyNotesMessage(role: .user, text: question)
+            pendingUserMessageID = userMessage.id
+            messages.append(userMessage)
         }
 
         isAsking = true
@@ -551,7 +577,11 @@ struct AskMyNotesSheetView: View {
 
         do {
             let result = try await onAsk(question, history)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else {
+                removePendingUserMessageIfNeeded()
+                return
+            }
+            pendingUserMessageID = nil
             messages.append(
                 AskMyNotesMessage(
                     role: .assistant,
@@ -564,17 +594,30 @@ struct AskMyNotesSheetView: View {
             lastAttemptedQuestion = nil
             lastAttemptedHistory = []
         } catch {
-            guard !AppErrorMapper.isCancellation(error) else { return }
+            guard !AppErrorMapper.isCancellation(error) else {
+                removePendingUserMessageIfNeeded()
+                return
+            }
             if error == .consentRequired {
+                removePendingUserMessageIfNeeded()
                 errorMessage = "Cloud AI features are off. Turn on Cloud AI to continue."
                 onRequestAIConsent()
                 return
             }
-            if error.isMonthlyQuotaExceeded {
-                let quotaMsg = AppErrorMapper.message(for: error, context: .askBookNotes)
-                errorMessage = quotaMsg
-                onUpgradeToPro(quotaMsg)
+            let requiresProUpgrade: Bool = if case .proRequired = error {
+                true
+            } else {
+                error.isMonthlyQuotaExceeded
+            }
+            if requiresProUpgrade {
+                let upgradeMessage = AppErrorMapper.message(for: error, context: .askBookNotes)
+                removePendingUserMessageIfNeeded()
+                errorMessage = upgradeMessage
+                onUpgradeToPro(upgradeMessage)
                 return
+            }
+            if !error.isRetryable {
+                removePendingUserMessageIfNeeded()
             }
             errorMessage = AppErrorMapper.message(for: error, context: .askBookNotes)
             canRetryLastQuestion = error.isRetryable
@@ -584,11 +627,12 @@ struct AskMyNotesSheetView: View {
     private func scrollToLatest(using proxy: ScrollViewProxy) {
         let targetID = isAsking ? Self.loadingRowID : messages.last?.id
         guard let targetID else { return }
+        let anchor: UnitPoint = (!isAsking && messages.last?.role == .assistant) ? .top : .bottom
         if reduceMotion {
-            proxy.scrollTo(targetID, anchor: .bottom)
+            proxy.scrollTo(targetID, anchor: anchor)
         } else {
             withAnimation(.easeOut(duration: 0.2)) {
-                proxy.scrollTo(targetID, anchor: .bottom)
+                proxy.scrollTo(targetID, anchor: anchor)
             }
         }
     }

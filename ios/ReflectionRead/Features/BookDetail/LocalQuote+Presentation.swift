@@ -16,9 +16,7 @@ extension LocalQuote {
     }
 
     var formattedTimestamp: String {
-        let datePart = createdAt.formatted(.dateTime.month(.abbreviated).day().year())
-        let timePart = createdAt.formatted(.dateTime.hour().minute())
-        return "\(datePart) · \(timePart)"
+        createdAt.readerTimestamp
     }
 
     @MainActor

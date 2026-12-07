@@ -954,15 +954,7 @@ final class AppSyncCoordinator {
             throw .localStorageFailed("Could not read book notes.")
         }
 
-        let noteItems = notes.map {
-            AskMyNotesNoteItem(
-                id: $0.id,
-                kind: $0.kind,
-                content: $0.content,
-                createdAt: $0.createdAt
-            )
-        }
-        let boundedNotes = AskMyNotesValidation.selectNotesWithinBudget(noteItems).map {
+        let noteInputs = notes.map {
             AskBookNoteInput(
                 id: $0.id,
                 kind: $0.kind,
@@ -970,6 +962,7 @@ final class AppSyncCoordinator {
                 createdAt: $0.createdAt
             )
         }
+        let boundedNotes = AskMyNotesValidation.selectNotesWithinBudget(noteInputs)
         guard !boundedNotes.isEmpty else {
             throw .failedPrecondition("Add at least one note before asking questions.")
         }
