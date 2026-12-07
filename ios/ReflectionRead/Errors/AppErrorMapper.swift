@@ -284,6 +284,8 @@ enum AppErrorMapper {
             "The AI service is unavailable right now. Your notes stay saved on this device. Try again in a moment."
         case .generateInsight:
             "The AI service is unavailable right now. Your reading totals stay up to date. Try again in a moment."
+        case .summarizeNote:
+            "The AI service is unavailable right now. Your note stays saved on this device. Try again in a moment."
         case .transcribeVoice:
             "Transcription is unavailable right now. Your audio stays saved on this device. Tap Retry in a moment."
         case .searchBooks:
@@ -309,6 +311,8 @@ enum AppErrorMapper {
             "You reached your monthly reflection limit. Upgrade to Pro for higher limits, or try again next month."
         case .generateInsight:
             "You reached your monthly insight limit. Upgrade to Pro for higher limits, or try again next month."
+        case .summarizeNote:
+            "You reached your monthly note summary limit. Upgrade to Pro for higher limits, or try again next month."
         case .transcribeVoice:
             "You reached your monthly voice transcription limit. Upgrade to Pro for higher limits, or try again next month."
         default:
@@ -333,7 +337,7 @@ enum AppErrorMapper {
 
     private static func isLikelyTransient(context: AppErrorContext) -> Bool {
         switch context {
-        case .generateReflection, .generateInsight, .transcribeVoice, .searchBooks, .updateConsent, .billing, .vault, .exportData:
+        case .generateReflection, .generateInsight, .summarizeNote, .transcribeVoice, .searchBooks, .updateConsent, .billing, .vault, .exportData:
             true
         default:
             false

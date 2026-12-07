@@ -124,7 +124,7 @@
   <path d="M 392 476 Q 392 466 402 466 L 678 466 Q 688 466 688 476 L 688 492 L 392 492 Z" fill="#e7f0fb"/>
   <text x="406" y="483" class="sans card-title" fill="#1c559c">Migration Job (cmd/migrate)</text>
   <text x="674" y="483" text-anchor="end" class="mono" font-size="9.5" fill="#1c559c">Goose SQL</text>
-  <text x="406" y="508" class="sans muted">Separate migrator role, 00001..00010, advisory lock</text>
+  <text x="406" y="508" class="sans muted">Separate migrator role, 00001..00011, advisory lock</text>
 
   <!-- ================= COLUMN 3: GCP DATA, STORAGE & EXTERNAL ================= -->
   <rect x="756" y="78" width="212" height="20" rx="10" fill="#e7f0fb" stroke="#9bbbe6" stroke-width="1"/>
@@ -160,7 +160,7 @@
   <text x="770" y="450" class="mono code-b">gemini-4-hydrogen (eu)</text>
   <text x="910" y="450" class="sans muted">RAM-only AI RPCs</text>
   <text x="770" y="471" class="mono code-b">gemini-3.5-flash-lite</text>
-  <text x="910" y="471" class="sans muted">stateless skill tags</text>
+  <text x="910" y="471" class="sans muted">skill tags &amp; summaries</text>
   <text x="770" y="492" class="mono code-b">RevenueCat REST v2</text>
   <text x="910" y="492" class="sans muted">entitlements sync</text>
   <text x="770" y="513" class="mono code-b">ISBNdb Basic API</text>

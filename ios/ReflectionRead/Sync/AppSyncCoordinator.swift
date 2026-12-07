@@ -18,6 +18,7 @@ final class AppSyncCoordinator {
     private(set) var lastSyncedAt: Date?
     private(set) var pendingOutboxCount = 0
     private(set) var isSyncPausedForPro = false
+    private(set) var summarizingNoteIDs: Set<String> = []
     var onUnauthenticated: (@MainActor () async -> Void)?
     var onProfileSynced: (@MainActor (ReaderProfile) -> Void)?
 
@@ -33,6 +34,9 @@ final class AppSyncCoordinator {
     private var engineTask: Task<SyncEngine, Never>?
     private var monitorTask: Task<Void, Never>?
     private var inFlightBlobDownloads: [String: Task<URL, Error>] = [:]
+    private var inFlightNoteSummaries: [String: Task<Void, Never>] = [:]
+    private var noteSummaryTokens: [String: UInt64] = [:]
+    private var nextNoteSummaryToken: UInt64 = 0
     private var activeSyncCount = 0
 
     init(
@@ -61,6 +65,9 @@ final class AppSyncCoordinator {
 
     func setActiveUserID(_ userID: String?) {
         activeUserID.withLock { $0 = userID }
+        if userID == nil {
+            cancelAllNoteSummaries()
+        }
     }
 
     func startMonitoring() {
@@ -268,12 +275,96 @@ final class AppSyncCoordinator {
     }
 
     func deleteNote(noteID: String) async throws(APIError) {
+        inFlightNoteSummaries.removeValue(forKey: noteID)?.cancel()
+        noteSummaryTokens.removeValue(forKey: noteID)
+        summarizingNoteIDs.remove(noteID)
         let syncEngine = await resolveEngine()
         try await syncEngine.deleteNoteLocally(noteID: noteID)
         if let count = try? await syncEngine.pendingOutboxCount() {
             pendingOutboxCount = count
         }
         triggerBackgroundSync()
+    }
+
+    @discardableResult
+    func scheduleNoteSummary(
+        noteID: String,
+        content: String,
+        bookTitle: String,
+        bookAuthor: String,
+        onError: (@MainActor @Sendable (APIError) -> Void)? = nil
+    ) -> Task<Void, Never> {
+        inFlightNoteSummaries.removeValue(forKey: noteID)?.cancel()
+        summarizingNoteIDs.remove(noteID)
+
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            noteSummaryTokens.removeValue(forKey: noteID)
+            return Task {}
+        }
+        guard let aiClient else {
+            noteSummaryTokens.removeValue(forKey: noteID)
+            onError?(.unavailable("AI summary service is not available."))
+            return Task {}
+        }
+
+        nextNoteSummaryToken += 1
+        let token = nextNoteSummaryToken
+        noteSummaryTokens[noteID] = token
+        summarizingNoteIDs.insert(noteID)
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.noteSummaryTokens[noteID] == token {
+                    self.summarizingNoteIDs.remove(noteID)
+                    self.inFlightNoteSummaries.removeValue(forKey: noteID)
+                    self.noteSummaryTokens.removeValue(forKey: noteID)
+                }
+            }
+
+            let summary: String
+            do throws(APIError) {
+                summary = try await aiClient.summarizeNote(
+                    SummarizeNoteInput(
+                        content: trimmed,
+                        bookTitle: bookTitle,
+                        bookAuthor: bookAuthor
+                    )
+                )
+            } catch .unauthenticated {
+                await self.handleUnauthenticatedError()
+                return
+            } catch {
+                guard !AppErrorMapper.isCancellation(error) else { return }
+                Self.logger.info("Note summary skipped: \(error.localizedDescription, privacy: .private)")
+                if self.noteSummaryTokens[noteID] == token {
+                    onError?(error)
+                }
+                return
+            }
+
+            guard !Task.isCancelled, self.noteSummaryTokens[noteID] == token else {
+                return
+            }
+
+            let syncEngine = await self.resolveEngine()
+            do {
+                try await syncEngine.saveNoteSummaryLocally(
+                    noteID: noteID,
+                    summary: summary,
+                    expectedContent: content
+                )
+                if let count = try? await syncEngine.pendingOutboxCount() {
+                    self.pendingOutboxCount = count
+                }
+                self.triggerBackgroundSync()
+            } catch {
+                Self.logger.error("Failed to store note AI summary locally: \(error.localizedDescription, privacy: .private)")
+            }
+        }
+        inFlightNoteSummaries[noteID] = task
+        return task
     }
 
     func downloadVoiceNoteAudio(noteID: String) async throws(APIError) -> URL {
@@ -563,6 +654,7 @@ final class AppSyncCoordinator {
     func wipeLocalData() async {
         stopMonitoring()
         setActiveUserID(nil)
+        cancelAllNoteSummaries()
         let syncEngine = await resolveEngine()
         do {
             try await syncEngine.wipeAllLocalData()
@@ -890,6 +982,15 @@ final class AppSyncCoordinator {
         Task { [weak self] in
             await self?.syncNow(ignoreBackoff: true)
         }
+    }
+
+    private func cancelAllNoteSummaries() {
+        for task in inFlightNoteSummaries.values {
+            task.cancel()
+        }
+        inFlightNoteSummaries.removeAll()
+        noteSummaryTokens.removeAll()
+        summarizingNoteIDs.removeAll()
     }
 
     private func resolveEngine() async -> SyncEngine {

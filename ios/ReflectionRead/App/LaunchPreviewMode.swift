@@ -150,6 +150,7 @@ enum LaunchPreviewMode: String, Sendable {
                 userBookID: Self.sampleGiveAndTakeBookID,
                 kind: .voice,
                 content: "The idea of giving without seeing the immediate impact really resonates. It feels uncomfortable, but also very true in the long run.",
+                aiSummary: "Giving without immediate visible returns feels uncomfortable yet deeply meaningful.",
                 waveformPeaks: [
                     0.24, 0.52, 0.36, 0.80, 0.62, 0.94, 0.45, 0.72, 0.35, 0.88,
                     0.50, 0.66, 0.30, 0.84, 0.92, 0.58, 0.42, 0.74, 0.38, 0.64,
@@ -167,6 +168,7 @@ enum LaunchPreviewMode: String, Sendable {
                 userBookID: Self.sampleGiveAndTakeBookID,
                 kind: .text,
                 content: "Interesting thought: givers are not \"nice people\", but often the most strategic in the long term. I want to think about how this applies to my team.",
+                aiSummary: "Strategic giving creates long-term value for teams.",
                 transcriptionStatus: .ready,
                 createdAt: baseDate.addingTimeInterval(-86_400 * 3),
                 updatedAt: baseDate.addingTimeInterval(-86_400 * 3),
@@ -177,6 +179,7 @@ enum LaunchPreviewMode: String, Sendable {
                 userBookID: Self.sampleGiveAndTakeBookID,
                 kind: .voice,
                 content: "I am a bit stuck on the part about \"boundaries for givers\". How do you stay open and generous without being taken advantage of?",
+                aiSummary: "Giving without boundaries can lead to burnout.",
                 waveformPeaks: [
                     0.30, 0.62, 0.44, 0.76, 0.88, 0.54, 0.36, 0.90, 0.68, 0.42,
                     0.74, 0.56, 0.86, 0.38, 0.64, 0.80, 0.50, 0.32, 0.70, 0.46,

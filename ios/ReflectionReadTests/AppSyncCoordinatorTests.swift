@@ -339,6 +339,329 @@ struct AppSyncCoordinatorTests {
         #expect(capturedInput.pagesRead == 214)
         #expect(capturedInput.booksRead == 0)
     }
+
+    @Test
+    func scheduleNoteSummaryPersistsDerivedSummaryWithoutModifyingOriginalContent() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000961"
+        let noteID = "01950000-0000-7000-8000-000000000962"
+        let originalTranscript = "I was reflecting on how generosity can be a strength, yet burnout happens without boundaries."
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Give and Take", author: "Adam Grant"))
+        seedContext.insert(
+            LocalNote(
+                id: noteID,
+                userBookID: bookID,
+                kind: .voice,
+                content: originalTranscript,
+                transcriptionStatus: .ready
+            )
+        )
+        try seedContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-summary-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let recorder = RecordingSyncAndAiClient { _ in
+            "Giving without boundaries can lead to burnout."
+        }
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            aiClient: recorder,
+            mediaClient: NoopStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        let task = coordinator.scheduleNoteSummary(
+            noteID: noteID,
+            content: originalTranscript,
+            bookTitle: "Give and Take",
+            bookAuthor: "Adam Grant"
+        )
+        await task.value
+
+        #expect(coordinator.summarizingNoteIDs.contains(noteID) == false)
+        let captured = try #require(await recorder.lastSummarizeInput)
+        #expect(captured.content == originalTranscript)
+        #expect(captured.bookTitle == "Give and Take")
+
+        let storedNote = try #require(
+            try container.mainContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first
+        )
+        #expect(storedNote.content == originalTranscript)
+        #expect(storedNote.aiSummary == "Giving without boundaries can lead to burnout.")
+        #expect(coordinator.pendingOutboxCount >= 1)
+    }
+
+    @Test
+    func scheduleNoteSummaryDropsStaleSummaryWhenNoteEditedInFlight() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000971"
+        let noteID = "01950000-0000-7000-8000-000000000972"
+        let oldContent = "Initial thought before edit."
+        let editedContent = "Updated thought after edit."
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Give and Take", author: "Adam Grant"))
+        seedContext.insert(
+            LocalNote(
+                id: noteID,
+                userBookID: bookID,
+                kind: .text,
+                content: oldContent,
+                aiSummary: "Initial summary.",
+                transcriptionStatus: .ready
+            )
+        )
+        try seedContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-stale-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let (enteredStream, enteredContinuation) = AsyncStream<Void>.makeStream()
+        let (releaseStream, releaseContinuation) = AsyncStream<Void>.makeStream()
+
+        let recorder = RecordingSyncAndAiClient { _ in
+            enteredContinuation.yield()
+            enteredContinuation.finish()
+            for await _ in releaseStream {
+                break
+            }
+            return "Stale summary for old content."
+        }
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            aiClient: recorder,
+            mediaClient: NoopStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        let summaryTask = coordinator.scheduleNoteSummary(
+            noteID: noteID,
+            content: oldContent,
+            bookTitle: "Give and Take",
+            bookAuthor: "Adam Grant"
+        )
+        for await _ in enteredStream {
+            break
+        }
+
+        try await coordinator.updateNote(noteID: noteID, content: editedContent)
+        releaseContinuation.yield()
+        releaseContinuation.finish()
+        await summaryTask.value
+
+        let storedNote = try #require(
+            try container.mainContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first
+        )
+        #expect(storedNote.content == editedContent)
+        #expect(storedNote.aiSummary == nil)
+        #expect(coordinator.summarizingNoteIDs.contains(noteID) == false)
+    }
+
+    @Test
+    func scheduleNoteSummaryFailsSoftlyWhenServiceUnavailable() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000981"
+        let noteID = "01950000-0000-7000-8000-000000000982"
+        let content = "Keep original note untouched when AI fails."
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Give and Take", author: "Adam Grant"))
+        seedContext.insert(
+            LocalNote(
+                id: noteID,
+                userBookID: bookID,
+                kind: .text,
+                content: content,
+                transcriptionStatus: .ready
+            )
+        )
+        try seedContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-fail-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let recorder = RecordingSyncAndAiClient { _ throws(APIError) in
+            throw .unavailable("Offline")
+        }
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            aiClient: recorder,
+            mediaClient: NoopStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        let task = coordinator.scheduleNoteSummary(
+            noteID: noteID,
+            content: content,
+            bookTitle: "Give and Take",
+            bookAuthor: "Adam Grant"
+        )
+        await task.value
+
+        #expect(coordinator.summarizingNoteIDs.contains(noteID) == false)
+        let storedNote = try #require(
+            try container.mainContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first
+        )
+        #expect(storedNote.content == content)
+        #expect(storedNote.aiSummary == nil)
+    }
+
+    @Test
+    func scheduleNoteSummaryDeliversQuotaAndServiceErrorsToManualCallback() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000991"
+        let noteID = "01950000-0000-7000-8000-000000000992"
+        let content = "Short thoughts stay sharper when reviewed later."
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Deep Work", author: "Cal Newport"))
+        seedContext.insert(
+            LocalNote(
+                id: noteID,
+                userBookID: bookID,
+                kind: .text,
+                content: content,
+                transcriptionStatus: .ready
+            )
+        )
+        try seedContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-callback-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let quotaRecorder = RecordingSyncAndAiClient { _ throws(APIError) in
+            throw .resourceExhausted("monthly note summary quota reached")
+        }
+        let quotaCoordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: quotaRecorder,
+            aiClient: quotaRecorder,
+            mediaClient: NoopStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        let capturedErrors = Mutex<[APIError]>([])
+        let quotaTask = quotaCoordinator.scheduleNoteSummary(
+            noteID: noteID,
+            content: content,
+            bookTitle: "Deep Work",
+            bookAuthor: "Cal Newport"
+        ) { error in
+            capturedErrors.withLock { $0.append(error) }
+        }
+        await quotaTask.value
+
+        #expect(quotaCoordinator.summarizingNoteIDs.contains(noteID) == false)
+        let firstError = try #require(capturedErrors.withLock { $0.first })
+        #expect(firstError.isMonthlyQuotaExceeded)
+
+        let unavailableRecorder = RecordingSyncAndAiClient { _ throws(APIError) in
+            throw .unavailable("Service unavailable")
+        }
+        let unavailableCoordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: unavailableRecorder,
+            aiClient: unavailableRecorder,
+            mediaClient: NoopStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        let unavailableTask = unavailableCoordinator.scheduleNoteSummary(
+            noteID: noteID,
+            content: content,
+            bookTitle: "Deep Work",
+            bookAuthor: "Cal Newport"
+        ) { error in
+            capturedErrors.withLock { $0.append(error) }
+        }
+        await unavailableTask.value
+
+        #expect(unavailableCoordinator.summarizingNoteIDs.contains(noteID) == false)
+        let secondError = try #require(capturedErrors.withLock { $0.dropFirst().first })
+        #expect(secondError == .unavailable("Service unavailable"))
+    }
+
+    @Test
+    func deleteNoteCancelsInFlightNoteSummaryAndDropsResult() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-0000000009a1"
+        let noteID = "01950000-0000-7000-8000-0000000009a2"
+        let content = "Temporary note deleted while summarizing."
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Deep Work", author: "Cal Newport"))
+        seedContext.insert(
+            LocalNote(
+                id: noteID,
+                userBookID: bookID,
+                kind: .text,
+                content: content,
+                transcriptionStatus: .ready
+            )
+        )
+        try seedContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-delete-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let (enteredStream, enteredContinuation) = AsyncStream<Void>.makeStream()
+        let (releaseStream, releaseContinuation) = AsyncStream<Void>.makeStream()
+
+        let recorder = RecordingSyncAndAiClient { _ in
+            enteredContinuation.yield()
+            enteredContinuation.finish()
+            for await _ in releaseStream {
+                break
+            }
+            return "Should never persist."
+        }
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            aiClient: recorder,
+            mediaClient: NoopStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        let callbackCalled = Mutex(false)
+        let summaryTask = coordinator.scheduleNoteSummary(
+            noteID: noteID,
+            content: content,
+            bookTitle: "Deep Work",
+            bookAuthor: "Cal Newport"
+        ) { _ in
+            callbackCalled.withLock { $0 = true }
+        }
+        for await _ in enteredStream {
+            break
+        }
+
+        try await coordinator.deleteNote(noteID: noteID)
+        #expect(coordinator.summarizingNoteIDs.contains(noteID) == false)
+
+        releaseContinuation.yield()
+        releaseContinuation.finish()
+        await summaryTask.value
+
+        #expect(callbackCalled.withLock { $0 } == false)
+        let storedNote = try #require(
+            try container.mainContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first
+        )
+        #expect(storedNote.deletedAt != nil)
+        #expect(storedNote.aiSummary == nil)
+    }
 }
 
 private struct StaticTestVaultKeyStore: VaultKeyStore {
@@ -370,10 +693,16 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
     private(set) var calls: [String] = []
     private(set) var lastReflectionInput: GenerateReflectionInput?
     private(set) var lastInsightInput: GenerateInsightInput?
+    private(set) var lastSummarizeInput: SummarizeNoteInput?
     private let pulledProfile: ReaderProfile?
+    private let summarizeHandler: (@Sendable (SummarizeNoteInput) async throws(APIError) -> String)?
 
-    init(pulledProfile: ReaderProfile? = nil) {
+    init(
+        pulledProfile: ReaderProfile? = nil,
+        summarizeHandler: (@Sendable (SummarizeNoteInput) async throws(APIError) -> String)? = nil
+    ) {
         self.pulledProfile = pulledProfile
+        self.summarizeHandler = summarizeHandler
     }
 
     func pushRecords(_ records: [PushRecordItemDTO]) async throws(APIError) -> PushRecordsResultDTO {
@@ -442,6 +771,15 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
 
     func suggestBookSkills(title: String, author: String, subjects: [String]) async throws(APIError) -> [String] {
         ["Focus"]
+    }
+
+    func summarizeNote(_ input: SummarizeNoteInput) async throws(APIError) -> String {
+        calls.append("SummarizeNote")
+        lastSummarizeInput = input
+        if let summarizeHandler {
+            return try await summarizeHandler(input)
+        }
+        return "Concise summary."
     }
 }
 
