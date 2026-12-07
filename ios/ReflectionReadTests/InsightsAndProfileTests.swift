@@ -559,4 +559,140 @@ struct InsightsAndProfileTests {
         #expect(localWiped.withLock { $0 } == false)
         #expect(store.state == .signedIn(profile))
     }
+
+    @Test
+    @MainActor
+    func overviewAndTimelineCachesHitUntilPeriodYearOrInPlaceMutationOccurs() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let now = try #require(calendar.date(from: DateComponents(year: 2026, month: 10, day: 15)))
+        let feb2026 = try #require(calendar.date(from: DateComponents(year: 2026, month: 2, day: 10)))
+        let oct2026 = try #require(calendar.date(from: DateComponents(year: 2026, month: 10, day: 12)))
+
+        let book = LocalBook(
+            id: "01950000-0000-7000-8000-000000000741",
+            title: "Range",
+            author: "David Epstein",
+            pageCount: 352,
+            currentPage: 100,
+            status: .reading,
+            skillNames: ["Learning"],
+            startedAt: feb2026,
+            createdAt: feb2026,
+            updatedAt: feb2026
+        )
+        let action = LocalReflectionAction(
+            id: "01950000-0000-7000-8000-000000000742",
+            userBookID: book.id,
+            text: "Practice cross-domain analogies",
+            isCompleted: false,
+            updatedAt: feb2026
+        )
+        let snapshot = LocalInsightSnapshot(
+            id: "01950000-0000-7000-8000-000000000743",
+            period: .year,
+            status: .ready,
+            keyInsight: "First insight",
+            generatedAt: feb2026,
+            updatedAt: feb2026
+        )
+
+        let overviewCache = InsightsOverviewCache()
+        var overviewComputeCount = 0
+
+        func resolveOverview(period: InsightsPeriodSelection) -> InsightsOverviewDTO {
+            let key = InsightsOverviewCacheKey(
+                period: period,
+                year: 2026,
+                books: [book],
+                actions: [action],
+                snapshot: snapshot
+            )
+            return overviewCache.resolve(for: key) {
+                overviewComputeCount += 1
+                return InsightsLocalCalculator.compute(
+                    books: [book],
+                    actions: [action],
+                    snapshot: snapshot,
+                    period: period.apiPeriod,
+                    year: 2026,
+                    now: now,
+                    calendar: calendar
+                )
+            }
+        }
+
+        let firstOverview = resolveOverview(period: .year)
+        let cachedHitOverview = resolveOverview(period: .year)
+        #expect(overviewComputeCount == 1)
+        #expect(firstOverview == cachedHitOverview)
+        #expect(firstOverview.totals.pages == 100)
+        #expect(firstOverview.totals.actionsCompleted == 0)
+        #expect(firstOverview.snapshot?.keyInsight == "First insight")
+
+        book.currentPage = 210
+        book.status = .read
+        book.finishedAt = oct2026
+        action.isCompleted = true
+        action.completedAt = oct2026
+        snapshot.keyInsight = "Updated insight"
+
+        let recomputedOverview = resolveOverview(period: .year)
+        let expectedOverview = InsightsLocalCalculator.compute(
+            books: [book],
+            actions: [action],
+            snapshot: snapshot,
+            period: .year,
+            year: 2026,
+            now: now,
+            calendar: calendar
+        )
+        #expect(overviewComputeCount == 2)
+        #expect(recomputedOverview == expectedOverview)
+        #expect(recomputedOverview.totals.books == 1)
+        #expect(recomputedOverview.totals.pages == 352)
+        #expect(recomputedOverview.totals.actionsCompleted == 1)
+        #expect(recomputedOverview.snapshot?.keyInsight == "Updated insight")
+
+        let allPeriodOverview = resolveOverview(period: .allTime)
+        #expect(overviewComputeCount == 3)
+        #expect(allPeriodOverview.period == .all)
+
+        let timelineCache = ReadingTimelineCache()
+        var timelineComputeCount = 0
+
+        func resolveTimeline(year: Int) -> ReadingTimelineCache.CachedState {
+            let key = ReadingTimelineCacheKey(selectedYear: year, books: [book])
+            return timelineCache.resolve(for: key) {
+                timelineComputeCount += 1
+                let entries = InsightsLocalCalculator.compute(
+                    books: [book],
+                    actions: [],
+                    snapshot: nil,
+                    period: .year,
+                    year: year,
+                    now: now,
+                    calendar: calendar
+                ).timeline
+                let booksByID = Dictionary([book].map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                return ReadingTimelineCache.CachedState(entries: entries, booksByID: booksByID)
+            }
+        }
+
+        let firstTimeline = resolveTimeline(year: 2026)
+        let hitTimeline = resolveTimeline(year: 2026)
+        #expect(timelineComputeCount == 1)
+        #expect(firstTimeline.entries == hitTimeline.entries)
+        #expect(firstTimeline.entries.count == 1)
+        #expect(firstTimeline.booksByID[book.id]?.id == book.id)
+
+        book.customCoverLocalPath = "/tmp/updated-cover.jpg"
+        let invalidatedTimeline = resolveTimeline(year: 2026)
+        #expect(timelineComputeCount == 2)
+        #expect(invalidatedTimeline.booksByID[book.id]?.customCoverLocalPath == "/tmp/updated-cover.jpg")
+
+        let emptyYearTimeline = resolveTimeline(year: 2025)
+        #expect(timelineComputeCount == 3)
+        #expect(emptyYearTimeline.entries.isEmpty)
+    }
 }
