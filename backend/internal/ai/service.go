@@ -253,7 +253,7 @@ func (s *Service) GenerateReflection(ctx context.Context, userID uuid.UUID, in *
 	}
 
 	now := s.now().UTC()
-	if err := s.checkReflectionQuotaAndDailyCost(ctx, userID, now); err != nil {
+	if err := s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "reflect", s.freeReflectionsLimit, s.proReflectionsLimit, "monthly reflection quota reached"); err != nil {
 		return nil, err
 	}
 
@@ -280,7 +280,7 @@ func (s *Service) GenerateInsight(ctx context.Context, userID uuid.UUID, in *Ins
 	}
 
 	now := s.now().UTC()
-	if err := s.checkInsightQuotaAndDailyCost(ctx, userID, now); err != nil {
+	if err := s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "insight", s.freeInsightsLimit, s.proInsightsLimit, "monthly insight quota reached"); err != nil {
 		return nil, err
 	}
 
@@ -334,7 +334,7 @@ func (s *Service) SummarizeNote(ctx context.Context, userID uuid.UUID, in *Summa
 	}
 
 	now := s.now().UTC()
-	if err := s.checkNoteSummaryQuotaAndDailyCost(ctx, userID, now); err != nil {
+	if err := s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "summarize_note", s.freeNoteSummariesLimit, s.proNoteSummariesLimit, "monthly note summary quota reached"); err != nil {
 		return nil, err
 	}
 
@@ -380,18 +380,6 @@ func (s *Service) checkVoiceQuotaAndDailyCost(ctx context.Context, userID uuid.U
 		}
 		return nil
 	})
-}
-
-func (s *Service) checkReflectionQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, now time.Time) error {
-	return s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "reflect", s.freeReflectionsLimit, s.proReflectionsLimit, "monthly reflection quota reached")
-}
-
-func (s *Service) checkInsightQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, now time.Time) error {
-	return s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "insight", s.freeInsightsLimit, s.proInsightsLimit, "monthly insight quota reached")
-}
-
-func (s *Service) checkNoteSummaryQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, now time.Time) error {
-	return s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "summarize_note", s.freeNoteSummariesLimit, s.proNoteSummariesLimit, "monthly note summary quota reached")
 }
 
 func (s *Service) checkOperationCountQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, now time.Time, operation string, freeLimit, proLimit int, exceededMsg string) error {

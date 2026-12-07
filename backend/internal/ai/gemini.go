@@ -598,7 +598,7 @@ func normalizeSkills(raw []string) []string {
 func normalizeNoteSummary(raw string) string {
 	collapsed := strings.Join(strings.Fields(raw), " ")
 	unquoted := trimWrappingQuotes(collapsed)
-	return truncateRunes(strings.TrimSpace(unquoted), maxNoteSummaryRunes)
+	return truncateRunes(unquoted, maxNoteSummaryRunes)
 }
 
 func trimWrappingQuotes(s string) string {

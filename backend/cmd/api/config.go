@@ -43,6 +43,8 @@ type apiConfig struct {
 	ProReflectionsLimit            string
 	FreeInsightsLimit              string
 	ProInsightsLimit               string
+	FreeNoteSummariesLimit         string
+	ProNoteSummariesLimit          string
 	DailyAICostLimitMicros         string
 }
 
@@ -92,6 +94,8 @@ func loadAPIConfig(lookup func(string) string) (*apiConfig, error) {
 		ProReflectionsLimit:            strings.TrimSpace(lookup("PRO_REFLECTIONS_LIMIT")),
 		FreeInsightsLimit:              strings.TrimSpace(lookup("FREE_INSIGHTS_LIMIT")),
 		ProInsightsLimit:               strings.TrimSpace(lookup("PRO_INSIGHTS_LIMIT")),
+		FreeNoteSummariesLimit:         strings.TrimSpace(lookup("FREE_NOTE_SUMMARIES_LIMIT")),
+		ProNoteSummariesLimit:          strings.TrimSpace(lookup("PRO_NOTE_SUMMARIES_LIMIT")),
 		DailyAICostLimitMicros:         strings.TrimSpace(lookup("DAILY_AI_COST_LIMIT_MICROS")),
 	}, nil
 }
@@ -137,6 +141,14 @@ func (c *apiConfig) parseLimits() (apiLimits, error) {
 	if err != nil {
 		return apiLimits{}, err
 	}
+	freeNoteSummaries, err := parseOptionalPositiveInt("FREE_NOTE_SUMMARIES_LIMIT", c.FreeNoteSummariesLimit, defaults.FreeNoteSummaries)
+	if err != nil {
+		return apiLimits{}, err
+	}
+	proNoteSummaries, err := parseOptionalPositiveInt("PRO_NOTE_SUMMARIES_LIMIT", c.ProNoteSummariesLimit, defaults.ProNoteSummaries)
+	if err != nil {
+		return apiLimits{}, err
+	}
 	dailyMicros, err := parseOptionalPositiveInt64("DAILY_AI_COST_LIMIT_MICROS", c.DailyAICostLimitMicros, db.DefaultDailyAICostLimitMicros)
 	if err != nil {
 		return apiLimits{}, err
@@ -144,12 +156,14 @@ func (c *apiConfig) parseLimits() (apiLimits, error) {
 
 	return apiLimits{
 		quota: auth.QuotaLimits{
-			FreeVoiceMinutes: freeVoice,
-			ProVoiceMinutes:  proVoice,
-			FreeReflections:  freeReflect,
-			ProReflections:   proReflect,
-			FreeInsights:     freeInsights,
-			ProInsights:      proInsights,
+			FreeVoiceMinutes:  freeVoice,
+			ProVoiceMinutes:   proVoice,
+			FreeReflections:   freeReflect,
+			ProReflections:    proReflect,
+			FreeInsights:      freeInsights,
+			ProInsights:       proInsights,
+			FreeNoteSummaries: freeNoteSummaries,
+			ProNoteSummaries:  proNoteSummaries,
 		},
 		dailyAICostLimitMicros: dailyMicros,
 	}, nil
