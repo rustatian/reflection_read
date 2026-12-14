@@ -1,12 +1,18 @@
 import SwiftUI
 
-struct ActionEditorSheetView: View {
+struct TextEditorSheetView<ValidationError: LocalizedError>: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
     let title: String
-    let initialText: String
+    let placeholder: String
+    let accessibilityLabel: String
+    let savingAccessibilityLabel: String
+    let lineLimit: ClosedRange<Int>
+    let characterLimit: Int?
+    let characterCounterThreshold: Int
     let saveButtonTitle: String
+    let validate: (String) -> Result<String, ValidationError>
     let onSave: (String) async -> String?
 
     @State private var text: String
@@ -16,32 +22,52 @@ struct ActionEditorSheetView: View {
 
     init(
         title: String,
+        placeholder: String,
+        accessibilityLabel: String,
+        savingAccessibilityLabel: String,
         initialText: String = "",
-        saveButtonTitle: String = "Save action",
+        lineLimit: ClosedRange<Int>,
+        characterLimit: Int? = nil,
+        characterCounterThreshold: Int = 0,
+        saveButtonTitle: String,
+        validate: @escaping (String) -> Result<String, ValidationError>,
         onSave: @escaping (String) async -> String?
     ) {
         self.title = title
-        self.initialText = initialText
+        self.placeholder = placeholder
+        self.accessibilityLabel = accessibilityLabel
+        self.savingAccessibilityLabel = savingAccessibilityLabel
+        self.lineLimit = lineLimit
+        self.characterLimit = characterLimit
+        self.characterCounterThreshold = characterCounterThreshold
         self.saveButtonTitle = saveButtonTitle
+        self.validate = validate
         self.onSave = onSave
         _text = State(initialValue: initialText)
     }
 
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
+        let scalarCount = text.unicodeScalars.count
 
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    TextField("Turn an insight into one concrete step...", text: $text, axis: .vertical)
+                    TextField(placeholder, text: $text, axis: .vertical)
                         .font(AppTypography.body)
                         .foregroundStyle(palette.textPrimary)
-                        .lineLimit(3...8)
+                        .lineLimit(lineLimit)
                         .focused($isEditorFocused)
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                         .editorialCard(cornerRadius: 16)
-                        .accessibilityLabel("Action text")
+                        .accessibilityLabel(accessibilityLabel)
+
+                    if let characterLimit, scalarCount > characterCounterThreshold {
+                        Text("\(scalarCount) / \(characterLimit) characters")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(scalarCount > characterLimit ? palette.destructive : palette.textSecondary)
+                    }
 
                     if let errorMessage {
                         InlineErrorBannerView(
@@ -52,6 +78,7 @@ struct ActionEditorSheetView: View {
                     }
 
                     Button {
+                        guard !isSaving else { return }
                         isEditorFocused = false
                         Task {
                             await submit()
@@ -60,7 +87,7 @@ struct ActionEditorSheetView: View {
                         if isSaving {
                             ProgressView()
                                 .tint(palette.onAccent)
-                                .accessibilityLabel("Saving action")
+                                .accessibilityLabel(savingAccessibilityLabel)
                         } else {
                             Text(saveButtonTitle)
                         }
@@ -89,13 +116,15 @@ struct ActionEditorSheetView: View {
                     }
                 }
             }
+            .interactiveDismissDisabled(isSaving)
         }
     }
 
     private func submit() async {
+        guard !isSaving else { return }
         errorMessage = nil
         let validated: String
-        switch ActionFormValidator.validate(text: text) {
+        switch validate(text) {
         case let .success(trimmed):
             validated = trimmed
         case let .failure(error):

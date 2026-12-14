@@ -2,6 +2,18 @@ import ReflectionReadCore
 import SwiftData
 import SwiftUI
 
+private enum ReflectionSheet: Identifiable {
+    case addAction
+    case editAction(LocalReflectionAction)
+
+    var id: String {
+        switch self {
+        case .addAction: "add-action"
+        case let .editAction(action): "edit-action-\(action.id)"
+        }
+    }
+}
+
 struct BookReflectionTabView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var modelContext
@@ -17,9 +29,9 @@ struct BookReflectionTabView: View {
     let onUpgradeToPro: (String?) -> Void
 
     @State private var isGenerating = false
+    @State private var generationTask: Task<Void, Never>?
     @State private var activeError: AppErrorPresentation?
-    @State private var showAddActionSheet = false
-    @State private var editingAction: LocalReflectionAction?
+    @State private var activeSheet: ReflectionSheet?
     @State private var actionPendingDeletion: LocalReflectionAction?
     @State private var showDeleteActionDialog = false
 
@@ -55,7 +67,7 @@ struct BookReflectionTabView: View {
 
     private var hasUsableNotes: Bool {
         bookNotes.contains { note in
-            note.deletedAt == nil && !note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            note.deletedAt == nil && note.hasContent
         }
     }
 
@@ -66,7 +78,7 @@ struct BookReflectionTabView: View {
         guard let generatedAt = latestReflection.generatedAt else { return false }
         return bookNotes.contains { note in
             note.deletedAt == nil
-                && !note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && note.hasContent
                 && note.effectiveContentUpdatedAt > generatedAt
         }
     }
@@ -99,21 +111,41 @@ struct BookReflectionTabView: View {
                 actionsCard(palette: palette)
             }
         }
-        .sheet(isPresented: $showAddActionSheet) {
-            ActionEditorSheetView(title: "New action", saveButtonTitle: "Add action") { text in
-                await addAction(text: text)
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .addAction:
+                TextEditorSheetView(
+                    title: "New action",
+                    placeholder: "Turn an insight into one concrete step...",
+                    accessibilityLabel: "Action text",
+                    savingAccessibilityLabel: "Saving action",
+                    lineLimit: 3...8,
+                    saveButtonTitle: "Add action",
+                    validate: ActionFormValidator.validate(text:)
+                ) { text in
+                    await addAction(text: text)
+                }
+                .presentationDetents([.medium, .large])
+
+            case let .editAction(action):
+                TextEditorSheetView(
+                    title: "Edit action",
+                    placeholder: "Turn an insight into one concrete step...",
+                    accessibilityLabel: "Action text",
+                    savingAccessibilityLabel: "Saving action",
+                    initialText: action.text,
+                    lineLimit: 3...8,
+                    saveButtonTitle: "Save changes",
+                    validate: ActionFormValidator.validate(text:)
+                ) { text in
+                    await editAction(action, newText: text)
+                }
+                .presentationDetents([.medium, .large])
             }
-            .presentationDetents([.medium, .large])
         }
-        .sheet(item: $editingAction) { action in
-            ActionEditorSheetView(
-                title: "Edit action",
-                initialText: action.text,
-                saveButtonTitle: "Save changes"
-            ) { text in
-                await editAction(action, newText: text)
-            }
-            .presentationDetents([.medium, .large])
+        .onDisappear {
+            generationTask?.cancel()
+            generationTask = nil
         }
         .confirmationDialog(
             "Delete Action?",
@@ -192,7 +224,7 @@ struct BookReflectionTabView: View {
                 Spacer()
 
                 Button {
-                    showAddActionSheet = true
+                    activeSheet = .addAction
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 14, weight: .semibold))
@@ -236,7 +268,7 @@ struct BookReflectionTabView: View {
 
                             Menu {
                                 Button("Edit action", systemImage: "pencil") {
-                                    editingAction = action
+                                    activeSheet = .editAction(action)
                                 }
                                 Button("Delete action", systemImage: "trash", role: .destructive) {
                                     actionPendingDeletion = action
@@ -273,29 +305,15 @@ struct BookReflectionTabView: View {
 
             Spacer()
 
-            Button {
-                Task {
-                    await triggerReflectionGeneration()
-                }
-            } label: {
-                if isGenerating {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(palette.onAccent)
-                        .accessibilityLabel("Refreshing reflection")
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 44)
-                } else {
-                    Text("Refresh")
-                        .font(.system(.footnote, design: .default, weight: .semibold))
-                        .foregroundStyle(palette.onAccent)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 44)
-                }
+            Button(action: startReflectionGeneration) {
+                Text("Refresh")
+                    .font(.system(.footnote, design: .default, weight: .semibold))
+                    .foregroundStyle(palette.onAccent)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
             }
             .background(palette.accentGradient, in: Capsule())
             .buttonStyle(.plain)
-            .disabled(isGenerating)
         }
         .padding(14)
         .editorialCard(cornerRadius: 16)
@@ -335,13 +353,8 @@ struct BookReflectionTabView: View {
             .font(AppTypography.subheadline)
             .foregroundStyle(palette.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
-            Button(hasAIConsent ? "Try Again" : "Enable AI reflection") {
-                Task {
-                    await triggerReflectionGeneration()
-                }
-            }
-            .buttonStyle(PrimaryButtonStyle())
-            .disabled(isGenerating)
+            Button(hasAIConsent ? "Try Again" : "Enable AI reflection", action: startReflectionGeneration)
+                .buttonStyle(PrimaryButtonStyle())
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -374,21 +387,8 @@ struct BookReflectionTabView: View {
                 }
                 .buttonStyle(PrimaryButtonStyle())
             } else if hasUsableNotes {
-                Button {
-                    Task {
-                        await triggerReflectionGeneration()
-                    }
-                } label: {
-                    if isGenerating {
-                        ProgressView()
-                            .tint(palette.onAccent)
-                            .accessibilityLabel("Generating reflection")
-                    } else {
-                        Text("Generate reflection")
-                    }
-                }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(isGenerating)
+                Button("Generate reflection", action: startReflectionGeneration)
+                    .buttonStyle(PrimaryButtonStyle())
             }
         }
         .padding(18)
@@ -396,7 +396,7 @@ struct BookReflectionTabView: View {
         .editorialCard(cornerRadius: 18, background: palette.reflectionStay)
     }
 
-    private func triggerReflectionGeneration() async {
+    private func startReflectionGeneration() {
         guard !isGenerating else { return }
         if !hasAIConsent {
             onRequestAIConsent()
@@ -404,21 +404,31 @@ struct BookReflectionTabView: View {
         }
         guard let syncCoordinator else { return }
 
+        generationTask?.cancel()
         activeError = nil
         isGenerating = true
-        defer { isGenerating = false }
+        generationTask = Task {
+            await runReflectionGeneration(using: syncCoordinator)
+        }
+    }
 
+    private func runReflectionGeneration(using syncCoordinator: AppSyncCoordinator) async {
+        defer {
+            isGenerating = false
+            generationTask = nil
+        }
         do {
             _ = try await syncCoordinator.generateBookReflection(userBookID: book.id)
-        } catch .consentRequired {
+        } catch APIError.consentRequired {
+            guard !Task.isCancelled else { return }
             onRequestAIConsent()
         } catch {
-            guard !AppErrorMapper.isCancellation(error) else { return }
+            guard !Task.isCancelled, !AppErrorMapper.isCancellation(error) else { return }
             if error.isMonthlyQuotaExceeded {
                 onUpgradeToPro(AppErrorMapper.message(for: error, context: .generateReflection))
             } else {
                 activeError = AppErrorMapper.map(error, context: .generateReflection)
-                    .withRetry { await triggerReflectionGeneration() }
+                    .withRetry { startReflectionGeneration() }
             }
         }
     }

@@ -95,7 +95,7 @@ struct WaveformAndNoteTests {
 
     @Test(arguments: noteContentCases)
     private func validatesNoteContentAgainstBackendLimits(_ testCase: NoteContentCase) {
-        let result = WaveformPeakSampler.validateNoteContent(testCase.input)
+        let result = NoteFormValidator.validate(testCase.input)
         switch (result, testCase.expectedError) {
         case let (.success(trimmed), nil):
             #expect(trimmed == testCase.expectedTrimmed)

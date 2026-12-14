@@ -1,24 +1,9 @@
 import Foundation
 
-enum NoteValidationError: Error, Equatable, Sendable, LocalizedError {
-    case emptyContent
-    case contentTooLong
-
-    var errorDescription: String? {
-        switch self {
-        case .emptyContent:
-            "Enter a thought before saving."
-        case .contentTooLong:
-            "Notes must be 20,000 characters or fewer."
-        }
-    }
-}
-
 enum WaveformPeakSampler {
     static let targetBarCount = 40
     static let maxRecordingDurationSec = 300
     static let maxVoiceBytes = 2 * 1024 * 1024
-    static let maxNoteContentLength = 20_000
     private static let minPeak: Float = 0.06
     private static let floorDecibels: Float = -60.0
 
@@ -81,17 +66,6 @@ enum WaveformPeakSampler {
             result.append(min(1.0, max(minPeak, interpolated)))
         }
         return result
-    }
-
-    static func validateNoteContent(_ raw: String) -> Result<String, NoteValidationError> {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            return .failure(.emptyContent)
-        }
-        if trimmed.count > maxNoteContentLength {
-            return .failure(.contentTooLong)
-        }
-        return .success(trimmed)
     }
 
     static func formatDuration(_ seconds: Int) -> String {

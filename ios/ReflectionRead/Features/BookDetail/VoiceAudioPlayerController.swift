@@ -21,7 +21,7 @@ final class VoiceAudioPlayerController {
     private(set) var progress: Double = 0
     private(set) var currentTime: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
-    var errorMessage: String?
+    var errorPresentation: AppErrorPresentation?
 
     private let downloadAudioAction: DownloadAudioAction
     private let fileExistsAction: FileExistsAction
@@ -32,6 +32,8 @@ final class VoiceAudioPlayerController {
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
     private var playbackGeneration = 0
+    private var activeSessionGeneration: UInt64?
+    private var isResuming = false
 
     init(
         downloadAudio: @escaping DownloadAudioAction,
@@ -54,7 +56,7 @@ final class VoiceAudioPlayerController {
     }
 
     func togglePlayback(noteID: String, localAudioPath: String?) async {
-        errorMessage = nil
+        errorPresentation = nil
 
         if loadingNoteID == noteID {
             stop()
@@ -68,26 +70,42 @@ final class VoiceAudioPlayerController {
                 progressTask?.cancel()
                 progressTask = nil
             } else {
+                guard !isResuming else { return }
+                isResuming = true
                 let resumeGeneration = playbackGeneration
+                defer { isResuming = false }
                 do {
-                    try await AudioSessionManager.shared.activateForPlayback()
-                    guard playbackGeneration == resumeGeneration, let activePlayer = self.player else { return }
+                    let sessionGeneration = try await AudioSessionManager.shared.activateForPlayback()
+                    guard !Task.isCancelled, playbackGeneration == resumeGeneration, let activePlayer = self.player else {
+                        await AudioSessionManager.shared.deactivate(generation: sessionGeneration)
+                        return
+                    }
+                    activeSessionGeneration = sessionGeneration
                     if activePlayer.play() {
                         isPlaying = true
                         startProgressLoop()
                     } else {
                         stop()
-                        errorMessage = "Could not resume audio playback."
+                        errorPresentation = AppErrorMapper.fromMessage(
+                            "Could not resume audio playback.",
+                            context: .playAudio
+                        )
                     }
                 } catch {
+                    guard playbackGeneration == resumeGeneration, !AppErrorMapper.isCancellation(error) else {
+                        return
+                    }
                     stop()
-                    errorMessage = "Could not resume audio playback."
+                    errorPresentation = AppErrorMapper.fromMessage(
+                        "Could not resume audio playback.",
+                        context: .playAudio
+                    )
                 }
             }
             return
         }
 
-        stop()
+        stop(deactivateSession: false)
         playbackGeneration += 1
         let generation = playbackGeneration
         loadingNoteID = noteID
@@ -95,6 +113,9 @@ final class VoiceAudioPlayerController {
             if playbackGeneration == generation {
                 loadingNoteID = nil
                 downloadTask = nil
+                if playingNoteID != noteID {
+                    deactivateActiveSession()
+                }
             }
         }
 
@@ -115,12 +136,15 @@ final class VoiceAudioPlayerController {
                 return
             } catch let apiError as APIError {
                 if playbackGeneration == generation {
-                    errorMessage = AppErrorMapper.message(for: apiError, context: .playAudio)
+                    errorPresentation = AppErrorMapper.map(apiError, context: .playAudio)
                 }
                 return
             } catch {
                 if playbackGeneration == generation {
-                    errorMessage = "Could not download voice note."
+                    errorPresentation = AppErrorMapper.fromMessage(
+                        "Could not download voice note.",
+                        context: .playAudio
+                    )
                 }
                 return
             }
@@ -128,18 +152,17 @@ final class VoiceAudioPlayerController {
         }
 
         do {
-            try await AudioSessionManager.shared.activateForPlayback()
+            let sessionGeneration = try await AudioSessionManager.shared.activateForPlayback()
             guard !Task.isCancelled, playbackGeneration == generation else {
-                if playbackGeneration == generation {
-                    await AudioSessionManager.shared.deactivate()
-                }
+                await AudioSessionManager.shared.deactivate(generation: sessionGeneration)
                 return
             }
+            activeSessionGeneration = sessionGeneration
+
             let audioPlayer = try await Self.preparePlayer(contentsOf: audioURL)
             guard !Task.isCancelled, playbackGeneration == generation else {
-                if playbackGeneration == generation {
-                    await AudioSessionManager.shared.deactivate()
-                }
+                activeSessionGeneration = nil
+                await AudioSessionManager.shared.deactivate(generation: sessionGeneration)
                 return
             }
             let delegate = PlayerDelegate(
@@ -148,13 +171,19 @@ final class VoiceAudioPlayerController {
                 },
                 onError: { [weak self] in
                     self?.stop()
-                    self?.errorMessage = "Could not play this voice note."
+                    self?.errorPresentation = AppErrorMapper.fromMessage(
+                        "Could not play this voice note.",
+                        context: .playAudio
+                    )
                 }
             )
             audioPlayer.delegate = delegate
             guard audioPlayer.play() else {
                 stop()
-                errorMessage = "Could not start audio playback."
+                errorPresentation = AppErrorMapper.fromMessage(
+                    "Could not start audio playback.",
+                    context: .playAudio
+                )
                 return
             }
 
@@ -169,14 +198,15 @@ final class VoiceAudioPlayerController {
             installSessionObservers()
             startProgressLoop()
         } catch is CancellationError {
-            if playbackGeneration == generation {
-                await AudioSessionManager.shared.deactivate()
-            }
+            return
         } catch {
             if playbackGeneration == generation {
                 Self.logger.error("Voice playback failed: \(error.localizedDescription, privacy: .private)")
-                errorMessage = "Could not open the voice recording."
                 stop()
+                errorPresentation = AppErrorMapper.fromMessage(
+                    "Could not open the voice recording.",
+                    context: .playAudio
+                )
             }
         }
     }
@@ -190,7 +220,7 @@ final class VoiceAudioPlayerController {
         progress = clamped
     }
 
-    func stop() {
+    func stop(deactivateSession: Bool = true) {
         playbackGeneration += 1
         downloadTask?.cancel()
         downloadTask = nil
@@ -208,8 +238,16 @@ final class VoiceAudioPlayerController {
         currentTime = 0
         duration = 0
 
+        if deactivateSession {
+            deactivateActiveSession()
+        }
+    }
+
+    private func deactivateActiveSession() {
+        guard let generation = activeSessionGeneration else { return }
+        activeSessionGeneration = nil
         Task {
-            await AudioSessionManager.shared.deactivate()
+            await AudioSessionManager.shared.deactivate(generation: generation)
         }
     }
 

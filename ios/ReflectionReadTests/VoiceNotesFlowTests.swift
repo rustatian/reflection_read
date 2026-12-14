@@ -209,7 +209,7 @@ struct VoiceNotesFlowTests {
         #expect(player.loadingNoteID == nil)
         #expect(player.playingNoteID == nil)
         #expect(player.isPlaying == false)
-        #expect(player.errorMessage == nil)
+        #expect(player.errorPresentation == nil)
     }
 
     @Test
