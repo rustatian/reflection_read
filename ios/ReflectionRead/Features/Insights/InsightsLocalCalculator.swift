@@ -1,6 +1,45 @@
 import Foundation
 import ReflectionReadCore
 
+struct InsightsTotals: Sendable, Equatable {
+    let books: Int
+    let pages: Int
+    let actionsCompleted: Int
+}
+
+struct ThemeShare: Sendable, Equatable, Identifiable {
+    var id: String { name.lowercased() }
+    let name: String
+    let percentage: Int
+    let bookCount: Int
+}
+
+struct ReadingTimelineEntry: Sendable, Equatable, Identifiable {
+    var id: String { "\(year)-\(month)-\(userBookID)" }
+    let year: Int
+    let month: Int
+    let userBookID: String
+    let title: String
+    let author: String
+    let coverURL: URL?
+    let skills: [String]
+    let status: ReadingStatusValue
+    let finishedAt: Date?
+}
+
+struct InsightsSnapshotSummary: Sendable, Equatable {
+    let status: InsightSnapshotStatusValue
+    let keyInsight: String?
+}
+
+struct InsightsOverview: Sendable, Equatable {
+    let period: InsightsPeriodValue
+    let year: Int
+    let totals: InsightsTotals
+    let themes: [ThemeShare]
+    let snapshot: InsightsSnapshotSummary?
+}
+
 enum InsightsLocalCalculator {
     static func compute(
         books: [LocalBook],
@@ -10,7 +49,7 @@ enum InsightsLocalCalculator {
         year: Int,
         now: Date = Date(),
         calendar: Calendar = .current
-    ) -> InsightsOverviewDTO {
+    ) -> InsightsOverview {
         let activeBooks = books.filter { $0.deletedAt == nil }
         let activeBookIDs = Set(activeBooks.map(\.id))
 
@@ -36,40 +75,63 @@ enum InsightsLocalCalculator {
             return matchesPeriod(date: actionDate, period: period, year: year, now: now, calendar: calendar)
         }
 
-        let engagedBooks = activeBooks.filter { $0.status == .read || $0.status == .reading }
-        let periodEngagedBooks = engagedBooks.filter { book in
-            matchesPeriod(date: timelineDate(for: book), period: period, year: year, now: now, calendar: calendar)
+        let periodEngagedBooks = activeBooks.filter { book in
+            (book.status == .read || book.status == .reading)
+                && matchesPeriod(date: timelineDate(for: book), period: period, year: year, now: now, calendar: calendar)
         }
 
         let themes = computeThemes(for: periodEngagedBooks)
-        let timeline = computeTimeline(for: engagedBooks, year: year, calendar: calendar)
 
-        let snapshotDTO: InsightSnapshotDTO? = snapshot.flatMap { local in
+        let snapshotSummary: InsightsSnapshotSummary? = snapshot.flatMap { local in
             guard local.deletedAt == nil else { return nil }
-            return InsightSnapshotDTO(
-                id: local.id,
-                period: local.period,
-                status: local.status,
-                keyInsight: local.keyInsight,
-                generatedAt: local.generatedAt,
-                updatedAt: local.updatedAt,
-                deletedAt: local.deletedAt,
-                syncSeq: local.syncSeq
-            )
+            return InsightsSnapshotSummary(status: local.status, keyInsight: local.keyInsight)
         }
 
-        return InsightsOverviewDTO(
+        return InsightsOverview(
             period: period,
             year: year,
-            totals: InsightsTotalsDTO(
+            totals: InsightsTotals(
                 books: finishedPeriodBooks.count,
                 pages: totalPages,
                 actionsCompleted: completedActionsCount
             ),
             themes: themes,
-            timeline: timeline,
-            snapshot: snapshotDTO
+            snapshot: snapshotSummary
         )
+    }
+
+    static func timeline(
+        books: [LocalBook],
+        year: Int,
+        calendar: Calendar = .current
+    ) -> [ReadingTimelineEntry] {
+        let matching = books.compactMap { book -> (date: Date, entry: ReadingTimelineEntry)? in
+            guard book.deletedAt == nil, book.status == .read || book.status == .reading else { return nil }
+            let date = timelineDate(for: book)
+            guard calendar.component(.year, from: date) == year else { return nil }
+            let month = calendar.component(.month, from: date)
+            let entry = ReadingTimelineEntry(
+                year: year,
+                month: month,
+                userBookID: book.id,
+                title: book.title,
+                author: book.author,
+                coverURL: book.coverURL,
+                skills: book.skillNames,
+                status: book.status,
+                finishedAt: book.finishedAt
+            )
+            return (date, entry)
+        }
+
+        return matching
+            .sorted { lhs, rhs in
+                if lhs.date != rhs.date {
+                    return lhs.date > rhs.date
+                }
+                return lhs.entry.userBookID > rhs.entry.userBookID
+            }
+            .map(\.entry)
     }
 
     private static func timelineDate(for book: LocalBook) -> Date {
@@ -122,7 +184,7 @@ enum InsightsLocalCalculator {
         }
     }
 
-    private static func computeThemes(for books: [LocalBook]) -> [ThemeShareDTO] {
+    private static func computeThemes(for books: [LocalBook]) -> [ThemeShare] {
         var countsByKey: [String: (name: String, count: Int)] = [:]
         var totalMentions = 0
 
@@ -146,7 +208,7 @@ enum InsightsLocalCalculator {
             return lhs.name.lowercased() < rhs.name.lowercased()
         }
 
-        // Apply largest-remainder allocation so integer percentages sum to 100, matching backend InsightService.
+        // Largest-remainder allocation keeps integer percentages summing to 100.
         var percentages = [Int](repeating: 0, count: entries.count)
         var remainders: [(index: Int, remainder: Int, count: Int, lowerName: String)] = []
         var sumFloor = 0
@@ -171,8 +233,7 @@ enum InsightsLocalCalculator {
         }
 
         let shares = entries.enumerated().map { index, entry in
-            ThemeShareDTO(
-                skillID: entry.name.lowercased(),
+            ThemeShare(
                 name: entry.name,
                 percentage: percentages[index],
                 bookCount: entry.count
@@ -184,38 +245,5 @@ enum InsightsLocalCalculator {
             if lhs.bookCount != rhs.bookCount { return lhs.bookCount > rhs.bookCount }
             return lhs.name.lowercased() < rhs.name.lowercased()
         }
-    }
-
-    private static func computeTimeline(
-        for books: [LocalBook],
-        year: Int,
-        calendar: Calendar
-    ) -> [TimelineEntryDTO] {
-        let matching = books.compactMap { book -> (date: Date, entry: TimelineEntryDTO)? in
-            let date = timelineDate(for: book)
-            guard calendar.component(.year, from: date) == year else { return nil }
-            let month = calendar.component(.month, from: date)
-            let entry = TimelineEntryDTO(
-                year: year,
-                month: month,
-                userBookID: book.id,
-                title: book.title,
-                author: book.author,
-                coverURL: book.coverURL,
-                skills: book.skillNames,
-                status: book.status,
-                finishedAt: book.finishedAt
-            )
-            return (date, entry)
-        }
-
-        return matching
-            .sorted { lhs, rhs in
-                if lhs.date != rhs.date {
-                    return lhs.date > rhs.date
-                }
-                return lhs.entry.userBookID > rhs.entry.userBookID
-            }
-            .map(\.entry)
     }
 }

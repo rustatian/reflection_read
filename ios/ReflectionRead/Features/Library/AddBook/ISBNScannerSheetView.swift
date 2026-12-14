@@ -32,11 +32,9 @@ struct ISBNScannerSheetView: View {
 
                 case .ready:
                     ISBNDataScannerRepresentable(
-                        onRecognizedCode: { rawCode in
-                            if let isbn = BookCoverFileStore.normalizedISBN(from: rawCode) {
-                                onScannedISBN(isbn)
-                                dismiss()
-                            }
+                        onRecognizedCode: { isbn in
+                            onScannedISBN(isbn)
+                            dismiss()
                         },
                         onUnavailable: { message in
                             availability = .unavailable(message, opensSettings: false)
@@ -209,10 +207,10 @@ private struct ISBNDataScannerRepresentable: UIViewControllerRepresentable {
             for item in items {
                 if case let .barcode(barcode) = item,
                    let payload = barcode.payloadStringValue,
-                   BookCoverFileStore.normalizedISBN(from: payload) != nil {
+                   let isbn = BookFormValidator.normalizedISBN(from: payload) {
                     didEmit = true
                     scanner.stopScanning()
-                    onRecognizedCode(payload)
+                    onRecognizedCode(isbn)
                     return
                 }
             }

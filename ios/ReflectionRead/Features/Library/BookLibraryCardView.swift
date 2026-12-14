@@ -120,14 +120,7 @@ struct BookProgressBarView: View {
         let clamped = min(100, max(0, percent))
 
         HStack(spacing: 10) {
-            ProgressFillLayout(fraction: Double(clamped) / 100.0) {
-                Capsule()
-                    .fill(palette.surfaceSecondary)
-
-                Capsule()
-                    .fill(palette.accentGradient)
-            }
-            .frame(height: 6)
+            ProportionalFillBarView(fraction: Double(clamped) / 100.0, height: 6)
 
             if isCompleted && clamped == 100 {
                 Image(systemName: "checkmark.circle.fill")
@@ -140,39 +133,5 @@ struct BookProgressBarView: View {
                     .foregroundStyle(palette.textSecondary)
             }
         }
-    }
-}
-
-private struct ProgressFillLayout: Layout {
-    let fraction: Double
-
-    func sizeThatFits(
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) -> CGSize {
-        CGSize(width: proposal.width ?? 120, height: proposal.height ?? 6)
-    }
-
-    func placeSubviews(
-        in bounds: CGRect,
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) {
-        guard subviews.count >= 2 else { return }
-        subviews[0].place(
-            at: bounds.origin,
-            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
-        )
-
-        let clampedFraction = min(1, max(0, fraction))
-        let fillWidth: CGFloat = clampedFraction > 0
-            ? max(bounds.height, bounds.width * clampedFraction)
-            : 0
-        subviews[1].place(
-            at: bounds.origin,
-            proposal: ProposedViewSize(width: fillWidth, height: bounds.height)
-        )
     }
 }

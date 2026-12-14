@@ -5,10 +5,6 @@ struct EditProfileSheetView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
-    let initialDisplayName: String
-    let initialHeadline: String
-    let initialBio: String
-    let initialFocusSkills: [String]
     let onSave: (ValidatedProfileForm) async -> String?
 
     @State private var displayName: String
@@ -27,12 +23,7 @@ struct EditProfileSheetView: View {
         focusSkills: [String],
         onSave: @escaping (ValidatedProfileForm) async -> String?
     ) {
-        self.initialDisplayName = displayName
-        self.initialHeadline = roleHeadline ?? ""
-        self.initialBio = bio ?? ""
-        self.initialFocusSkills = focusSkills
         self.onSave = onSave
-
         _displayName = State(initialValue: displayName)
         _roleHeadline = State(initialValue: roleHeadline ?? "")
         _bio = State(initialValue: bio ?? "")
@@ -93,58 +84,17 @@ struct EditProfileSheetView: View {
                             .font(AppTypography.cardTitle)
                             .foregroundStyle(palette.textPrimary)
 
-                        FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                            ForEach(focusSkills, id: \.self) { skill in
-                                RemovableSkillChipView(title: skill) {
-                                    focusSkills.removeAll { $0 == skill }
-                                }
-                            }
-
-                            Button {
-                                isAddingSkill.toggle()
-                            } label: {
-                                Label("Add", systemImage: "plus")
-                                    .font(AppTypography.chip)
-                                    .foregroundStyle(palette.textPrimary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 9)
-                                    .frame(minHeight: 36)
-                                    .background {
-                                        Capsule()
-                                            .fill(palette.surface)
-                                            .stroke(palette.border, lineWidth: 1)
-                                    }
-                                    .frame(minHeight: 44)
-                                    .contentShape(.rect)
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        if isAddingSkill {
-                            HStack(spacing: 8) {
-                                TextField("Leadership, Psychology, Habits...", text: $newSkillText)
-                                    .font(AppTypography.subheadline)
-                                    .foregroundStyle(palette.textPrimary)
-                                    .accessibilityLabel("New reading focus skill")
-                                    .submitLabel(.done)
-                                    .onSubmit {
-                                        appendFocusSkill()
-                                    }
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 10)
-                                    .editorialCard(cornerRadius: 12)
-
-                                Button("Add") {
-                                    appendFocusSkill()
-                                }
-                                .font(.system(.subheadline, design: .default, weight: .semibold))
-                                .foregroundStyle(palette.onAccent)
-                                .padding(.horizontal, 16)
-                                .frame(minHeight: 44)
-                                .background(palette.accentGradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .buttonStyle(.plain)
-                            }
-                        }
+                        SkillTagsEditorView(
+                            skills: focusSkills,
+                            placeholder: "Leadership, Psychology, Habits...",
+                            textFieldAccessibilityLabel: "New reading focus skill",
+                            isAdding: $isAddingSkill,
+                            newSkillText: $newSkillText,
+                            onRemove: { skill in
+                                focusSkills.removeAll { $0 == skill }
+                            },
+                            onSubmit: appendFocusSkill
+                        )
                     }
 
                     if let errorMessage {
@@ -183,8 +133,10 @@ struct EditProfileSheetView: View {
                     Button("Cancel") {
                         dismiss()
                     }
+                    .disabled(isSaving)
                 }
             }
+            .interactiveDismissDisabled(isSaving)
         }
     }
 
@@ -201,6 +153,7 @@ struct EditProfileSheetView: View {
     }
 
     private func submit() async {
+        guard !isSaving else { return }
         errorMessage = nil
         let validated: ValidatedProfileForm
         switch ProfileFormValidator.validate(

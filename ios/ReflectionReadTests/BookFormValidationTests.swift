@@ -310,7 +310,7 @@ struct BookFormValidationTests {
 
     @Test(arguments: isbnCases)
     private func normalizesScannedBarcodesToValidISBN(_ testCase: ISBNCase) {
-        #expect(BookCoverFileStore.normalizedISBN(from: testCase.raw) == testCase.expected)
+        #expect(BookFormValidator.normalizedISBN(from: testCase.raw) == testCase.expected)
     }
 
     @Test(arguments: appendSkillCases)

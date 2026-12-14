@@ -150,6 +150,40 @@ struct AddBookViewModelTests {
     }
 
     @Test
+    func selectingSearchResultClearsStaleSkillsAndSanitizesMalformedOrOversizedSuggestions() async {
+        let firstBook = BookSearchItemDTO(
+            catalogBookID: "01950000-0000-7000-8000-000000000813",
+            title: "First Book",
+            author: "Author One",
+            suggestedSkills: ["Stale Skill"]
+        )
+        let oversizedSuggestions = ["", "  ", String(repeating: "x", count: 61)]
+            + (1...20).map { "Skill \($0)" }
+            + ["skill 1"]
+        let secondBook = BookSearchItemDTO(
+            catalogBookID: "01950000-0000-7000-8000-000000000814",
+            title: "Second Book",
+            author: "Author Two",
+            suggestedSkills: oversizedSuggestions
+        )
+        let viewModel = AddBookViewModel(
+            searchBooks: { _, _, _ in [] },
+            suggestSkills: { _, _, _ in [] },
+            saveBook: { _, _, _ in "unused" },
+            debounceDuration: .milliseconds(10)
+        )
+
+        viewModel.selectSearchResult(firstBook)
+        #expect(viewModel.skills == ["Stale Skill"])
+
+        viewModel.selectSearchResult(secondBook)
+        #expect(viewModel.skills.count == BookFormValidator.maxSkills)
+        #expect(viewModel.skills.first == "Skill 1")
+        #expect(viewModel.skills.last == "Skill 15")
+        #expect(viewModel.skills.contains("Stale Skill") == false)
+    }
+
+    @Test
     func manualSkillEditPreventsLateSuggestedSkillsFromOverwriting() async throws {
         let gate = TestAsyncGate()
         let item = BookSearchItemDTO(

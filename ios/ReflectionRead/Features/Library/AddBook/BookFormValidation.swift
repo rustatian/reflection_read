@@ -155,4 +155,44 @@ enum BookFormValidator {
         }
         return .success(existing + [trimmed])
     }
+
+    static func sanitizeSuggestedSkills(_ rawSkills: [String]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        result.reserveCapacity(min(rawSkills.count, maxSkills))
+
+        for raw in rawSkills {
+            guard result.count < maxSkills else { break }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.count <= maxSkillLength else { continue }
+            if seen.insert(trimmed.lowercased()).inserted {
+                result.append(trimmed)
+            }
+        }
+        return result
+    }
+
+    nonisolated static func normalizedISBN(from raw: String) -> String? {
+        let stripped = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .filter { !$0.isWhitespace && $0 != "-" }
+            .uppercased()
+
+        let isASCIIDigit: (Character) -> Bool = { char in
+            guard let scalar = char.unicodeScalars.first, char.unicodeScalars.count == 1 else { return false }
+            return scalar.value >= 0x30 && scalar.value <= 0x39
+        }
+
+        if stripped.count == 13, (stripped.hasPrefix("978") || stripped.hasPrefix("979")), stripped.allSatisfy(isASCIIDigit) {
+            return stripped
+        }
+        if stripped.count == 10 {
+            let prefix = stripped.dropLast()
+            guard prefix.allSatisfy(isASCIIDigit), let last = stripped.last, isASCIIDigit(last) || last == "X" else {
+                return nil
+            }
+            return stripped
+        }
+        return nil
+    }
 }

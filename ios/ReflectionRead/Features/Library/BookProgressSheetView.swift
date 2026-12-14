@@ -9,7 +9,6 @@ struct BookProgressSheetView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let book: LocalBook
     let onSave: (UpdateBookMutation) async -> String?
@@ -66,9 +65,6 @@ struct BookProgressSheetView: View {
 
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
-        let statusLayout = dynamicTypeSize >= .xxLarge
-            ? AnyLayout(VStackLayout(spacing: 8))
-            : AnyLayout(HStackLayout(spacing: 8))
 
         NavigationStack {
             ScrollView {
@@ -86,29 +82,7 @@ struct BookProgressSheetView: View {
 
                     BookProgressBarView(percent: previewPercent, isCompleted: status == .read)
 
-                    statusLayout {
-                        ForEach([ReadingStatusValue.reading, ReadingStatusValue.read, ReadingStatusValue.wantToRead], id: \.rawValue) { option in
-                            let isSelected = status == option
-                            Button {
-                                applyStatusSelection(option)
-                            } label: {
-                                Text(statusLabel(option))
-                                    .font(.system(.footnote, design: .default, weight: isSelected ? .semibold : .medium))
-                                    .foregroundStyle(isSelected ? palette.onAccent : palette.textSecondary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                                    .padding(.horizontal, 10)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(minHeight: 44)
-                                    .background {
-                                        Capsule()
-                                            .fill(isSelected ? AnyShapeStyle(palette.accentGradient) : AnyShapeStyle(palette.surfaceSecondary))
-                                    }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(isSelected ? .isSelected : [])
-                        }
-                    }
+                    ReadingStatusPickerView(selection: status, onSelect: applyStatusSelection)
 
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 4) {
@@ -201,15 +175,6 @@ struct BookProgressSheetView: View {
                     }
                 }
             }
-        }
-    }
-
-    private func statusLabel(_ status: ReadingStatusValue) -> String {
-        switch status {
-        case .reading: "Reading"
-        case .read: "Read"
-        case .wantToRead: "Want to read"
-        case .unspecified: "Reading"
         }
     }
 

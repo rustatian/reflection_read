@@ -364,7 +364,7 @@ final class AppSyncCoordinator {
         } catch {
             Self.logger.error("Local store wipe failed: \(error.localizedDescription, privacy: .private)")
         }
-        coverFileStore.wipeAllStoredCovers()
+        await coverFileStore.wipeAllStoredCovers()
         voiceAudioFileStore.wipeAllStoredAudio()
         DataExportFileWriter.wipeAllTemporaryExports()
     }

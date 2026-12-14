@@ -9,68 +9,58 @@ struct BookCoverFileStore: Sendable {
     static let maxCoverBytes = 5 * 1024 * 1024
     static let shared = BookCoverFileStore()
 
-    private let customCoversOverride: URL?
-    private let remoteCacheOverride: URL?
+    private let baseDirectoryOverride: URL?
     private let urlSession: URLSession
     private let memoryCache = CoverImageMemoryCache()
     private let remoteDownloadCoordinator = RemoteCoverDownloadCoordinator()
 
     init(
-        customCoversDirectory: URL? = nil,
-        remoteCacheDirectory: URL? = nil,
+        baseDirectory: URL? = nil,
         urlSession: URLSession = .shared
     ) {
-        self.customCoversOverride = customCoversDirectory
-        self.remoteCacheOverride = remoteCacheDirectory
-        self.urlSession = urlSession
-    }
-
-    init(baseDirectory: URL, urlSession: URLSession = .shared) {
-        self.customCoversOverride = baseDirectory.appending(path: "Covers", directoryHint: .isDirectory)
-        self.remoteCacheOverride = baseDirectory.appending(path: "CoverCache", directoryHint: .isDirectory)
+        self.baseDirectoryOverride = baseDirectory
         self.urlSession = urlSession
     }
 
     func saveCustomCover(bookID: String, jpegData: Data) throws -> URL {
         let fileURL = try customCoverFileURL(bookID: bookID)
         try jpegData.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        try Self.applyProtectedAttributes(to: fileURL)
+        try LocalMediaFileProtection.apply(to: fileURL)
         invalidateCache(forLocalPath: fileURL.path)
         return fileURL
     }
 
     func customCoverFileURL(bookID: String) throws -> URL {
-        let directory = try customCoversDirectory()
+        let directory = try customCoversDirectory(create: true)
         return directory.appending(path: "\(bookID).jpg")
     }
 
     func saveAvatar(userID: String, jpegData: Data) throws -> URL {
         let fileURL = try avatarFileURL(userID: userID)
         try jpegData.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        try Self.applyProtectedAttributes(to: fileURL)
+        try LocalMediaFileProtection.apply(to: fileURL)
         invalidateCache(forLocalPath: fileURL.path)
         return fileURL
     }
 
     func avatarFileURL(userID: String) throws -> URL {
-        let directory = try avatarsDirectory()
+        let directory = try avatarsDirectory(create: true)
         return directory.appending(path: "\(userID).jpg")
     }
 
     func applyProtection(to url: URL) throws {
-        try Self.applyProtectedAttributes(to: url)
+        try LocalMediaFileProtection.apply(to: url)
     }
 
-    nonisolated func wipeAllStoredCovers() {
+    nonisolated func wipeAllStoredCovers() async {
+        await remoteDownloadCoordinator.cancelAllDownloads()
         let fileManager = FileManager.default
-        if let customDir = try? customCoversDirectory() {
-            try? fileManager.removeItem(at: customDir)
-        }
-        if let cacheDir = try? remoteCacheDirectory() {
-            try? fileManager.removeItem(at: cacheDir)
-        }
-        if let avatarDir = try? avatarsDirectory() {
-            try? fileManager.removeItem(at: avatarDir)
+        for directory in [
+            try? customCoversDirectory(create: false),
+            try? remoteCacheDirectory(create: false),
+            try? avatarsDirectory(create: false),
+        ].compactMap({ $0 }) {
+            try? fileManager.removeItem(at: directory)
         }
         memoryCache.removeAll()
     }
@@ -101,27 +91,17 @@ struct BookCoverFileStore: Sendable {
         memoryCache.removeImages(forSourceKey: Self.localSourceKey(forPath: path))
     }
 
-    nonisolated func localFileExists(atPath path: String?) async -> Bool {
-        guard let path, !path.isEmpty else { return false }
-        return FileManager.default.fileExists(atPath: path)
-    }
-
     nonisolated static func normalizeCoverJPEG(
         from data: Data,
         maxDimension: CGFloat = 800,
         compressionQuality: CGFloat = 0.82
     ) -> Data? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
-            return nil
-        }
-
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: Int(maxDimension),
-        ]
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let cgImage = createThumbnailCGImage(
+                  from: source,
+                  maxPixelSize: Int(maxDimension),
+                  cacheImmediately: false
+              ) else {
             return nil
         }
 
@@ -199,30 +179,6 @@ struct BookCoverFileStore: Sendable {
         return image
     }
 
-    nonisolated static func normalizedISBN(from raw: String) -> String? {
-        let stripped = raw
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .filter { !$0.isWhitespace && $0 != "-" }
-            .uppercased()
-
-        let isASCIIDigit: (Character) -> Bool = { char in
-            guard let scalar = char.unicodeScalars.first, char.unicodeScalars.count == 1 else { return false }
-            return scalar.value >= 0x30 && scalar.value <= 0x39
-        }
-
-        if stripped.count == 13, (stripped.hasPrefix("978") || stripped.hasPrefix("979")), stripped.allSatisfy(isASCIIDigit) {
-            return stripped
-        }
-        if stripped.count == 10 {
-            let prefix = stripped.dropLast()
-            guard prefix.allSatisfy(isASCIIDigit), let last = stripped.last, isASCIIDigit(last) || last == "X" else {
-                return nil
-            }
-            return stripped
-        }
-        return nil
-    }
-
     nonisolated static func decodeThumbnail(from data: Data, maxPixelSize: Int = 420) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
             return nil
@@ -239,17 +195,28 @@ struct BookCoverFileStore: Sendable {
     }
 
     private nonisolated static func createThumbnail(from source: CGImageSource, maxPixelSize: Int) -> UIImage? {
-        let boundedPixelSize = max(1, maxPixelSize)
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: boundedPixelSize,
-        ]
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+        guard let cgImage = createThumbnailCGImage(
+            from: source,
+            maxPixelSize: maxPixelSize,
+            cacheImmediately: true
+        ) else {
             return nil
         }
         return UIImage(cgImage: cgImage)
+    }
+
+    private nonisolated static func createThumbnailCGImage(
+        from source: CGImageSource,
+        maxPixelSize: Int,
+        cacheImmediately: Bool
+    ) -> CGImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: cacheImmediately,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, maxPixelSize),
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
     private nonisolated static func localSourceKey(forPath path: String) -> String {
@@ -271,74 +238,59 @@ struct BookCoverFileStore: Sendable {
         return remoteURL.absoluteString
     }
 
-    private nonisolated func customCoversDirectory() throws -> URL {
-        let directory: URL
-        if let customCoversOverride {
-            directory = customCoversOverride
-        } else {
-            let base = try FileManager.default.url(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask,
-                appropriateFor: nil,
-                create: true
-            )
-            directory = base.appending(path: "ReflectionRead/Covers", directoryHint: .isDirectory)
-        }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory
+    private nonisolated func customCoversDirectory(create: Bool) throws -> URL {
+        try resolveDirectory(
+            subdirectory: "Covers",
+            searchPath: .applicationSupportDirectory,
+            create: create
+        )
     }
 
-    private nonisolated func avatarsDirectory() throws -> URL {
-        let directory: URL
-        if let customCoversOverride {
-            directory = customCoversOverride.deletingLastPathComponent().appending(path: "Avatars", directoryHint: .isDirectory)
-        } else {
-            let base = try FileManager.default.url(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask,
-                appropriateFor: nil,
-                create: true
-            )
-            directory = base.appending(path: "ReflectionRead/Avatars", directoryHint: .isDirectory)
-        }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory
+    private nonisolated func avatarsDirectory(create: Bool) throws -> URL {
+        try resolveDirectory(
+            subdirectory: "Avatars",
+            searchPath: .applicationSupportDirectory,
+            create: create
+        )
     }
 
-    private nonisolated func remoteCacheDirectory() throws -> URL {
+    private nonisolated func remoteCacheDirectory(create: Bool) throws -> URL {
+        try resolveDirectory(
+            subdirectory: "CoverCache",
+            searchPath: .cachesDirectory,
+            create: create
+        )
+    }
+
+    private nonisolated func resolveDirectory(
+        subdirectory: String,
+        searchPath: FileManager.SearchPathDirectory,
+        create: Bool
+    ) throws -> URL {
         let directory: URL
-        if let remoteCacheOverride {
-            directory = remoteCacheOverride
+        if let baseDirectoryOverride {
+            directory = baseDirectoryOverride.appending(path: subdirectory, directoryHint: .isDirectory)
         } else {
             let base = try FileManager.default.url(
-                for: .cachesDirectory,
+                for: searchPath,
                 in: .userDomainMask,
                 appropriateFor: nil,
-                create: true
+                create: create
             )
-            directory = base.appending(path: "ReflectionRead/CoverCache", directoryHint: .isDirectory)
+            directory = base.appending(path: "ReflectionRead/\(subdirectory)", directoryHint: .isDirectory)
         }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        if create {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
         return directory
     }
 
     private nonisolated func cachedFileURL(for remoteURL: URL) -> URL? {
-        guard let directory = try? remoteCacheDirectory() else { return nil }
+        guard let directory = try? remoteCacheDirectory(create: true) else { return nil }
         let cacheKey = Self.normalizedRemoteCacheKey(for: remoteURL)
         let digest = SHA256.hash(data: Data(cacheKey.utf8))
         let name = digest.map { String(format: "%02x", $0) }.joined()
         return directory.appending(path: "\(name).img")
-    }
-
-    fileprivate nonisolated static func applyProtectedAttributes(to url: URL) throws {
-        var resourceValues = URLResourceValues()
-        resourceValues.isExcludedFromBackup = true
-        var mutableURL = url
-        try mutableURL.setResourceValues(resourceValues)
-        try FileManager.default.setAttributes(
-            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-            ofItemAtPath: url.path
-        )
     }
 }
 
@@ -517,6 +469,17 @@ private actor RemoteCoverDownloadCoordinator {
         }
     }
 
+    func cancelAllDownloads() {
+        let entries = Array(inFlight.values)
+        inFlight.removeAll()
+        for entry in entries {
+            entry.task.cancel()
+            for continuation in entry.waiters.values {
+                continuation.resume(returning: nil)
+            }
+        }
+    }
+
     private func finishAttempt(cacheKey: String, attemptID: UUID, data: Data?) {
         guard let entry = inFlight[cacheKey], entry.attemptID == attemptID else {
             return
@@ -546,7 +509,7 @@ private actor RemoteCoverDownloadCoordinator {
             }
             if let destinationURL {
                 try? data.write(to: destinationURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-                try? BookCoverFileStore.applyProtectedAttributes(to: destinationURL)
+                try? LocalMediaFileProtection.apply(to: destinationURL)
             }
             return data
         } catch {

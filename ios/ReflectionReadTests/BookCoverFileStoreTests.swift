@@ -186,7 +186,7 @@ struct BookCoverFileStoreTests {
         #expect(await store.loadOrFetchCoverImage(localPath: avatarURL.path, remoteURL: nil, maxPixelSize: 162) != nil)
         #expect(await store.loadOrFetchCoverImage(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162) != nil)
 
-        store.wipeAllStoredCovers()
+        await store.wipeAllStoredCovers()
 
         #expect(store.cachedCoverImage(localPath: coverURL.path, remoteURL: nil, maxPixelSize: 162) == nil)
         #expect(store.cachedCoverImage(localPath: avatarURL.path, remoteURL: nil, maxPixelSize: 162) == nil)
@@ -371,9 +371,6 @@ struct BookCoverFileStoreTests {
         let store = BookCoverFileStore(baseDirectory: tempDir, urlSession: makeStubSession())
         let missingPath = tempDir.appending(path: "missing-cover.jpg").path
 
-        #expect(await store.localFileExists(atPath: missingPath) == false)
-        #expect(await store.localFileExists(atPath: nil) == false)
-        #expect(await store.localFileExists(atPath: "") == false)
         #expect(await store.loadOrFetchCoverImage(localPath: missingPath, remoteURL: nil) == nil)
 
         let fallback = await store.loadOrFetchCoverImage(localPath: missingPath, remoteURL: remoteURL, maxPixelSize: 210)
