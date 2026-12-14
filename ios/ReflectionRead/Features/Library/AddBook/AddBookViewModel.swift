@@ -293,8 +293,7 @@ final class AddBookViewModel {
                 let fileURL = try coverFileStore.saveCustomCover(bookID: bookID, jpegData: customCoverJPEGData)
                 coverUpload = BookCoverUploadMutation(
                     userBookID: bookID,
-                    localFilePath: fileURL.path,
-                    sizeBytes: Int64(customCoverJPEGData.count)
+                    localFilePath: fileURL.path
                 )
             } catch {
                 saveErrorMessage = "Could not save cover photo locally."

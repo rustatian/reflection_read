@@ -84,7 +84,7 @@ struct E2EEOpacityTests {
         try await deviceAEngine.enqueueAvatarUploadLocally(userID: Self.userID, localFilePath: avatarURL.path)
         try await deviceAEngine.addBookLocally(
             AddBookMutation(id: bookID, title: sentinelTitle, author: sentinelAuthor, pageCount: 300, currentPage: 120, status: .reading),
-            coverUpload: BookCoverUploadMutation(userBookID: bookID, localFilePath: coverURL.path, sizeBytes: Int64(rawJPEGData.count))
+            coverUpload: BookCoverUploadMutation(userBookID: bookID, localFilePath: coverURL.path)
         )
         try await deviceAEngine.createTextNoteLocally(
             CreateTextNoteMutation(id: textNoteID, userBookID: bookID, content: sentinelPolishNote, createdAt: Self.fixedNow)
