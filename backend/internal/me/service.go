@@ -291,7 +291,7 @@ func (s *Service) DeleteMe(ctx context.Context, userID uuid.UUID) error {
 	)
 
 	// Commit session revocation before making outbound Apple or GCS calls so tokens cannot refresh during deletion.
-	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+	err := db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		var exists int
 		err := tx.QueryRow(ctx, "SELECT 1 FROM users WHERE id = $1", userID.String()).Scan(&exists)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -371,7 +371,7 @@ func (s *Service) DeleteMe(ctx context.Context, userID uuid.UUID) error {
 		return fmt.Errorf("delete user media objects: %w", err)
 	}
 
-	return db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+	return db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "DELETE FROM users WHERE id = $1", userID.String()); err != nil {
 			return fmt.Errorf("hard-delete user: %w", err)
 		}

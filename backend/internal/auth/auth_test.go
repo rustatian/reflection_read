@@ -542,38 +542,7 @@ func TestAppleClientExchange(t *testing.T) {
 			return
 		}
 
-		// Verify Apple ES256 client_secret JWT claims, scalar aud string, and signature against the .p8 public key.
-		clientSecret := r.FormValue("client_secret")
-		parts := strings.Split(clientSecret, ".")
-		if len(parts) != 3 {
-			http.Error(w, `{"error":"invalid_client"}`, http.StatusBadRequest)
-			return
-		}
-		rawPayload, err := base64.RawURLEncoding.DecodeString(parts[1])
-		if err != nil {
-			http.Error(w, `{"error":"invalid_client"}`, http.StatusBadRequest)
-			return
-		}
-		var rawClaims map[string]any
-		if err := json.Unmarshal(rawPayload, &rawClaims); err != nil {
-			http.Error(w, `{"error":"invalid_client"}`, http.StatusBadRequest)
-			return
-		}
-		if audStr, ok := rawClaims["aud"].(string); !ok || audStr != auth.DefaultAppleIssuer {
-			http.Error(w, `{"error":"invalid_client"}`, http.StatusBadRequest)
-			return
-		}
-
-		parsed, err := jwt.Parse(clientSecret, func(tok *jwt.Token) (any, error) {
-			if tok.Method != jwt.SigningMethodES256 {
-				return nil, errors.New("unexpected alg")
-			}
-			if tok.Header["kid"] != "KEYID12345" {
-				return nil, errors.New("unexpected kid")
-			}
-			return &p8Key.PublicKey, nil
-		}, jwt.WithIssuer("TEAMID1234"), jwt.WithSubject("com.rustatian.reflectionread"), jwt.WithAudience(auth.DefaultAppleIssuer))
-		if err != nil || !parsed.Valid {
+		if !verifyAppleClientSecret(r.FormValue("client_secret"), &p8Key.PublicKey, nil) {
 			http.Error(w, `{"error":"invalid_client"}`, http.StatusBadRequest)
 			return
 		}
@@ -639,6 +608,43 @@ func TestAppleClientExchange(t *testing.T) {
 	}
 }
 
+func verifyAppleClientSecret(clientSecret string, pubKey *ecdsa.PublicKey, nowFn func() time.Time) bool {
+	parts := strings.Split(clientSecret, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	rawPayload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return false
+	}
+	var rawClaims map[string]any
+	if err := json.Unmarshal(rawPayload, &rawClaims); err != nil {
+		return false
+	}
+	if audStr, ok := rawClaims["aud"].(string); !ok || audStr != auth.DefaultAppleIssuer {
+		return false
+	}
+
+	opts := []jwt.ParserOption{
+		jwt.WithIssuer("TEAMID1234"),
+		jwt.WithSubject("com.rustatian.reflectionread"),
+		jwt.WithAudience(auth.DefaultAppleIssuer),
+	}
+	if nowFn != nil {
+		opts = append(opts, jwt.WithTimeFunc(nowFn))
+	}
+	parsed, err := jwt.Parse(clientSecret, func(tok *jwt.Token) (any, error) {
+		if tok.Method != jwt.SigningMethodES256 {
+			return nil, errors.New("unexpected alg")
+		}
+		if tok.Header["kid"] != "KEYID12345" {
+			return nil, errors.New("unexpected kid")
+		}
+		return pubKey, nil
+	}, opts...)
+	return err == nil && parsed.Valid
+}
+
 func TestAppleClientRevoke(t *testing.T) {
 	t.Parallel()
 
@@ -661,37 +667,7 @@ func TestAppleClientRevoke(t *testing.T) {
 			return
 		}
 
-		clientSecret := r.FormValue("client_secret")
-		parts := strings.Split(clientSecret, ".")
-		if len(parts) != 3 {
-			http.Error(w, `{"error":"invalid_client"}`, http.StatusBadRequest)
-			return
-		}
-		rawPayload, err := base64.RawURLEncoding.DecodeString(parts[1])
-		if err != nil {
-			http.Error(w, `{"error":"invalid_client"}`, http.StatusBadRequest)
-			return
-		}
-		var rawClaims map[string]any
-		if err := json.Unmarshal(rawPayload, &rawClaims); err != nil {
-			http.Error(w, `{"error":"invalid_client"}`, http.StatusBadRequest)
-			return
-		}
-		if audStr, ok := rawClaims["aud"].(string); !ok || audStr != auth.DefaultAppleIssuer {
-			http.Error(w, `{"error":"invalid_client"}`, http.StatusBadRequest)
-			return
-		}
-
-		parsed, err := jwt.Parse(clientSecret, func(tok *jwt.Token) (any, error) {
-			if tok.Method != jwt.SigningMethodES256 {
-				return nil, errors.New("unexpected alg")
-			}
-			if tok.Header["kid"] != "KEYID12345" {
-				return nil, errors.New("unexpected kid")
-			}
-			return &p8Key.PublicKey, nil
-		}, jwt.WithIssuer("TEAMID1234"), jwt.WithSubject("com.rustatian.reflectionread"), jwt.WithAudience(auth.DefaultAppleIssuer), jwt.WithTimeFunc(func() time.Time { return now }))
-		if err != nil || !parsed.Valid {
+		if !verifyAppleClientSecret(r.FormValue("client_secret"), &p8Key.PublicKey, func() time.Time { return now }) {
 			http.Error(w, `{"error":"invalid_client"}`, http.StatusBadRequest)
 			return
 		}

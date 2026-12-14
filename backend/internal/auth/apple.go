@@ -99,8 +99,7 @@ func NewAppleClient(cfg AppleClientConfig) (*AppleClient, error) {
 	}, nil
 }
 
-// BuildClientSecret signs a short-lived ES256 client_secret JWT for Apple's token and revoke endpoints.
-func (c *AppleClient) BuildClientSecret(now time.Time) (string, error) {
+func (c *AppleClient) buildClientSecret(now time.Time) (string, error) {
 	issuedAt := now.UTC()
 	// Apple rejects array-encoded aud claims; MapClaims encodes aud as a scalar string.
 	claims := jwt.MapClaims{
@@ -121,34 +120,24 @@ func (c *AppleClient) BuildClientSecret(now time.Time) (string, error) {
 	return signed, nil
 }
 
-// ExchangeAuthorizationCode swaps a one-time Apple authorization_code for an Apple refresh token.
-func (c *AppleClient) ExchangeAuthorizationCode(ctx context.Context, code string) (string, error) {
-	if code == "" {
-		return "", ErrInvalidToken
-	}
-
-	clientSecret, err := c.BuildClientSecret(c.now())
+func (c *AppleClient) postForm(ctx context.Context, endpoint, op string, form url.Values) (int, []byte, string, error) {
+	clientSecret, err := c.buildClientSecret(c.now())
 	if err != nil {
-		return "", err
+		return 0, nil, "", err
 	}
+	form.Set("client_id", c.clientID)
+	form.Set("client_secret", clientSecret)
 
-	form := url.Values{
-		"grant_type":    {"authorization_code"},
-		"client_id":     {c.clientID},
-		"client_secret": {clientSecret},
-		"code":          {code},
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.tokenEndpoint, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", fmt.Errorf("build apple token request: %w", err)
+		return 0, nil, "", fmt.Errorf("build apple %s request: %w", op, err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("call apple token endpoint: %w", err)
+		return 0, nil, "", fmt.Errorf("call apple %s endpoint: %w", op, err)
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxAppleResponseSize))
@@ -157,18 +146,38 @@ func (c *AppleClient) ExchangeAuthorizationCode(ctx context.Context, code string
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAppleResponseSize))
 	if err != nil {
-		return "", fmt.Errorf("read apple token response: %w", err)
+		return 0, nil, "", fmt.Errorf("read apple %s response: %w", op, err)
 	}
 
+	var errCode string
 	if resp.StatusCode != http.StatusOK {
 		var errPayload struct {
 			Error string `json:"error"`
 		}
 		_ = json.Unmarshal(body, &errPayload)
-		if resp.StatusCode == http.StatusBadRequest && errPayload.Error == "invalid_grant" {
+		errCode = errPayload.Error
+	}
+	return resp.StatusCode, body, errCode, nil
+}
+
+// ExchangeAuthorizationCode swaps a one-time Apple authorization_code for an Apple refresh token.
+func (c *AppleClient) ExchangeAuthorizationCode(ctx context.Context, code string) (string, error) {
+	if code == "" {
+		return "", ErrInvalidToken
+	}
+
+	status, body, errCode, err := c.postForm(ctx, c.tokenEndpoint, "token", url.Values{
+		"grant_type": {"authorization_code"},
+		"code":       {code},
+	})
+	if err != nil {
+		return "", err
+	}
+	if status != http.StatusOK {
+		if status == http.StatusBadRequest && errCode == "invalid_grant" {
 			return "", fmt.Errorf("%w: apple authorization code rejected (invalid_grant)", ErrInvalidToken)
 		}
-		return "", fmt.Errorf("apple token endpoint returned status %d (%s)", resp.StatusCode, cmp.Or(errPayload.Error, "unknown"))
+		return "", fmt.Errorf("apple token endpoint returned status %d (%s)", status, cmp.Or(errCode, "unknown"))
 	}
 
 	var payload struct {
@@ -190,45 +199,15 @@ func (c *AppleClient) RevokeRefreshToken(ctx context.Context, refreshToken strin
 		return ErrInvalidToken
 	}
 
-	clientSecret, err := c.BuildClientSecret(c.now())
+	status, _, errCode, err := c.postForm(ctx, c.revokeEndpoint, "revoke", url.Values{
+		"token":           {refreshToken},
+		"token_type_hint": {"refresh_token"},
+	})
 	if err != nil {
 		return err
 	}
-
-	form := url.Values{
-		"client_id":       {c.clientID},
-		"client_secret":   {clientSecret},
-		"token":           {refreshToken},
-		"token_type_hint": {"refresh_token"},
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.revokeEndpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		return fmt.Errorf("build apple revoke request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("call apple revoke endpoint: %w", err)
-	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxAppleResponseSize))
-		_ = resp.Body.Close()
-	}()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAppleResponseSize))
-	if err != nil {
-		return fmt.Errorf("read apple revoke response: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		var errPayload struct {
-			Error string `json:"error"`
-		}
-		_ = json.Unmarshal(body, &errPayload)
-		return fmt.Errorf("apple revoke endpoint returned status %d (%s)", resp.StatusCode, cmp.Or(errPayload.Error, "unknown"))
+	if status != http.StatusOK {
+		return fmt.Errorf("apple revoke endpoint returned status %d (%s)", status, cmp.Or(errCode, "unknown"))
 	}
 
 	return nil

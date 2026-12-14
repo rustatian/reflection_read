@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -462,6 +463,34 @@ func TestStalePendingBlobReconciliationPreservesUploadedAndEvictsAbandoned(t *te
 	if _, err := h.syncCli.InitBlobUpload(t.Context(), reqOver); connect.CodeOf(err) != connect.CodeResourceExhausted {
 		t.Fatalf("InitBlobUpload(overQuota) code = %v, want CodeResourceExhausted", connect.CodeOf(err))
 	}
+
+	// 6. Undersized (<41B) stale pending objects in GCS are deleted and evicted so they cannot pin quota permanently.
+	h2 := newHarness(t, 512)
+	uid2, tok2 := h2.seedUser(t)
+	undersizedID := uuid.NewV7().String()
+	reqUndersized := connect.NewRequest(&reflectionreadv1.InitBlobUploadRequest{BlobId: undersizedID, SizeBytes: 400})
+	reqUndersized.Header().Set("Authorization", "Bearer "+tok2)
+	undersizedResp, err := h2.syncCli.InitBlobUpload(t.Context(), reqUndersized)
+	if err != nil {
+		t.Fatalf("InitBlobUpload(undersized): %v", err)
+	}
+	undersizedKey := undersizedResp.Msg.GetUpload().GetObjectKey()
+	h2.media.put(undersizedKey, 12)
+
+	h2.advanceNow(25 * time.Hour)
+	tok2, err = h2.signer.Issue(uid2)
+	if err != nil {
+		t.Fatalf("re-issue token for undersized test: %v", err)
+	}
+
+	reqReplacement := connect.NewRequest(&reflectionreadv1.InitBlobUploadRequest{BlobId: uuid.NewV7().String(), SizeBytes: 400})
+	reqReplacement.Header().Set("Authorization", "Bearer "+tok2)
+	if _, err := h2.syncCli.InitBlobUpload(t.Context(), reqReplacement); err != nil {
+		t.Fatalf("InitBlobUpload after undersized stale eviction: %v", err)
+	}
+	if _, statErr := h2.media.ObjectSize(t.Context(), undersizedKey); statErr == nil {
+		t.Fatalf("expected undersized stale GCS object %q to be deleted", undersizedKey)
+	}
 }
 
 func TestPushRecordsValidation(t *testing.T) {
@@ -480,6 +509,10 @@ func TestPushRecordsValidation(t *testing.T) {
 		{
 			name:  "version mismatch",
 			items: []*reflectionreadv1.PushRecordItem{{RecordId: id, ExpectedVersion: 0, Version: 2, Ciphertext: makeCiphertext(1, 64)}},
+		},
+		{
+			name:  "version exceeds int64 max",
+			items: []*reflectionreadv1.PushRecordItem{{RecordId: id, ExpectedVersion: math.MaxInt64, Version: math.MaxInt64 + 1, Ciphertext: makeCiphertext(1, 64)}},
 		},
 		{
 			name:  "ciphertext too short",

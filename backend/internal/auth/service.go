@@ -140,6 +140,32 @@ func HasActiveProTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.T
 	return HasActiveProEntitlement(tier, status, expiresAt, now), nil
 }
 
+// RequireActiveProTx verifies in one query that userID exists and holds an active Pro entitlement at now.
+func RequireActiveProTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time) error {
+	var (
+		tier      *string
+		status    *string
+		expiresAt *time.Time
+	)
+	err := tx.QueryRow(ctx,
+		`SELECT e.tier, e.status, e.expires_at
+		 FROM users u
+		 LEFT JOIN entitlements e ON e.user_id = u.id
+		 WHERE u.id = $1`,
+		userID.String(),
+	).Scan(&tier, &status, &expiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrUserNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("verify active pro entitlement: %w", err)
+	}
+	if tier == nil || status == nil || !HasActiveProEntitlement(*tier, *status, expiresAt, now) {
+		return ErrProRequired
+	}
+	return nil
+}
+
 var (
 	// ErrUserNotFound indicates that no users row exists for the authenticated user ID.
 	ErrUserNotFound = errors.New("user not found")
@@ -361,17 +387,9 @@ func (s *Service) provisionNewUserTx(ctx context.Context, userID uuid.UUID, p *o
 			return fmt.Errorf("insert user identity: %w", err)
 		}
 
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO user_sessions (user_id, family_id, refresh_token_hash, expires_at)
-			 VALUES ($1, $2, $3, $4)`,
-			userID.String(), p.familyID.String(), p.refreshHash, p.expiresAt,
-		); err != nil {
-			return fmt.Errorf("insert user session: %w", err)
-		}
-
-		var loadErr error
-		me, loadErr = LoadProfileTx(ctx, tx, userID, p.now, s.quotaLimits)
-		return loadErr
+		var err error
+		me, err = s.insertSessionAndLoadProfileTx(ctx, tx, userID, p)
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -382,13 +400,15 @@ func (s *Service) provisionNewUserTx(ctx context.Context, userID uuid.UUID, p *o
 func (s *Service) signInReturningUserTx(ctx context.Context, userID uuid.UUID, p *oidcSignInParams) (*MeResponse, error) {
 	var me *MeResponse
 	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx,
-			`UPDATE user_identities
-			 SET encrypted_apple_refresh_token = COALESCE($3, encrypted_apple_refresh_token)
-			 WHERE user_id = $1 AND provider = $2 AND provider_sub = $4`,
-			userID.String(), p.provider, p.encryptedAppleRefresh, p.claims.Subject,
-		); err != nil {
-			return fmt.Errorf("update user identity: %w", err)
+		if len(p.encryptedAppleRefresh) > 0 {
+			if _, err := tx.Exec(ctx,
+				`UPDATE user_identities
+				 SET encrypted_apple_refresh_token = $3
+				 WHERE user_id = $1 AND provider = $2 AND provider_sub = $4`,
+				userID.String(), p.provider, p.encryptedAppleRefresh, p.claims.Subject,
+			); err != nil {
+				return fmt.Errorf("update user identity: %w", err)
+			}
 		}
 
 		if _, err := tx.Exec(ctx,
@@ -398,22 +418,25 @@ func (s *Service) signInReturningUserTx(ctx context.Context, userID uuid.UUID, p
 			return fmt.Errorf("ensure entitlement: %w", err)
 		}
 
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO user_sessions (user_id, family_id, refresh_token_hash, expires_at)
-			 VALUES ($1, $2, $3, $4)`,
-			userID.String(), p.familyID.String(), p.refreshHash, p.expiresAt,
-		); err != nil {
-			return fmt.Errorf("insert returning session: %w", err)
-		}
-
-		var loadErr error
-		me, loadErr = LoadProfileTx(ctx, tx, userID, p.now, s.quotaLimits)
-		return loadErr
+		var err error
+		me, err = s.insertSessionAndLoadProfileTx(ctx, tx, userID, p)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return me, nil
+}
+
+func (s *Service) insertSessionAndLoadProfileTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, p *oidcSignInParams) (*MeResponse, error) {
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO user_sessions (user_id, family_id, refresh_token_hash, expires_at)
+		 VALUES ($1, $2, $3, $4)`,
+		userID.String(), p.familyID.String(), p.refreshHash, p.expiresAt,
+	); err != nil {
+		return nil, fmt.Errorf("insert user session: %w", err)
+	}
+	return LoadProfileTx(ctx, tx, userID, p.now, s.quotaLimits)
 }
 
 // Refresh atomically rotates a valid refresh token inside its family.
@@ -445,7 +468,7 @@ func (s *Service) Refresh(ctx context.Context, rawRefreshToken string) (*Respons
 		me           *MeResponse
 	)
 
-	err = db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+	err = db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		var (
 			sessionID  string
 			familyID   string
