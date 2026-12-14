@@ -335,6 +335,40 @@ struct BillingCoordinatorTests {
 
     @Test
     @MainActor
+    func purchaseFinishesStoreKitTransactionOnlyAfterSyncSucceeds() async {
+        let finishCount = Mutex(0)
+        let outcome = BillingPurchaseOutcome.purchased(finishTransaction: {
+            finishCount.withLock { $0 += 1 }
+        })
+
+        let failingCoordinator = BillingCoordinator(
+            storeClient: MockBillingStoreClient(purchaseOutcome: outcome),
+            syncBillingHandler: { () async throws(APIError) in
+                throw .unavailable("Temporary backend outage")
+            },
+            onBillingSynced: { _ in }
+        )
+        await failingCoordinator.loadPlans()
+        await failingCoordinator.purchaseSelectedPlan()
+        #expect(finishCount.withLock { $0 } == 0)
+
+        let succeedingCoordinator = BillingCoordinator(
+            storeClient: MockBillingStoreClient(purchaseOutcome: outcome),
+            syncBillingHandler: {
+                BillingSyncResult(
+                    entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true),
+                    quota: QuotaInfo()
+                )
+            },
+            onBillingSynced: { _ in }
+        )
+        await succeedingCoordinator.loadPlans()
+        await succeedingCoordinator.purchaseSelectedPlan()
+        #expect(finishCount.withLock { $0 } == 1)
+    }
+
+    @Test
+    @MainActor
     func loadPlansWaitsForInFlightIdentifyBeforeCallingStoreClient() async {
         let storeClient = OrderedIdentityStoreClient()
         let coordinator = BillingCoordinator(

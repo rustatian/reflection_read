@@ -1,4 +1,5 @@
 import GoogleSignIn
+import ReflectionReadCore
 import SwiftUI
 
 struct RootView: View {
@@ -9,10 +10,12 @@ struct RootView: View {
     @Bindable var vaultCoordinator: VaultCoordinator
     let syncCoordinator: AppSyncCoordinator?
     let googleClientID: String
-    var previewLibraryRoute: LibraryRoute?
-    var previewOpensTimeline: Bool = false
     @Binding var selectedTab: AppTab
     @Binding var themeMode: AppThemeMode
+    #if DEBUG
+    var previewLibraryRoute: LibraryRoute?
+    var previewOpensTimeline: Bool = false
+    #endif
 
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
@@ -35,24 +38,14 @@ struct RootView: View {
                 )
 
             case let .signedIn(profile):
-                MainTabShellView(
-                    profile: profile,
-                    sessionStore: sessionStore,
-                    billingCoordinator: billingCoordinator,
-                    vaultCoordinator: vaultCoordinator,
-                    syncCoordinator: syncCoordinator,
-                    previewLibraryRoute: previewLibraryRoute,
-                    previewOpensTimeline: previewOpensTimeline,
-                    selectedTab: $selectedTab,
-                    themeMode: $themeMode
-                )
+                makeMainTabShell(profile: profile)
             }
         }
         .sheet(
             isPresented: $sessionStore.showAIConsentSheet,
             onDismiss: {
                 sessionStore.handleConsentSheetDismissed()
-                vaultCoordinator.presentUnlockIfNeeded()
+                presentVaultUnlockIfReady()
             }
         ) {
             AIConsentSheetView(sessionStore: sessionStore)
@@ -61,14 +54,17 @@ struct RootView: View {
         }
         .sheet(
             isPresented: $billingCoordinator.isPaywallPresented,
-            onDismiss: { billingCoordinator.handlePaywallDismissed() }
+            onDismiss: {
+                billingCoordinator.handlePaywallDismissed()
+                presentVaultUnlockIfReady()
+            }
         ) {
             ProPaywallSheetView(billingCoordinator: billingCoordinator)
                 .presentationDetents([.large])
         }
         .sheet(
             item: $vaultCoordinator.activeSheet,
-            onDismiss: { vaultCoordinator.clearPendingRecoveryKey() }
+            onDismiss: { vaultCoordinator.handleSheetDismissed() }
         ) { sheet in
             if case let .signedIn(profile) = sessionStore.state {
                 switch sheet {
@@ -99,10 +95,7 @@ struct RootView: View {
                     Task {
                         await billingCoordinator.identifyUser(userID: newProfile.id)
                     }
-                    vaultCoordinator.startRefresh(
-                        userID: newProfile.id,
-                        allowAutoPresentUnlock: !sessionStore.showAIConsentSheet
-                    )
+                    vaultCoordinator.startRefresh(userID: newProfile.id)
                 }
                 guard let syncCoordinator else { return }
                 syncCoordinator.startMonitoring()
@@ -124,10 +117,7 @@ struct RootView: View {
                     }
                 }
                 if proBecameActiveNow {
-                    vaultCoordinator.startRefresh(
-                        userID: newProfile.id,
-                        allowAutoPresentUnlock: false
-                    )
+                    vaultCoordinator.startRefresh(userID: newProfile.id)
                 }
             } else {
                 if case let .signedIn(oldProfile) = oldState {
@@ -140,6 +130,9 @@ struct RootView: View {
                 syncCoordinator?.stopMonitoring()
             }
         }
+        .onChange(of: vaultCoordinator.state) { _, _ in
+            presentVaultUnlockIfReady()
+        }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active, case .signedIn = sessionStore.state, let syncCoordinator else { return }
             Task {
@@ -149,5 +142,31 @@ struct RootView: View {
         .onOpenURL { url in
             GIDSignIn.sharedInstance.handle(url)
         }
+    }
+
+    private func makeMainTabShell(profile: ReaderProfile) -> MainTabShellView {
+        var shell = MainTabShellView(
+            profile: profile,
+            sessionStore: sessionStore,
+            billingCoordinator: billingCoordinator,
+            vaultCoordinator: vaultCoordinator,
+            syncCoordinator: syncCoordinator,
+            selectedTab: $selectedTab,
+            themeMode: $themeMode
+        )
+        #if DEBUG
+        shell.previewLibraryRoute = previewLibraryRoute
+        shell.previewOpensTimeline = previewOpensTimeline
+        #endif
+        return shell
+    }
+
+    private func presentVaultUnlockIfReady() {
+        guard case .signedIn = sessionStore.state,
+              !sessionStore.showAIConsentSheet,
+              !billingCoordinator.isPaywallPresented else {
+            return
+        }
+        vaultCoordinator.presentUnlockIfNeeded()
     }
 }

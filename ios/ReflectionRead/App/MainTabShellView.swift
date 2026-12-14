@@ -8,45 +8,23 @@ struct MainTabShellView: View {
     let billingCoordinator: BillingCoordinator
     let vaultCoordinator: VaultCoordinator
     let syncCoordinator: AppSyncCoordinator?
-    var previewLibraryRoute: LibraryRoute?
-    var previewOpensTimeline: Bool = false
     @Binding var selectedTab: AppTab
     @Binding var themeMode: AppThemeMode
+    #if DEBUG
+    var previewLibraryRoute: LibraryRoute?
+    var previewOpensTimeline: Bool = false
+    #endif
 
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
 
         TabView(selection: $selectedTab) {
             Tab("Library", systemImage: "book", value: AppTab.library) {
-                LibraryShellView(
-                    syncCoordinator: syncCoordinator,
-                    fallbackEntitlement: profile.entitlement,
-                    hasAIConsent: profile.hasAIConsent,
-                    onRequestAIConsent: {
-                        sessionStore.presentAIConsent()
-                    },
-                    onUpgradeToPro: { reason in
-                        billingCoordinator.presentPaywall(reason: reason)
-                    },
-                    onSelectProfile: {
-                        selectedTab = .me
-                    },
-                    previewInitialRoute: previewLibraryRoute
-                )
+                makeLibraryShell()
             }
 
             Tab("Insights", systemImage: "chart.bar", value: AppTab.insights) {
-                InsightsShellView(
-                    syncCoordinator: syncCoordinator,
-                    hasAIConsent: profile.hasAIConsent,
-                    onRequestAIConsent: {
-                        sessionStore.presentAIConsent()
-                    },
-                    onUpgradeToPro: { reason in
-                        billingCoordinator.presentPaywall(reason: reason)
-                    },
-                    previewOpensTimeline: previewOpensTimeline
-                )
+                makeInsightsShell()
             }
 
             Tab("Me", systemImage: "person", value: AppTab.me) {
@@ -61,5 +39,47 @@ struct MainTabShellView: View {
             }
         }
         .tint(palette.accent)
+    }
+
+    private func makeLibraryShell() -> LibraryShellView {
+        #if DEBUG
+        LibraryShellView(
+            syncCoordinator: syncCoordinator,
+            fallbackEntitlement: profile.entitlement,
+            hasAIConsent: profile.hasAIConsent,
+            onRequestAIConsent: { sessionStore.presentAIConsent() },
+            onUpgradeToPro: { reason in billingCoordinator.presentPaywall(reason: reason) },
+            onSelectProfile: { selectedTab = .me },
+            previewInitialRoute: previewLibraryRoute
+        )
+        #else
+        LibraryShellView(
+            syncCoordinator: syncCoordinator,
+            fallbackEntitlement: profile.entitlement,
+            hasAIConsent: profile.hasAIConsent,
+            onRequestAIConsent: { sessionStore.presentAIConsent() },
+            onUpgradeToPro: { reason in billingCoordinator.presentPaywall(reason: reason) },
+            onSelectProfile: { selectedTab = .me }
+        )
+        #endif
+    }
+
+    private func makeInsightsShell() -> InsightsShellView {
+        #if DEBUG
+        InsightsShellView(
+            syncCoordinator: syncCoordinator,
+            hasAIConsent: profile.hasAIConsent,
+            onRequestAIConsent: { sessionStore.presentAIConsent() },
+            onUpgradeToPro: { reason in billingCoordinator.presentPaywall(reason: reason) },
+            previewOpensTimeline: previewOpensTimeline
+        )
+        #else
+        InsightsShellView(
+            syncCoordinator: syncCoordinator,
+            hasAIConsent: profile.hasAIConsent,
+            onRequestAIConsent: { sessionStore.presentAIConsent() },
+            onUpgradeToPro: { reason in billingCoordinator.presentPaywall(reason: reason) }
+        )
+        #endif
     }
 }

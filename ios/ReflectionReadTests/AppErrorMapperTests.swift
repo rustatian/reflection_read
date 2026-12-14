@@ -101,6 +101,16 @@ struct AppErrorMapperTests {
             expectedOpensPaywall: false
         ),
         APIMappingCase(
+            name: "storage quota exceeded shows storage limit copy without paywall",
+            error: .resourceExhausted("storage quota exceeded"),
+            context: .playAudio,
+            expectedTitle: "Could Not Play Voice Note",
+            expectedMessageFragment: "Cloud storage limit reached",
+            forbiddenFragment: "monthly",
+            expectedRetryable: false,
+            expectedOpensPaywall: false
+        ),
+        APIMappingCase(
             name: "snake_case invalid ai request is hidden from users",
             error: .invalidArgument("invalid ai request: duration_seconds must be between 1 and 300"),
             context: .transcribeVoice,

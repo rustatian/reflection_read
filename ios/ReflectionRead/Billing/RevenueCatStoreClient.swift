@@ -165,8 +165,9 @@ actor RevenueCatStoreClient: BillingStoreClientProtocol {
                 )
                 if let previous = lastSnapshot {
                     if previous.isActive != current.isActive || previous.expirationDate != current.expirationDate {
-                        lastSnapshot = current
-                        _ = await onUpdate()
+                        if await onUpdate() {
+                            lastSnapshot = current
+                        }
                     }
                 } else {
                     lastSnapshot = current

@@ -267,6 +267,33 @@ struct AppSyncCoordinatorTests {
     }
 
     @Test
+    func syncNowSkipsWhenSignedOutWithoutCallingGetMeOrUnauthenticated() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "sync-coord-signedout-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        var unauthenticatedCalls = 0
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: UnauthenticatedStubAPIClient(),
+            mediaClient: NoopStubMediaClient(),
+            vaultKeyStore: nil,
+            initialUserID: Self.testUserID,
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+        coordinator.onUnauthenticated = {
+            unauthenticatedCalls += 1
+        }
+
+        coordinator.setActiveUserID(nil)
+        await coordinator.syncNow(ignoreBackoff: true)
+
+        #expect(unauthenticatedCalls == 0)
+    }
+
+    @Test
     func updateBookProgressUpdatesInsightsPagesReadAndGenerateInsightInput() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let bookID = "01950000-0000-7000-8000-000000000951"
@@ -400,7 +427,7 @@ struct AppSyncCoordinatorTests {
         #expect(storedNote.aiSummary == "Giving without boundaries can lead to burnout.")
         #expect(storedNote.effectiveContentUpdatedAt == earlierTime)
         #expect(storedNote.updatedAt > earlierTime)
-        #expect(coordinator.pendingOutboxCount >= 1)
+        #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) >= 1)
     }
 
     @Test
@@ -695,7 +722,7 @@ struct AppSyncCoordinatorTests {
             )
         )
         #expect(createdID == quoteID)
-        #expect(coordinator.pendingOutboxCount >= 1)
+        #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) >= 1)
 
         var storedQuote = try #require(
             try container.mainContext.fetch(FetchDescriptor<LocalQuote>(predicate: #Predicate { $0.id == quoteID })).first
@@ -815,7 +842,7 @@ struct AppSyncCoordinatorTests {
 
         #expect(result.answer == "Your notes emphasize healthy boundaries for sustainable giving.")
         #expect(result.relatedNoteIDs == [noteNewerID])
-        #expect(coordinator.pendingOutboxCount == 0)
+        #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) == 0)
 
         let sentInput = try #require(await recorder.lastAskNotesInput)
         #expect(sentInput.bookTitle == "Give and Take")

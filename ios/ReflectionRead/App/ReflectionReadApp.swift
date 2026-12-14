@@ -139,20 +139,27 @@ struct ReflectionReadApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(
-                sessionStore: sessionStore,
-                billingCoordinator: billingCoordinator,
-                vaultCoordinator: vaultCoordinator,
-                syncCoordinator: syncCoordinator,
-                googleClientID: configuration.googleClientID,
-                previewLibraryRoute: resolvedPreviewLibraryRoute,
-                previewOpensTimeline: resolvedPreviewOpensTimeline,
-                selectedTab: $selectedTab,
-                themeMode: $themeMode
-            )
-            .modelContainer(modelContainer)
-            .preferredColorScheme(resolvedThemeMode.preferredColorScheme)
+            makeRootView()
+                .modelContainer(modelContainer)
+                .preferredColorScheme(resolvedThemeMode.preferredColorScheme)
         }
+    }
+
+    private func makeRootView() -> RootView {
+        var root = RootView(
+            sessionStore: sessionStore,
+            billingCoordinator: billingCoordinator,
+            vaultCoordinator: vaultCoordinator,
+            syncCoordinator: syncCoordinator,
+            googleClientID: configuration.googleClientID,
+            selectedTab: $selectedTab,
+            themeMode: $themeMode
+        )
+        #if DEBUG
+        root.previewLibraryRoute = configuration.launchPreviewMode?.initialLibraryRoute
+        root.previewOpensTimeline = configuration.launchPreviewMode?.opensTimeline ?? false
+        #endif
+        return root
     }
 
     private var resolvedThemeMode: AppThemeMode {
@@ -162,21 +169,5 @@ struct ReflectionReadApp: App {
         }
         #endif
         return themeMode
-    }
-
-    private var resolvedPreviewLibraryRoute: LibraryRoute? {
-        #if DEBUG
-        configuration.launchPreviewMode?.initialLibraryRoute
-        #else
-        nil
-        #endif
-    }
-
-    private var resolvedPreviewOpensTimeline: Bool {
-        #if DEBUG
-        configuration.launchPreviewMode?.opensTimeline ?? false
-        #else
-        false
-        #endif
     }
 }

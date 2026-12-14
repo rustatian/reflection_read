@@ -140,6 +140,7 @@ struct InsightsShellView: View {
     @State private var activeError: AppErrorPresentation?
     @State private var overviewCache = InsightsOverviewCache()
 
+    #if DEBUG
     init(
         syncCoordinator: AppSyncCoordinator?,
         hasAIConsent: Bool = true,
@@ -151,12 +152,22 @@ struct InsightsShellView: View {
         self.hasAIConsent = hasAIConsent
         self.onRequestAIConsent = onRequestAIConsent
         self.onUpgradeToPro = onUpgradeToPro
-        #if DEBUG
         _navigationPath = State(initialValue: previewOpensTimeline ? [.timeline] : [])
-        #else
-        _navigationPath = State(initialValue: [])
-        #endif
     }
+    #else
+    init(
+        syncCoordinator: AppSyncCoordinator?,
+        hasAIConsent: Bool = true,
+        onRequestAIConsent: @escaping () -> Void = {},
+        onUpgradeToPro: @escaping (String?) -> Void = { _ in }
+    ) {
+        self.syncCoordinator = syncCoordinator
+        self.hasAIConsent = hasAIConsent
+        self.onRequestAIConsent = onRequestAIConsent
+        self.onUpgradeToPro = onUpgradeToPro
+        _navigationPath = State(initialValue: [])
+    }
+    #endif
 
     private var currentYear: Int {
         Calendar.current.component(.year, from: Date())

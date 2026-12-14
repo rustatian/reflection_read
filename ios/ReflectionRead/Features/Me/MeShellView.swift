@@ -707,7 +707,7 @@ struct MeShellView: View {
                     style: .error,
                     retryTitle: "Try Again",
                     onRetry: {
-                        vaultCoordinator.startRefresh(userID: profile.id, allowAutoPresentUnlock: false)
+                        vaultCoordinator.startRefresh(userID: profile.id)
                     }
                 )
 

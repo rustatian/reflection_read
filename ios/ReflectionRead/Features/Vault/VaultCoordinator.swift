@@ -9,6 +9,8 @@ final class VaultCoordinator {
     private let keyStore: any VaultKeyStore
     private var generation: UInt64 = 0
     private var refreshTask: Task<Void, Never>?
+    private var pendingProRequiredReason: String?
+    private var hasAutoPresentedUnlock = false
 
     var state: VaultState
     var isWorking = false
@@ -30,15 +32,15 @@ final class VaultCoordinator {
         self.state = initialState
     }
 
-    func startRefresh(userID: String, allowAutoPresentUnlock: Bool = true) {
+    func startRefresh(userID: String) {
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
             guard let self else { return }
-            await self.refreshStatus(userID: userID, allowAutoPresentUnlock: allowAutoPresentUnlock)
+            await self.refreshStatus(userID: userID)
         }
     }
 
-    func refreshStatus(userID: String, allowAutoPresentUnlock: Bool = true) async {
+    func refreshStatus(userID: String) async {
         let startGeneration = generation
         errorMessage = nil
         noticeMessage = nil
@@ -62,20 +64,17 @@ final class VaultCoordinator {
 
         do {
             let remoteVault = try await apiClient.getVault()
-            guard !Task.isCancelled, generation == startGeneration else { return }
+            guard isActive(generation: startGeneration) else { return }
             if let storedKey {
                 state = .unlocked(vault: remoteVault, isSyncedToICloud: storedKey.isSyncedToICloud)
             } else {
                 state = .needsUnlock(remoteVault)
-                if allowAutoPresentUnlock && activeSheet == nil {
-                    activeSheet = .unlock
-                }
             }
         } catch .notFound {
-            guard !Task.isCancelled, generation == startGeneration else { return }
+            guard isActive(generation: startGeneration) else { return }
             state = .needsSetup
         } catch {
-            guard !Task.isCancelled, generation == startGeneration else { return }
+            guard isActive(generation: startGeneration) else { return }
             if let storedKey {
                 state = .unlocked(vault: nil, isSyncedToICloud: storedKey.isSyncedToICloud)
             } else {
@@ -118,53 +117,51 @@ final class VaultCoordinator {
                 wrappedMasterKey: wrapped.wrappedMasterKey
             )
         } catch let .proRequired(message) {
-            guard !Task.isCancelled, generation == startGeneration else { return false }
-            activeSheet = nil
-            onProRequired?(AppErrorMapper.message(for: APIError.proRequired(message), context: .vault))
+            guard isActive(generation: startGeneration) else { return false }
+            requestProUpgrade(message: message)
             return false
         } catch .alreadyExists {
-            guard !Task.isCancelled, generation == startGeneration else { return false }
-            await refreshStatus(userID: userID, allowAutoPresentUnlock: false)
-            guard !Task.isCancelled, generation == startGeneration else { return false }
+            guard isActive(generation: startGeneration) else { return false }
+            await refreshStatus(userID: userID)
+            guard isActive(generation: startGeneration) else { return false }
             errorMessage = "A vault already exists on your account. Enter your Recovery Key to unlock it."
             if case .needsUnlock = state {
                 activeSheet = .unlock
             }
             return false
         } catch {
-            guard !Task.isCancelled, generation == startGeneration else { return false }
+            guard isActive(generation: startGeneration) else { return false }
             errorMessage = AppErrorMapper.message(for: error, context: .vault)
             return false
         }
 
-        guard !Task.isCancelled, generation == startGeneration else { return false }
+        guard isActive(generation: startGeneration) else { return false }
 
-        // Always display the Recovery Key once the server persists the vault so the user cannot be locked out.
+        // Display the Recovery Key once the server persists the vault so the user cannot be locked out.
         pendingRecoveryKeyDisplay = recoveryKey.formatted
 
-        do {
-            try keyStore.saveKey(masterKey, for: userID, syncToICloud: syncToICloud)
-            state = .unlocked(vault: remoteVault, isSyncedToICloud: syncToICloud)
+        let savedLocally: Bool
+        let syncedToICloud: Bool
+        if (try? keyStore.saveKey(masterKey, for: userID, syncToICloud: syncToICloud)) != nil {
+            savedLocally = true
+            syncedToICloud = syncToICloud
+        } else if syncToICloud, (try? keyStore.saveKey(masterKey, for: userID, syncToICloud: false)) != nil {
+            savedLocally = true
+            syncedToICloud = false
+            noticeMessage = "Vault created. iCloud Keychain sync was unavailable, so the key was saved on this device only."
+        } else {
+            savedLocally = false
+            syncedToICloud = false
+        }
+
+        if savedLocally {
+            state = .unlocked(vault: remoteVault, isSyncedToICloud: syncedToICloud)
             await onVaultCreated?(userID)
-            return true
-        } catch {
-            if syncToICloud {
-                do {
-                    try keyStore.saveKey(masterKey, for: userID, syncToICloud: false)
-                    state = .unlocked(vault: remoteVault, isSyncedToICloud: false)
-                    noticeMessage = "Vault created. iCloud Keychain sync was unavailable, so the key was saved on this device only."
-                    await onVaultCreated?(userID)
-                    return true
-                } catch {
-                    state = .needsUnlock(remoteVault)
-                    noticeMessage = "Vault created. Save this Recovery Key now, then use it to unlock this device."
-                    return true
-                }
-            }
+        } else {
             state = .needsUnlock(remoteVault)
             noticeMessage = "Vault created. Save this Recovery Key now, then use it to unlock this device."
-            return true
         }
+        return true
     }
 
     @discardableResult
@@ -190,7 +187,7 @@ final class VaultCoordinator {
             do {
                 remoteVault = try await apiClient.getVault()
             } catch {
-                guard !Task.isCancelled, generation == startGeneration else { return false }
+                guard isActive(generation: startGeneration) else { return false }
                 if let cached = state.vaultInfo {
                     remoteVault = cached
                 } else {
@@ -198,7 +195,7 @@ final class VaultCoordinator {
                     return false
                 }
             }
-            guard !Task.isCancelled, generation == startGeneration else { return false }
+            guard isActive(generation: startGeneration) else { return false }
         } else if let cached = state.vaultInfo {
             remoteVault = cached
         } else {
@@ -257,11 +254,11 @@ final class VaultCoordinator {
             do {
                 currentVault = try await apiClient.getVault()
             } catch {
-                guard !Task.isCancelled, generation == startGeneration else { return false }
+                guard isActive(generation: startGeneration) else { return false }
                 errorMessage = AppErrorMapper.message(for: error, context: .vault)
                 return false
             }
-            guard !Task.isCancelled, generation == startGeneration else { return false }
+            guard isActive(generation: startGeneration) else { return false }
         }
 
         let newRecoveryKey = RecoveryKey.generate()
@@ -284,23 +281,22 @@ final class VaultCoordinator {
                 recoverySalt: rewrapped.recoverySalt,
                 wrappedMasterKey: rewrapped.wrappedMasterKey
             )
-            guard !Task.isCancelled, generation == startGeneration else { return false }
+            guard isActive(generation: startGeneration) else { return false }
             state = .unlocked(vault: updatedVault, isSyncedToICloud: storedKey.isSyncedToICloud)
             pendingRecoveryKeyDisplay = newRecoveryKey.formatted
             return true
         } catch let .proRequired(message) {
-            guard !Task.isCancelled, generation == startGeneration else { return false }
-            activeSheet = nil
-            onProRequired?(AppErrorMapper.message(for: APIError.proRequired(message), context: .vault))
+            guard isActive(generation: startGeneration) else { return false }
+            requestProUpgrade(message: message)
             return false
         } catch .failedPrecondition {
-            guard !Task.isCancelled, generation == startGeneration else { return false }
-            await refreshStatus(userID: userID, allowAutoPresentUnlock: false)
-            guard !Task.isCancelled, generation == startGeneration else { return false }
+            guard isActive(generation: startGeneration) else { return false }
+            await refreshStatus(userID: userID)
+            guard isActive(generation: startGeneration) else { return false }
             errorMessage = "Another device rotated your Recovery Key. Try rotating again."
             return false
         } catch {
-            guard !Task.isCancelled, generation == startGeneration else { return false }
+            guard isActive(generation: startGeneration) else { return false }
             errorMessage = AppErrorMapper.message(for: error, context: .vault)
             return false
         }
@@ -329,8 +325,16 @@ final class VaultCoordinator {
     }
 
     func presentUnlockIfNeeded() {
-        if case .needsUnlock = state, activeSheet == nil {
-            activeSheet = .unlock
+        guard !hasAutoPresentedUnlock, case .needsUnlock = state, activeSheet == nil else { return }
+        hasAutoPresentedUnlock = true
+        activeSheet = .unlock
+    }
+
+    func handleSheetDismissed() {
+        clearPendingRecoveryKey()
+        if let reason = pendingProRequiredReason {
+            pendingProRequiredReason = nil
+            onProRequired?(reason)
         }
     }
 
@@ -364,12 +368,28 @@ final class VaultCoordinator {
         generation &+= 1
         refreshTask?.cancel()
         refreshTask = nil
+        pendingProRequiredReason = nil
+        hasAutoPresentedUnlock = false
         state = .unknown
         isWorking = false
         errorMessage = nil
         noticeMessage = nil
         activeSheet = nil
         pendingRecoveryKeyDisplay = nil
+    }
+
+    private func isActive(generation startGeneration: UInt64) -> Bool {
+        !Task.isCancelled && generation == startGeneration
+    }
+
+    private func requestProUpgrade(message: String) {
+        let reason = AppErrorMapper.message(for: APIError.proRequired(message), context: .vault)
+        if activeSheet != nil {
+            pendingProRequiredReason = reason
+            activeSheet = nil
+        } else {
+            onProRequired?(reason)
+        }
     }
 
     private static let lockedVaultMessage = "Unlock your encryption vault on this device first."

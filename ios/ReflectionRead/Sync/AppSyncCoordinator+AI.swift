@@ -1,0 +1,463 @@
+import Foundation
+import OSLog
+import ReflectionReadCore
+import SwiftData
+
+extension AppSyncCoordinator {
+    func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] {
+        try await runAPICall { () async throws(APIError) in
+            try await self.apiClient.searchBooks(query: query, isbn: isbn, limit: limit)
+        }
+    }
+
+    func suggestSkills(
+        title: String,
+        author: String,
+        subjects: [String]
+    ) async throws(APIError) -> [String] {
+        guard let aiClient else {
+            return []
+        }
+        return try await runAPICall { () async throws(APIError) in
+            try await aiClient.suggestBookSkills(
+                title: title,
+                author: author,
+                subjects: subjects
+            )
+        }
+    }
+
+    func transcribeVoiceNote(
+        audioURL: URL,
+        durationSeconds: Int,
+        bookTitle: String,
+        bookAuthor: String,
+        preferOnDevice: Bool,
+        allowCloudAI: Bool
+    ) async -> VoiceTranscriptionOutcome {
+        let startSessionGeneration = sessionGeneration
+        let router = VoiceTranscriptionRouter(
+            onDeviceSpeech: speechTranscriber,
+            cloudAI: aiClient
+        )
+        let outcome = await router.transcribe(
+            audioURL: audioURL,
+            durationSeconds: durationSeconds,
+            bookTitle: bookTitle,
+            bookAuthor: bookAuthor,
+            preferOnDevice: preferOnDevice,
+            allowCloudAI: allowCloudAI
+        )
+        if case .failed(.unauthenticated) = outcome, sessionGeneration == startSessionGeneration {
+            await handleUnauthenticatedError()
+        }
+        return outcome
+    }
+
+    @discardableResult
+    func scheduleNoteSummary(
+        noteID: String,
+        content: String,
+        bookTitle: String,
+        bookAuthor: String,
+        onError: (@MainActor @Sendable (APIError) -> Void)? = nil
+    ) -> Task<Void, Never> {
+        cancelNoteSummary(noteID: noteID)
+
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return Task {}
+        }
+        guard let aiClient else {
+            onError?(.unavailable("AI summary service is not available."))
+            return Task {}
+        }
+
+        let token = beginNoteSummary(noteID: noteID)
+        let startSessionGeneration = sessionGeneration
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.finishNoteSummary(noteID: noteID, token: token) }
+
+            let summary: String
+            do throws(APIError) {
+                summary = try await aiClient.summarizeNote(
+                    SummarizeNoteInput(
+                        content: trimmed,
+                        bookTitle: bookTitle,
+                        bookAuthor: bookAuthor
+                    )
+                )
+            } catch .unauthenticated {
+                if self.sessionGeneration == startSessionGeneration {
+                    await self.handleUnauthenticatedError()
+                }
+                return
+            } catch {
+                guard !AppErrorMapper.isCancellation(error) else { return }
+                Self.logger.info("Note summary skipped: \(error.localizedDescription, privacy: .private)")
+                if self.noteSummaryTokens[noteID] == token {
+                    onError?(error)
+                }
+                return
+            }
+
+            guard !Task.isCancelled, self.noteSummaryTokens[noteID] == token else {
+                return
+            }
+
+            do {
+                try await self.performLocalMutation { syncEngine throws(APIError) in
+                    try await syncEngine.saveNoteSummaryLocally(
+                        noteID: noteID,
+                        summary: summary,
+                        expectedContent: content
+                    )
+                }
+            } catch {
+                Self.logger.error("Failed to store note AI summary locally: \(error.localizedDescription, privacy: .private)")
+            }
+        }
+        inFlightNoteSummaries[noteID] = task
+        return task
+    }
+
+    @discardableResult
+    func generateBookReflection(userBookID: String) async throws(APIError) -> String {
+        guard let aiClient else {
+            throw .unavailable("AI reflection service is not available.")
+        }
+
+        let input = try await buildReflectionInput(userBookID: userBookID)
+        let result = try await runAPICall { () async throws(APIError) in
+            try await aiClient.generateReflection(input)
+        }
+
+        return try await performLocalMutation { syncEngine throws(APIError) in
+            try await syncEngine.saveGeneratedReflectionLocally(
+                userBookID: userBookID,
+                result: result
+            )
+        }
+    }
+
+    func askBookNotes(
+        userBookID: String,
+        question: String,
+        history: [StatelessChatTurnInput] = []
+    ) async throws(APIError) -> AskBookNotesResult {
+        guard let aiClient else {
+            throw .unavailable("Ask My Notes service is not available.")
+        }
+
+        let input = try await buildAskBookNotesInput(
+            userBookID: userBookID,
+            question: question,
+            history: history
+        )
+        return try await runAPICall { () async throws(APIError) in
+            try await aiClient.askBookNotes(input)
+        }
+    }
+
+    @discardableResult
+    func refreshInsights(period: InsightsPeriodValue) async throws(APIError) -> String {
+        guard let aiClient else {
+            throw .unavailable("AI insights service is not available.")
+        }
+
+        let input = try await buildInsightInput(period: period)
+        let keyInsight = try await runAPICall { () async throws(APIError) in
+            try await aiClient.generateInsight(input)
+        }
+
+        _ = try await performLocalMutation { syncEngine throws(APIError) in
+            try await syncEngine.saveGeneratedInsightLocally(period: period, keyInsight: keyInsight)
+        }
+        return keyInsight
+    }
+
+    func runDetachedStorageRead<T: Sendable>(
+        failureMessage: String,
+        _ operation: @escaping @Sendable () throws(APIError) -> T
+    ) async throws(APIError) -> T {
+        let task = Task.detached(priority: .userInitiated) { () throws(APIError) -> T in
+            if Task.isCancelled {
+                throw .cancelled
+            }
+            return try operation()
+        }
+        do {
+            return try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+        } catch let apiError as APIError {
+            throw apiError
+        } catch is CancellationError {
+            throw .cancelled
+        } catch {
+            throw .localStorageFailed(failureMessage)
+        }
+    }
+
+    private func buildReflectionInput(userBookID: String) async throws(APIError) -> GenerateReflectionInput {
+        let container = modelContainer
+        return try await runDetachedStorageRead(
+            failureMessage: "Could not read book notes for reflection."
+        ) { () throws(APIError) -> GenerateReflectionInput in
+            let context = ModelContext(container)
+            let targetBookID = userBookID
+
+            let book: LocalBook
+            let notes: [LocalNote]
+            let allBooks: [LocalBook]
+            let allReflections: [LocalReflection]
+            let bookActions: [LocalReflectionAction]
+            let localProfile: LocalReaderProfile?
+            do {
+                guard let foundBook = try context.fetch(
+                    FetchDescriptor<LocalBook>(predicate: #Predicate { $0.id == targetBookID && $0.deletedAt == nil })
+                ).first else {
+                    throw APIError.notFound("Book not found locally.")
+                }
+                book = foundBook
+                notes = try context.fetch(
+                    FetchDescriptor<LocalNote>(
+                        predicate: #Predicate { $0.userBookID == targetBookID && $0.deletedAt == nil },
+                        sortBy: [SortDescriptor(\.createdAt, order: .forward)]
+                    )
+                )
+                allBooks = try context.fetch(
+                    FetchDescriptor<LocalBook>(predicate: #Predicate { $0.deletedAt == nil })
+                )
+                allReflections = try context.fetch(
+                    FetchDescriptor<LocalReflection>(
+                        predicate: #Predicate { $0.deletedAt == nil },
+                        sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]
+                    )
+                )
+                bookActions = try context.fetch(
+                    FetchDescriptor<LocalReflectionAction>(
+                        predicate: #Predicate { $0.userBookID == targetBookID && $0.deletedAt == nil },
+                        sortBy: [SortDescriptor(\.sortOrder, order: .forward)]
+                    )
+                )
+                localProfile = try context.fetch(FetchDescriptor<LocalReaderProfile>()).first
+            } catch let apiError as APIError {
+                throw apiError
+            } catch {
+                throw .localStorageFailed("Could not read book notes for reflection.")
+            }
+
+            let usableNotes = notes.compactMap { note -> StatelessBookNoteInput? in
+                let trimmed = note.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return nil }
+                return StatelessBookNoteInput(kind: note.kind, content: trimmed)
+            }
+            guard !usableNotes.isEmpty else {
+                throw .failedPrecondition("Add at least one note before generating a reflection.")
+            }
+
+            let booksByID = Dictionary(uniqueKeysWithValues: allBooks.map { ($0.id, $0) })
+            var seenPriorBookIDs: Set<String> = [userBookID]
+            var priorReflections: [StatelessPriorReflectionInput] = []
+            for reflection in allReflections where reflection.status == .ready {
+                guard priorReflections.count < 10 else { break }
+                guard let summary = reflection.summaryShort?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !summary.isEmpty,
+                      seenPriorBookIDs.insert(reflection.userBookID).inserted,
+                      let priorBook = booksByID[reflection.userBookID] else {
+                    continue
+                }
+                priorReflections.append(
+                    StatelessPriorReflectionInput(
+                        bookTitle: priorBook.title,
+                        bookAuthor: priorBook.author,
+                        summaryShort: summary
+                    )
+                )
+            }
+
+            let profileInput = StatelessReaderProfileInput(
+                displayName: localProfile?.displayName ?? "",
+                roleHeadline: localProfile?.roleHeadline ?? "",
+                bio: localProfile?.bio ?? "",
+                focusSkills: localProfile?.focusSkillNames ?? []
+            )
+
+            return GenerateReflectionInput(
+                profile: profileInput,
+                bookTitle: book.title,
+                bookAuthor: book.author,
+                bookSkills: book.skillNames,
+                notes: usableNotes,
+                priorReflections: priorReflections,
+                existingActions: bookActions.map(\.text)
+            )
+        }
+    }
+
+    private func buildAskBookNotesInput(
+        userBookID: String,
+        question: String,
+        history: [StatelessChatTurnInput]
+    ) async throws(APIError) -> AskBookNotesInput {
+        let validQuestion: String
+        switch AskMyNotesValidation.validateQuestion(question) {
+        case let .success(clean):
+            validQuestion = clean
+        case let .failure(validationError):
+            throw .invalidArgument(validationError.localizedDescription)
+        }
+
+        let container = modelContainer
+        return try await runDetachedStorageRead(
+            failureMessage: "Could not read book notes."
+        ) { () throws(APIError) -> AskBookNotesInput in
+            let context = ModelContext(container)
+            let targetBookID = userBookID
+            let book: LocalBook
+            let notes: [LocalNote]
+            do {
+                guard let foundBook = try context.fetch(
+                    FetchDescriptor<LocalBook>(predicate: #Predicate { $0.id == targetBookID && $0.deletedAt == nil })
+                ).first else {
+                    throw APIError.notFound("Book not found locally.")
+                }
+                book = foundBook
+                notes = try context.fetch(
+                    FetchDescriptor<LocalNote>(
+                        predicate: #Predicate { $0.userBookID == targetBookID && $0.deletedAt == nil },
+                        sortBy: [SortDescriptor(\.createdAt, order: .forward)]
+                    )
+                )
+            } catch let apiError as APIError {
+                throw apiError
+            } catch {
+                throw .localStorageFailed("Could not read book notes.")
+            }
+
+            let noteInputs = notes.map {
+                AskBookNoteInput(
+                    id: $0.id,
+                    kind: $0.kind,
+                    content: $0.content,
+                    createdAt: $0.createdAt
+                )
+            }
+            let boundedNotes = AskMyNotesValidation.selectNotesWithinBudget(noteInputs)
+            guard !boundedNotes.isEmpty else {
+                throw .failedPrecondition("Add at least one note before asking questions.")
+            }
+
+            return AskBookNotesInput(
+                bookTitle: book.title,
+                bookAuthor: book.author,
+                question: validQuestion,
+                notes: boundedNotes,
+                history: AskMyNotesValidation.normalizeHistory(history)
+            )
+        }
+    }
+
+    private func buildInsightInput(period: InsightsPeriodValue) async throws(APIError) -> GenerateInsightInput {
+        let container = modelContainer
+        let now = Date()
+        let calendar = Calendar.current
+        let currentYear = calendar.component(.year, from: now)
+
+        return try await runDetachedStorageRead(
+            failureMessage: "Could not read local reading data for insights."
+        ) { () throws(APIError) -> GenerateInsightInput in
+            let context = ModelContext(container)
+            let books: [LocalBook]
+            let actions: [LocalReflectionAction]
+            let reflections: [LocalReflection]
+            let localProfile: LocalReaderProfile?
+            do {
+                books = try context.fetch(FetchDescriptor<LocalBook>(predicate: #Predicate { $0.deletedAt == nil }))
+                actions = try context.fetch(FetchDescriptor<LocalReflectionAction>(predicate: #Predicate { $0.deletedAt == nil }))
+                reflections = try context.fetch(
+                    FetchDescriptor<LocalReflection>(
+                        predicate: #Predicate { $0.deletedAt == nil },
+                        sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]
+                    )
+                )
+                localProfile = try context.fetch(FetchDescriptor<LocalReaderProfile>()).first
+            } catch {
+                throw .localStorageFailed("Could not read local reading data for insights.")
+            }
+
+            let overview = InsightsLocalCalculator.compute(
+                books: books,
+                actions: actions,
+                snapshot: nil,
+                period: period,
+                year: currentYear,
+                now: now,
+                calendar: calendar
+            )
+
+            let booksByID = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
+            let recentBooks = books
+                .filter { $0.status == .read || $0.status == .reading }
+                .sorted { $0.updatedAt > $1.updatedAt }
+                .prefix(10)
+                .map { "\($0.title) by \($0.author)" }
+
+            var seenBookIDs: Set<String> = []
+            var periodReflections: [StatelessPriorReflectionInput] = []
+            for reflection in reflections where reflection.status == .ready {
+                guard periodReflections.count < 10 else { break }
+                let reflDate = reflection.generatedAt ?? reflection.updatedAt
+                let inPeriod: Bool = switch period {
+                case .all, .unspecified:
+                    true
+                case .threeMonths:
+                    (calendar.date(byAdding: .month, value: -3, to: now)).map { reflDate >= $0 } ?? true
+                case .year:
+                    calendar.component(.year, from: reflDate) == currentYear
+                }
+                guard inPeriod,
+                      let summary = reflection.summaryShort?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !summary.isEmpty,
+                      seenBookIDs.insert(reflection.userBookID).inserted,
+                      let book = booksByID[reflection.userBookID] else {
+                    continue
+                }
+                periodReflections.append(
+                    StatelessPriorReflectionInput(
+                        bookTitle: book.title,
+                        bookAuthor: book.author,
+                        summaryShort: summary
+                    )
+                )
+            }
+
+            guard !periodReflections.isEmpty || !recentBooks.isEmpty else {
+                throw .failedPrecondition("Add books and generate at least one reflection in this period first.")
+            }
+
+            return GenerateInsightInput(
+                period: period,
+                roleHeadline: localProfile?.roleHeadline ?? "",
+                focusSkills: localProfile?.focusSkillNames ?? [],
+                booksRead: Int32(overview.totals.books),
+                pagesRead: Int32(overview.totals.pages),
+                actionsCompleted: Int32(overview.totals.actionsCompleted),
+                themes: overview.themes.prefix(5).map {
+                    StatelessThemeShareInput(
+                        name: $0.name,
+                        percentage: Int32($0.percentage),
+                        bookCount: Int32($0.bookCount)
+                    )
+                },
+                recentBooks: recentBooks,
+                reflections: periodReflections
+            )
+        }
+    }
+}

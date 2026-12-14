@@ -28,7 +28,7 @@ struct LibraryShellView: View {
     let onUpgradeToPro: (String?) -> Void
     let onSelectProfile: () -> Void
     #if DEBUG
-    let launchPreviewMode: LaunchPreviewMode?
+    let previewInitialRoute: LibraryRoute?
     #endif
 
     @State private var selectedFilter: LibraryFilter = .reading
@@ -38,6 +38,7 @@ struct LibraryShellView: View {
     @State private var bookPendingDeletion: LocalBook?
     @State private var activeError: AppErrorPresentation?
 
+    #if DEBUG
     init(
         syncCoordinator: AppSyncCoordinator?,
         fallbackEntitlement: EntitlementInfo = EntitlementInfo(tier: .free, status: .active),
@@ -53,26 +54,27 @@ struct LibraryShellView: View {
         self.onRequestAIConsent = onRequestAIConsent
         self.onUpgradeToPro = onUpgradeToPro
         self.onSelectProfile = onSelectProfile
-        #if DEBUG
-        switch previewInitialRoute {
-        case .addBook:
-            self.launchPreviewMode = .addBook
-        case let .bookDetail(_, tab):
-            switch tab {
-            case .notes: self.launchPreviewMode = .bookNotes
-            case .quotes: self.launchPreviewMode = .bookQuotes
-            case .reflection: self.launchPreviewMode = .bookReflection
-            }
-        case .bookAskMyNotes:
-            self.launchPreviewMode = .bookAskMyNotes
-        case nil:
-            self.launchPreviewMode = nil
-        }
+        self.previewInitialRoute = previewInitialRoute
         _navigationPath = State(initialValue: previewInitialRoute.map { [$0] } ?? [])
-        #else
-        _navigationPath = State(initialValue: [])
-        #endif
     }
+    #else
+    init(
+        syncCoordinator: AppSyncCoordinator?,
+        fallbackEntitlement: EntitlementInfo = EntitlementInfo(tier: .free, status: .active),
+        hasAIConsent: Bool = true,
+        onRequestAIConsent: @escaping () -> Void = {},
+        onUpgradeToPro: @escaping (String?) -> Void = { _ in },
+        onSelectProfile: @escaping () -> Void
+    ) {
+        self.syncCoordinator = syncCoordinator
+        self.fallbackEntitlement = fallbackEntitlement
+        self.hasAIConsent = hasAIConsent
+        self.onRequestAIConsent = onRequestAIConsent
+        self.onUpgradeToPro = onUpgradeToPro
+        self.onSelectProfile = onSelectProfile
+        _navigationPath = State(initialValue: [])
+    }
+    #endif
 
     private var isPro: Bool {
         storedEntitlements.first?.isActivePro(at: Date()) ?? fallbackEntitlement.isActivePro(at: Date())
@@ -421,7 +423,7 @@ struct LibraryShellView: View {
             }
         )
         #if DEBUG
-        if launchPreviewMode == .addBook {
+        if previewInitialRoute == .addBook {
             viewModel.configurePreviewState()
         }
         #endif
