@@ -605,19 +605,12 @@ public actor SyncEngine {
                 maxSortOrder = max(maxSortOrder, action.sortOrder)
                 continue
             }
-            let actionKey = entityKey(.action, id: action.id)
-            let synced = action.recordVersion > 0 || action.syncSeq > 0 || inFlightOutboxEntityKeys.contains(actionKey)
-            action.deletedAt = timestamp
-            action.updatedAt = timestamp
-            try prunePendingOutbox(entityType: .action, entityID: action.id)
-            if synced {
-                try enqueueOutbox(
-                    entityType: .action,
-                    entityID: action.id,
-                    operation: .deleteRecord(entityType: .action, recordID: action.id),
-                    timestamp: timestamp
-                )
-            }
+            try softDeleteAndEnqueueRecord(
+                action,
+                entityType: .action,
+                recordID: action.id,
+                timestamp: timestamp
+            )
         }
 
         var nextSortOrder = maxSortOrder + 1
@@ -955,7 +948,7 @@ public actor SyncEngine {
     }
 
     public func syncNow(ignoreBackoff: Bool = false) async throws(APIError) -> SyncReport {
-        if let existing = inFlightSync {
+        while let existing = inFlightSync {
             do {
                 let report = try await awaitSyncTask(existing.task)
                 if !ignoreBackoff {
@@ -971,8 +964,8 @@ public actor SyncEngine {
                     throw error
                 }
             }
-            if let nextExisting = inFlightSync, nextExisting.token != existing.token {
-                return try await awaitSyncTask(nextExisting.task)
+            if inFlightSync?.token == existing.token {
+                break
             }
         }
 

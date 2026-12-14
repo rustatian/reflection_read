@@ -422,7 +422,7 @@ struct BookCoverFileStoreTests {
 
         #expect(result == nil)
         #expect(store.cachedCoverImage(localPath: nil, remoteURL: remoteURL, maxPixelSize: 210) == nil)
-        #expect(FileManager.default.fileExists(atPath: tempDir.appending(path: "RemoteCovers").path) == false)
+        #expect(FileManager.default.fileExists(atPath: tempDir.appending(path: "CoverCache").path) == false)
     }
 
     private func makeTempDirectory() -> URL {

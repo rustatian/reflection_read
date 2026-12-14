@@ -30,6 +30,7 @@ struct InsightsShellView: View {
     @State private var selectedPeriod: InsightsPeriodSelection = .year
     @State private var navigationPath: [InsightsRoute]
     @State private var isRefreshingInsight = false
+    @State private var insightRefreshTask: Task<Void, Never>?
     @State private var activeError: AppErrorPresentation?
 
     #if DEBUG
@@ -115,6 +116,10 @@ struct InsightsShellView: View {
                 }
             }
             .appErrorAlert($activeError, onUpgrade: onUpgradeToPro)
+            .onDisappear {
+                insightRefreshTask?.cancel()
+                insightRefreshTask = nil
+            }
         }
     }
 
@@ -238,11 +243,7 @@ struct InsightsShellView: View {
                 Spacer()
 
                 if hasAIConsent && syncCoordinator != nil {
-                    Button {
-                        Task {
-                            await triggerInsightRefresh()
-                        }
-                    } label: {
+                    Button(action: startInsightRefresh) {
                         if isRefreshingInsight {
                             ProgressView()
                                 .controlSize(.small)
@@ -315,11 +316,7 @@ struct InsightsShellView: View {
                         message: "Could not refresh your insight right now. Your reading totals stay up to date.",
                         style: .error,
                         retryTitle: "Try Again",
-                        onRetry: {
-                            Task {
-                                await triggerInsightRefresh()
-                            }
-                        }
+                        onRetry: startInsightRefresh
                     )
 
                 default:
@@ -375,27 +372,43 @@ struct InsightsShellView: View {
         .buttonStyle(.plain)
     }
 
-    private func triggerInsightRefresh() async {
+    private func startInsightRefresh() {
         guard !isRefreshingInsight, let syncCoordinator else { return }
         if !hasAIConsent {
             onRequestAIConsent()
             return
         }
 
+        insightRefreshTask?.cancel()
         activeError = nil
         isRefreshingInsight = true
-        defer { isRefreshingInsight = false }
+        let period = selectedPeriod.apiPeriod
+        insightRefreshTask = Task {
+            await runInsightRefresh(using: syncCoordinator, period: period)
+        }
+    }
+
+    private func runInsightRefresh(
+        using syncCoordinator: AppSyncCoordinator,
+        period: InsightsPeriodValue
+    ) async {
+        defer {
+            isRefreshingInsight = false
+            insightRefreshTask = nil
+        }
 
         do {
-            _ = try await syncCoordinator.refreshInsights(period: selectedPeriod.apiPeriod)
-        } catch .consentRequired {
+            _ = try await syncCoordinator.refreshInsights(period: period)
+        } catch APIError.consentRequired {
+            guard !Task.isCancelled else { return }
             onRequestAIConsent()
         } catch let error where error.isMonthlyQuotaExceeded {
+            guard !Task.isCancelled else { return }
             onUpgradeToPro(AppErrorMapper.message(for: error, context: .generateInsight))
         } catch {
-            guard !AppErrorMapper.isCancellation(error) else { return }
+            guard !Task.isCancelled, !AppErrorMapper.isCancellation(error) else { return }
             activeError = AppErrorMapper.map(error, context: .generateInsight)
-                .withRetry { await triggerInsightRefresh() }
+                .withRetry { startInsightRefresh() }
         }
     }
 }

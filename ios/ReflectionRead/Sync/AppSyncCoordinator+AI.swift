@@ -129,9 +129,14 @@ extension AppSyncCoordinator {
             throw .unavailable("AI reflection service is not available.")
         }
 
+        let startSessionGeneration = sessionGeneration
         let input = try await buildReflectionInput(userBookID: userBookID)
         let result = try await runAPICall { () async throws(APIError) in
             try await aiClient.generateReflection(input)
+        }
+
+        guard sessionGeneration == startSessionGeneration else {
+            throw .cancelled
         }
 
         return try await performLocalMutation { syncEngine throws(APIError) in
@@ -167,9 +172,14 @@ extension AppSyncCoordinator {
             throw .unavailable("AI insights service is not available.")
         }
 
+        let startSessionGeneration = sessionGeneration
         let input = try await buildInsightInput(period: period)
         let keyInsight = try await runAPICall { () async throws(APIError) in
             try await aiClient.generateInsight(input)
+        }
+
+        guard sessionGeneration == startSessionGeneration else {
+            throw .cancelled
         }
 
         _ = try await performLocalMutation { syncEngine throws(APIError) in

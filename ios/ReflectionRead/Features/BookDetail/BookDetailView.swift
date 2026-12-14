@@ -1167,7 +1167,7 @@ struct BookDetailView: View {
     }
 
     private func deleteNote(_ note: LocalNote) async {
-        if audioPlayer.playingNoteID == note.id {
+        if audioPlayer.playingNoteID == note.id || audioPlayer.loadingNoteID == note.id {
             audioPlayer.stop()
         }
         activeError = nil

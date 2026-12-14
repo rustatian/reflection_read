@@ -469,7 +469,7 @@ private actor RemoteCoverDownloadCoordinator {
         }
     }
 
-    func cancelAllDownloads() {
+    func cancelAllDownloads() async {
         let entries = Array(inFlight.values)
         inFlight.removeAll()
         for entry in entries {
@@ -477,6 +477,9 @@ private actor RemoteCoverDownloadCoordinator {
             for continuation in entry.waiters.values {
                 continuation.resume(returning: nil)
             }
+        }
+        for entry in entries {
+            _ = await entry.task.value
         }
     }
 

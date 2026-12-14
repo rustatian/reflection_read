@@ -83,7 +83,11 @@ struct AddBookView: View {
         }
         .task(id: selectedPhotoItem) {
             guard let selectedPhotoItem else { return }
-            defer { self.selectedPhotoItem = nil }
+            defer {
+                if self.selectedPhotoItem == selectedPhotoItem {
+                    self.selectedPhotoItem = nil
+                }
+            }
             do {
                 guard let data = try await selectedPhotoItem.loadTransferable(type: Data.self) else {
                     if !Task.isCancelled {
