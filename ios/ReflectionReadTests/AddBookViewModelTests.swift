@@ -225,8 +225,8 @@ struct AddBookViewModelTests {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
-            apiClient: OfflineLibraryStubAPIClient(),
-            mediaClient: NoopLibraryStubMediaClient(),
+            apiClient: AppStubAPIClient(),
+            mediaClient: AppStubMediaClient(),
             coverFileStore: coverStore,
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
@@ -285,8 +285,8 @@ struct AddBookViewModelTests {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
-            apiClient: OfflineLibraryStubAPIClient(),
-            mediaClient: NoopLibraryStubMediaClient(),
+            apiClient: AppStubAPIClient(),
+            mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
@@ -358,56 +358,4 @@ struct AddBookViewModelTests {
             context.fill(CGRect(x: 0, y: 0, width: 40, height: 60))
         }
     }
-}
-
-private actor TestAsyncGate {
-    private var started = false
-    private var resumed = false
-    private var startedWaiters: [CheckedContinuation<Void, Never>] = []
-    private var resumeWaiters: [CheckedContinuation<Void, Never>] = []
-
-    func signalStartedAndWaitToResume() async {
-        started = true
-        for waiter in startedWaiters {
-            waiter.resume()
-        }
-        startedWaiters.removeAll()
-
-        if resumed { return }
-        await withCheckedContinuation { continuation in
-            resumeWaiters.append(continuation)
-        }
-    }
-
-    func waitUntilStarted() async {
-        if started { return }
-        await withCheckedContinuation { continuation in
-            startedWaiters.append(continuation)
-        }
-    }
-
-    func resume() {
-        resumed = true
-        for waiter in resumeWaiters {
-            waiter.resume()
-        }
-        resumeWaiters.removeAll()
-    }
-}
-
-private struct OfflineLibraryStubAPIClient: APIClientProtocol {
-    func pushRecords(_ records: [PushRecordItemDTO]) async throws(APIError) -> PushRecordsResultDTO { throw .unavailable("offline") }
-    func pullRecords(cursor: Int64, limit: Int) async throws(APIError) -> PullRecordsPageDTO { throw .unavailable("offline") }
-    func initBlobUpload(blobID: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unavailable("offline") }
-    func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL { throw .unavailable("offline") }
-    func deleteBlob(blobID: String) async throws(APIError) { throw .unavailable("offline") }
-    func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { throw .unavailable("offline") }
-    func getMe() async throws(APIError) -> ReaderProfile { throw .unavailable("offline") }
-    func deleteMe() async throws(APIError) { throw .unavailable("offline") }
-    func syncBilling() async throws(APIError) -> BillingSyncResult { throw .unavailable("offline") }
-}
-
-private struct NoopLibraryStubMediaClient: MediaTransferClientProtocol {
-    func uploadFile(from localFileURL: URL, to upload: SignedUploadInfo) async throws(APIError) {}
-    func downloadFile(from remoteURL: URL, to destinationURL: URL) async throws(APIError) {}
 }

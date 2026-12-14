@@ -12,7 +12,35 @@ struct InsightsAndProfileTests {
         let roleHeadline: String
         let bio: String
         let focusSkills: [String]
+        let expectedDisplayName: String?
+        let expectedRoleHeadline: String?
+        let expectedBio: String?
+        let expectedFocusSkills: [String]?
         let expectedError: ProfileValidationError?
+
+        init(
+            name: String,
+            displayName: String,
+            roleHeadline: String,
+            bio: String,
+            focusSkills: [String],
+            expectedDisplayName: String? = nil,
+            expectedRoleHeadline: String? = nil,
+            expectedBio: String? = nil,
+            expectedFocusSkills: [String]? = nil,
+            expectedError: ProfileValidationError? = nil
+        ) {
+            self.name = name
+            self.displayName = displayName
+            self.roleHeadline = roleHeadline
+            self.bio = bio
+            self.focusSkills = focusSkills
+            self.expectedDisplayName = expectedDisplayName
+            self.expectedRoleHeadline = expectedRoleHeadline
+            self.expectedBio = expectedBio
+            self.expectedFocusSkills = expectedFocusSkills
+            self.expectedError = expectedError
+        }
 
         var testDescription: String { name }
     }
@@ -20,6 +48,7 @@ struct InsightsAndProfileTests {
     private struct ActionValidationCase: Sendable, CustomTestStringConvertible {
         let name: String
         let text: String
+        let expectedText: String?
         let expectedError: ActionValidationError?
 
         var testDescription: String { name }
@@ -29,10 +58,35 @@ struct InsightsAndProfileTests {
         ProfileValidationCase(
             name: "valid profile with trimmed fields and deduplicated focus skills",
             displayName: "  Olga  ",
-            roleHeadline: "HR leader · Book lover",
-            bio: "I read non-fiction books about leadership and habits.",
+            roleHeadline: "  HR leader · Book lover  ",
+            bio: "  I read non-fiction books about leadership and habits.  ",
             focusSkills: ["Leadership", " leadership ", "Habits"],
-            expectedError: nil
+            expectedDisplayName: "Olga",
+            expectedRoleHeadline: "HR leader · Book lover",
+            expectedBio: "I read non-fiction books about leadership and habits.",
+            expectedFocusSkills: ["Leadership", "Habits"]
+        ),
+        ProfileValidationCase(
+            name: "blank optional headline and bio normalize to nil",
+            displayName: "Olga",
+            roleHeadline: "   \n ",
+            bio: "\t ",
+            focusSkills: [],
+            expectedDisplayName: "Olga",
+            expectedRoleHeadline: nil,
+            expectedBio: nil,
+            expectedFocusSkills: []
+        ),
+        ProfileValidationCase(
+            name: "accepts exact maximum profile field lengths and 20 focus skills",
+            displayName: String(repeating: "a", count: 120),
+            roleHeadline: String(repeating: "h", count: 160),
+            bio: String(repeating: "b", count: 1_000),
+            focusSkills: (1...19).map { "Skill \($0)" } + [String(repeating: "s", count: 60)],
+            expectedDisplayName: String(repeating: "a", count: 120),
+            expectedRoleHeadline: String(repeating: "h", count: 160),
+            expectedBio: String(repeating: "b", count: 1_000),
+            expectedFocusSkills: (1...19).map { "Skill \($0)" } + [String(repeating: "s", count: 60)]
         ),
         ProfileValidationCase(
             name: "rejects empty display name",
@@ -133,9 +187,32 @@ struct InsightsAndProfileTests {
     ]
 
     private static let actionCases: [ActionValidationCase] = [
-        ActionValidationCase(name: "accepts valid trimmed action", text: "  Try give-first in next 1:1  ", expectedError: nil),
-        ActionValidationCase(name: "rejects empty action", text: " \n ", expectedError: .emptyText),
-        ActionValidationCase(name: "rejects action over 500 characters", text: String(repeating: "x", count: 501), expectedError: .textTooLong),
+        ActionValidationCase(
+            name: "accepts valid trimmed action",
+            text: "  Try give-first in next 1:1  ",
+            expectedText: "Try give-first in next 1:1",
+            expectedError: nil
+        ),
+        ActionValidationCase(
+            name: "accepts exact 500-scalar action",
+            text: String(repeating: "x", count: ActionFormValidator.maxActionLength),
+            expectedText: String(repeating: "x", count: ActionFormValidator.maxActionLength),
+            expectedError: nil
+        ),
+        ActionValidationCase(
+            name: "accepts multi-scalar emoji within 500-scalar budget",
+            text: String(repeating: "👨‍👩‍👧‍👦", count: 71),
+            expectedText: String(repeating: "👨‍👩‍👧‍👦", count: 71),
+            expectedError: nil
+        ),
+        ActionValidationCase(
+            name: "rejects multi-scalar emoji exceeding 500-scalar budget",
+            text: String(repeating: "👨‍👩‍👧‍👦", count: 72),
+            expectedText: nil,
+            expectedError: .textTooLong
+        ),
+        ActionValidationCase(name: "rejects empty action", text: " \n ", expectedText: nil, expectedError: .emptyText),
+        ActionValidationCase(name: "rejects action over 500 characters", text: String(repeating: "x", count: 501), expectedText: nil, expectedError: .textTooLong),
     ]
 
     @Test(arguments: profileCases)
@@ -147,8 +224,11 @@ struct InsightsAndProfileTests {
             focusSkills: testCase.focusSkills
         )
         switch (result, testCase.expectedError) {
-        case (.success, nil):
-            break
+        case let (.success(validated), nil):
+            #expect(validated.displayName == testCase.expectedDisplayName)
+            #expect(validated.roleHeadline == testCase.expectedRoleHeadline)
+            #expect(validated.bio == testCase.expectedBio)
+            #expect(validated.focusSkills == testCase.expectedFocusSkills)
         case let (.failure(error), expected?):
             #expect(error == expected)
         default:
@@ -173,8 +253,8 @@ struct InsightsAndProfileTests {
     private func validatesActionTextAgainstBackendLimits(_ testCase: ActionValidationCase) {
         let result = ActionFormValidator.validate(text: testCase.text)
         switch (result, testCase.expectedError) {
-        case (.success, nil):
-            break
+        case let (.success(trimmed), nil):
+            #expect(trimmed == testCase.expectedText)
         case let (.failure(error), expected?):
             #expect(error == expected)
         default:
@@ -294,6 +374,92 @@ struct InsightsAndProfileTests {
         )
         #expect(allTimeOverview.totals.books == 2)
         #expect(allTimeOverview.totals.pages == 664)
+    }
+
+    @Test
+    func localInsightsCalculatorDistributesLargestRemainderAndExcludesDeletedBookActions() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let now = try #require(calendar.date(from: DateComponents(year: 2026, month: 10, day: 15)))
+
+        let deletedBookID = "01950000-0000-7000-8000-000000000624"
+        let books = [
+            LocalBook(
+                id: "01950000-0000-7000-8000-000000000621",
+                title: "Book A",
+                author: "Author A",
+                status: .read,
+                skillNames: ["Alpha"],
+                finishedAt: now,
+                createdAt: now,
+                updatedAt: now
+            ),
+            LocalBook(
+                id: "01950000-0000-7000-8000-000000000622",
+                title: "Book B",
+                author: "Author B",
+                status: .read,
+                skillNames: ["Beta"],
+                finishedAt: now,
+                createdAt: now,
+                updatedAt: now
+            ),
+            LocalBook(
+                id: "01950000-0000-7000-8000-000000000623",
+                title: "Book C",
+                author: "Author C",
+                status: .read,
+                skillNames: ["Gamma"],
+                finishedAt: now,
+                createdAt: now,
+                updatedAt: now
+            ),
+            LocalBook(
+                id: deletedBookID,
+                title: "Deleted Book",
+                author: "Author D",
+                status: .read,
+                skillNames: ["DeletedTheme"],
+                finishedAt: now,
+                createdAt: now,
+                updatedAt: now,
+                deletedAt: now
+            ),
+        ]
+
+        let actions = [
+            LocalReflectionAction(
+                id: "01950000-0000-7000-8000-000000000631",
+                userBookID: books[0].id,
+                text: "Active book action",
+                isCompleted: true,
+                completedAt: now,
+                updatedAt: now
+            ),
+            LocalReflectionAction(
+                id: "01950000-0000-7000-8000-000000000632",
+                userBookID: deletedBookID,
+                text: "Action on soft-deleted book",
+                isCompleted: true,
+                completedAt: now,
+                updatedAt: now
+            ),
+        ]
+
+        let overview = InsightsLocalCalculator.compute(
+            books: books,
+            actions: actions,
+            snapshot: nil,
+            period: .year,
+            year: 2026,
+            now: now,
+            calendar: calendar
+        )
+
+        #expect(overview.themes.map(\.name) == ["Alpha", "Beta", "Gamma"])
+        #expect(overview.themes.map(\.percentage) == [34, 33, 33])
+        #expect(overview.themes.reduce(0) { $0 + $1.percentage } == 100)
+        #expect(overview.totals.actionsCompleted == 1)
     }
 
     private struct CalendarDay: Sendable {

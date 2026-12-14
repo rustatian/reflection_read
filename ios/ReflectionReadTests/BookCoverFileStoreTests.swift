@@ -46,34 +46,13 @@ struct BookCoverFileStoreTests {
         }
     }
 
-    private actor AsyncGate {
-        private var waiters: [CheckedContinuation<Void, Never>] = []
-        private var isOpen = false
-
-        func wait() async {
-            if isOpen { return }
-            await withCheckedContinuation { continuation in
-                waiters.append(continuation)
-            }
-        }
-
-        func open() {
-            isOpen = true
-            let pending = waiters
-            waiters.removeAll()
-            for continuation in pending {
-                continuation.resume()
-            }
-        }
-    }
-
     @Test
     func sourceKeyAndMaxPixelSizeIsolateMemoryCacheEntries() async throws {
         let tempDir = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let store = BookCoverFileStore(baseDirectory: tempDir)
-        let jpegData = try makeSolidJPEGData(width: 600, height: 900, color: .systemRed)
+        let jpegData = try TestImageHelpers.makeSolidJPEGData(width: 600, height: 900, color: .systemRed)
         let fileURL = try store.saveCustomCover(bookID: "book-isolation", jpegData: jpegData)
 
         let small = try #require(
@@ -103,7 +82,7 @@ struct BookCoverFileStoreTests {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let store = BookCoverFileStore(baseDirectory: tempDir)
-        let jpegData = try makeSolidJPEGData(width: 400, height: 600, color: .systemBlue)
+        let jpegData = try TestImageHelpers.makeSolidJPEGData(width: 400, height: 600, color: .systemBlue)
         let fileURL = try store.saveCustomCover(bookID: "book-mem-hit", jpegData: jpegData)
 
         let initial = await store.loadOrFetchCoverImage(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 210)
@@ -129,8 +108,8 @@ struct BookCoverFileStoreTests {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let store = BookCoverFileStore(baseDirectory: tempDir)
-        let redJPEG = try makeSolidJPEGData(width: 500, height: 750, color: .red)
-        let blueJPEG = try makeSolidJPEGData(width: 500, height: 750, color: .blue)
+        let redJPEG = try TestImageHelpers.makeSolidJPEGData(width: 500, height: 750, color: .red)
+        let blueJPEG = try TestImageHelpers.makeSolidJPEGData(width: 500, height: 750, color: .blue)
 
         let coverURL = try store.saveCustomCover(bookID: "book-overwrite", jpegData: redJPEG)
         _ = try #require(await store.loadOrFetchCoverImage(localPath: coverURL.path, remoteURL: nil, maxPixelSize: 162))
@@ -144,14 +123,14 @@ struct BookCoverFileStoreTests {
         let beforeOverwrite = try #require(
             await store.loadOrFetchCoverImage(localPath: coverURL.path, remoteURL: nil, maxPixelSize: 162)
         )
-        #expect(dominantChannel(of: beforeOverwrite) == .red)
+        #expect(TestImageHelpers.dominantChannel(of: beforeOverwrite) == .red)
 
         _ = try store.saveCustomCover(bookID: "book-overwrite", jpegData: blueJPEG)
         #expect(store.cachedCoverImage(localPath: coverURL.path, remoteURL: nil, maxPixelSize: 162) == nil)
         let afterOverwrite = try #require(
             await store.loadOrFetchCoverImage(localPath: coverURL.path, remoteURL: nil, maxPixelSize: 162)
         )
-        #expect(dominantChannel(of: afterOverwrite) == .blue)
+        #expect(TestImageHelpers.dominantChannel(of: afterOverwrite) == .blue)
 
         // Overwrite via saveAvatar must also evict cached avatar variants.
         let avatarURL = try store.saveAvatar(userID: "user-1", jpegData: redJPEG)
@@ -161,7 +140,7 @@ struct BookCoverFileStoreTests {
         let updatedAvatar = try #require(
             await store.loadOrFetchCoverImage(localPath: avatarURL.path, remoteURL: nil, maxPixelSize: 180)
         )
-        #expect(dominantChannel(of: updatedAvatar) == .blue)
+        #expect(TestImageHelpers.dominantChannel(of: updatedAvatar) == .blue)
     }
 
     @Test
@@ -169,7 +148,7 @@ struct BookCoverFileStoreTests {
         let tempDir = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let jpegData = try makeSolidJPEGData(width: 300, height: 450, color: .systemGreen)
+        let jpegData = try TestImageHelpers.makeSolidJPEGData(width: 300, height: 450, color: .systemGreen)
         let remoteURL = URL(string: "https://storage.googleapis.com/covers/wipe-\(UUID().uuidString).jpg")!
         StubCoverURLProtocol.handlers.withLock {
             $0[remoteURL.absoluteString] = { _ in (200, jpegData) }
@@ -201,7 +180,7 @@ struct BookCoverFileStoreTests {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let store = BookCoverFileStore(baseDirectory: tempDir)
-        let largeJPEG = try makeSolidJPEGData(width: 1200, height: 1800, color: .systemTeal)
+        let largeJPEG = try TestImageHelpers.makeSolidJPEGData(width: 1200, height: 1800, color: .systemTeal)
         let coverURL = try store.saveCustomCover(bookID: "book-bounds-\(maxPixelSize)", jpegData: largeJPEG)
 
         let diskThumb = try #require(
@@ -222,12 +201,12 @@ struct BookCoverFileStoreTests {
         let tempDir = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let jpegData = try makeSolidJPEGData(width: 600, height: 900, color: .systemOrange)
+        let jpegData = try TestImageHelpers.makeSolidJPEGData(width: 600, height: 900, color: .systemOrange)
         let baseString = "https://storage.googleapis.com/covers/dedup-\(UUID().uuidString).jpg"
         let urlSig1 = URL(string: "\(baseString)?sig=1")!
         let urlSig2 = URL(string: "\(baseString)?sig=2")!
-        let gate = AsyncGate()
-        let startedGate = AsyncGate()
+        let gate = TestAsyncGate()
+        let startedGate = TestAsyncGate()
         let requestCount = Mutex(0)
 
         StubCoverURLProtocol.handlers.withLock {
@@ -256,7 +235,7 @@ struct BookCoverFileStoreTests {
         }
         await startedGate.wait()
 
-        let cancelledStarted = AsyncGate()
+        let cancelledStarted = TestAsyncGate()
         let cancelledTask = Task {
             await cancelledStarted.open()
             return await store.loadOrFetchCoverImage(localPath: nil, remoteURL: urlSig1, maxPixelSize: 162)
@@ -287,8 +266,8 @@ struct BookCoverFileStoreTests {
         let tempDir = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let redLocalJPEG = try makeSolidJPEGData(width: 400, height: 600, color: .red)
-        let blueRemoteJPEG = try makeSolidJPEGData(width: 400, height: 600, color: .blue)
+        let redLocalJPEG = try TestImageHelpers.makeSolidJPEGData(width: 400, height: 600, color: .red)
+        let blueRemoteJPEG = try TestImageHelpers.makeSolidJPEGData(width: 400, height: 600, color: .blue)
         let remoteURL = URL(string: "https://storage.googleapis.com/covers/c1-regression-\(UUID().uuidString).jpg")!
         StubCoverURLProtocol.handlers.withLock {
             $0[remoteURL.absoluteString] = { _ in (200, blueRemoteJPEG) }
@@ -301,7 +280,7 @@ struct BookCoverFileStoreTests {
         let remoteImage = try #require(
             await store.loadOrFetchCoverImage(localPath: nil, remoteURL: remoteURL, maxPixelSize: 342)
         )
-        #expect(dominantChannel(of: remoteImage) == .blue)
+        #expect(TestImageHelpers.dominantChannel(of: remoteImage) == .blue)
 
         let localCoverURL = try store.saveCustomCover(bookID: "book-c1", jpegData: redLocalJPEG)
         #expect(
@@ -335,7 +314,7 @@ struct BookCoverFileStoreTests {
         let resolvedLocal = try #require(
             await store.loadOrFetchCoverImage(localPath: localCoverURL.path, remoteURL: remoteURL, maxPixelSize: 342)
         )
-        #expect(dominantChannel(of: resolvedLocal) == .red)
+        #expect(TestImageHelpers.dominantChannel(of: resolvedLocal) == .red)
 
         let nonStandardizedPath = localCoverURL
             .deletingLastPathComponent()
@@ -350,7 +329,7 @@ struct BookCoverFileStoreTests {
                 store: store
             )
         )
-        #expect(dominantChannel(of: cachedFromNormalizedPath) == .red)
+        #expect(TestImageHelpers.dominantChannel(of: cachedFromNormalizedPath) == .red)
     }
 
     @Test
@@ -359,7 +338,7 @@ struct BookCoverFileStoreTests {
         let tempDir = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let jpegData = try makeSolidJPEGData(width: 300, height: 450, color: .systemPurple)
+        let jpegData = try TestImageHelpers.makeSolidJPEGData(width: 300, height: 450, color: .systemPurple)
         let remoteURL = URL(string: "https://storage.googleapis.com/covers/fallback-\(UUID().uuidString).jpg")!
         StubCoverURLProtocol.handlers.withLock {
             $0[remoteURL.absoluteString] = { _ in (200, jpegData) }
@@ -378,6 +357,74 @@ struct BookCoverFileStoreTests {
         #expect(store.cachedCoverImage(localPath: missingPath, remoteURL: remoteURL, maxPixelSize: 210) != nil)
     }
 
+    @Test
+    func normalizeCoverJPEGDownscalesOversizedImageAndRejectsCorruptData() throws {
+        let oversized = try TestImageHelpers.makeSolidJPEGData(width: 2400, height: 1600, color: .systemIndigo)
+        let normalized = try #require(BookCoverFileStore.normalizeCoverJPEG(from: oversized))
+        let decoded = try #require(UIImage(data: normalized))
+        let pixels = pixelDimensions(of: decoded)
+        #expect(max(pixels.width, pixels.height) == 800)
+        #expect(BookCoverFileStore.normalizeCoverJPEG(from: Data("not-an-image".utf8)) == nil)
+    }
+
+    @Test(arguments: [404, 500, 200])
+    func remoteCoverDownloadRejectsHTTPErrorsAndCorruptPayloadsWithoutCaching(statusCode: Int) async {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let payload = statusCode == 200 ? Data("corrupt-image-bytes".utf8) : Data()
+        let remoteURL = URL(string: "https://storage.googleapis.com/covers/bad-\(statusCode)-\(UUID().uuidString).jpg")!
+        StubCoverURLProtocol.handlers.withLock {
+            $0[remoteURL.absoluteString] = { _ in (statusCode, payload) }
+        }
+        defer {
+            StubCoverURLProtocol.handlers.withLock { _ = $0.removeValue(forKey: remoteURL.absoluteString) }
+        }
+
+        let store = BookCoverFileStore(baseDirectory: tempDir, urlSession: makeStubSession())
+        let image = await store.loadOrFetchCoverImage(localPath: nil, remoteURL: remoteURL, maxPixelSize: 210)
+        #expect(image == nil)
+        #expect(store.cachedCoverImage(localPath: nil, remoteURL: remoteURL, maxPixelSize: 210) == nil)
+    }
+
+    @Test
+    func wipeAllStoredCoversCancelsInFlightRemoteDownload() async throws {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let jpegData = try TestImageHelpers.makeSolidJPEGData(width: 300, height: 450, color: .systemGreen)
+        let remoteURL = URL(string: "https://storage.googleapis.com/covers/wipe-inflight-\(UUID().uuidString).jpg")!
+        let startedGate = TestAsyncGate()
+        let releaseGate = TestAsyncGate()
+        StubCoverURLProtocol.handlers.withLock {
+            $0[remoteURL.absoluteString] = { _ in
+                await startedGate.open()
+                await releaseGate.wait()
+                return (200, jpegData)
+            }
+        }
+        defer {
+            StubCoverURLProtocol.handlers.withLock { _ = $0.removeValue(forKey: remoteURL.absoluteString) }
+        }
+
+        let store = BookCoverFileStore(baseDirectory: tempDir, urlSession: makeStubSession())
+        let downloadTask = Task {
+            await store.loadOrFetchCoverImage(localPath: nil, remoteURL: remoteURL, maxPixelSize: 210)
+        }
+        await startedGate.wait()
+
+        let wipeTask = Task {
+            await store.wipeAllStoredCovers()
+        }
+        await releaseGate.open()
+        await wipeTask.value
+        let result = await downloadTask.value
+
+        #expect(result == nil)
+        #expect(store.cachedCoverImage(localPath: nil, remoteURL: remoteURL, maxPixelSize: 210) == nil)
+        #expect(FileManager.default.fileExists(atPath: tempDir.appending(path: "RemoteCovers").path) == false)
+    }
+
     private func makeTempDirectory() -> URL {
         FileManager.default.temporaryDirectory
             .appending(path: "book-cover-store-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -389,49 +436,10 @@ struct BookCoverFileStoreTests {
         return URLSession(configuration: config)
     }
 
-    private func makeSolidJPEGData(width: Int, height: Int, color: UIColor) throws -> Data {
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
-        let image = renderer.image { context in
-            color.setFill()
-            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        }
-        return try #require(image.jpegData(compressionQuality: 0.9))
-    }
-
     private func pixelDimensions(of image: UIImage) -> (width: Int, height: Int) {
         if let cgImage = image.cgImage {
             return (cgImage.width, cgImage.height)
         }
         return (Int(image.size.width * image.scale), Int(image.size.height * image.scale))
-    }
-
-    private enum Channel {
-        case red
-        case blue
-        case other
-    }
-
-    private func dominantChannel(of image: UIImage) -> Channel {
-        guard let cgImage = image.cgImage else { return .other }
-        var pixel: [UInt8] = [0, 0, 0, 0]
-        guard let context = CGContext(
-            data: &pixel,
-            width: 1,
-            height: 1,
-            bitsPerComponent: 8,
-            bytesPerRow: 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return .other
-        }
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        let r = pixel[0]
-        let b = pixel[2]
-        if r > 200 && b < 60 { return .red }
-        if b > 200 && r < 60 { return .blue }
-        return .other
     }
 }

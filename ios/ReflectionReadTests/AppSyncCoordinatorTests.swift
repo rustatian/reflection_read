@@ -23,11 +23,11 @@ struct AppSyncCoordinatorTests {
         let coverStore = BookCoverFileStore(baseDirectory: tempDir)
         let savedCover = try coverStore.saveCustomCover(bookID: "01950000-0000-7000-8000-000000000901", jpegData: Data([0xFF, 0xD8]))
 
-        let keyStore = StaticTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
+        let keyStore = AppTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
-            apiClient: UnauthenticatedStubAPIClient(),
-            mediaClient: NoopStubMediaClient(),
+            apiClient: AppStubAPIClient(defaultError: .unauthenticated),
+            mediaClient: AppStubMediaClient(),
             vaultKeyStore: keyStore,
             initialUserID: Self.testUserID,
             coverFileStore: coverStore,
@@ -60,11 +60,11 @@ struct AppSyncCoordinatorTests {
         )
         let authClient = AppMockAuthClient()
         let tokenCoordinator = SessionTokenCoordinator(tokenStore: tokenStore, authClient: authClient)
-        let keyStore = StaticTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
+        let keyStore = AppTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
-            apiClient: UnauthenticatedStubAPIClient(),
-            mediaClient: NoopStubMediaClient(),
+            apiClient: AppStubAPIClient(defaultError: .unauthenticated),
+            mediaClient: AppStubMediaClient(),
             vaultKeyStore: keyStore,
             initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
@@ -119,7 +119,7 @@ struct AppSyncCoordinatorTests {
             modelContainer: container,
             apiClient: recorder,
             aiClient: recorder,
-            mediaClient: NoopStubMediaClient(),
+            mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
@@ -162,7 +162,7 @@ struct AppSyncCoordinatorTests {
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
             apiClient: RecordingSyncAndAiClient(),
-            mediaClient: NoopStubMediaClient(),
+            mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
@@ -197,11 +197,11 @@ struct AppSyncCoordinatorTests {
             aiConsentAt: nil
         )
         let recorder = RecordingSyncAndAiClient(pulledProfile: remoteRevokedProfile)
-        let keyStore = StaticTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
+        let keyStore = AppTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
             apiClient: recorder,
-            mediaClient: NoopStubMediaClient(),
+            mediaClient: AppStubMediaClient(),
             vaultKeyStore: keyStore,
             initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
@@ -240,7 +240,7 @@ struct AppSyncCoordinatorTests {
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
             apiClient: recorder,
-            mediaClient: NoopStubMediaClient(),
+            mediaClient: AppStubMediaClient(),
             vaultKeyStore: nil,
             initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
@@ -276,8 +276,8 @@ struct AppSyncCoordinatorTests {
         var unauthenticatedCalls = 0
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
-            apiClient: UnauthenticatedStubAPIClient(),
-            mediaClient: NoopStubMediaClient(),
+            apiClient: AppStubAPIClient(defaultError: .unauthenticated),
+            mediaClient: AppStubMediaClient(),
             vaultKeyStore: nil,
             initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
@@ -326,7 +326,7 @@ struct AppSyncCoordinatorTests {
             modelContainer: container,
             apiClient: recorder,
             aiClient: recorder,
-            mediaClient: NoopStubMediaClient(),
+            mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
@@ -402,7 +402,7 @@ struct AppSyncCoordinatorTests {
             modelContainer: container,
             apiClient: recorder,
             aiClient: recorder,
-            mediaClient: NoopStubMediaClient(),
+            mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
@@ -470,7 +470,7 @@ struct AppSyncCoordinatorTests {
             modelContainer: container,
             apiClient: recorder,
             aiClient: recorder,
-            mediaClient: NoopStubMediaClient(),
+            mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
@@ -528,7 +528,7 @@ struct AppSyncCoordinatorTests {
             modelContainer: container,
             apiClient: recorder,
             aiClient: recorder,
-            mediaClient: NoopStubMediaClient(),
+            mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
@@ -596,7 +596,7 @@ struct AppSyncCoordinatorTests {
             modelContainer: container,
             apiClient: recorder,
             aiClient: recorder,
-            mediaClient: NoopStubMediaClient(),
+            mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
@@ -656,7 +656,7 @@ struct AppSyncCoordinatorTests {
             modelContainer: container,
             apiClient: recorder,
             aiClient: recorder,
-            mediaClient: NoopStubMediaClient(),
+            mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
@@ -707,7 +707,7 @@ struct AppSyncCoordinatorTests {
             modelContainer: container,
             apiClient: recorder,
             aiClient: recorder,
-            mediaClient: NoopStubMediaClient(),
+            mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
@@ -829,7 +829,7 @@ struct AppSyncCoordinatorTests {
             modelContainer: container,
             apiClient: recorder,
             aiClient: recorder,
-            mediaClient: NoopStubMediaClient(),
+            mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
@@ -894,7 +894,7 @@ struct AppSyncCoordinatorTests {
             modelContainer: container,
             apiClient: recorder,
             aiClient: recorder,
-            mediaClient: NoopStubMediaClient(),
+            mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
@@ -952,7 +952,7 @@ struct AppSyncCoordinatorTests {
             modelContainer: container,
             apiClient: recorder,
             aiClient: recorder,
-            mediaClient: NoopStubMediaClient(),
+            mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
@@ -986,8 +986,8 @@ struct AppSyncCoordinatorTests {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let coverStore = BookCoverFileStore(baseDirectory: tempDir)
-        let redJPEG = try makeSolidJPEGData(width: 400, height: 600, color: .red)
-        let blueJPEG = try makeSolidJPEGData(width: 400, height: 600, color: .blue)
+        let redJPEG = try TestImageHelpers.makeSolidJPEGData(width: 400, height: 600, color: .red)
+        let blueJPEG = try TestImageHelpers.makeSolidJPEGData(width: 400, height: 600, color: .blue)
 
         let existingCoverURL = try coverStore.saveCustomCover(bookID: overwriteBookID, jpegData: redJPEG)
         let existingAvatarURL = try coverStore.saveAvatar(userID: Self.testUserID, jpegData: redJPEG)
@@ -1001,8 +1001,8 @@ struct AppSyncCoordinatorTests {
         let cachedAvatarBefore = try #require(
             await coverStore.loadOrFetchCoverImage(localPath: existingAvatarURL.path, remoteURL: nil, maxPixelSize: 162)
         )
-        #expect(dominantColorChannel(of: cachedCoverBefore) == .red)
-        #expect(dominantColorChannel(of: cachedAvatarBefore) == .red)
+        #expect(TestImageHelpers.dominantChannel(of: cachedCoverBefore) == .red)
+        #expect(TestImageHelpers.dominantChannel(of: cachedAvatarBefore) == .red)
         #expect(coverStore.cachedCoverImage(localPath: existingCoverURL.path, remoteURL: nil, maxPixelSize: 162) != nil)
         #expect(coverStore.cachedCoverImage(localPath: existingAvatarURL.path, remoteURL: nil, maxPixelSize: 162) != nil)
 
@@ -1039,14 +1039,14 @@ struct AppSyncCoordinatorTests {
             URL(string: "https://storage.example.invalid/\(freshCoverBlobID)")!: encFreshCoverURL,
             URL(string: "https://storage.example.invalid/\(avatarBlobID)")!: encAvatarURL,
         ]
-        let apiClient = StubBlobDownloadAPIClient { blobID in
+        let apiClient = AppStubAPIClient(blobDownloadURLHandler: { blobID in
             SignedBlobDownloadURL(
                 downloadURL: URL(string: "https://storage.example.invalid/\(blobID)")!,
                 expiresAt: Date().addingTimeInterval(300)
             )
-        }
-        let mediaClient = StubBlobMediaClient(encryptedFilesByURL: encryptedFilesByURL)
-        let keyStore = StaticTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
+        })
+        let mediaClient = AppStubMediaClient(encryptedFilesByURL: encryptedFilesByURL)
+        let keyStore = AppTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
             apiClient: apiClient,
@@ -1064,7 +1064,7 @@ struct AppSyncCoordinatorTests {
         let updatedCover = try #require(
             await coverStore.loadOrFetchCoverImage(localPath: overwrittenCoverURL.path, remoteURL: nil, maxPixelSize: 162)
         )
-        #expect(dominantColorChannel(of: updatedCover) == .blue)
+        #expect(TestImageHelpers.dominantChannel(of: updatedCover) == .blue)
 
         let overwrittenAvatarURL = try await coordinator.downloadAvatar(userID: Self.testUserID, blobID: avatarBlobID)
         #expect(overwrittenAvatarURL.standardizedFileURL == existingAvatarURL.standardizedFileURL)
@@ -1072,13 +1072,13 @@ struct AppSyncCoordinatorTests {
         let updatedAvatar = try #require(
             await coverStore.loadOrFetchCoverImage(localPath: overwrittenAvatarURL.path, remoteURL: nil, maxPixelSize: 162)
         )
-        #expect(dominantColorChannel(of: updatedAvatar) == .blue)
+        #expect(TestImageHelpers.dominantChannel(of: updatedAvatar) == .blue)
 
         let freshCoverURL = try await coordinator.downloadCustomCover(bookID: freshBookID, blobID: freshCoverBlobID)
         let freshCover = try #require(
             await coverStore.loadOrFetchCoverImage(localPath: freshCoverURL.path, remoteURL: nil, maxPixelSize: 162)
         )
-        #expect(dominantColorChannel(of: freshCover) == .blue)
+        #expect(TestImageHelpers.dominantChannel(of: freshCover) == .blue)
 
         let readContext = ModelContext(container)
         let storedFreshBook = try #require(
@@ -1086,104 +1086,6 @@ struct AppSyncCoordinatorTests {
         )
         #expect(storedFreshBook.customCoverLocalPath == freshCoverURL.path)
     }
-
-    private func makeSolidJPEGData(width: Int, height: Int, color: UIColor) throws -> Data {
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
-        let image = renderer.image { context in
-            color.setFill()
-            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        }
-        return try #require(image.jpegData(compressionQuality: 0.9))
-    }
-
-    private enum ColorChannel {
-        case red
-        case blue
-        case other
-    }
-
-    private func dominantColorChannel(of image: UIImage) -> ColorChannel {
-        guard let cgImage = image.cgImage else { return .other }
-        var pixel: [UInt8] = [0, 0, 0, 0]
-        guard let context = CGContext(
-            data: &pixel,
-            width: 1,
-            height: 1,
-            bitsPerComponent: 8,
-            bytesPerRow: 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return .other
-        }
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        let r = pixel[0]
-        let b = pixel[2]
-        if r > 200 && b < 60 { return .red }
-        if b > 200 && r < 60 { return .blue }
-        return .other
-    }
-}
-
-private struct StubBlobDownloadAPIClient: APIClientProtocol {
-    let downloadURLHandler: @Sendable (String) async throws(APIError) -> SignedBlobDownloadURL
-
-    func pushRecords(_ records: [PushRecordItemDTO]) async throws(APIError) -> PushRecordsResultDTO { throw .unavailable("unused") }
-    func pullRecords(cursor: Int64, limit: Int) async throws(APIError) -> PullRecordsPageDTO { throw .unavailable("unused") }
-    func initBlobUpload(blobID: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unavailable("unused") }
-    func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL {
-        try await downloadURLHandler(blobID)
-    }
-    func deleteBlob(blobID: String) async throws(APIError) {}
-    func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { [] }
-    func getMe() async throws(APIError) -> ReaderProfile { throw .unavailable("unused") }
-    func deleteMe() async throws(APIError) {}
-    func syncBilling() async throws(APIError) -> BillingSyncResult { throw .unavailable("unused") }
-}
-
-private struct StubBlobMediaClient: MediaTransferClientProtocol {
-    let encryptedFilesByURL: [URL: URL]
-
-    func uploadFile(from localFileURL: URL, to upload: SignedUploadInfo) async throws(APIError) {}
-    func downloadFile(from remoteURL: URL, to destinationURL: URL) async throws(APIError) {
-        guard let sourceURL = encryptedFilesByURL[remoteURL] else {
-            throw .notFound("Missing encrypted stub blob")
-        }
-        let data: Data
-        do {
-            data = try Data(contentsOf: sourceURL)
-            try data.write(to: destinationURL, options: .atomic)
-        } catch {
-            throw .mediaTransferFailed(500)
-        }
-    }
-}
-
-private struct StaticTestVaultKeyStore: VaultKeyStore {
-    let userID: String
-    let masterKey: Data
-
-    func loadKey(for userID: String) throws(VaultError) -> VaultStoredKey? {
-        guard userID.lowercased() == self.userID.lowercased() else { return nil }
-        return VaultStoredKey(masterKeyData: masterKey, isSyncedToICloud: false)
-    }
-
-    func saveKey(_ masterKeyData: Data, for userID: String, syncToICloud: Bool) throws(VaultError) {}
-    func deleteKey(for userID: String, includeICloud: Bool) throws(VaultError) {}
-}
-
-private struct UnauthenticatedStubAPIClient: APIClientProtocol {
-    func pushRecords(_ records: [PushRecordItemDTO]) async throws(APIError) -> PushRecordsResultDTO { throw .unauthenticated }
-    func pullRecords(cursor: Int64, limit: Int) async throws(APIError) -> PullRecordsPageDTO { throw .unauthenticated }
-    func initBlobUpload(blobID: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unauthenticated }
-    func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL { throw .unauthenticated }
-    func deleteBlob(blobID: String) async throws(APIError) { throw .unauthenticated }
-    func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { throw .unauthenticated }
-    func getMe() async throws(APIError) -> ReaderProfile { throw .unauthenticated }
-    func deleteMe() async throws(APIError) { throw .unauthenticated }
-    func syncBilling() async throws(APIError) -> BillingSyncResult { throw .unauthenticated }
 }
 
 private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
@@ -1299,9 +1201,4 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
             insufficientNotes: false
         )
     }
-}
-
-private struct NoopStubMediaClient: MediaTransferClientProtocol {
-    func uploadFile(from localFileURL: URL, to upload: SignedUploadInfo) async throws(APIError) {}
-    func downloadFile(from remoteURL: URL, to destinationURL: URL) async throws(APIError) {}
 }

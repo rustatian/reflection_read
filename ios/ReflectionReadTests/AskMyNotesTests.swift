@@ -171,16 +171,28 @@ struct AskMyNotesTests {
     }
 
     @Test
-    func clipsSingleOversizedNewestNoteToTotalBudget() {
-        let oversized = String(repeating: "x", count: 50)
-        let selected = AskMyNotesValidation.selectNotesWithinBudget(
-            [AskBookNoteInput(id: "big", kind: .text, content: oversized, createdAt: Date())],
+    func clipsSingleOversizedNewestNoteByUnicodeScalarBudget() {
+        let oversizedASCII = String(repeating: "x", count: 50)
+        let asciiSelected = AskMyNotesValidation.selectNotesWithinBudget(
+            [AskBookNoteInput(id: "big", kind: .text, content: oversizedASCII, createdAt: Date())],
             maxCount: 5,
             maxTotalCharacters: 20
         )
 
-        #expect(selected.count == 1)
-        #expect(selected.first?.content.count == 20)
+        #expect(asciiSelected.count == 1)
+        #expect(asciiSelected.first?.content.unicodeScalars.count == 20)
+
+        let familyEmoji = "👨‍👩‍👧‍👦"
+        let oversizedEmoji = String(repeating: familyEmoji, count: 5)
+        let emojiSelected = AskMyNotesValidation.selectNotesWithinBudget(
+            [AskBookNoteInput(id: "emoji", kind: .text, content: oversizedEmoji, createdAt: Date())],
+            maxCount: 5,
+            maxTotalCharacters: 14
+        )
+
+        #expect(emojiSelected.count == 1)
+        #expect(emojiSelected.first?.content == String(repeating: familyEmoji, count: 2))
+        #expect(emojiSelected.first?.content.unicodeScalars.count == 14)
     }
 
     struct HistoryTrimCase: Sendable, CustomTestStringConvertible {
@@ -219,6 +231,40 @@ struct AskMyNotesTests {
             maxTurnChars: 6,
             maxTotalChars: 11,
             expectedContents: ["123456", "abcde"]
+        ),
+        HistoryTrimCase(
+            name: "clips multi-scalar emoji turn using unicode scalar count",
+            turns: [
+                StatelessChatTurnInput(role: .user, content: String(repeating: "👨‍👩‍👧‍👦", count: 4)),
+            ],
+            maxTurns: 8,
+            maxTurnChars: 14,
+            maxTotalChars: 100,
+            expectedContents: [String(repeating: "👨‍👩‍👧‍👦", count: 2)]
+        ),
+        HistoryTrimCase(
+            name: "returns empty array when maxTurns is zero",
+            turns: [StatelessChatTurnInput(role: .user, content: "Hello")],
+            maxTurns: 0,
+            maxTurnChars: 100,
+            maxTotalChars: 100,
+            expectedContents: []
+        ),
+        HistoryTrimCase(
+            name: "returns empty array when maxTurnChars is zero",
+            turns: [StatelessChatTurnInput(role: .user, content: "Hello")],
+            maxTurns: 4,
+            maxTurnChars: 0,
+            maxTotalChars: 100,
+            expectedContents: []
+        ),
+        HistoryTrimCase(
+            name: "returns empty array when maxTotalChars is zero",
+            turns: [StatelessChatTurnInput(role: .user, content: "Hello")],
+            maxTurns: 4,
+            maxTurnChars: 100,
+            maxTotalChars: 0,
+            expectedContents: []
         ),
     ])
     func normalizesChatHistoryWithinBudget(_ testCase: HistoryTrimCase) {
