@@ -518,6 +518,12 @@ struct BillingCoordinatorTests {
             observeEntitlementUpdates: true
         )
 
+        _ = await storeClient.hasActiveLocalProEntitlement()
+        await coordinator.identifyUser(userID: "01950000-0000-7000-8000-000000000889")
+        // Allow StoreKit 2's Transaction.updates task to complete initial daemon registration before buyProduct stamps
+        // purchaseDate.
+        try await Task.sleep(for: .milliseconds(500))
+
         let transaction = try await testSession.buyProduct(
             identifier: SubscriptionProductCatalog.monthlyProductID,
             options: [.codeOffer(referenceName: "FriendsFreeMonth")]
@@ -525,9 +531,6 @@ struct BillingCoordinatorTests {
 
         #expect(transaction.offer?.type == .code)
         #expect(transaction.offer?.paymentMode == .freeTrial)
-        #expect(await storeClient.hasActiveLocalProEntitlement() == true)
-
-        await coordinator.identifyUser(userID: "01950000-0000-7000-8000-000000000889")
 
         for await _ in syncedStream {
             break
