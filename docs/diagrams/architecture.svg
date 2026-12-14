@@ -48,7 +48,7 @@
   <rect x="28" y="106" width="296" height="162" rx="10" fill="#ffffff" stroke="#96c7b1" stroke-width="1.5"/>
   <path d="M 28 116 Q 28 106 38 106 L 314 106 Q 324 106 324 116 L 324 134 L 28 134 Z" fill="#e7f5ed"/>
   <text x="42" y="124" class="sans card-title" fill="#1b6e42">iOS App (SwiftUI + SwiftData)</text>
-  <text x="310" y="124" text-anchor="end" class="mono" font-size="9.5" fill="#1b6e42">gRPC / h2c</text>
+  <text x="310" y="124" text-anchor="end" class="mono" font-size="9.5" fill="#1b6e42">gRPC / TLS</text>
   <text x="42" y="153" class="sans body">Library, Notes, Quotes, Reflection, Insights, Me</text>
   <text x="42" y="172" class="mono code">CryptoKit AES-256-GCM + RRE1 blobs</text>
   <text x="42" y="191" class="mono code">SpeechAnalyzer, Ask My Notes, Export</text>
@@ -75,7 +75,7 @@
   <text x="42" y="458" class="mono code">POST /v1/webhooks/revenuecat</text>
   <text x="42" y="478" class="sans body">Idempotent iap_events + entitlement sync</text>
   <text x="42" y="498" class="sans body">Opaque app_user_id UUID only (no PII)</text>
-  <text x="42" y="517" class="sans muted">Zero Cloud Tasks queues or async workers</text>
+  <text x="42" y="517" class="sans muted">Direct synchronous webhook processing</text>
 
   <!-- ================= COLUMN 2: GO API MONOLITH ================= -->
   <rect x="378" y="78" width="324" height="452" rx="12" fill="#edf4f2" stroke="#8fc4be" stroke-width="1.4" stroke-dasharray="6 4"/>
@@ -140,7 +140,7 @@
   <text x="770" y="188" class="mono code">10 tenant tables + 2 catalog (pg_trgm)</text>
   <text x="770" y="206" class="mono code">user_vaults, encrypted_records, blobs</text>
   <text x="770" y="224" class="mono code">entitlements, iap_events, usage_ledger</text>
-  <text x="770" y="246" class="sans muted">Zero plaintext content; zero Cloud KMS keys</text>
+  <text x="770" y="246" class="sans muted">Opaque ciphertext only; client-managed keys</text>
 
   <!-- Card 3B: Google Cloud Storage -->
   <rect x="756" y="280" width="296" height="102" rx="10" fill="#ffffff" stroke="#96c7b1" stroke-width="1.5"/>

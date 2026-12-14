@@ -18,12 +18,6 @@ resource "google_storage_bucket_iam_member" "api_user_media_rw" {
   member = google_service_account.api.member
 }
 
-resource "google_storage_bucket_iam_member" "api_catalog_covers_rw" {
-  bucket = google_storage_bucket.catalog_covers.name
-  role   = "roles/storage.objectUser"
-  member = google_service_account.api.member
-}
-
 # Required for IAM signBlob calls that mint V4 Signed PUT and GET URLs on Cloud Run.
 resource "google_service_account_iam_member" "api_self_token_creator" {
   service_account_id = google_service_account.api.name

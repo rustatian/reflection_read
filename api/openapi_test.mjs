@@ -7,12 +7,26 @@ import test from "node:test";
 const apiDir = path.dirname(fileURLToPath(import.meta.url));
 const specPath = path.join(apiDir, "openapi.yaml");
 
+const redoclyPackage = "@redocly/cli@2.91.0";
+
 function loadBundledSpec() {
-  const out = execFileSync(
-    "npx",
-    ["--yes", "@redocly/cli@2", "bundle", specPath, "--ext", "json"],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-  );
+  const args = ["bundle", specPath, "--ext", "json"];
+  try {
+    const out = execFileSync("redocly", args, {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return JSON.parse(out);
+  } catch (err) {
+    if (err?.code !== "ENOENT") {
+      throw err;
+    }
+  }
+
+  const out = execFileSync("npx", ["--yes", redoclyPackage, ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   return JSON.parse(out);
 }
 
@@ -30,7 +44,7 @@ test("uses OpenAPI 3.1 and declares production server", () => {
 const endpointCases = [
   { name: "health probe", method: "get", path: "/health", auth: "none", statuses: ["200", "405"] },
   { name: "ready probe", method: "get", path: "/ready", auth: "none", statuses: ["200", "405", "503"] },
-  { name: "receive revenuecat webhook", method: "post", path: "/v1/webhooks/revenuecat", auth: "revenuecat", statuses: ["200", "400", "401"] },
+  { name: "receive revenuecat webhook", method: "post", path: "/v1/webhooks/revenuecat", auth: "revenuecat", statuses: ["200", "400", "401", "405", "503"] },
 ];
 
 test("contains only strictly HTTP paths", () => {
@@ -66,13 +80,10 @@ for (const tc of endpointCases) {
 
 test("error envelope defines required structured error codes", () => {
   const codes = spec.components?.schemas?.ErrorCode?.enum ?? [];
-  for (const required of [
+  assert.deepEqual(codes, [
     "validation_error",
     "unauthorized",
-    "forbidden",
     "method_not_allowed",
     "service_unavailable",
-  ]) {
-    assert.ok(codes.includes(required), `Missing ErrorCode ${required}`);
-  }
+  ]);
 });

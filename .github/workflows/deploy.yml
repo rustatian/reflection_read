@@ -21,7 +21,6 @@ env:
   DEPLOYER_SERVICE_ACCOUNT: reflection-read-deployer@reflection-read.iam.gserviceaccount.com
   API_SERVICE_NAME: reflection-read-api
   API_SERVICE_ACCOUNT: reflection-read-api@reflection-read.iam.gserviceaccount.com
-  API_SERVICE_URL: https://reflection-read-api-isx25dxi2a-ez.a.run.app
   MIGRATE_JOB_NAME: reflection-read-migrate
   MIGRATOR_SERVICE_ACCOUNT: reflection-read-migrator@reflection-read.iam.gserviceaccount.com
   VPC_NETWORK: reflection-read-vpc
