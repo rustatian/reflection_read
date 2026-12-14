@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -31,8 +32,7 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	if databaseURL == "" {
-		logger.Info("database url not configured; no migrations to apply")
-		return nil
+		return errors.New("database url is not configured")
 	}
 
 	runCtx, cancel := context.WithTimeout(ctx, migrationTimeout)

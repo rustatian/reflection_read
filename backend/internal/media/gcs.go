@@ -18,6 +18,11 @@ import (
 	"google.golang.org/api/option"
 )
 
+const (
+	defaultGCSRPCTimeout    = 10 * time.Second
+	deletePrefixListTimeout = 60 * time.Second
+)
+
 // ErrObjectNotFound indicates that the requested GCS object does not exist.
 var ErrObjectNotFound = errors.New("gcs object not found")
 
@@ -58,8 +63,10 @@ func NewGCSStore(ctx context.Context, cfg *GCSStoreConfig) (*GCSStore, error) {
 
 	email := strings.TrimSpace(cfg.ServiceAccountEmail)
 	if cfg.SignBytes == nil && email == "" {
+		metaCtx, cancel := withDefaultTimeout(ctx, defaultGCSRPCTimeout)
 		var err error
-		email, err = metadata.EmailWithContext(ctx, "default")
+		email, err = metadata.EmailWithContext(metaCtx, "default")
+		cancel()
 		if err != nil {
 			return nil, fmt.Errorf("detect gcs signing service account: %w", err)
 		}
@@ -95,7 +102,10 @@ func NewGCSStore(ctx context.Context, cfg *GCSStoreConfig) (*GCSStore, error) {
 		client:              client,
 		iamClient:           iamClient,
 		signBytes: func(signCtx context.Context, payload []byte) ([]byte, error) {
-			resp, signErr := iamClient.SignBlob(signCtx, &credentialspb.SignBlobRequest{
+			rpcCtx, cancel := withDefaultTimeout(signCtx, defaultGCSRPCTimeout)
+			defer cancel()
+
+			resp, signErr := iamClient.SignBlob(rpcCtx, &credentialspb.SignBlobRequest{
 				Name:    saResource,
 				Payload: payload,
 			})
@@ -132,7 +142,10 @@ func (s *GCSStore) ObjectSize(ctx context.Context, objectKey string) (int64, err
 		return 0, errors.New("object key is required")
 	}
 
-	attrs, err := s.client.Bucket(s.bucket).Object(key).Attrs(ctx)
+	rpcCtx, cancel := withDefaultTimeout(ctx, defaultGCSRPCTimeout)
+	defer cancel()
+
+	attrs, err := s.client.Bucket(s.bucket).Object(key).Attrs(rpcCtx)
 	if err != nil {
 		if errors.Is(err, storage.ErrObjectNotExist) {
 			return 0, fmt.Errorf("%w: %w", ErrObjectNotFound, err)
@@ -144,10 +157,12 @@ func (s *GCSStore) ObjectSize(ctx context.Context, objectKey string) (int64, err
 
 // SignPutURL mints a V4 Signed PUT URL bound to contentType and maxBytes.
 func (s *GCSStore) SignPutURL(ctx context.Context, objectKey, contentType string, maxBytes int64, expiresAt time.Time) (string, map[string]string, error) {
-	if strings.TrimSpace(objectKey) == "" {
+	key := strings.TrimSpace(objectKey)
+	if key == "" {
 		return "", nil, errors.New("object key is required")
 	}
-	if strings.TrimSpace(contentType) == "" {
+	ct := strings.TrimSpace(contentType)
+	if ct == "" {
 		return "", nil, errors.New("content type is required")
 	}
 	if maxBytes <= 0 {
@@ -158,11 +173,11 @@ func (s *GCSStore) SignPutURL(ctx context.Context, objectKey, contentType string
 	}
 
 	sizeRange := fmt.Sprintf("1,%d", maxBytes)
-	signedURL, err := storage.SignedURL(s.bucket, objectKey, &storage.SignedURLOptions{
+	signedURL, err := storage.SignedURL(s.bucket, key, &storage.SignedURLOptions{
 		Scheme:         storage.SigningSchemeV4,
 		Method:         http.MethodPut,
 		GoogleAccessID: s.serviceAccountEmail,
-		ContentType:    contentType,
+		ContentType:    ct,
 		Headers:        []string{"x-goog-content-length-range:" + sizeRange},
 		Expires:        expiresAt.UTC(),
 		SignBytes: func(payload []byte) ([]byte, error) {
@@ -174,7 +189,7 @@ func (s *GCSStore) SignPutURL(ctx context.Context, objectKey, contentType string
 	}
 
 	headers := map[string]string{
-		"Content-Type":                contentType,
+		"Content-Type":                ct,
 		"x-goog-content-length-range": sizeRange,
 	}
 	return signedURL, headers, nil
@@ -182,14 +197,15 @@ func (s *GCSStore) SignPutURL(ctx context.Context, objectKey, contentType string
 
 // SignGetURL mints a short-lived V4 Signed GET URL for reading a private user object.
 func (s *GCSStore) SignGetURL(ctx context.Context, objectKey string, expiresAt time.Time) (string, error) {
-	if strings.TrimSpace(objectKey) == "" {
+	key := strings.TrimSpace(objectKey)
+	if key == "" {
 		return "", errors.New("object key is required")
 	}
 	if !expiresAt.After(s.now()) {
 		return "", errors.New("signed url expiry must be in the future")
 	}
 
-	signedURL, err := storage.SignedURL(s.bucket, objectKey, &storage.SignedURLOptions{
+	signedURL, err := storage.SignedURL(s.bucket, key, &storage.SignedURLOptions{
 		Scheme:         storage.SigningSchemeV4,
 		Method:         http.MethodGet,
 		GoogleAccessID: s.serviceAccountEmail,
@@ -209,7 +225,10 @@ func (s *GCSStore) DeleteObject(ctx context.Context, objectKey string) error {
 	if !isValidUserBlobObjectKey(objectKey) {
 		return fmt.Errorf("invalid tenant blob object key %q", objectKey)
 	}
-	if err := s.client.Bucket(s.bucket).Object(objectKey).Delete(ctx); err != nil && !errors.Is(err, storage.ErrObjectNotExist) {
+	rpcCtx, cancel := withDefaultTimeout(ctx, defaultGCSRPCTimeout)
+	defer cancel()
+
+	if err := s.client.Bucket(s.bucket).Object(objectKey).Delete(rpcCtx); err != nil && !errors.Is(err, storage.ErrObjectNotExist) {
 		return fmt.Errorf("delete object %q: %w", objectKey, err)
 	}
 	return nil
@@ -221,8 +240,11 @@ func (s *GCSStore) DeletePrefix(ctx context.Context, prefix string) error {
 		return fmt.Errorf("invalid tenant media prefix %q", prefix)
 	}
 
+	listCtx, cancelList := withDefaultTimeout(ctx, deletePrefixListTimeout)
+	defer cancelList()
+
 	bkt := s.client.Bucket(s.bucket)
-	it := bkt.Objects(ctx, &storage.Query{Prefix: prefix})
+	it := bkt.Objects(listCtx, &storage.Query{Prefix: prefix})
 	for {
 		attrs, err := it.Next()
 		if errors.Is(err, iterator.Done) {
@@ -232,12 +254,22 @@ func (s *GCSStore) DeletePrefix(ctx context.Context, prefix string) error {
 			return fmt.Errorf("list objects under %q: %w", prefix, err)
 		}
 
-		if err := bkt.Object(attrs.Name).Delete(ctx); err != nil && !errors.Is(err, storage.ErrObjectNotExist) {
+		delCtx, cancelDel := withDefaultTimeout(ctx, defaultGCSRPCTimeout)
+		err = bkt.Object(attrs.Name).Delete(delCtx)
+		cancelDel()
+		if err != nil && !errors.Is(err, storage.ErrObjectNotExist) {
 			return fmt.Errorf("delete object %q: %w", attrs.Name, err)
 		}
 	}
 
 	return nil
+}
+
+func withDefaultTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, timeout)
 }
 
 func isValidUserPrefix(prefix string) bool {

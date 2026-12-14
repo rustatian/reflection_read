@@ -96,17 +96,13 @@ func newAppDeps(pool *pgxpool.Pool, logger *slog.Logger, limits apiLimits) *appD
 	}
 }
 
-func newAPIApp(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, logger *slog.Logger) (*apiApp, error) {
-	if err := cfg.validate(pool != nil); err != nil {
+func newAPIApp(cfg *apiConfig, pool *pgxpool.Pool, logger *slog.Logger) (*apiApp, error) {
+	limits, err := cfg.validate(pool != nil)
+	if err != nil {
 		return nil, err
 	}
 	if cfg.JWTKeyPEM == "" {
 		return &apiApp{logger: logger}, nil
-	}
-
-	limits, err := cfg.parseLimits()
-	if err != nil {
-		return nil, err
 	}
 
 	app := &apiApp{logger: logger}
@@ -123,13 +119,13 @@ func newAPIApp(ctx context.Context, cfg *apiConfig, pool *pgxpool.Pool, logger *
 	if err := app.initAuth(cfg, deps); err != nil {
 		return nil, err
 	}
-	if err := app.initMedia(ctx, cfg, deps); err != nil {
+	if err := app.initMedia(cfg, deps); err != nil {
 		return nil, err
 	}
 	if err := app.initBooks(cfg, deps); err != nil {
 		return nil, err
 	}
-	if err := app.initAI(ctx, cfg, deps); err != nil {
+	if err := app.initAI(cfg, deps); err != nil {
 		return nil, err
 	}
 	if err := app.initBilling(cfg, deps); err != nil {
@@ -224,17 +220,15 @@ func (a *apiApp) initAuth(cfg *apiConfig, deps *appDeps) error {
 	return nil
 }
 
-func (a *apiApp) initMedia(ctx context.Context, cfg *apiConfig, deps *appDeps) error {
+func (a *apiApp) initMedia(cfg *apiConfig, deps *appDeps) error {
 	if cfg.UserMediaBucket == "" {
 		return nil
 	}
 
-	openCtx, cancel := context.WithTimeout(ctx, startupTimeout)
-	mediaStore, err := media.NewGCSStore(openCtx, &media.GCSStoreConfig{
+	mediaStore, err := media.NewGCSStore(context.Background(), &media.GCSStoreConfig{
 		Bucket:              cfg.UserMediaBucket,
 		ServiceAccountEmail: cfg.SigningServiceAccount,
 	})
-	cancel()
 	if err != nil {
 		return fmt.Errorf("configure user media store: %w", err)
 	}
@@ -257,19 +251,17 @@ func (a *apiApp) initBooks(cfg *apiConfig, deps *appDeps) error {
 	return nil
 }
 
-func (a *apiApp) initAI(ctx context.Context, cfg *apiConfig, deps *appDeps) error {
+func (a *apiApp) initAI(cfg *apiConfig, deps *appDeps) error {
 	if cfg.GCPProject == "" {
 		return nil
 	}
 
-	openCtx, cancel := context.WithTimeout(ctx, startupTimeout)
-	provider, err := ai.NewGeminiClient(openCtx, &ai.GeminiConfig{
+	provider, err := ai.NewGeminiClient(context.Background(), &ai.GeminiConfig{
 		Project:    cfg.GCPProject,
 		Location:   cfg.GCPLocation,
 		AIModel:    cfg.GeminiAIModel,
 		SkillModel: cfg.GeminiSkillModel,
 	})
-	cancel()
 	if err != nil {
 		return fmt.Errorf("configure stateless ai gemini client: %w", err)
 	}

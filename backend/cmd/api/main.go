@@ -77,7 +77,7 @@ func run(logger *slog.Logger) error {
 		pinger = pool.Ping
 	}
 
-	app, err := newAPIApp(ctx, cfg, pool, logger)
+	app, err := newAPIApp(cfg, pool, logger)
 	if err != nil {
 		return err
 	}

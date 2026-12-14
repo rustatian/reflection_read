@@ -346,10 +346,10 @@ func TestGCSStoreSignedURLs(t *testing.T) {
 	t.Run("mints V4 signed PUT URL with content type and byte-range headers", func(t *testing.T) {
 		t.Parallel()
 
-		objectKey := "users/" + uuid.NewV7().String() + "/avatars/" + uuid.NewV7().String() + ".webp"
+		objectKey := "users/" + uuid.NewV7().String() + "/blobs/" + uuid.NewV7().String() + ".enc"
 		expiresAt := now.Add(5 * time.Minute)
 
-		signedURL, headers, err := store.SignPutURL(t.Context(), objectKey, "image/webp", 5*1024*1024, expiresAt)
+		signedURL, headers, err := store.SignPutURL(t.Context(), " "+objectKey+" ", " application/octet-stream ", 5*1024*1024, expiresAt)
 		if err != nil {
 			t.Fatalf("SignPutURL: %v", err)
 		}
@@ -376,21 +376,21 @@ func TestGCSStoreSignedURLs(t *testing.T) {
 		if !strings.Contains(signedHeaders, "content-type") || !strings.Contains(signedHeaders, "x-goog-content-length-range") {
 			t.Fatalf("X-Goog-SignedHeaders = %q, want content-type and x-goog-content-length-range", signedHeaders)
 		}
-		if headers["Content-Type"] != "image/webp" {
-			t.Fatalf("headers[Content-Type] = %q, want image/webp", headers["Content-Type"])
+		if headers["Content-Type"] != "application/octet-stream" {
+			t.Fatalf("headers[Content-Type] = %q, want application/octet-stream", headers["Content-Type"])
 		}
 		if headers["x-goog-content-length-range"] != "1,5242880" {
 			t.Fatalf("headers[x-goog-content-length-range] = %q, want 1,5242880", headers["x-goog-content-length-range"])
 		}
 	})
 
-	t.Run("mints V4 signed GET URL for avatar playback", func(t *testing.T) {
+	t.Run("mints V4 signed GET URL for encrypted blob download", func(t *testing.T) {
 		t.Parallel()
 
-		objectKey := "users/" + uuid.NewV7().String() + "/avatars/" + uuid.NewV7().String() + ".jpg"
+		objectKey := "users/" + uuid.NewV7().String() + "/blobs/" + uuid.NewV7().String() + ".enc"
 		expiresAt := now.Add(15 * time.Minute)
 
-		signedURL, err := store.SignGetURL(t.Context(), objectKey, expiresAt)
+		signedURL, err := store.SignGetURL(t.Context(), " "+objectKey+" ", expiresAt)
 		if err != nil {
 			t.Fatalf("SignGetURL: %v", err)
 		}
@@ -412,6 +412,7 @@ func TestGCSStoreSignedURLs(t *testing.T) {
 		}
 	})
 
+	sampleBlobKey := "users/" + uuid.NewV7().String() + "/blobs/" + uuid.NewV7().String() + ".enc"
 	validationCases := []struct {
 		name string
 		call func() error
@@ -419,28 +420,28 @@ func TestGCSStoreSignedURLs(t *testing.T) {
 		{
 			name: "SignPutURL rejects empty object key",
 			call: func() error {
-				_, _, err := store.SignPutURL(t.Context(), "", "image/jpeg", 1024, now.Add(time.Minute))
+				_, _, err := store.SignPutURL(t.Context(), "", "application/octet-stream", 1024, now.Add(time.Minute))
 				return err
 			},
 		},
 		{
 			name: "SignPutURL rejects empty content type",
 			call: func() error {
-				_, _, err := store.SignPutURL(t.Context(), "users/u1/avatars/a.jpg", "", 1024, now.Add(time.Minute))
+				_, _, err := store.SignPutURL(t.Context(), sampleBlobKey, "", 1024, now.Add(time.Minute))
 				return err
 			},
 		},
 		{
 			name: "SignPutURL rejects non-positive maxBytes",
 			call: func() error {
-				_, _, err := store.SignPutURL(t.Context(), "users/u1/avatars/a.jpg", "image/jpeg", 0, now.Add(time.Minute))
+				_, _, err := store.SignPutURL(t.Context(), sampleBlobKey, "application/octet-stream", 0, now.Add(time.Minute))
 				return err
 			},
 		},
 		{
 			name: "SignPutURL rejects non-future expiry",
 			call: func() error {
-				_, _, err := store.SignPutURL(t.Context(), "users/u1/avatars/a.jpg", "image/jpeg", 1024, now)
+				_, _, err := store.SignPutURL(t.Context(), sampleBlobKey, "application/octet-stream", 1024, now)
 				return err
 			},
 		},
@@ -454,7 +455,7 @@ func TestGCSStoreSignedURLs(t *testing.T) {
 		{
 			name: "SignGetURL rejects non-future expiry",
 			call: func() error {
-				_, err := store.SignGetURL(t.Context(), "users/u1/avatars/a.jpg", now.Add(-time.Second))
+				_, err := store.SignGetURL(t.Context(), sampleBlobKey, now.Add(-time.Second))
 				return err
 			},
 		},
@@ -480,13 +481,15 @@ func TestGCSStoreDeletePrefix(t *testing.T) {
 	t.Run("lists across pages and deletes only target user objects over gRPC", func(t *testing.T) {
 		t.Parallel()
 
+		blobB1 := "users/" + userB + "/blobs/" + uuid.NewV7().String() + ".enc"
+		blobB2 := "users/" + userB + "/blobs/" + uuid.NewV7().String() + ".enc"
 		initial := []string{
-			"users/" + userA + "/avatars/a1.jpg",
-			"users/" + userA + "/audio/n1.m4a",
-			"users/" + userA + "/audio/n2.m4a",
-			"users/" + userA + "/covers/c1.webp",
-			"users/" + userB + "/avatars/b1.jpg",
-			"users/" + userB + "/audio/b2.m4a",
+			"users/" + userA + "/blobs/" + uuid.NewV7().String() + ".enc",
+			"users/" + userA + "/blobs/" + uuid.NewV7().String() + ".enc",
+			"users/" + userA + "/blobs/" + uuid.NewV7().String() + ".enc",
+			"users/" + userA + "/blobs/" + uuid.NewV7().String() + ".enc",
+			blobB1,
+			blobB2,
 		}
 		fake, endpoint := newFakeGCSStorageServer(t, "reflection-read-user-media", initial)
 		store := newTestGCSStore(t, "reflection-read-user-media", endpoint, now)
@@ -495,10 +498,8 @@ func TestGCSStoreDeletePrefix(t *testing.T) {
 			t.Fatalf("DeletePrefix: %v", err)
 		}
 
-		wantRemaining := []string{
-			"users/" + userB + "/audio/b2.m4a",
-			"users/" + userB + "/avatars/b1.jpg",
-		}
+		wantRemaining := []string{blobB1, blobB2}
+		slices.Sort(wantRemaining)
 		if got := fake.remaining("reflection-read-user-media"); !slices.Equal(got, wantRemaining) {
 			t.Fatalf("remaining objects = %v, want %v", got, wantRemaining)
 		}
@@ -510,7 +511,7 @@ func TestGCSStoreDeletePrefix(t *testing.T) {
 	t.Run("treats concurrent NotFound during DeleteObject as idempotent success", func(t *testing.T) {
 		t.Parallel()
 
-		objKey := "users/" + userA + "/avatars/race.png"
+		objKey := "users/" + userA + "/blobs/" + uuid.NewV7().String() + ".enc"
 		fake, endpoint := newFakeGCSStorageServer(t, "reflection-read-user-media", []string{objKey})
 		fake.deleteErr[objKey] = status.Error(codes.NotFound, "already deleted")
 		store := newTestGCSStore(t, "reflection-read-user-media", endpoint, now)
@@ -523,7 +524,7 @@ func TestGCSStoreDeletePrefix(t *testing.T) {
 	t.Run("succeeds cleanly when user prefix has no objects", func(t *testing.T) {
 		t.Parallel()
 
-		fake, endpoint := newFakeGCSStorageServer(t, "reflection-read-user-media", []string{"users/" + userB + "/avatars/b.png"})
+		fake, endpoint := newFakeGCSStorageServer(t, "reflection-read-user-media", []string{"users/" + userB + "/blobs/" + uuid.NewV7().String() + ".enc"})
 		store := newTestGCSStore(t, "reflection-read-user-media", endpoint, now)
 
 		if err := store.DeletePrefix(t.Context(), "users/"+userA+"/"); err != nil {
@@ -537,7 +538,7 @@ func TestGCSStoreDeletePrefix(t *testing.T) {
 	t.Run("propagates gRPC backend failures", func(t *testing.T) {
 		t.Parallel()
 
-		objKey := "users/" + userA + "/audio/fail.m4a"
+		objKey := "users/" + userA + "/blobs/" + uuid.NewV7().String() + ".enc"
 		fake, endpoint := newFakeGCSStorageServer(t, "reflection-read-user-media", []string{objKey})
 		fake.deleteErr[objKey] = status.Error(codes.Unavailable, "transient gcs outage")
 		store := newTestGCSStore(t, "reflection-read-user-media", endpoint, now)
@@ -556,7 +557,7 @@ func TestGCSStoreDeletePrefix(t *testing.T) {
 		{name: "rejects top-level users prefix", prefix: "users/"},
 		{name: "rejects non-users prefix", prefix: "covers/" + userA + "/"},
 		{name: "rejects missing trailing slash", prefix: "users/" + userA},
-		{name: "rejects nested subpath", prefix: "users/" + userA + "/avatars/"},
+		{name: "rejects nested subpath", prefix: "users/" + userA + "/blobs/"},
 		{name: "rejects path traversal", prefix: "users/../"},
 	}
 
@@ -564,7 +565,7 @@ func TestGCSStoreDeletePrefix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			fake, endpoint := newFakeGCSStorageServer(t, "reflection-read-user-media", []string{"users/" + userA + "/avatars/a.jpg"})
+			fake, endpoint := newFakeGCSStorageServer(t, "reflection-read-user-media", []string{"users/" + userA + "/blobs/" + uuid.NewV7().String() + ".enc"})
 			store := newTestGCSStore(t, "reflection-read-user-media", endpoint, now)
 
 			if err := store.DeletePrefix(t.Context(), tc.prefix); err == nil {
@@ -577,16 +578,112 @@ func TestGCSStoreDeletePrefix(t *testing.T) {
 	}
 }
 
+func TestGCSStoreDeleteObject(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	bucket := "reflection-read-user-media"
+	userID := uuid.NewV7().String()
+	validKey := "users/" + userID + "/blobs/" + uuid.NewV7().String() + ".enc"
+	missingKey := "users/" + userID + "/blobs/" + uuid.NewV7().String() + ".enc"
+	errKey := "users/" + userID + "/blobs/" + uuid.NewV7().String() + ".enc"
+
+	tests := []struct {
+		name      string
+		objectKey string
+		setup     func(*fakeGCSStorageServer)
+		wantErr   bool
+		wantNoRPC bool
+	}{
+		{
+			name:      "deletes valid encrypted blob object",
+			objectKey: validKey,
+		},
+		{
+			name:      "treats NotFound as idempotent success",
+			objectKey: missingKey,
+		},
+		{
+			name:      "propagates backend gRPC failure",
+			objectKey: errKey,
+			setup: func(fake *fakeGCSStorageServer) {
+				fake.deleteErr[errKey] = status.Error(codes.Unavailable, "backend down")
+			},
+			wantErr: true,
+		},
+		{
+			name:      "rejects empty key before RPC",
+			objectKey: "",
+			wantErr:   true,
+			wantNoRPC: true,
+		},
+		{
+			name:      "rejects non-blob subpath before RPC",
+			objectKey: "users/" + userID + "/other/" + uuid.NewV7().String() + ".enc",
+			wantErr:   true,
+			wantNoRPC: true,
+		},
+		{
+			name:      "rejects non-enc extension before RPC",
+			objectKey: "users/" + userID + "/blobs/" + uuid.NewV7().String() + ".m4a",
+			wantErr:   true,
+			wantNoRPC: true,
+		},
+		{
+			name:      "rejects nil user UUID before RPC",
+			objectKey: "users/" + uuid.Nil().String() + "/blobs/" + uuid.NewV7().String() + ".enc",
+			wantErr:   true,
+			wantNoRPC: true,
+		},
+		{
+			name:      "rejects nil blob UUID before RPC",
+			objectKey: "users/" + userID + "/blobs/" + uuid.Nil().String() + ".enc",
+			wantErr:   true,
+			wantNoRPC: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fake, endpoint := newFakeGCSStorageServer(t, bucket, []string{validKey, errKey})
+			if tc.setup != nil {
+				tc.setup(fake)
+			}
+			store := newTestGCSStore(t, bucket, endpoint, now)
+
+			err := store.DeleteObject(t.Context(), tc.objectKey)
+			if tc.wantNoRPC && fake.deleteCalls != 0 {
+				t.Fatalf("deleteCalls = %d, want 0", fake.deleteCalls)
+			}
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("DeleteObject(%q) = nil, want error", tc.objectKey)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("DeleteObject(%q): %v", tc.objectKey, err)
+			}
+			if slices.Contains(fake.remaining(bucket), tc.objectKey) {
+				t.Fatalf("object %q still present after DeleteObject", tc.objectKey)
+			}
+		})
+	}
+}
+
 func TestGCSStoreObjectSizeAndBucket(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	bucket := "reflection-read-user-media"
-	audioKey := "users/" + uuid.NewV7().String() + "/audio/" + uuid.NewV7().String() + ".m4a"
-	errKey := "users/" + uuid.NewV7().String() + "/audio/transient.m4a"
+	userID := uuid.NewV7().String()
+	blobKey := "users/" + userID + "/blobs/" + uuid.NewV7().String() + ".enc"
+	errKey := "users/" + userID + "/blobs/" + uuid.NewV7().String() + ".enc"
 
-	fake, endpoint := newFakeGCSStorageServer(t, bucket, []string{audioKey, errKey})
-	fake.objects["projects/_/buckets/"+bucket][audioKey] = 1572864
+	fake, endpoint := newFakeGCSStorageServer(t, bucket, []string{blobKey, errKey})
+	fake.objects["projects/_/buckets/"+bucket][blobKey] = 1572864
 	fake.getErr[errKey] = status.Error(codes.PermissionDenied, "permission denied")
 	store := newTestGCSStore(t, bucket, endpoint, now)
 
@@ -605,12 +702,12 @@ func TestGCSStoreObjectSizeAndBucket(t *testing.T) {
 	}{
 		{
 			name:      "returns object size from gRPC GetObject attrs",
-			objectKey: audioKey,
+			objectKey: blobKey,
 			wantSize:  1572864,
 		},
 		{
 			name:      "maps missing object to ErrObjectNotFound",
-			objectKey: "users/" + uuid.NewV7().String() + "/audio/missing.m4a",
+			objectKey: "users/" + userID + "/blobs/" + uuid.NewV7().String() + ".enc",
 			wantErr:   media.ErrObjectNotFound,
 		},
 		{
