@@ -6,7 +6,8 @@ public actor SessionTokenCoordinator {
     private let now: @Sendable () -> Date
     private let refreshLeeway: TimeInterval
     private var sessionGeneration: UInt64 = 0
-    private var inFlightRefresh: Task<AuthSessionResult, Error>?
+    private var inFlightRefreshToken: UInt64 = 0
+    private var inFlightRefresh: (token: UInt64, task: Task<AuthSessionResult, Error>)?
 
     public init(
         tokenStore: any TokenStore,
@@ -22,7 +23,7 @@ public actor SessionTokenCoordinator {
 
     public func storeSession(_ tokens: AuthTokens) throws(AuthError) {
         sessionGeneration &+= 1
-        inFlightRefresh?.cancel()
+        inFlightRefresh?.task.cancel()
         inFlightRefresh = nil
         try tokenStore.saveTokens(tokens)
     }
@@ -68,19 +69,22 @@ public actor SessionTokenCoordinator {
 
     public func clearSession() throws(AuthError) {
         sessionGeneration &+= 1
-        inFlightRefresh?.cancel()
+        inFlightRefresh?.task.cancel()
         inFlightRefresh = nil
         try tokenStore.clearTokens()
     }
 
     private func refreshSingleFlight(using refreshToken: String) async throws(AuthError) -> AuthSessionResult {
         if let existing = inFlightRefresh {
-            return try await awaitRefreshTask(existing)
+            return try await awaitRefreshTask(existing.task)
         }
 
         let generation = sessionGeneration
+        inFlightRefreshToken &+= 1
+        let token = inFlightRefreshToken
         let client = authClient
         let task = Task<AuthSessionResult, Error> {
+            defer { self.clearInFlightIfMatching(token: token) }
             do {
                 let result = try await client.refreshSession(refreshToken: refreshToken)
                 try self.commitRefreshResult(result, generation: generation)
@@ -90,16 +94,9 @@ public actor SessionTokenCoordinator {
                 throw authError
             }
         }
-        inFlightRefresh = task
+        inFlightRefresh = (token: token, task: task)
 
-        do {
-            let result = try await awaitRefreshTask(task)
-            clearInFlightIfMatching(task)
-            return result
-        } catch {
-            clearInFlightIfMatching(task)
-            throw error
-        }
+        return try await awaitRefreshTask(task)
     }
 
     private func commitRefreshResult(_ result: AuthSessionResult, generation: UInt64) throws(AuthError) {
@@ -116,8 +113,8 @@ public actor SessionTokenCoordinator {
         try? tokenStore.clearTokens()
     }
 
-    private func clearInFlightIfMatching(_ task: Task<AuthSessionResult, Error>) {
-        if inFlightRefresh == task {
+    private func clearInFlightIfMatching(token: UInt64) {
+        if inFlightRefresh?.token == token {
             inFlightRefresh = nil
         }
     }

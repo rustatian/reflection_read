@@ -73,24 +73,21 @@ public struct GRPCAuthClient: AuthClientProtocol {
         let request = Reflectionread_V1_LogoutRequest.with {
             $0.refreshToken = refreshToken
         }
-        let metadata = bearerMetadata(accessToken)
         let options = callOptions()
 
-        _ = try await runRPC { grpcClient in
+        _ = try await runRPC(accessToken: accessToken) { grpcClient in
             let client = Reflectionread_V1_AuthService.Client(wrapping: grpcClient)
-            return try await client.logout(request, metadata: metadata, options: options)
+            return try await client.logout(request, options: options)
         }
     }
 
     public func getMe(accessToken: String) async throws(AuthError) -> ReaderProfile {
-        let metadata = bearerMetadata(accessToken)
         let options = callOptions()
 
-        let response = try await runRPC { grpcClient in
+        let response = try await runRPC(accessToken: accessToken) { grpcClient in
             let client = Reflectionread_V1_MeService.Client(wrapping: grpcClient)
             return try await client.getMe(
                 Reflectionread_V1_GetMeRequest(),
-                metadata: metadata,
                 options: options
             )
         }
@@ -101,33 +98,26 @@ public struct GRPCAuthClient: AuthClientProtocol {
         let request = Reflectionread_V1_RecordAiConsentRequest.with {
             $0.consentVersion = consentVersion
         }
-        let metadata = bearerMetadata(accessToken)
         let options = callOptions()
 
-        let response = try await runRPC { grpcClient in
+        let response = try await runRPC(accessToken: accessToken) { grpcClient in
             let client = Reflectionread_V1_MeService.Client(wrapping: grpcClient)
-            return try await client.recordAiConsent(request, metadata: metadata, options: options)
+            return try await client.recordAiConsent(request, options: options)
         }
         return ProtoMapper.mapProfile(response.profile)
     }
 
     public func revokeAIConsent(accessToken: String) async throws(AuthError) -> ReaderProfile {
-        let metadata = bearerMetadata(accessToken)
         let options = callOptions()
 
-        let response = try await runRPC { grpcClient in
+        let response = try await runRPC(accessToken: accessToken) { grpcClient in
             let client = Reflectionread_V1_MeService.Client(wrapping: grpcClient)
             return try await client.revokeAiConsent(
                 Reflectionread_V1_RevokeAiConsentRequest(),
-                metadata: metadata,
                 options: options
             )
         }
         return ProtoMapper.mapProfile(response.profile)
-    }
-
-    private func bearerMetadata(_ accessToken: String) -> Metadata {
-        ["authorization": "Bearer \(accessToken)"]
     }
 
     private func callOptions() -> CallOptions {
@@ -137,16 +127,15 @@ public struct GRPCAuthClient: AuthClientProtocol {
     }
 
     private func runRPC<Result: Sendable>(
+        accessToken: String? = nil,
         _ body: @Sendable (GRPCClient<HTTP2ClientTransport.TransportServices>) async throws -> Result
     ) async throws(AuthError) -> Result {
         do {
-            let transport = try HTTP2ClientTransport.TransportServices(
-                target: endpoint.resolvableTarget,
-                transportSecurity: endpoint.usesTLS ? .tls : .plaintext
+            return try await GRPCTransportRunner.run(
+                endpoint: endpoint,
+                accessToken: accessToken,
+                body
             )
-            return try await withGRPCClient(transport: transport) { grpcClient in
-                try await body(grpcClient)
-            }
         } catch let authError as AuthError {
             throw authError
         } catch let rpcError as RPCError {

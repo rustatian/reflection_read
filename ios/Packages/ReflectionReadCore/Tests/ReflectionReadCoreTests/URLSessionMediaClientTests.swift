@@ -120,4 +120,50 @@ struct URLSessionMediaClientTests {
         }
         #expect(error == .mediaTransferFailed(404))
     }
+
+    @Test
+    func mapsURLErrorCancelledToAPIErrorCancelled() async throws {
+        let tempURL = FileManager.default.temporaryDirectory.appending(path: "media-cancel-\(UUID().uuidString).enc")
+        let destURL = FileManager.default.temporaryDirectory.appending(path: "media-cancel-dst-\(UUID().uuidString).enc")
+        try Data("encrypted-bytes".utf8).write(to: tempURL)
+        defer {
+            try? FileManager.default.removeItem(at: tempURL)
+            try? FileManager.default.removeItem(at: destURL)
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubURLProtocol.self]
+        let client = URLSessionMediaClient(session: URLSession(configuration: config))
+
+        let cancelURL = URL(string: "https://storage.googleapis.com/bucket/cancel-\(UUID().uuidString).enc")!
+        StubURLProtocol.handlers.withLock { map in
+            map[cancelURL.absoluteString] = { _ in
+                throw URLError(.cancelled)
+            }
+        }
+        defer {
+            StubURLProtocol.handlers.withLock { map in
+                _ = map.removeValue(forKey: cancelURL.absoluteString)
+            }
+        }
+
+        let uploadErr = await #expect(throws: APIError.self) {
+            try await client.uploadFile(
+                from: tempURL,
+                to: SignedUploadInfo(
+                    objectKey: "k-cancel",
+                    uploadURL: cancelURL,
+                    uploadHeaders: [:],
+                    expiresAt: Date().addingTimeInterval(300),
+                    maxBytes: 1024
+                )
+            )
+        }
+        #expect(uploadErr == .cancelled)
+
+        let downloadErr = await #expect(throws: APIError.self) {
+            try await client.downloadFile(from: cancelURL, to: destURL)
+        }
+        #expect(downloadErr == .cancelled)
+    }
 }

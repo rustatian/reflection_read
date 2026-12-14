@@ -11,7 +11,4 @@ public enum VaultError: Error, Sendable, Equatable {
     case trailingStreamData
     case ioFailure(String)
     case keychainFailure(OSStatus)
-    case vaultLocked
-    case vaultAlreadyExists
-    case versionConflict
 }

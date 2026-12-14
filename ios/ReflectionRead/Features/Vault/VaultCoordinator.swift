@@ -241,7 +241,7 @@ final class VaultCoordinator {
         let storedKey: VaultStoredKey
         do {
             guard let loaded = try keyStore.loadKey(for: userID) else {
-                errorMessage = Self.describeVaultError(.vaultLocked)
+                errorMessage = Self.lockedVaultMessage
                 return false
             }
             storedKey = loaded
@@ -311,7 +311,7 @@ final class VaultCoordinator {
         errorMessage = nil
         do {
             guard let stored = try keyStore.loadKey(for: userID) else {
-                errorMessage = Self.describeVaultError(.vaultLocked)
+                errorMessage = Self.lockedVaultMessage
                 return false
             }
             try keyStore.saveKey(stored.masterKeyData, for: userID, syncToICloud: enabled)
@@ -372,6 +372,8 @@ final class VaultCoordinator {
         pendingRecoveryKeyDisplay = nil
     }
 
+    private static let lockedVaultMessage = "Unlock your encryption vault on this device first."
+
     nonisolated static func describeVaultError(_ error: VaultError) -> String {
         switch error {
         case .invalidRecoveryKeyFormat:
@@ -380,12 +382,6 @@ final class VaultCoordinator {
             "That Recovery Key has a typo. Check each character and try again."
         case .authenticationFailed:
             "That Recovery Key does not match this vault."
-        case .vaultLocked:
-            "Unlock your encryption vault on this device first."
-        case .vaultAlreadyExists:
-            "A vault already exists for this account."
-        case .versionConflict:
-            "Another device updated your Recovery Key. Refresh and try again."
         case .keychainFailure:
             "Could not access Apple Keychain on this device. Try again."
         case .invalidKeyLength, .invalidEnvelope, .invalidChunkSize, .truncatedStream, .trailingStreamData, .ioFailure:

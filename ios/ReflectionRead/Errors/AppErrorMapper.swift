@@ -210,11 +210,6 @@ enum AppErrorMapper {
                 title: "Session Expired",
                 message: "Sign in again to continue."
             )
-        case .consentRequired:
-            return AppErrorPresentation(
-                title: "Cloud AI Is Off",
-                message: "Turn on Cloud AI in Settings to use cloud transcription, reflections, and insights."
-            )
         case .invalidEndpoint, .invalidNonce, .missingGoogleClientID:
             return AppErrorPresentation(
                 title: context.defaultTitle,

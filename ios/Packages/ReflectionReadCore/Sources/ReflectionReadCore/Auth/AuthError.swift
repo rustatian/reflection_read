@@ -2,7 +2,6 @@ import Foundation
 
 public enum AuthError: Error, Sendable, Equatable, LocalizedError {
     case unauthenticated
-    case consentRequired
     case invalidEndpoint
     case invalidRequest(String)
     case invalidNonce
@@ -15,8 +14,6 @@ public enum AuthError: Error, Sendable, Equatable, LocalizedError {
         switch self {
         case .unauthenticated:
             "Your session expired. Sign in again to continue."
-        case .consentRequired:
-            "AI consent is required before using cloud transcription or reflections."
         case .invalidEndpoint:
             "The API server address is not configured correctly."
         case let .invalidRequest(message):

@@ -324,8 +324,21 @@ struct VaultCryptoTests {
         }
     }
 
-    @Test("Streaming file encryption round-trips empty, exact-boundary, and multi-chunk files")
-    func streamingFileRoundTripAndErrorCleanup() throws {
+    private struct BlobChunkCase: Sendable, CustomTestStringConvertible {
+        let name: String
+        let byteCount: Int
+
+        var testDescription: String { name }
+    }
+
+    private static let blobChunkCases: [BlobChunkCase] = [
+        BlobChunkCase(name: "empty", byteCount: 0),
+        BlobChunkCase(name: "exact_boundary", byteCount: 4_096),
+        BlobChunkCase(name: "multi_chunk", byteCount: 15_000),
+    ]
+
+    @Test("Streaming file encryption round-trips empty, exact-boundary, and multi-chunk files", arguments: blobChunkCases)
+    private func streamingFileRoundTripAndErrorCleanup(_ tc: BlobChunkCase) throws {
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("vault-blob-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
@@ -335,97 +348,89 @@ struct VaultCryptoTests {
         let userID = UUID().uuidString
         let chunkSize: UInt32 = 4_096
 
-        let cases: [(name: String, byteCount: Int)] = [
-            ("empty", 0),
-            ("exact_boundary", 4_096),
-            ("multi_chunk", 15_000),
-        ]
+        let blobID = UUID().uuidString
+        let plainURL = tmpDir.appendingPathComponent("\(tc.name).m4a")
+        let encURL = tmpDir.appendingPathComponent("\(tc.name).enc")
+        let outURL = tmpDir.appendingPathComponent("\(tc.name).out")
 
-        for tc in cases {
-            let blobID = UUID().uuidString
-            let plainURL = tmpDir.appendingPathComponent("\(tc.name).m4a")
-            let encURL = tmpDir.appendingPathComponent("\(tc.name).enc")
-            let outURL = tmpDir.appendingPathComponent("\(tc.name).out")
+        let source = Data((0..<tc.byteCount).map { UInt8(($0 * 17 + 3) & 0xFF) })
+        try source.write(to: plainURL)
 
-            let source = Data((0..<tc.byteCount).map { UInt8(($0 * 17 + 3) & 0xFF) })
-            try source.write(to: plainURL)
+        try VaultCrypto.encryptBlobFile(
+            from: plainURL,
+            to: encURL,
+            masterKey: masterKey,
+            userID: userID,
+            blobID: blobID,
+            chunkSize: chunkSize
+        )
 
-            try VaultCrypto.encryptBlobFile(
-                from: plainURL,
-                to: encURL,
+        // Verify encrypted file starts with RRE1 magic and does not leak plaintext bytes for non-empty payloads.
+        let encryptedBytes = try Data(contentsOf: encURL)
+        #expect(encryptedBytes.prefix(4) == VaultCrypto.blobMagic)
+        if tc.byteCount >= 32 {
+            #expect(encryptedBytes.range(of: source.prefix(32)) == nil)
+        }
+
+        try VaultCrypto.decryptBlobFile(
+            from: encURL,
+            to: outURL,
+            masterKey: masterKey,
+            userID: userID.lowercased(),
+            blobID: blobID.lowercased()
+        )
+        let decrypted = try Data(contentsOf: outURL)
+        #expect(decrypted == source)
+
+        // Tampered encrypted file must fail and remove partial output file.
+        var tampered = encryptedBytes
+        tampered[tampered.count - 1] ^= 0xFF
+        let badEncURL = tmpDir.appendingPathComponent("\(tc.name).bad.enc")
+        let badOutURL = tmpDir.appendingPathComponent("\(tc.name).bad.out")
+        try tampered.write(to: badEncURL)
+
+        #expect(throws: VaultError.authenticationFailed) {
+            try VaultCrypto.decryptBlobFile(
+                from: badEncURL,
+                to: badOutURL,
                 masterKey: masterKey,
                 userID: userID,
-                blobID: blobID,
-                chunkSize: chunkSize
+                blobID: blobID
             )
-
-            // Verify encrypted file starts with RRE1 magic and does not leak plaintext bytes for non-empty payloads.
-            let encryptedBytes = try Data(contentsOf: encURL)
-            #expect(encryptedBytes.prefix(4) == VaultCrypto.blobMagic)
-            if tc.byteCount >= 32 {
-                #expect(encryptedBytes.range(of: source.prefix(32)) == nil)
-            }
-
-            try VaultCrypto.decryptBlobFile(
-                from: encURL,
-                to: outURL,
-                masterKey: masterKey,
-                userID: userID.lowercased(),
-                blobID: blobID.lowercased()
-            )
-            let decrypted = try Data(contentsOf: outURL)
-            #expect(decrypted == source)
-
-            // Tampered encrypted file must fail and remove partial output file.
-            var tampered = encryptedBytes
-            tampered[tampered.count - 1] ^= 0xFF
-            let badEncURL = tmpDir.appendingPathComponent("\(tc.name).bad.enc")
-            let badOutURL = tmpDir.appendingPathComponent("\(tc.name).bad.out")
-            try tampered.write(to: badEncURL)
-
-            #expect(throws: VaultError.authenticationFailed) {
-                try VaultCrypto.decryptBlobFile(
-                    from: badEncURL,
-                    to: badOutURL,
-                    masterKey: masterKey,
-                    userID: userID,
-                    blobID: blobID
-                )
-            }
-            #expect(FileManager.default.fileExists(atPath: badOutURL.path) == false)
-
-            // Truncated encrypted file fails and cleans up output.
-            let truncEncURL = tmpDir.appendingPathComponent("\(tc.name).trunc.enc")
-            let truncOutURL = tmpDir.appendingPathComponent("\(tc.name).trunc.out")
-            try Data(encryptedBytes.dropLast()).write(to: truncEncURL)
-            #expect(throws: VaultError.truncatedStream) {
-                try VaultCrypto.decryptBlobFile(
-                    from: truncEncURL,
-                    to: truncOutURL,
-                    masterKey: masterKey,
-                    userID: userID,
-                    blobID: blobID
-                )
-            }
-            #expect(FileManager.default.fileExists(atPath: truncOutURL.path) == false)
-
-            // Appended trailing byte fails and cleans up output.
-            var trailingBytes = encryptedBytes
-            trailingBytes.append(0x00)
-            let trailEncURL = tmpDir.appendingPathComponent("\(tc.name).trail.enc")
-            let trailOutURL = tmpDir.appendingPathComponent("\(tc.name).trail.out")
-            try trailingBytes.write(to: trailEncURL)
-            #expect(throws: VaultError.authenticationFailed) {
-                try VaultCrypto.decryptBlobFile(
-                    from: trailEncURL,
-                    to: trailOutURL,
-                    masterKey: masterKey,
-                    userID: userID,
-                    blobID: blobID
-                )
-            }
-            #expect(FileManager.default.fileExists(atPath: trailOutURL.path) == false)
         }
+        #expect(FileManager.default.fileExists(atPath: badOutURL.path) == false)
+
+        // Truncated encrypted file fails and cleans up output.
+        let truncEncURL = tmpDir.appendingPathComponent("\(tc.name).trunc.enc")
+        let truncOutURL = tmpDir.appendingPathComponent("\(tc.name).trunc.out")
+        try Data(encryptedBytes.dropLast()).write(to: truncEncURL)
+        #expect(throws: VaultError.truncatedStream) {
+            try VaultCrypto.decryptBlobFile(
+                from: truncEncURL,
+                to: truncOutURL,
+                masterKey: masterKey,
+                userID: userID,
+                blobID: blobID
+            )
+        }
+        #expect(FileManager.default.fileExists(atPath: truncOutURL.path) == false)
+
+        // Appended trailing byte fails and cleans up output.
+        var trailingBytes = encryptedBytes
+        trailingBytes.append(0x00)
+        let trailEncURL = tmpDir.appendingPathComponent("\(tc.name).trail.enc")
+        let trailOutURL = tmpDir.appendingPathComponent("\(tc.name).trail.out")
+        try trailingBytes.write(to: trailEncURL)
+        #expect(throws: VaultError.authenticationFailed) {
+            try VaultCrypto.decryptBlobFile(
+                from: trailEncURL,
+                to: trailOutURL,
+                masterKey: masterKey,
+                userID: userID,
+                blobID: blobID
+            )
+        }
+        #expect(FileManager.default.fileExists(atPath: trailOutURL.path) == false)
     }
 
     @Test("Recovery key rotation re-wraps master key without invalidating encrypted records")

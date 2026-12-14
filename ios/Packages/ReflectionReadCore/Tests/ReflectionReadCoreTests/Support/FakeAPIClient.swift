@@ -17,7 +17,6 @@ actor FakeAPIClient: APIClientProtocol {
     private(set) var pushedBatches: [[PushRecordItemDTO]] = []
     private(set) var pullCursors: [Int64] = []
     private(set) var deletedBlobIDs: [String] = []
-    private var nextSeq: Int64 = 10
 
     init(
         pushRecordsHandler: (@Sendable ([PushRecordItemDTO]) async throws(APIError) -> PushRecordsResultDTO)? = nil,
@@ -66,18 +65,6 @@ actor FakeAPIClient: APIClientProtocol {
         self.deleteBlobHandler = deleteBlobHandler
     }
 
-    func setPushRecordsHandler(_ handler: @escaping @Sendable ([PushRecordItemDTO]) async throws(APIError) -> PushRecordsResultDTO) {
-        self.pushRecordsHandler = handler
-    }
-
-    func setPullRecordsHandler(_ handler: @escaping @Sendable (Int64, Int) async throws(APIError) -> PullRecordsPageDTO) {
-        self.pullRecordsHandler = handler
-    }
-
-    func setInitBlobUploadHandler(_ handler: @escaping @Sendable (String, Int64) async throws(APIError) -> SignedUploadInfo) {
-        self.initBlobUploadHandler = handler
-    }
-
     func pushRecords(_ records: [PushRecordItemDTO]) async throws(APIError) -> PushRecordsResultDTO {
         pushedBatches.append(records)
         calls.append(RecordedCall(procedure: "PushRecords", detail: "\(records.count)"))
@@ -118,10 +105,5 @@ actor FakeAPIClient: APIClientProtocol {
 
     func syncBilling() async throws(APIError) -> BillingSyncResult {
         throw .unavailable("unused")
-    }
-
-    func nextSyncSeq() -> Int64 {
-        nextSeq += 1
-        return nextSeq
     }
 }
