@@ -52,9 +52,10 @@ buf generate --template buf.gen.swift.yaml
 node --test api/openapi_test.mjs
 ```
 
-Run iOS unit tests on macOS (Xcode 27.2 / iOS 27.2 Simulator):
+Run iOS lint and unit tests on macOS (Xcode 27.2 / iOS 27.2 Simulator):
 
 ```sh
+swift format lint --strict --recursive --parallel --configuration ios/.swift-format ios/ReflectionRead ios/ReflectionReadTests ios/Packages/ReflectionReadCore/Package.swift ios/Packages/ReflectionReadCore/Sources/ReflectionReadCore ios/Packages/ReflectionReadCore/Tests
 swift test --package-path ios/Packages/ReflectionReadCore
 xcodebuild test -project ios/ReflectionRead.xcodeproj -scheme ReflectionRead -destination 'platform=iOS Simulator,name=iPhone 18 Pro'
 ```
