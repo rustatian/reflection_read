@@ -152,18 +152,22 @@ struct BillingCoordinatorTests {
         seedContext.insert(LocalReaderProfile(id: "01950000-0000-7000-8000-000000000001", displayName: "Olga"))
         try seedContext.save()
 
-        let apiClient = BillingStubAPIClient(
-            syncResult: BillingSyncResult(
-                entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true),
-                quota: QuotaInfo(voiceMinutesUsed: 3.5, voiceMinutesLimit: 120, reflectionsUsed: 1, reflectionsLimit: 30, insightsUsed: 1, insightsLimit: 30)
-            )
+        let syncBillingCallCount = Mutex(0)
+        let apiClient = AppStubAPIClient(
+            syncBillingHandler: {
+                syncBillingCallCount.withLock { $0 += 1 }
+                return BillingSyncResult(
+                    entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true),
+                    quota: QuotaInfo(voiceMinutesUsed: 3.5, voiceMinutesLimit: 120, reflectionsUsed: 1, reflectionsLimit: 30, insightsUsed: 1, insightsLimit: 30)
+                )
+            }
         )
         let tempDir = FileManager.default.temporaryDirectory.appending(path: "billing-test-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let syncCoordinator = AppSyncCoordinator(
             modelContainer: container,
             apiClient: apiClient,
-            mediaClient: NoopBillingMediaClient(),
+            mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
@@ -193,7 +197,7 @@ struct BillingCoordinatorTests {
         await coordinator.purchaseSelectedPlan()
 
         #expect(await storeClient.purchasedProductIDs == [SubscriptionProductCatalog.annualProductID])
-        #expect(await apiClient.syncBillingCallCount == 1)
+        #expect(syncBillingCallCount.withLock { $0 } == 1)
         #expect(coordinator.isPaywallPresented == false)
         #expect(coordinator.errorMessage == nil)
 
@@ -335,6 +339,40 @@ struct BillingCoordinatorTests {
 
     @Test
     @MainActor
+    func purchaseFinishesStoreKitTransactionOnlyAfterSyncSucceeds() async {
+        let finishCount = Mutex(0)
+        let outcome = BillingPurchaseOutcome.purchased(finishTransaction: {
+            finishCount.withLock { $0 += 1 }
+        })
+
+        let failingCoordinator = BillingCoordinator(
+            storeClient: MockBillingStoreClient(purchaseOutcome: outcome),
+            syncBillingHandler: { () async throws(APIError) in
+                throw .unavailable("Temporary backend outage")
+            },
+            onBillingSynced: { _ in }
+        )
+        await failingCoordinator.loadPlans()
+        await failingCoordinator.purchaseSelectedPlan()
+        #expect(finishCount.withLock { $0 } == 0)
+
+        let succeedingCoordinator = BillingCoordinator(
+            storeClient: MockBillingStoreClient(purchaseOutcome: outcome),
+            syncBillingHandler: {
+                BillingSyncResult(
+                    entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true),
+                    quota: QuotaInfo()
+                )
+            },
+            onBillingSynced: { _ in }
+        )
+        await succeedingCoordinator.loadPlans()
+        await succeedingCoordinator.purchaseSelectedPlan()
+        #expect(finishCount.withLock { $0 } == 1)
+    }
+
+    @Test
+    @MainActor
     func loadPlansWaitsForInFlightIdentifyBeforeCallingStoreClient() async {
         let storeClient = OrderedIdentityStoreClient()
         let coordinator = BillingCoordinator(
@@ -443,6 +481,8 @@ struct BillingCoordinatorTests {
 
         let syncCount = Mutex(0)
         let syncedEntitlement = Mutex<EntitlementInfo?>(nil)
+        let (syncedStream, syncedContinuation) = AsyncStream.makeStream(of: Void.self)
+        defer { syncedContinuation.finish() }
         let storeClient = StoreKit2StoreClient()
         let coordinator = BillingCoordinator(
             storeClient: storeClient,
@@ -455,6 +495,7 @@ struct BillingCoordinatorTests {
             },
             onBillingSynced: { result in
                 syncedEntitlement.withLock { $0 = result.entitlement }
+                syncedContinuation.yield()
             },
             observeEntitlementUpdates: true
         )
@@ -468,8 +509,8 @@ struct BillingCoordinatorTests {
         #expect(transaction.offer?.type == .code)
         #expect(transaction.offer?.paymentMode == .freeTrial)
 
-        for _ in 0..<40 where syncCount.withLock({ $0 }) == 0 {
-            try await Task.sleep(for: .milliseconds(50))
+        for await _ in syncedStream {
+            break
         }
 
         #expect(syncCount.withLock { $0 } >= 1)
@@ -587,32 +628,4 @@ private actor MockBillingStoreClient: BillingStoreClientProtocol {
     func restorePurchases() async throws -> Bool {
         restoreResult
     }
-}
-
-private actor BillingStubAPIClient: APIClientProtocol {
-    private(set) var syncBillingCallCount = 0
-    private let syncResult: BillingSyncResult
-
-    init(syncResult: BillingSyncResult) {
-        self.syncResult = syncResult
-    }
-
-    func syncBilling() async throws(APIError) -> BillingSyncResult {
-        syncBillingCallCount += 1
-        return syncResult
-    }
-
-    func pushRecords(_ records: [PushRecordItemDTO]) async throws(APIError) -> PushRecordsResultDTO { throw .unavailable("unused") }
-    func pullRecords(cursor: Int64, limit: Int) async throws(APIError) -> PullRecordsPageDTO { PullRecordsPageDTO(nextCursor: cursor, hasMore: false, serverTime: Date()) }
-    func initBlobUpload(blobID: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unavailable("unused") }
-    func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL { throw .unavailable("unused") }
-    func deleteBlob(blobID: String) async throws(APIError) {}
-    func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { [] }
-    func getMe() async throws(APIError) -> ReaderProfile { throw .unavailable("unused") }
-    func deleteMe() async throws(APIError) {}
-}
-
-private struct NoopBillingMediaClient: MediaTransferClientProtocol {
-    func uploadFile(from localFileURL: URL, to upload: SignedUploadInfo) async throws(APIError) {}
-    func downloadFile(from remoteURL: URL, to destinationURL: URL) async throws(APIError) {}
 }

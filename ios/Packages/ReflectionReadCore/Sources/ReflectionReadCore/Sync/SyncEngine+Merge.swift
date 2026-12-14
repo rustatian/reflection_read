@@ -89,14 +89,13 @@ extension SyncEngine {
 
         switch entityType {
         case .book:
-            try applyRemoteBookEnvelope(
+            return try applyRemoteBookEnvelope(
                 envelope,
                 record: record,
                 isTombstone: isTombstone,
                 deletedAt: effectiveDeletedAt,
                 pendingEntityKeys: pendingEntityKeys
             )
-            return nil
 
         case .note:
             return try applyRemoteNoteEnvelope(
@@ -167,105 +166,187 @@ extension SyncEngine {
         }
     }
 
+    private enum RemoteMergeDecision<T> {
+        case skip
+        case apply(T?)
+    }
+
+    private func prepareRemoteMerge<T: SyncableRecordModel>(
+        existing: T?,
+        entityType: OutboxEntityType,
+        record: EncryptedRecordDTO,
+        envelope: EncryptedRecordEnvelope,
+        isTombstone: Bool,
+        deletedAt: Date?,
+        pendingEntityKeys: Set<String>,
+        onTombstone: (T) throws(APIError) -> Void = { _ in }
+    ) throws(APIError) -> RemoteMergeDecision<T> {
+        if let existing, shouldSkipStaleRemote(localSyncSeq: existing.syncSeq, localVersion: existing.recordVersion, remote: record) {
+            return .skip
+        }
+
+        if isTombstone {
+            guard let existing else { return .skip }
+            existing.deletedAt = deletedAt ?? envelope.updatedAt
+            existing.updatedAt = envelope.updatedAt
+            existing.recordVersion = max(existing.recordVersion, Int64(record.version))
+            existing.syncSeq = max(existing.syncSeq, record.syncSeq)
+            try onTombstone(existing)
+            try prunePendingOutbox(entityType: entityType, entityID: record.recordID)
+            return .skip
+        }
+
+        let key = entityKey(entityType, id: record.recordID)
+        if let existing, pendingEntityKeys.contains(key) {
+            let localWins = existing.deletedAt != nil ? existing.updatedAt >= envelope.updatedAt : existing.updatedAt > envelope.updatedAt
+            if localWins {
+                existing.recordVersion = max(existing.recordVersion, Int64(record.version))
+                existing.syncSeq = max(existing.syncSeq, record.syncSeq)
+                return .skip
+            }
+            try prunePendingOutbox(entityType: entityType, entityID: record.recordID)
+        }
+
+        return .apply(existing)
+    }
+
+    private func reconcileSupersededLocalMedia(
+        oldBlobID: String?,
+        newBlobID: String?,
+        localPath: inout String?
+    ) throws(APIError) {
+        guard oldBlobID != newBlobID else { return }
+        var blobInFlight = false
+        if let oldBlobID, !oldBlobID.isEmpty {
+            blobInFlight = inFlightOutboxEntityKeys.contains(entityKey(.blob, id: oldBlobID))
+            _ = try prunePendingBlobUploads(blobID: oldBlobID)
+            if blobInFlight {
+                try scheduleBlobDeletion(blobID: oldBlobID, timestamp: now())
+            }
+        }
+        if !blobInFlight, let oldPath = localPath, !oldPath.isEmpty {
+            try? FileManager.default.removeItem(atPath: oldPath)
+            localPath = nil
+        }
+    }
+
+    private func removeTombstonedLocalMedia(
+        blobID: inout String?,
+        entityKey key: String,
+        localPath: inout String?
+    ) throws(APIError) {
+        let existingBlobID = blobID
+        blobID = nil
+        var blobInFlight = false
+        if let existingBlobID, !existingBlobID.isEmpty {
+            blobInFlight = inFlightOutboxEntityKeys.contains(entityKey(.blob, id: existingBlobID))
+            _ = try prunePendingBlobUploads(blobID: existingBlobID)
+        }
+        if !inFlightOutboxEntityKeys.contains(key),
+           !blobInFlight,
+           let path = localPath,
+           !path.isEmpty {
+            try? FileManager.default.removeItem(atPath: path)
+            localPath = nil
+        }
+    }
+
+    func cleanupLocalMediaIfSupersededOrDeleted(for payload: EncryptedBlobUploadPayload) throws(APIError) {
+        var pathToDelete: String?
+        switch payload.targetEntityType {
+        case .book:
+            if let book = try fetchBook(id: payload.targetEntityID),
+               book.deletedAt != nil || book.customCoverBlobID != payload.blobID,
+               book.customCoverLocalPath == payload.localFilePath {
+                pathToDelete = book.customCoverLocalPath
+                book.customCoverLocalPath = nil
+            }
+        case .note:
+            if let note = try fetchNote(id: payload.targetEntityID),
+               note.deletedAt != nil || note.audioBlobID != payload.blobID,
+               note.localAudioPath == payload.localFilePath {
+                pathToDelete = note.localAudioPath
+                note.localAudioPath = nil
+            }
+        case .profile:
+            if let profile = try fetchProfileOrFirst(id: payload.targetEntityID),
+               profile.avatarBlobID != payload.blobID,
+               profile.avatarLocalPath == payload.localFilePath {
+                pathToDelete = profile.avatarLocalPath
+                profile.avatarLocalPath = nil
+            }
+        case .quote, .reflection, .action, .insightSnapshot, .skill:
+            break
+        }
+        if let pathToDelete, !pathToDelete.isEmpty {
+            try? FileManager.default.removeItem(atPath: pathToDelete)
+        }
+    }
+
     private func applyRemoteBookEnvelope(
         _ envelope: EncryptedRecordEnvelope,
         record: EncryptedRecordDTO,
         isTombstone: Bool,
         deletedAt: Date?,
         pendingEntityKeys: Set<String>
-    ) throws(APIError) {
-        let key = entityKey(.book, id: record.recordID)
+    ) throws(APIError) -> String? {
         let existing = try fetchBook(id: record.recordID)
-
-        if let existing, shouldSkipStaleRemote(localSyncSeq: existing.syncSeq, localVersion: existing.recordVersion, remote: record) {
-            return
-        }
-
-        if isTombstone {
-            guard let existing else { return }
-            let coverBlobID = existing.customCoverBlobID
-            existing.deletedAt = deletedAt ?? envelope.updatedAt
-            existing.updatedAt = envelope.updatedAt
-            existing.recordVersion = max(existing.recordVersion, Int64(record.version))
-            existing.syncSeq = max(existing.syncSeq, record.syncSeq)
-            existing.coverURLString = nil
-            existing.customCoverBlobID = nil
-            var coverBlobInFlight = false
-            if let coverBlobID, !coverBlobID.isEmpty {
-                coverBlobInFlight = inFlightOutboxEntityKeys.contains(entityKey(.blob, id: coverBlobID))
-                _ = try prunePendingBlobUploads(blobID: coverBlobID)
-            }
-            if !inFlightOutboxEntityKeys.contains(key),
-               !coverBlobInFlight,
-               let localCover = existing.customCoverLocalPath,
-               !localCover.isEmpty {
-                try? FileManager.default.removeItem(atPath: localCover)
-                existing.customCoverLocalPath = nil
-            }
-            try prunePendingOutbox(entityType: .book, entityID: record.recordID)
-
+        let decision = try prepareRemoteMerge(
+            existing: existing,
+            entityType: .book,
+            record: record,
+            envelope: envelope,
+            isTombstone: isTombstone,
+            deletedAt: deletedAt,
+            pendingEntityKeys: pendingEntityKeys
+        ) { book throws(APIError) in
+            book.coverURLString = nil
+            try removeTombstonedLocalMedia(
+                blobID: &book.customCoverBlobID,
+                entityKey: entityKey(.book, id: record.recordID),
+                localPath: &book.customCoverLocalPath
+            )
             for note in try fetchNotes(forBookID: record.recordID) where note.deletedAt == nil {
-                let audioBlobID = note.audioBlobID
-                note.deletedAt = existing.deletedAt
+                note.deletedAt = book.deletedAt
                 note.updatedAt = envelope.updatedAt
-                note.audioBlobID = nil
-                let noteKey = entityKey(.note, id: note.id)
-                var audioBlobInFlight = false
-                if let audioBlobID, !audioBlobID.isEmpty {
-                    audioBlobInFlight = inFlightOutboxEntityKeys.contains(entityKey(.blob, id: audioBlobID))
-                    _ = try prunePendingBlobUploads(blobID: audioBlobID)
-                }
-                if !inFlightOutboxEntityKeys.contains(noteKey),
-                   !audioBlobInFlight,
-                   let localAudio = note.localAudioPath,
-                   !localAudio.isEmpty {
-                    try? FileManager.default.removeItem(atPath: localAudio)
-                    note.localAudioPath = nil
-                }
+                try removeTombstonedLocalMedia(
+                    blobID: &note.audioBlobID,
+                    entityKey: entityKey(.note, id: note.id),
+                    localPath: &note.localAudioPath
+                )
                 try prunePendingOutbox(entityType: .note, entityID: note.id)
             }
             for reflection in try fetchReflections(forBookID: record.recordID) where reflection.deletedAt == nil {
-                reflection.deletedAt = existing.deletedAt
+                reflection.deletedAt = book.deletedAt
                 reflection.updatedAt = envelope.updatedAt
                 try prunePendingOutbox(entityType: .reflection, entityID: reflection.id)
             }
             for action in try fetchActions(forBookID: record.recordID) where action.deletedAt == nil {
-                action.deletedAt = existing.deletedAt
+                action.deletedAt = book.deletedAt
                 action.updatedAt = envelope.updatedAt
                 try prunePendingOutbox(entityType: .action, entityID: action.id)
             }
             for quote in try fetchQuotes(forBookID: record.recordID) where quote.deletedAt == nil {
-                quote.deletedAt = existing.deletedAt
+                quote.deletedAt = book.deletedAt
                 quote.updatedAt = envelope.updatedAt
                 try prunePendingOutbox(entityType: .quote, entityID: quote.id)
             }
-            return
+        }
+        guard case let .apply(existingBook) = decision, case let .book(payload) = envelope.payload else {
+            return nil
         }
 
-        guard case let .book(payload) = envelope.payload else { return }
-
-        if let existing, pendingEntityKeys.contains(key) {
-            let localWins = existing.deletedAt != nil ? existing.updatedAt >= envelope.updatedAt : existing.updatedAt > envelope.updatedAt
-            if localWins {
-                existing.recordVersion = max(existing.recordVersion, Int64(record.version))
-                existing.syncSeq = max(existing.syncSeq, record.syncSeq)
-                return
-            }
-            try prunePendingOutbox(entityType: .book, entityID: record.recordID)
-        }
-
-        let book = existing ?? {
+        let book = existingBook ?? {
             let inserted = LocalBook(id: payload.id, title: payload.title, author: payload.author)
             modelContext.insert(inserted)
             return inserted
         }()
 
-        if book.customCoverBlobID != payload.customCoverBlobID,
-           let oldLocalCover = book.customCoverLocalPath,
-           !oldLocalCover.isEmpty {
-            try? FileManager.default.removeItem(atPath: oldLocalCover)
-            book.customCoverLocalPath = nil
-        }
+        try reconcileSupersededLocalMedia(
+            oldBlobID: book.customCoverBlobID,
+            newBlobID: payload.customCoverBlobID,
+            localPath: &book.customCoverLocalPath
+        )
 
         book.catalogBookID = payload.catalogBookID
         book.title = payload.title
@@ -285,7 +366,7 @@ extension SyncEngine {
         book.deletedAt = nil
         book.recordVersion = max(book.recordVersion, Int64(record.version))
         book.syncSeq = max(book.syncSeq, record.syncSeq)
-        try recomputeBookNotesCount(bookID: book.id)
+        return book.id
     }
 
     private func applyRemoteNoteEnvelope(
@@ -295,51 +376,30 @@ extension SyncEngine {
         deletedAt: Date?,
         pendingEntityKeys: Set<String>
     ) throws(APIError) -> String? {
-        let key = entityKey(.note, id: record.recordID)
         let existing = try fetchNote(id: record.recordID)
-
-        if let existing, shouldSkipStaleRemote(localSyncSeq: existing.syncSeq, localVersion: existing.recordVersion, remote: record) {
-            return nil
+        var tombstonedBookID: String?
+        let decision = try prepareRemoteMerge(
+            existing: existing,
+            entityType: .note,
+            record: record,
+            envelope: envelope,
+            isTombstone: isTombstone,
+            deletedAt: deletedAt,
+            pendingEntityKeys: pendingEntityKeys
+        ) { note throws(APIError) in
+            tombstonedBookID = note.userBookID
+            try removeTombstonedLocalMedia(
+                blobID: &note.audioBlobID,
+                entityKey: entityKey(.note, id: record.recordID),
+                localPath: &note.localAudioPath
+            )
         }
-
-        if isTombstone {
-            guard let existing else { return nil }
-            let bookID = existing.userBookID
-            let audioBlobID = existing.audioBlobID
-            existing.deletedAt = deletedAt ?? envelope.updatedAt
-            existing.updatedAt = envelope.updatedAt
-            existing.recordVersion = max(existing.recordVersion, Int64(record.version))
-            existing.syncSeq = max(existing.syncSeq, record.syncSeq)
-            existing.audioBlobID = nil
-            var audioBlobInFlight = false
-            if let audioBlobID, !audioBlobID.isEmpty {
-                audioBlobInFlight = inFlightOutboxEntityKeys.contains(entityKey(.blob, id: audioBlobID))
-                _ = try prunePendingBlobUploads(blobID: audioBlobID)
-            }
-            if !inFlightOutboxEntityKeys.contains(key),
-               !audioBlobInFlight,
-               let localAudio = existing.localAudioPath,
-               !localAudio.isEmpty {
-                try? FileManager.default.removeItem(atPath: localAudio)
-                existing.localAudioPath = nil
-            }
-            try prunePendingOutbox(entityType: .note, entityID: record.recordID)
-            return bookID
+        guard case let .apply(existingNote) = decision else {
+            return tombstonedBookID
         }
-
         guard case let .note(payload) = envelope.payload else { return nil }
 
-        if let existing, pendingEntityKeys.contains(key) {
-            let localWins = existing.deletedAt != nil ? existing.updatedAt >= envelope.updatedAt : existing.updatedAt > envelope.updatedAt
-            if localWins {
-                existing.recordVersion = max(existing.recordVersion, Int64(record.version))
-                existing.syncSeq = max(existing.syncSeq, record.syncSeq)
-                return nil
-            }
-            try prunePendingOutbox(entityType: .note, entityID: record.recordID)
-        }
-
-        let note = existing ?? {
+        let note = existingNote ?? {
             let inserted = LocalNote(
                 id: payload.id,
                 userBookID: payload.userBookID,
@@ -349,15 +409,14 @@ extension SyncEngine {
             return inserted
         }()
 
-        let contentChanged = existing == nil || note.content != payload.content
+        let contentChanged = existingNote == nil || note.content != payload.content
         let preservedContentUpdatedAt = note.contentUpdatedAt ?? note.updatedAt
 
-        if note.audioBlobID != payload.audioBlobID,
-           let oldLocalAudio = note.localAudioPath,
-           !oldLocalAudio.isEmpty {
-            try? FileManager.default.removeItem(atPath: oldLocalAudio)
-            note.localAudioPath = nil
-        }
+        try reconcileSupersededLocalMedia(
+            oldBlobID: note.audioBlobID,
+            newBlobID: payload.audioBlobID,
+            localPath: &note.localAudioPath
+        )
 
         note.userBookID = payload.userBookID
         note.kindRaw = payload.kindRaw
@@ -391,34 +450,16 @@ extension SyncEngine {
         deletedAt: Date?,
         pendingEntityKeys: Set<String>
     ) throws(APIError) {
-        let key = entityKey(.reflection, id: record.recordID)
-        let existing = try fetchReflection(id: record.recordID)
-
-        if let existing, shouldSkipStaleRemote(localSyncSeq: existing.syncSeq, localVersion: existing.recordVersion, remote: record) {
-            return
-        }
-
-        if isTombstone {
-            guard let existing else { return }
-            existing.deletedAt = deletedAt ?? envelope.updatedAt
-            existing.updatedAt = envelope.updatedAt
-            existing.recordVersion = max(existing.recordVersion, Int64(record.version))
-            existing.syncSeq = max(existing.syncSeq, record.syncSeq)
-            try prunePendingOutbox(entityType: .reflection, entityID: record.recordID)
-            return
-        }
-
-        guard case let .reflection(payload) = envelope.payload else { return }
-
-        if let existing, pendingEntityKeys.contains(key) {
-            let localWins = existing.deletedAt != nil ? existing.updatedAt >= envelope.updatedAt : existing.updatedAt > envelope.updatedAt
-            if localWins {
-                existing.recordVersion = max(existing.recordVersion, Int64(record.version))
-                existing.syncSeq = max(existing.syncSeq, record.syncSeq)
-                return
-            }
-            try prunePendingOutbox(entityType: .reflection, entityID: record.recordID)
-        }
+        let decision = try prepareRemoteMerge(
+            existing: try fetchReflection(id: record.recordID),
+            entityType: .reflection,
+            record: record,
+            envelope: envelope,
+            isTombstone: isTombstone,
+            deletedAt: deletedAt,
+            pendingEntityKeys: pendingEntityKeys
+        )
+        guard case let .apply(existing) = decision, case let .reflection(payload) = envelope.payload else { return }
 
         let reflection = existing ?? {
             let inserted = LocalReflection(id: payload.id, userBookID: payload.userBookID)
@@ -449,34 +490,16 @@ extension SyncEngine {
         deletedAt: Date?,
         pendingEntityKeys: Set<String>
     ) throws(APIError) {
-        let key = entityKey(.action, id: record.recordID)
-        let existing = try fetchAction(id: record.recordID)
-
-        if let existing, shouldSkipStaleRemote(localSyncSeq: existing.syncSeq, localVersion: existing.recordVersion, remote: record) {
-            return
-        }
-
-        if isTombstone {
-            guard let existing else { return }
-            existing.deletedAt = deletedAt ?? envelope.updatedAt
-            existing.updatedAt = envelope.updatedAt
-            existing.recordVersion = max(existing.recordVersion, Int64(record.version))
-            existing.syncSeq = max(existing.syncSeq, record.syncSeq)
-            try prunePendingOutbox(entityType: .action, entityID: record.recordID)
-            return
-        }
-
-        guard case let .action(payload) = envelope.payload else { return }
-
-        if let existing, pendingEntityKeys.contains(key) {
-            let localWins = existing.deletedAt != nil ? existing.updatedAt >= envelope.updatedAt : existing.updatedAt > envelope.updatedAt
-            if localWins {
-                existing.recordVersion = max(existing.recordVersion, Int64(record.version))
-                existing.syncSeq = max(existing.syncSeq, record.syncSeq)
-                return
-            }
-            try prunePendingOutbox(entityType: .action, entityID: record.recordID)
-        }
+        let decision = try prepareRemoteMerge(
+            existing: try fetchAction(id: record.recordID),
+            entityType: .action,
+            record: record,
+            envelope: envelope,
+            isTombstone: isTombstone,
+            deletedAt: deletedAt,
+            pendingEntityKeys: pendingEntityKeys
+        )
+        guard case let .apply(existing) = decision, case let .action(payload) = envelope.payload else { return }
 
         let action = existing ?? {
             let inserted = LocalReflectionAction(id: payload.id, userBookID: payload.userBookID, text: payload.text)
@@ -504,34 +527,16 @@ extension SyncEngine {
         deletedAt: Date?,
         pendingEntityKeys: Set<String>
     ) throws(APIError) {
-        let key = entityKey(.quote, id: record.recordID)
-        let existing = try fetchQuote(id: record.recordID)
-
-        if let existing, shouldSkipStaleRemote(localSyncSeq: existing.syncSeq, localVersion: existing.recordVersion, remote: record) {
-            return
-        }
-
-        if isTombstone {
-            guard let existing else { return }
-            existing.deletedAt = deletedAt ?? envelope.updatedAt
-            existing.updatedAt = envelope.updatedAt
-            existing.recordVersion = max(existing.recordVersion, Int64(record.version))
-            existing.syncSeq = max(existing.syncSeq, record.syncSeq)
-            try prunePendingOutbox(entityType: .quote, entityID: record.recordID)
-            return
-        }
-
-        guard case let .quote(payload) = envelope.payload else { return }
-
-        if let existing, pendingEntityKeys.contains(key) {
-            let localWins = existing.deletedAt != nil ? existing.updatedAt >= envelope.updatedAt : existing.updatedAt > envelope.updatedAt
-            if localWins {
-                existing.recordVersion = max(existing.recordVersion, Int64(record.version))
-                existing.syncSeq = max(existing.syncSeq, record.syncSeq)
-                return
-            }
-            try prunePendingOutbox(entityType: .quote, entityID: record.recordID)
-        }
+        let decision = try prepareRemoteMerge(
+            existing: try fetchQuote(id: record.recordID),
+            entityType: .quote,
+            record: record,
+            envelope: envelope,
+            isTombstone: isTombstone,
+            deletedAt: deletedAt,
+            pendingEntityKeys: pendingEntityKeys
+        )
+        guard case let .apply(existing) = decision, case let .quote(payload) = envelope.payload else { return }
 
         let quote = existing ?? {
             let inserted = LocalQuote(id: payload.id, userBookID: payload.userBookID, text: payload.text)
@@ -557,34 +562,16 @@ extension SyncEngine {
         deletedAt: Date?,
         pendingEntityKeys: Set<String>
     ) throws(APIError) {
-        let key = entityKey(.insightSnapshot, id: record.recordID)
-        let existing = try fetchInsightSnapshot(id: record.recordID)
-
-        if let existing, shouldSkipStaleRemote(localSyncSeq: existing.syncSeq, localVersion: existing.recordVersion, remote: record) {
-            return
-        }
-
-        if isTombstone {
-            guard let existing else { return }
-            existing.deletedAt = deletedAt ?? envelope.updatedAt
-            existing.updatedAt = envelope.updatedAt
-            existing.recordVersion = max(existing.recordVersion, Int64(record.version))
-            existing.syncSeq = max(existing.syncSeq, record.syncSeq)
-            try prunePendingOutbox(entityType: .insightSnapshot, entityID: record.recordID)
-            return
-        }
-
-        guard case let .insightSnapshot(payload) = envelope.payload else { return }
-
-        if let existing, pendingEntityKeys.contains(key) {
-            let localWins = existing.deletedAt != nil ? existing.updatedAt >= envelope.updatedAt : existing.updatedAt > envelope.updatedAt
-            if localWins {
-                existing.recordVersion = max(existing.recordVersion, Int64(record.version))
-                existing.syncSeq = max(existing.syncSeq, record.syncSeq)
-                return
-            }
-            try prunePendingOutbox(entityType: .insightSnapshot, entityID: record.recordID)
-        }
+        let decision = try prepareRemoteMerge(
+            existing: try fetchInsightSnapshot(id: record.recordID),
+            entityType: .insightSnapshot,
+            record: record,
+            envelope: envelope,
+            isTombstone: isTombstone,
+            deletedAt: deletedAt,
+            pendingEntityKeys: pendingEntityKeys
+        )
+        guard case let .apply(existing) = decision, case let .insightSnapshot(payload) = envelope.payload else { return }
 
         let snapshot = existing ?? {
             let inserted = LocalInsightSnapshot(
@@ -619,17 +606,13 @@ extension SyncEngine {
             return
         }
 
-        let profileKey = entityKey(.profile, id: userID)
-        let legacyKey = entityKey(.profile, id: "me")
-        let hasPending = pendingEntityKeys.contains(profileKey) || pendingEntityKeys.contains(legacyKey)
-        if let existing, hasPending {
+        if let existing, pendingEntityKeys.contains(entityKey(.profile, id: userID)) {
             if existing.updatedAt > envelope.updatedAt {
                 existing.recordVersion = max(existing.recordVersion, Int64(record.version))
                 existing.syncSeq = max(existing.syncSeq, record.syncSeq)
                 return
             }
             try prunePendingOutbox(entityType: .profile, entityID: userID)
-            try prunePendingOutbox(entityType: .profile, entityID: "me")
         }
 
         let profile = existing ?? {
@@ -638,12 +621,11 @@ extension SyncEngine {
             return inserted
         }()
 
-        if profile.avatarBlobID != payload.avatarBlobID,
-           let oldAvatarPath = profile.avatarLocalPath,
-           !oldAvatarPath.isEmpty {
-            try? FileManager.default.removeItem(atPath: oldAvatarPath)
-            profile.avatarLocalPath = nil
-        }
+        try reconcileSupersededLocalMedia(
+            oldBlobID: profile.avatarBlobID,
+            newBlobID: payload.avatarBlobID,
+            localPath: &profile.avatarLocalPath
+        )
 
         profile.id = userID
         profile.displayName = payload.displayName
@@ -754,10 +736,17 @@ extension SyncEngine {
 
     func prunePendingOutbox(entityType: OutboxEntityType, entityID: String) throws(APIError) {
         let typeRaw = entityType.rawValue
-        let targetID = entityID
-        let descriptor = FetchDescriptor<LocalOutboxEntry>(
-            predicate: #Predicate { $0.entityTypeRaw == typeRaw && $0.entityID == targetID }
-        )
+        let descriptor: FetchDescriptor<LocalOutboxEntry>
+        if entityType == .profile {
+            descriptor = FetchDescriptor<LocalOutboxEntry>(
+                predicate: #Predicate { $0.entityTypeRaw == typeRaw }
+            )
+        } else {
+            let targetID = entityID
+            descriptor = FetchDescriptor<LocalOutboxEntry>(
+                predicate: #Predicate { $0.entityTypeRaw == typeRaw && $0.entityID == targetID }
+            )
+        }
         do {
             let matching = try modelContext.fetch(descriptor)
             for entry in matching where !inFlightOutboxEntryIDs.contains(entry.id) {

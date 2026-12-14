@@ -264,7 +264,7 @@ struct OutboxSyncTests {
 
         try await engine.addBookLocally(
             AddBookMutation(id: bookID, title: "Deep Work", author: "Cal Newport"),
-            coverUpload: BookCoverUploadMutation(userBookID: bookID, localFilePath: coverURL.path, sizeBytes: 9)
+            coverUpload: BookCoverUploadMutation(userBookID: bookID, localFilePath: coverURL.path)
         )
         try await engine.createTextNoteLocally(
             CreateTextNoteMutation(id: noteID, userBookID: bookID, content: "Focus blocks", createdAt: Self.fixedNow)
@@ -700,5 +700,99 @@ struct OutboxSyncTests {
         } else {
             Issue.record("Expected .notFound, got \(String(describing: missingError))")
         }
+    }
+
+    @Test("Permanent blob upload failure keeps target record blocked across subsequent syncNow passes")
+    func permanentBlobUploadFailureKeepsTargetRecordBlockedAcrossSyncPasses() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let apiClient = FakeAPIClient()
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { Self.fixedNow }
+        )
+
+        let bookID = "01950000-0000-7000-8000-000000000801"
+        let missingCoverPath = FileManager.default.temporaryDirectory
+            .appending(path: "missing-cover-\(UUID().uuidString).jpg").path
+
+        try await engine.addBookLocally(
+            AddBookMutation(id: bookID, title: "Dangling Cover Guard", author: "Author"),
+            coverUpload: BookCoverUploadMutation(userBookID: bookID, localFilePath: missingCoverPath)
+        )
+
+        let firstReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(firstReport.flushedCount == 0)
+        #expect(await apiClient.pushedBatches.isEmpty)
+
+        // Second pass must still keep the book blocked so its dangling customCoverBlobID is never pushed.
+        let secondReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(secondReport.flushedCount == 0)
+        #expect(await apiClient.pushedBatches.isEmpty)
+    }
+
+    @Test("Conflict decryption failure leaves modelContext unmutated for committed records in the same batch")
+    func conflictDecryptionFailureLeavesBatchUnmutated() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookA = "01950000-0000-7000-8000-000000000811"
+        let bookB = "01950000-0000-7000-8000-000000000812"
+        let apiClient = FakeAPIClient(
+            pushRecordsHandler: { items in
+                let committedA = items.first(where: { $0.recordID == bookA }).map {
+                    EncryptedRecordDTO(
+                        recordID: $0.recordID,
+                        version: $0.version,
+                        ciphertext: $0.ciphertext,
+                        updatedAt: Self.fixedNow,
+                        deletedAt: nil,
+                        syncSeq: 10
+                    )
+                }
+                let corruptConflict = RecordConflictDTO(
+                    recordID: bookB,
+                    serverRecord: EncryptedRecordDTO(
+                        recordID: bookB,
+                        version: 2,
+                        ciphertext: Data(repeating: 0xAA, count: 64),
+                        updatedAt: Self.fixedNow,
+                        deletedAt: nil,
+                        syncSeq: 11
+                    )
+                )
+                return PushRecordsResultDTO(
+                    nextCursor: 11,
+                    committed: committedA.map { [$0] } ?? [],
+                    conflicts: [corruptConflict],
+                    serverTime: Self.fixedNow
+                )
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { Self.fixedNow }
+        )
+
+        try await engine.addBookLocally(AddBookMutation(id: bookA, title: "Book A", author: "Author A"))
+        try await engine.addBookLocally(AddBookMutation(id: bookB, title: "Book B", author: "Author B"))
+
+        let syncError = await #expect(throws: APIError.self) {
+            _ = try await engine.syncNow(ignoreBackoff: true)
+        }
+        if case .failedPrecondition = syncError {
+            // Expected decryption error.
+        } else {
+            Issue.record("Expected .failedPrecondition, got \(String(describing: syncError))")
+        }
+
+        // Neither bookA's version nor its outbox entry should be committed or left dirty in SyncEngine.
+        #expect(try await engine.pendingOutboxCount() == 2)
+        let readContext = ModelContext(container)
+        let storedA = try #require(try readContext.fetch(FetchDescriptor<LocalBook>()).first(where: { $0.id == bookA }))
+        #expect(storedA.recordVersion == 0)
     }
 }

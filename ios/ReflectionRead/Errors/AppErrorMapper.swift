@@ -112,14 +112,16 @@ enum AppErrorMapper {
                     opensPaywall: true
                 )
             }
-            let clean = sanitizeRawMessage(
+            if error.isStorageQuotaExceeded {
+                return AppErrorPresentation(
+                    title: context.defaultTitle,
+                    message: "Cloud storage limit reached. Delete old recordings or covers to free space."
+                )
+            }
+            return sanitizedPresentation(
                 raw,
                 fallback: "Too many requests right now. Wait a moment and try again.",
-                context: context
-            )
-            return AppErrorPresentation(
-                title: context.defaultTitle,
-                message: clean,
+                context: context,
                 isRetryable: true
             )
 
@@ -154,45 +156,32 @@ enum AppErrorMapper {
             )
 
         case let .invalidArgument(raw):
-            return AppErrorPresentation(
-                title: context.defaultTitle,
-                message: sanitizeRawMessage(
-                    raw,
-                    fallback: "Check the entered details and try again.",
-                    context: context
-                )
+            return sanitizedPresentation(
+                raw,
+                fallback: "Check the entered details and try again.",
+                context: context
             )
 
         case let .notFound(raw):
-            return AppErrorPresentation(
-                title: context.defaultTitle,
-                message: sanitizeRawMessage(
-                    raw,
-                    fallback: "The requested item could not be found.",
-                    context: context
-                )
+            return sanitizedPresentation(
+                raw,
+                fallback: "The requested item could not be found.",
+                context: context
             )
 
         case let .alreadyExists(raw):
-            return AppErrorPresentation(
-                title: context.defaultTitle,
-                message: sanitizeRawMessage(
-                    raw,
-                    fallback: "This item already exists.",
-                    context: context
-                )
+            return sanitizedPresentation(
+                raw,
+                fallback: "This item already exists.",
+                context: context
             )
 
         case let .failedPrecondition(raw):
-            let isConflict = raw.localizedStandardContains("conflict")
-            return AppErrorPresentation(
-                title: context.defaultTitle,
-                message: sanitizeRawMessage(
-                    raw,
-                    fallback: "Refresh and try again.",
-                    context: context
-                ),
-                isRetryable: isConflict
+            return sanitizedPresentation(
+                raw,
+                fallback: "Refresh and try again.",
+                context: context,
+                isRetryable: raw.localizedStandardContains("conflict")
             )
 
         case .cancelled:
@@ -210,24 +199,16 @@ enum AppErrorMapper {
                 title: "Session Expired",
                 message: "Sign in again to continue."
             )
-        case .consentRequired:
-            return AppErrorPresentation(
-                title: "Cloud AI Is Off",
-                message: "Turn on Cloud AI in Settings to use cloud transcription, reflections, and insights."
-            )
         case .invalidEndpoint, .invalidNonce, .missingGoogleClientID:
             return AppErrorPresentation(
                 title: context.defaultTitle,
                 message: "Sign-in is not available in this build right now. Try again later."
             )
         case let .invalidRequest(raw):
-            return AppErrorPresentation(
-                title: context.defaultTitle,
-                message: sanitizeRawMessage(
-                    raw,
-                    fallback: "Check your account details and try again.",
-                    context: context
-                )
+            return sanitizedPresentation(
+                raw,
+                fallback: "Check your account details and try again.",
+                context: context
             )
         case let .unavailable(raw):
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -308,20 +289,28 @@ enum AppErrorMapper {
     }
 
     private static func quotaMessage(for context: AppErrorContext) -> String {
-        switch context {
-        case .generateReflection:
-            "You reached your monthly reflection limit. Upgrade to Pro for higher limits, or try again next month."
-        case .generateInsight:
-            "You reached your monthly insight limit. Upgrade to Pro for higher limits, or try again next month."
-        case .summarizeNote:
-            "You reached your monthly note summary limit. Upgrade to Pro for higher limits, or try again next month."
-        case .askBookNotes:
-            "You reached your monthly Ask My Notes limit. Upgrade to Pro for higher limits, or try again next month."
-        case .transcribeVoice:
-            "You reached your monthly voice transcription limit. Upgrade to Pro for higher limits, or try again next month."
-        default:
-            "You reached your monthly AI limit. Upgrade to Pro for higher limits, or try again next month."
+        let limitName = switch context {
+        case .generateReflection: "reflection"
+        case .generateInsight: "insight"
+        case .summarizeNote: "note summary"
+        case .askBookNotes: "Ask My Notes"
+        case .transcribeVoice: "voice transcription"
+        default: "AI"
         }
+        return "You reached your monthly \(limitName) limit. Upgrade to Pro for higher limits, or try again next month."
+    }
+
+    private static func sanitizedPresentation(
+        _ raw: String,
+        fallback: String,
+        context: AppErrorContext,
+        isRetryable: Bool = false
+    ) -> AppErrorPresentation {
+        AppErrorPresentation(
+            title: context.defaultTitle,
+            message: sanitizeRawMessage(raw, fallback: fallback, context: context),
+            isRetryable: isRetryable
+        )
     }
 
     private static func fallbackMessage(for context: AppErrorContext) -> String {
@@ -366,7 +355,12 @@ enum AppErrorMapper {
 
         let lowered = trimmed.lowercased()
         switch lowered {
-        case "ai service is temporarily unavailable", "consent check is temporarily unavailable", "consent check is not configured":
+        case "ai service is temporarily unavailable",
+             "consent check is temporarily unavailable",
+             "consent check is not configured",
+             "profile service is temporarily unavailable",
+             "sync service is temporarily unavailable",
+             "book catalog service is temporarily unavailable":
             return unavailableMessage(for: context)
         case "vault service is temporarily unavailable":
             return unavailableMessage(for: .vault)
@@ -374,8 +368,6 @@ enum AppErrorMapper {
             return unavailableMessage(for: .billing)
         case "authentication service is temporarily unavailable":
             return unavailableMessage(for: .signIn)
-        case "profile service is temporarily unavailable", "sync service is temporarily unavailable", "book catalog service is temporarily unavailable":
-            return unavailableMessage(for: context)
         case "vault not found":
             return "No encryption vault exists for this account yet."
         case "vault already exists":

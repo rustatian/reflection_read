@@ -19,8 +19,8 @@ struct VoiceNotesFlowTests {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
-            apiClient: NotesStubAPIClient(),
-            mediaClient: NotesStubMediaClient(),
+            apiClient: AppStubAPIClient(),
+            mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
@@ -93,16 +93,20 @@ struct VoiceNotesFlowTests {
 
         let audioStore = VoiceAudioFileStore(baseDirectory: tempDir)
         let downloadedURLs = Mutex<[URL]>([])
-        let mediaClient = NotesStubMediaClient(downloadHandler: { remoteURL, destinationURL in
+        let mediaClient = AppStubMediaClient(downloadHandler: { remoteURL, destinationURL throws(APIError) in
             downloadedURLs.withLock { $0.append(remoteURL) }
-            try FileManager.default.createDirectory(
-                at: destinationURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try encryptedBlob.write(to: destinationURL)
+            do {
+                try FileManager.default.createDirectory(
+                    at: destinationURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try encryptedBlob.write(to: destinationURL)
+            } catch {
+                throw .unavailable("download failed")
+            }
         })
-        let apiClient = NotesStubAPIClient(
-            blobURLHandler: { requestedBlobID in
+        let apiClient = AppStubAPIClient(
+            blobDownloadURLHandler: { requestedBlobID in
                 #expect(requestedBlobID == blobID)
                 return SignedBlobDownloadURL(
                     downloadURL: URL(string: "https://storage.googleapis.com/reflection-read-user-media/users/u1/blobs/\(requestedBlobID).enc?sig=ok")!,
@@ -110,7 +114,7 @@ struct VoiceNotesFlowTests {
                 )
             }
         )
-        let keyStore = VoiceTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
+        let keyStore = AppTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
             apiClient: apiClient,
@@ -135,17 +139,8 @@ struct VoiceNotesFlowTests {
     }
 
     @Test
-    func voiceRecorderSettingsEncode32KbpsMonoAAC() {
-        let settings = VoiceRecorderController.aacRecordingSettings
-        #expect(settings[AVFormatIDKey] as? AudioFormatID == kAudioFormatMPEG4AAC)
-        #expect(settings[AVNumberOfChannelsKey] as? Int == 1)
-        #expect(settings[AVEncoderBitRateKey] as? Int == 32_000)
-        #expect((settings[AVSampleRateKey] as? Double ?? 0) >= 16_000)
-    }
-
-    @Test
     func audioPlayerDeduplicatesInFlightDownloadAndCancelsOnSecondTap() async throws {
-        let gate = PlaybackTestGate()
+        let gate = TestAsyncGate()
         let downloadCount = Mutex<Int>(0)
         let tempFile = FileManager.default.temporaryDirectory.appending(path: "unused-download-\(UUID().uuidString).m4a")
         defer { try? FileManager.default.removeItem(at: tempFile) }
@@ -174,7 +169,7 @@ struct VoiceNotesFlowTests {
 
     @Test
     func audioPlayerCancelsLocalPlaybackPreparationOnSecondTap() async throws {
-        let gate = PlaybackTestGate()
+        let gate = TestAsyncGate()
         let localCheckCount = Mutex<Int>(0)
         let downloadCount = Mutex<Int>(0)
         let tempWAV = FileManager.default.temporaryDirectory.appending(path: "local-cancel-\(UUID().uuidString).wav")
@@ -209,7 +204,7 @@ struct VoiceNotesFlowTests {
         #expect(player.loadingNoteID == nil)
         #expect(player.playingNoteID == nil)
         #expect(player.isPlaying == false)
-        #expect(player.errorMessage == nil)
+        #expect(player.errorPresentation == nil)
     }
 
     @Test
@@ -249,11 +244,11 @@ struct VoiceNotesFlowTests {
         let audioStore = VoiceAudioFileStore(baseDirectory: tempDir)
         let expectedPath = try audioStore.audioFileURL(noteID: noteID).path
 
-        let keyStore = VoiceTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
+        let keyStore = AppTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
         let coordinator = AppSyncCoordinator(
             modelContainer: container,
-            apiClient: NotesStubAPIClient(),
-            mediaClient: NotesStubMediaClient(),
+            apiClient: AppStubAPIClient(),
+            mediaClient: AppStubMediaClient(),
             vaultKeyStore: keyStore,
             initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
@@ -264,6 +259,78 @@ struct VoiceNotesFlowTests {
             _ = try await coordinator.downloadVoiceNoteAudio(noteID: noteID)
         }
         #expect(FileManager.default.fileExists(atPath: expectedPath) == false)
+    }
+
+    @Test
+    func audioPlayerMapsDownloadAPIErrorsWithPaywallAndRetryFlags() async {
+        let proPlayer = VoiceAudioPlayerController { _ throws(APIError) in
+            throw .proRequired("Pro unlocks voice playback.")
+        }
+        await proPlayer.togglePlayback(noteID: "pro-note", localAudioPath: nil)
+        #expect(proPlayer.errorPresentation?.opensPaywall == true)
+        #expect(proPlayer.errorPresentation?.isRetryable == false)
+
+        let offlinePlayer = VoiceAudioPlayerController { _ throws(APIError) in
+            throw .unavailable("Network unavailable")
+        }
+        await offlinePlayer.togglePlayback(noteID: "offline-note", localAudioPath: nil)
+        #expect(offlinePlayer.errorPresentation?.opensPaywall == false)
+        #expect(offlinePlayer.errorPresentation?.isRetryable == true)
+    }
+
+    @Test
+    func audioPlayerSwitchesTracksAndClampsSeekBounds() async throws {
+        let track1 = FileManager.default.temporaryDirectory.appending(path: "track-1-\(UUID().uuidString).wav")
+        let track2 = FileManager.default.temporaryDirectory.appending(path: "track-2-\(UUID().uuidString).wav")
+        try Self.writeSilentWAVFile(to: track1, durationSeconds: 2.0)
+        try Self.writeSilentWAVFile(to: track2, durationSeconds: 2.0)
+        defer {
+            try? FileManager.default.removeItem(at: track1)
+            try? FileManager.default.removeItem(at: track2)
+        }
+
+        let player = VoiceAudioPlayerController { _ throws(APIError) in
+            throw .unavailable("should play local track")
+        }
+
+        await player.togglePlayback(noteID: "track-1", localAudioPath: track1.path)
+        #expect(player.playingNoteID == "track-1")
+        #expect(player.isPlaying == true)
+
+        await player.togglePlayback(noteID: "track-2", localAudioPath: track2.path)
+        #expect(player.playingNoteID == "track-2")
+        #expect(player.isPlaying == true)
+
+        player.seek(noteID: "track-2", fraction: -0.5)
+        #expect(player.progress == 0)
+        #expect(player.currentTime == 0)
+
+        player.seek(noteID: "track-2", fraction: 1.5)
+        #expect(player.progress == 1)
+        #expect(player.currentTime == player.duration)
+
+        player.stop()
+        #expect(player.playingNoteID == nil)
+    }
+
+    @Test
+    func voiceAudioFileStoreWipesStoredFilesWithoutRecreatingMissingDirectory() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "audio-store-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = VoiceAudioFileStore(baseDirectory: tempDir)
+        let audioDir = tempDir.appending(path: "Audio", directoryHint: .isDirectory)
+
+        store.wipeAllStoredAudio()
+        #expect(FileManager.default.fileExists(atPath: audioDir.path) == false)
+
+        let fileURL = try store.audioFileURL(noteID: "note-1")
+        try Data([0x01, 0x02]).write(to: fileURL)
+        try store.applyProtection(to: fileURL)
+        #expect(FileManager.default.fileExists(atPath: fileURL.path) == true)
+
+        store.wipeAllStoredAudio()
+        #expect(FileManager.default.fileExists(atPath: audioDir.path) == false)
     }
 
     private static func writeSilentWAVFile(to url: URL, durationSeconds: Double) throws {
@@ -286,73 +353,5 @@ struct VoiceNotesFlowTests {
         data.append(withUnsafeBytes(of: dataSize.littleEndian) { Data($0) })
         data.append(Data(count: Int(dataSize)))
         try data.write(to: url)
-    }
-}
-
-private struct VoiceTestVaultKeyStore: VaultKeyStore {
-    let userID: String
-    let masterKey: Data
-
-    func loadKey(for userID: String) throws(VaultError) -> VaultStoredKey? {
-        guard userID.lowercased() == self.userID.lowercased() else { return nil }
-        return VaultStoredKey(masterKeyData: masterKey, isSyncedToICloud: false)
-    }
-
-    func saveKey(_ masterKeyData: Data, for userID: String, syncToICloud: Bool) throws(VaultError) {}
-    func deleteKey(for userID: String, includeICloud: Bool) throws(VaultError) {}
-}
-
-private actor PlaybackTestGate {
-    private var started = false
-    private var resumed = false
-    private var startedWaiters: [CheckedContinuation<Void, Never>] = []
-    private var resumeWaiters: [CheckedContinuation<Void, Never>] = []
-
-    func signalStartedAndWaitToResume() async {
-        started = true
-        for waiter in startedWaiters { waiter.resume() }
-        startedWaiters.removeAll()
-        if resumed { return }
-        await withCheckedContinuation { resumeWaiters.append($0) }
-    }
-
-    func waitUntilStarted() async {
-        if started { return }
-        await withCheckedContinuation { startedWaiters.append($0) }
-    }
-
-    func resume() {
-        resumed = true
-        for waiter in resumeWaiters { waiter.resume() }
-        resumeWaiters.removeAll()
-    }
-}
-
-private struct NotesStubAPIClient: APIClientProtocol {
-    var blobURLHandler: @Sendable (String) async throws(APIError) -> SignedBlobDownloadURL = { _ throws(APIError) in
-        throw .unavailable("offline")
-    }
-
-    func pushRecords(_ records: [PushRecordItemDTO]) async throws(APIError) -> PushRecordsResultDTO { throw .unavailable("offline") }
-    func pullRecords(cursor: Int64, limit: Int) async throws(APIError) -> PullRecordsPageDTO { throw .unavailable("offline") }
-    func initBlobUpload(blobID: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unavailable("offline") }
-    func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL { try await blobURLHandler(blobID) }
-    func deleteBlob(blobID: String) async throws(APIError) { throw .unavailable("offline") }
-    func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { throw .unavailable("offline") }
-    func getMe() async throws(APIError) -> ReaderProfile { throw .unavailable("offline") }
-    func deleteMe() async throws(APIError) { throw .unavailable("offline") }
-    func syncBilling() async throws(APIError) -> BillingSyncResult { throw .unavailable("offline") }
-}
-
-private struct NotesStubMediaClient: MediaTransferClientProtocol {
-    var downloadHandler: @Sendable (URL, URL) throws -> Void = { _, _ in }
-
-    func uploadFile(from localFileURL: URL, to upload: SignedUploadInfo) async throws(APIError) {}
-    func downloadFile(from remoteURL: URL, to destinationURL: URL) async throws(APIError) {
-        do {
-            try downloadHandler(remoteURL, destinationURL)
-        } catch {
-            throw .unavailable("download failed")
-        }
     }
 }

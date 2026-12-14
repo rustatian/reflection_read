@@ -146,9 +146,11 @@ final class AuthSessionStore {
     func deferAIConsent() {
         hasDeferredConsentThisSession = true
         showAIConsentSheet = false
+        errorMessage = nil
     }
 
     func handleConsentSheetDismissed() {
+        errorMessage = nil
         if case let .signedIn(profile) = state, !profile.hasAIConsent {
             hasDeferredConsentThisSession = true
         }

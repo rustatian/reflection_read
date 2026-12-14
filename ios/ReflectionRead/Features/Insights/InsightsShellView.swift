@@ -2,113 +2,6 @@ import ReflectionReadCore
 import SwiftData
 import SwiftUI
 
-struct InsightsBookFingerprint: Equatable {
-    let id: String
-    let statusRaw: String
-    let pageCount: Int?
-    let currentPage: Int
-    let skillNames: [String]
-    let startedAt: Date?
-    let finishedAt: Date?
-    let createdAt: Date
-    let updatedAt: Date
-    let deletedAt: Date?
-
-    init(_ book: LocalBook) {
-        id = book.id
-        statusRaw = book.statusRaw
-        pageCount = book.pageCount
-        currentPage = book.currentPage
-        skillNames = book.skillNames
-        startedAt = book.startedAt
-        finishedAt = book.finishedAt
-        createdAt = book.createdAt
-        updatedAt = book.updatedAt
-        deletedAt = book.deletedAt
-    }
-}
-
-struct InsightsActionFingerprint: Equatable {
-    let id: String
-    let userBookID: String
-    let isCompleted: Bool
-    let completedAt: Date?
-    let updatedAt: Date
-    let deletedAt: Date?
-
-    init(_ action: LocalReflectionAction) {
-        id = action.id
-        userBookID = action.userBookID
-        isCompleted = action.isCompleted
-        completedAt = action.completedAt
-        updatedAt = action.updatedAt
-        deletedAt = action.deletedAt
-    }
-}
-
-struct InsightsSnapshotFingerprint: Equatable {
-    let id: String
-    let periodRaw: String
-    let statusRaw: String
-    let keyInsight: String?
-    let generatedAt: Date?
-    let updatedAt: Date
-    let deletedAt: Date?
-    let syncSeq: Int64
-
-    init(_ snapshot: LocalInsightSnapshot) {
-        id = snapshot.id
-        periodRaw = snapshot.periodRaw
-        statusRaw = snapshot.statusRaw
-        keyInsight = snapshot.keyInsight
-        generatedAt = snapshot.generatedAt
-        updatedAt = snapshot.updatedAt
-        deletedAt = snapshot.deletedAt
-        syncSeq = snapshot.syncSeq
-    }
-}
-
-struct InsightsOverviewCacheKey: Equatable {
-    let period: InsightsPeriodSelection
-    let year: Int
-    let books: [InsightsBookFingerprint]
-    let actions: [InsightsActionFingerprint]
-    let snapshot: InsightsSnapshotFingerprint?
-
-    init(
-        period: InsightsPeriodSelection,
-        year: Int,
-        books: [LocalBook],
-        actions: [LocalReflectionAction],
-        snapshot: LocalInsightSnapshot?
-    ) {
-        self.period = period
-        self.year = year
-        self.books = books.map(InsightsBookFingerprint.init)
-        self.actions = actions.map(InsightsActionFingerprint.init)
-        self.snapshot = snapshot.map(InsightsSnapshotFingerprint.init)
-    }
-}
-
-@MainActor
-final class InsightsOverviewCache {
-    private var cachedKey: InsightsOverviewCacheKey?
-    private var cachedOverview: InsightsOverviewDTO?
-
-    func resolve(
-        for key: InsightsOverviewCacheKey,
-        compute: () -> InsightsOverviewDTO
-    ) -> InsightsOverviewDTO {
-        if cachedKey == key, let cachedOverview {
-            return cachedOverview
-        }
-        let overview = compute()
-        cachedKey = key
-        cachedOverview = overview
-        return overview
-    }
-}
-
 enum InsightsRoute: Hashable {
     case timeline
 }
@@ -137,9 +30,10 @@ struct InsightsShellView: View {
     @State private var selectedPeriod: InsightsPeriodSelection = .year
     @State private var navigationPath: [InsightsRoute]
     @State private var isRefreshingInsight = false
+    @State private var insightRefreshTask: Task<Void, Never>?
     @State private var activeError: AppErrorPresentation?
-    @State private var overviewCache = InsightsOverviewCache()
 
+    #if DEBUG
     init(
         syncCoordinator: AppSyncCoordinator?,
         hasAIConsent: Bool = true,
@@ -151,12 +45,22 @@ struct InsightsShellView: View {
         self.hasAIConsent = hasAIConsent
         self.onRequestAIConsent = onRequestAIConsent
         self.onUpgradeToPro = onUpgradeToPro
-        #if DEBUG
         _navigationPath = State(initialValue: previewOpensTimeline ? [.timeline] : [])
-        #else
-        _navigationPath = State(initialValue: [])
-        #endif
     }
+    #else
+    init(
+        syncCoordinator: AppSyncCoordinator?,
+        hasAIConsent: Bool = true,
+        onRequestAIConsent: @escaping () -> Void = {},
+        onUpgradeToPro: @escaping (String?) -> Void = { _ in }
+    ) {
+        self.syncCoordinator = syncCoordinator
+        self.hasAIConsent = hasAIConsent
+        self.onRequestAIConsent = onRequestAIConsent
+        self.onUpgradeToPro = onUpgradeToPro
+        _navigationPath = State(initialValue: [])
+    }
+    #endif
 
     private var currentYear: Int {
         Calendar.current.component(.year, from: Date())
@@ -170,22 +74,13 @@ struct InsightsShellView: View {
         let palette = AppPalette.forColorScheme(colorScheme)
         let year = currentYear
         let snapshot = activeLocalSnapshot
-        let cacheKey = InsightsOverviewCacheKey(
-            period: selectedPeriod,
-            year: year,
+        let overview = InsightsLocalCalculator.compute(
             books: activeBooks,
             actions: activeActions,
-            snapshot: snapshot
+            snapshot: snapshot,
+            period: selectedPeriod.apiPeriod,
+            year: year
         )
-        let overview = overviewCache.resolve(for: cacheKey) {
-            InsightsLocalCalculator.compute(
-                books: activeBooks,
-                actions: activeActions,
-                snapshot: snapshot,
-                period: selectedPeriod.apiPeriod,
-                year: year
-            )
-        }
 
         NavigationStack(path: $navigationPath) {
             ScrollView {
@@ -221,6 +116,10 @@ struct InsightsShellView: View {
                 }
             }
             .appErrorAlert($activeError, onUpgrade: onUpgradeToPro)
+            .onDisappear {
+                insightRefreshTask?.cancel()
+                insightRefreshTask = nil
+            }
         }
     }
 
@@ -250,7 +149,7 @@ struct InsightsShellView: View {
         .scrollIndicators(.hidden)
     }
 
-    private func summaryMetricsCard(totals: InsightsTotalsDTO, palette: AppPalette) -> some View {
+    private func summaryMetricsCard(totals: InsightsTotals, palette: AppPalette) -> some View {
         Group {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(spacing: 14) {
@@ -305,7 +204,7 @@ struct InsightsShellView: View {
         .editorialCard(cornerRadius: 20)
     }
 
-    private func themesSection(themes: [ThemeShareDTO], palette: AppPalette) -> some View {
+    private func themesSection(themes: [ThemeShare], palette: AppPalette) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("My reading themes")
                 .font(AppTypography.cardTitle)
@@ -330,7 +229,7 @@ struct InsightsShellView: View {
         }
     }
 
-    private func keyInsightCard(snapshot: InsightSnapshotDTO?, palette: AppPalette) -> some View {
+    private func keyInsightCard(snapshot: InsightsSnapshotSummary?, palette: AppPalette) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "sparkles")
@@ -344,11 +243,7 @@ struct InsightsShellView: View {
                 Spacer()
 
                 if hasAIConsent && syncCoordinator != nil {
-                    Button {
-                        Task {
-                            await triggerInsightRefresh()
-                        }
-                    } label: {
+                    Button(action: startInsightRefresh) {
                         if isRefreshingInsight {
                             ProgressView()
                                 .controlSize(.small)
@@ -421,11 +316,7 @@ struct InsightsShellView: View {
                         message: "Could not refresh your insight right now. Your reading totals stay up to date.",
                         style: .error,
                         retryTitle: "Try Again",
-                        onRetry: {
-                            Task {
-                                await triggerInsightRefresh()
-                            }
-                        }
+                        onRetry: startInsightRefresh
                     )
 
                 default:
@@ -481,27 +372,43 @@ struct InsightsShellView: View {
         .buttonStyle(.plain)
     }
 
-    private func triggerInsightRefresh() async {
+    private func startInsightRefresh() {
         guard !isRefreshingInsight, let syncCoordinator else { return }
         if !hasAIConsent {
             onRequestAIConsent()
             return
         }
 
+        insightRefreshTask?.cancel()
         activeError = nil
         isRefreshingInsight = true
-        defer { isRefreshingInsight = false }
+        let period = selectedPeriod.apiPeriod
+        insightRefreshTask = Task {
+            await runInsightRefresh(using: syncCoordinator, period: period)
+        }
+    }
+
+    private func runInsightRefresh(
+        using syncCoordinator: AppSyncCoordinator,
+        period: InsightsPeriodValue
+    ) async {
+        defer {
+            isRefreshingInsight = false
+            insightRefreshTask = nil
+        }
 
         do {
-            _ = try await syncCoordinator.refreshInsights(period: selectedPeriod.apiPeriod)
-        } catch .consentRequired {
+            _ = try await syncCoordinator.refreshInsights(period: period)
+        } catch APIError.consentRequired {
+            guard !Task.isCancelled else { return }
             onRequestAIConsent()
         } catch let error where error.isMonthlyQuotaExceeded {
+            guard !Task.isCancelled else { return }
             onUpgradeToPro(AppErrorMapper.message(for: error, context: .generateInsight))
         } catch {
-            guard !AppErrorMapper.isCancellation(error) else { return }
+            guard !Task.isCancelled, !AppErrorMapper.isCancellation(error) else { return }
             activeError = AppErrorMapper.map(error, context: .generateInsight)
-                .withRetry { await triggerInsightRefresh() }
+                .withRetry { startInsightRefresh() }
         }
     }
 }

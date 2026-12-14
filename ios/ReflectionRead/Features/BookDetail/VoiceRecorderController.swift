@@ -45,8 +45,9 @@ final class VoiceRecorderController {
     private var rawSamples: [Float] = []
     private var meterTask: Task<Void, Never>?
     private var interruptionObserver: NSObjectProtocol?
+    private var activeSessionGeneration: UInt64?
     private var isStarting = false
-    private var startCancelled = false
+    private var startGeneration: UInt64 = 0
 
     init(audioFileStore: VoiceAudioFileStore = .shared) {
         self.audioFileStore = audioFileStore
@@ -63,12 +64,17 @@ final class VoiceRecorderController {
     func startRecording() async -> Bool {
         guard !isRecording, !isStarting else { return false }
         isStarting = true
-        startCancelled = false
-        defer { isStarting = false }
+        startGeneration &+= 1
+        let generation = startGeneration
+        defer {
+            if startGeneration == generation {
+                isStarting = false
+            }
+        }
         errorMessage = nil
 
         let hasPermission = await requestMicrophonePermission()
-        guard !Task.isCancelled, !startCancelled else { return false }
+        guard !Task.isCancelled, startGeneration == generation else { return false }
         guard hasPermission else {
             errorMessage = "Allow microphone access in Settings to record voice thoughts."
             return false
@@ -83,10 +89,12 @@ final class VoiceRecorderController {
             return false
         }
 
+        var activatedSessionGeneration: UInt64?
         do {
-            try await AudioSessionManager.shared.activateForRecording()
-            guard !Task.isCancelled, !startCancelled else {
-                await AudioSessionManager.shared.deactivate()
+            let sessionGeneration = try await AudioSessionManager.shared.activateForRecording()
+            activatedSessionGeneration = sessionGeneration
+            guard !Task.isCancelled, startGeneration == generation else {
+                await AudioSessionManager.shared.deactivate(generation: sessionGeneration)
                 return false
             }
 
@@ -99,11 +107,12 @@ final class VoiceRecorderController {
 
             guard audioRecorder.prepareToRecord(), audioRecorder.record() else {
                 try? FileManager.default.removeItem(at: fileURL)
-                await AudioSessionManager.shared.deactivate()
+                await AudioSessionManager.shared.deactivate(generation: sessionGeneration)
                 errorMessage = "Could not start the microphone recorder."
                 return false
             }
 
+            self.activeSessionGeneration = sessionGeneration
             self.recorder = audioRecorder
             self.recorderDelegate = delegate
             self.activeNoteID = noteID
@@ -120,7 +129,9 @@ final class VoiceRecorderController {
         } catch {
             Self.logger.error("Voice recorder start failed: \(error.localizedDescription, privacy: .private)")
             try? FileManager.default.removeItem(at: fileURL)
-            await AudioSessionManager.shared.deactivate()
+            if let activatedSessionGeneration {
+                await AudioSessionManager.shared.deactivate(generation: activatedSessionGeneration)
+            }
             errorMessage = "Could not access the microphone right now."
             return false
         }
@@ -178,7 +189,8 @@ final class VoiceRecorderController {
     }
 
     func cancelRecording() {
-        startCancelled = true
+        startGeneration &+= 1
+        isStarting = false
         let fileToRemove = activeFileURL
         teardownRecorderSession()
         if let fileToRemove {
@@ -274,8 +286,11 @@ final class VoiceRecorderController {
         isRecording = false
         elapsedSeconds = 0
 
-        Task {
-            await AudioSessionManager.shared.deactivate()
+        if let generation = activeSessionGeneration {
+            activeSessionGeneration = nil
+            Task {
+                await AudioSessionManager.shared.deactivate(generation: generation)
+            }
         }
     }
 }

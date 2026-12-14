@@ -46,7 +46,8 @@ struct WaveformAndNoteTests {
         PowerCase(name: "normal speech -20 dB maps mid-high", decibels: -20, minExpected: 0.6, maxExpected: 0.8),
         PowerCase(name: "peak 0 dB maps to 1.0", decibels: 0, minExpected: 0.99, maxExpected: 1.0),
         PowerCase(name: "NaN dB sanitizes safely to floor", decibels: .nan, minExpected: 0.05, maxExpected: 0.1),
-        PowerCase(name: "positive infinity sanitizes safely", decibels: .infinity, minExpected: 0.05, maxExpected: 1.0),
+        PowerCase(name: "positive infinity maps to peak 1.0", decibels: .infinity, minExpected: 0.99, maxExpected: 1.0),
+        PowerCase(name: "negative infinity maps to floor", decibels: -.infinity, minExpected: 0.05, maxExpected: 0.1),
     ]
 
     private static let resampleCases: [ResampleCase] = [
@@ -64,18 +65,37 @@ struct WaveformAndNoteTests {
         NoteContentCase(name: "rejects whitespace-only string", input: " \n\t ", expectedError: .emptyContent, expectedTrimmed: nil),
         NoteContentCase(name: "accepts exact 20000 character note", input: String(repeating: "a", count: 20_000), expectedError: nil, expectedTrimmed: String(repeating: "a", count: 20_000)),
         NoteContentCase(name: "rejects 20001 character note", input: String(repeating: "a", count: 20_001), expectedError: .contentTooLong, expectedTrimmed: nil),
+        NoteContentCase(name: "accepts multi-scalar emoji within 20000 unicode scalar limit", input: String(repeating: "👨‍👩‍👧‍👦", count: 2_857), expectedError: nil, expectedTrimmed: String(repeating: "👨‍👩‍👧‍👦", count: 2_857)),
+        NoteContentCase(name: "rejects multi-scalar emoji exceeding 20000 unicode scalar limit", input: String(repeating: "👨‍👩‍👧‍👦", count: 2_858), expectedError: .contentTooLong, expectedTrimmed: nil),
     ]
 
     private static let filterCases: [FilterCase] = [
         FilterCase(name: "all time matches old voice note", filter: .allTime, kind: .voice, ageDays: 90, expectedMatch: true),
-        FilterCase(name: "last 7 days includes 3-day old note", filter: .last7Days, kind: .text, ageDays: 3, expectedMatch: true),
-        FilterCase(name: "last 7 days excludes 10-day old note", filter: .last7Days, kind: .text, ageDays: 10, expectedMatch: false),
-        FilterCase(name: "last 30 days includes 20-day old note", filter: .last30Days, kind: .voice, ageDays: 20, expectedMatch: true),
-        FilterCase(name: "last 30 days excludes 45-day old note", filter: .last30Days, kind: .voice, ageDays: 45, expectedMatch: false),
+        FilterCase(name: "last 7 days includes exact 7-day boundary", filter: .last7Days, kind: .text, ageDays: 7.0, expectedMatch: true),
+        FilterCase(name: "last 7 days excludes just past 7-day boundary", filter: .last7Days, kind: .text, ageDays: 7.001, expectedMatch: false),
+        FilterCase(name: "last 30 days includes exact 30-day boundary", filter: .last30Days, kind: .voice, ageDays: 30.0, expectedMatch: true),
+        FilterCase(name: "last 30 days excludes just past 30-day boundary", filter: .last30Days, kind: .voice, ageDays: 30.001, expectedMatch: false),
         FilterCase(name: "voice only matches voice note", filter: .voiceOnly, kind: .voice, ageDays: 1, expectedMatch: true),
         FilterCase(name: "voice only excludes text note", filter: .voiceOnly, kind: .text, ageDays: 1, expectedMatch: false),
         FilterCase(name: "text only matches text note", filter: .textOnly, kind: .text, ageDays: 1, expectedMatch: true),
         FilterCase(name: "text only excludes voice note", filter: .textOnly, kind: .voice, ageDays: 1, expectedMatch: false),
+    ]
+
+    private struct DurationCase: Sendable, CustomTestStringConvertible {
+        let name: String
+        let seconds: Int
+        let expected: String
+
+        var testDescription: String { name }
+    }
+
+    private static let durationCases: [DurationCase] = [
+        DurationCase(name: "negative seconds clamp to 0:00", seconds: -5, expected: "0:00"),
+        DurationCase(name: "zero seconds format as 0:00", seconds: 0, expected: "0:00"),
+        DurationCase(name: "single-digit seconds zero-pad", seconds: 5, expected: "0:05"),
+        DurationCase(name: "exact minute rolls over seconds", seconds: 60, expected: "1:00"),
+        DurationCase(name: "multi-minute duration formats minutes and seconds", seconds: 125, expected: "2:05"),
+        DurationCase(name: "five-minute recording cap formats as 5:00", seconds: 300, expected: "5:00"),
     ]
 
     @Test(arguments: powerCases)
@@ -93,9 +113,21 @@ struct WaveformAndNoteTests {
         #expect(peaks.allSatisfy { $0.isFinite && $0 >= 0.0 && $0 <= 1.0 })
     }
 
+    @Test
+    func resamplesExactBucketPeaksAndLinearInterpolation() {
+        #expect(WaveformPeakSampler.resample([0.1, 0.9, 0.2, 0.4], to: 2) == [0.9, 0.4])
+        #expect(WaveformPeakSampler.resample([0.25, 0.5, 1.0], to: 5) == [0.25, 0.375, 0.5, 0.75, 1.0])
+        #expect(WaveformPeakSampler.resample([0.5, 0.8], to: 0).isEmpty)
+    }
+
+    @Test(arguments: durationCases)
+    private func formatsDurationForDisplay(_ testCase: DurationCase) {
+        #expect(WaveformPeakSampler.formatDuration(testCase.seconds) == testCase.expected)
+    }
+
     @Test(arguments: noteContentCases)
     private func validatesNoteContentAgainstBackendLimits(_ testCase: NoteContentCase) {
-        let result = WaveformPeakSampler.validateNoteContent(testCase.input)
+        let result = NoteFormValidator.validate(testCase.input)
         switch (result, testCase.expectedError) {
         case let (.success(trimmed), nil):
             #expect(trimmed == testCase.expectedTrimmed)

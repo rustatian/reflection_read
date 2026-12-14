@@ -647,4 +647,90 @@ struct DeltaSyncMergeTests {
         let cascaded = try #require(quotes.first(where: { $0.id == quoteCascadedDelete }))
         #expect(cascaded.deletedAt != nil)
     }
+
+    @Test("Remote LWW win prunes pending blob upload for superseded local cover")
+    func remoteLWWWinPrunesSupersededPendingBlobUpload() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000771"
+        let remoteBlobID = "01950000-0000-7000-8000-000000000772"
+        let localCoverURL = FileManager.default.temporaryDirectory
+            .appending(path: "superseded-cover-\(UUID().uuidString).jpg")
+        try Data("local-cover".utf8).write(to: localCoverURL)
+        defer { try? FileManager.default.removeItem(at: localCoverURL) }
+
+        let localTime = Self.baseTime
+        let remoteTime = Self.baseTime.addingTimeInterval(120)
+        let remoteEnvelope = EncryptedRecordEnvelope(
+            entityType: .book,
+            updatedAt: remoteTime,
+            payload: .book(
+                BookRecordPayload(
+                    id: bookID,
+                    catalogBookID: nil,
+                    title: "Remote Authoritative Book",
+                    author: "Author",
+                    publishedYear: nil,
+                    pageCount: 250,
+                    currentPage: 50,
+                    progressPercent: 20,
+                    statusRaw: ReadingStatusValue.reading.rawValue,
+                    coverURLString: nil,
+                    customCoverBlobID: remoteBlobID,
+                    skillNames: [],
+                    startedAt: remoteTime,
+                    finishedAt: nil,
+                    createdAt: localTime
+                )
+            )
+        )
+        let remoteRecord = EncryptedRecordDTO(
+            recordID: bookID,
+            version: 2,
+            ciphertext: try remoteEnvelope.encrypt(
+                masterKey: Self.masterKey,
+                userID: Self.userID,
+                recordID: bookID,
+                version: 2
+            ),
+            updatedAt: remoteTime,
+            deletedAt: nil,
+            syncSeq: 400
+        )
+
+        let apiClient = FakeAPIClient(
+            pullRecordsHandler: { _, _ in
+                PullRecordsPageDTO(
+                    nextCursor: 400,
+                    hasMore: false,
+                    serverTime: remoteTime,
+                    records: [remoteRecord]
+                )
+            },
+            initBlobUploadHandler: { _, _ throws(APIError) in
+                throw .unavailable("offline during blob upload")
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { localTime }
+        )
+
+        try await engine.addBookLocally(
+            AddBookMutation(id: bookID, title: "Local Book", author: "Author"),
+            coverUpload: BookCoverUploadMutation(userBookID: bookID, localFilePath: localCoverURL.path)
+        )
+
+        let report = try await engine.syncNow(ignoreBackoff: true)
+        #expect(report.finalCursor == 400)
+        #expect(report.pendingOutboxCount == 0)
+        #expect(!FileManager.default.fileExists(atPath: localCoverURL.path))
+
+        let readContext = ModelContext(container)
+        let book = try #require(try readContext.fetch(FetchDescriptor<LocalBook>()).first(where: { $0.id == bookID }))
+        #expect(book.customCoverBlobID == remoteBlobID)
+        #expect(book.customCoverLocalPath == nil)
+    }
 }

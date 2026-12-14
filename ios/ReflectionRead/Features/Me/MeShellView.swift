@@ -7,7 +7,6 @@ import UIKit
 
 struct MeShellView: View {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.modelContext) private var modelContext
     @AppStorage("preferOnDeviceSpeech") private var preferOnDeviceSpeech = false
 
@@ -45,25 +44,11 @@ struct MeShellView: View {
 
     private nonisolated static let avatarMaxPixelSize = 288
 
-    private var localProfile: LocalReaderProfile? {
-        storedProfiles.first
-    }
-
-    private var displayName: String {
-        localProfile?.displayName ?? ""
-    }
-
-    private var roleHeadline: String? {
-        localProfile?.roleHeadline
-    }
-
-    private var bio: String? {
-        localProfile?.bio
-    }
-
-    private var focusSkills: [String] {
-        localProfile?.focusSkillNames ?? []
-    }
+    private var localProfile: LocalReaderProfile? { storedProfiles.first }
+    private var displayName: String { localProfile?.displayName ?? "" }
+    private var roleHeadline: String? { localProfile?.roleHeadline }
+    private var bio: String? { localProfile?.bio }
+    private var focusSkills: [String] { localProfile?.focusSkillNames ?? [] }
 
     private var avatarLoadKey: String {
         "\(localProfile?.avatarLocalPath ?? "")|\(localProfile?.avatarBlobID ?? "")"
@@ -73,39 +58,16 @@ struct MeShellView: View {
         storedEntitlements.first?.entitlementInfo ?? profile.entitlement
     }
 
-    private var voiceMinutesUsed: Double {
-        localProfile?.voiceMinutesUsed ?? profile.quota.voiceMinutesUsed
-    }
-
-    private var voiceMinutesLimit: Int {
-        localProfile?.voiceMinutesLimit ?? profile.quota.voiceMinutesLimit
-    }
-
-    private var reflectionsUsed: Int {
-        localProfile?.reflectionsUsed ?? profile.quota.reflectionsUsed
-    }
-
-    private var reflectionsLimit: Int {
-        localProfile?.reflectionsLimit ?? profile.quota.reflectionsLimit
-    }
-
-    private var insightsUsed: Int {
-        localProfile?.insightsUsed ?? profile.quota.insightsUsed
-    }
-
-    private var insightsLimit: Int {
-        localProfile?.insightsLimit ?? profile.quota.insightsLimit
-    }
-
-    private var isVaultUnavailable: Bool {
-        if case .unavailable = vaultCoordinator.state {
-            return true
-        }
-        return false
-    }
+    private var voiceMinutesUsed: Double { localProfile?.voiceMinutesUsed ?? profile.quota.voiceMinutesUsed }
+    private var voiceMinutesLimit: Int { localProfile?.voiceMinutesLimit ?? profile.quota.voiceMinutesLimit }
+    private var reflectionsUsed: Int { localProfile?.reflectionsUsed ?? profile.quota.reflectionsUsed }
+    private var reflectionsLimit: Int { localProfile?.reflectionsLimit ?? profile.quota.reflectionsLimit }
+    private var insightsUsed: Int { localProfile?.insightsUsed ?? profile.quota.insightsUsed }
+    private var insightsLimit: Int { localProfile?.insightsLimit ?? profile.quota.insightsLimit }
 
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
+        let isPro = activeEntitlement.isActivePro(at: Date())
 
         NavigationStack {
             ScrollView {
@@ -114,10 +76,37 @@ struct MeShellView: View {
                     avatarAndIdentitySection(palette: palette)
                     aboutMeCard(palette: palette)
                     readingFocusSection(palette: palette)
-                    subscriptionCard(palette: palette)
+                    SubscriptionAndUsageCardView(
+                        entitlement: activeEntitlement,
+                        voiceMinutesUsed: voiceMinutesUsed,
+                        voiceMinutesLimit: voiceMinutesLimit,
+                        reflectionsUsed: reflectionsUsed,
+                        reflectionsLimit: reflectionsLimit,
+                        insightsUsed: insightsUsed,
+                        insightsLimit: insightsLimit,
+                        isSyncPausedForPro: syncCoordinator?.isSyncPausedForPro == true,
+                        billingCoordinator: billingCoordinator,
+                        onManageSubscription: { showManageSubscriptions = true },
+                        onRedeemOfferCode: { showOfferCodeRedemption = true }
+                    )
                     appearanceCard(palette: palette)
-                    encryptionVaultCard(palette: palette)
-                    privacyAndAccountCard(palette: palette)
+                    EncryptionVaultCardView(
+                        userID: profile.id,
+                        isPro: isPro,
+                        vaultCoordinator: vaultCoordinator,
+                        billingCoordinator: billingCoordinator,
+                        vaultICloudSyncEnabled: $vaultICloudSyncEnabled
+                    )
+                    PrivacyAndDataCardView(
+                        hasAIConsent: profile.hasAIConsent,
+                        isSavingConsent: sessionStore.isSavingConsent,
+                        speechSupportStatus: speechSupportStatus,
+                        isExportingData: isExportingData,
+                        aiConsentEnabled: $aiConsentEnabled,
+                        preferOnDeviceSpeech: $preferOnDeviceSpeech,
+                        onExportData: startExportMyData,
+                        onDeleteAccount: { showDeleteAccountSheet = true }
+                    )
                     signOutButton(palette: palette)
                 }
                 .padding(.horizontal, 20)
@@ -130,24 +119,16 @@ struct MeShellView: View {
             .background(palette.canvas.ignoresSafeArea())
             .toolbarVisibility(.hidden, for: .navigationBar)
             .task(id: avatarLoadKey) {
-                if let localPath = localProfile?.avatarLocalPath, !localPath.isEmpty {
-                    if let cached = BookCoverFileStore.shared.cachedCoverImage(
-                        localPath: localPath,
-                        remoteURL: nil,
-                        maxPixelSize: Self.avatarMaxPixelSize
-                    ) {
-                        avatarImage = cached
-                        return
-                    }
-                    if let loaded = await BookCoverFileStore.shared.loadOrFetchCoverImage(
-                        localPath: localPath,
-                        remoteURL: nil,
-                        maxPixelSize: Self.avatarMaxPixelSize
-                    ) {
-                        guard !Task.isCancelled else { return }
-                        avatarImage = loaded
-                        return
-                    }
+                if let localPath = localProfile?.avatarLocalPath,
+                   !localPath.isEmpty,
+                   let loaded = await BookCoverFileStore.shared.loadOrFetchCoverImage(
+                       localPath: localPath,
+                       remoteURL: nil,
+                       maxPixelSize: Self.avatarMaxPixelSize
+                   ) {
+                    guard !Task.isCancelled else { return }
+                    avatarImage = loaded
+                    return
                 }
                 guard !Task.isCancelled else { return }
                 if let blobID = localProfile?.avatarBlobID,
@@ -185,7 +166,7 @@ struct MeShellView: View {
             }
             .sheet(isPresented: $showDeleteAccountSheet) {
                 DeleteAccountSheetView(
-                    isActivePro: activeEntitlement.isActivePro(at: Date()),
+                    isActivePro: isPro,
                     isDeleting: sessionStore.isDeletingAccount
                 ) {
                     await sessionStore.deleteAccount { () async throws(APIError) in
@@ -400,263 +381,31 @@ struct MeShellView: View {
                 .font(AppTypography.cardTitle)
                 .foregroundStyle(palette.textPrimary)
 
-            FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                ForEach(focusSkills, id: \.self) { skill in
-                    RemovableSkillChipView(title: skill) {
-                        Task {
-                            await removeFocusSkill(skill)
-                        }
+            SkillTagsEditorView(
+                skills: focusSkills,
+                placeholder: "Leadership, Psychology, Habits...",
+                textFieldAccessibilityLabel: "New reading focus skill",
+                isAdding: $showAddFocusSkill,
+                newSkillText: $newFocusSkillText,
+                errorMessage: focusSkillValidationError,
+                onDismissError: { focusSkillValidationError = nil },
+                onToggleAdding: { isAdding in
+                    if !isAdding {
+                        focusSkillValidationError = nil
+                    }
+                },
+                onRemove: { skill in
+                    Task {
+                        await removeFocusSkill(skill)
+                    }
+                },
+                onSubmit: {
+                    Task {
+                        await addInlineFocusSkill()
                     }
                 }
-
-                Button {
-                    showAddFocusSkill.toggle()
-                } label: {
-                    Label("Add", systemImage: "plus")
-                        .font(AppTypography.chip)
-                        .foregroundStyle(palette.textPrimary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .frame(minHeight: 36)
-                        .background {
-                            Capsule()
-                                .fill(palette.surface)
-                                .stroke(palette.border, lineWidth: 1)
-                        }
-                        .frame(minHeight: 44)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-            }
-
-            if showAddFocusSkill {
-                HStack(spacing: 8) {
-                    TextField("Leadership, Psychology, Habits...", text: $newFocusSkillText)
-                        .font(AppTypography.subheadline)
-                        .foregroundStyle(palette.textPrimary)
-                        .accessibilityLabel("New reading focus skill")
-                        .submitLabel(.done)
-                        .onSubmit {
-                            Task {
-                                await addInlineFocusSkill()
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .editorialCard(cornerRadius: 12)
-
-                    Button("Add") {
-                        Task {
-                            await addInlineFocusSkill()
-                        }
-                    }
-                    .font(.system(.subheadline, design: .default, weight: .semibold))
-                    .foregroundStyle(palette.onAccent)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 44)
-                    .background(palette.accentGradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .buttonStyle(.plain)
-                }
-
-                if let focusSkillValidationError {
-                    InlineErrorBannerView(
-                        message: focusSkillValidationError,
-                        style: .error,
-                        onDismiss: { self.focusSkillValidationError = nil }
-                    )
-                }
-            }
+            )
         }
-    }
-
-    private func subscriptionCard(palette: AppPalette) -> some View {
-        let isPro = activeEntitlement.isActivePro(at: Date())
-
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Subscription & Usage")
-                    .font(AppTypography.cardTitle)
-                    .foregroundStyle(palette.textPrimary)
-
-                Spacer()
-
-                Text(isPro ? "Pro" : "Free")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(isPro ? palette.onAccent : palette.textPrimary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background {
-                        Capsule()
-                            .fill(isPro ? AnyShapeStyle(palette.accentGradient) : AnyShapeStyle(palette.surfaceSecondary))
-                    }
-            }
-
-            if isPro {
-                if activeEntitlement.status == .gracePeriod {
-                    InlineErrorBannerView(
-                        message: "Billing issue. Update your payment method in App Store settings.",
-                        style: .error
-                    )
-                } else if let expiresAt = activeEntitlement.expiresAt {
-                    let formattedDate = expiresAt.formatted(.dateTime.month(.abbreviated).day().year())
-                    Text(activeEntitlement.willRenew ? "Renews \(formattedDate)" : "Pro access until \(formattedDate)")
-                        .font(AppTypography.footnote)
-                        .foregroundStyle(palette.textSecondary)
-                }
-            }
-
-            let usageRowLayout = dynamicTypeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                : AnyLayout(HStackLayout())
-
-            usageRowLayout {
-                Text("Voice transcription")
-                    .font(AppTypography.subheadline)
-                    .foregroundStyle(palette.textSecondary)
-                if !dynamicTypeSize.isAccessibilitySize {
-                    Spacer()
-                }
-                Text("\(voiceMinutesUsed.formatted(.number.precision(.fractionLength(1)))) / \(voiceMinutesLimit) min")
-                    .font(.subheadline.weight(.medium).monospacedDigit())
-                    .foregroundStyle(palette.textPrimary)
-            }
-
-            usageRowLayout {
-                Text("Book reflections")
-                    .font(AppTypography.subheadline)
-                    .foregroundStyle(palette.textSecondary)
-                if !dynamicTypeSize.isAccessibilitySize {
-                    Spacer()
-                }
-                Text("\(reflectionsUsed) / \(reflectionsLimit)")
-                    .font(.subheadline.weight(.medium).monospacedDigit())
-                    .foregroundStyle(palette.textPrimary)
-            }
-
-            usageRowLayout {
-                Text("Reading insights")
-                    .font(AppTypography.subheadline)
-                    .foregroundStyle(palette.textSecondary)
-                if !dynamicTypeSize.isAccessibilitySize {
-                    Spacer()
-                }
-                Text("\(insightsUsed) / \(insightsLimit)")
-                    .font(.subheadline.weight(.medium).monospacedDigit())
-                    .foregroundStyle(palette.textPrimary)
-            }
-
-            if !isPro && syncCoordinator?.isSyncPausedForPro == true {
-                Text("Cloud sync is paused. Renew Pro to upload pending changes.")
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.accent)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if let billingStatus = billingCoordinator.statusMessage {
-                InlineErrorBannerView(message: billingStatus, style: .notice)
-            }
-
-            if let billingError = billingCoordinator.errorMessage {
-                InlineErrorBannerView(
-                    message: billingError,
-                    style: .error,
-                    onDismiss: { billingCoordinator.clearError() }
-                )
-            }
-
-            let isBillingBusy = billingCoordinator.isRestoring
-                || billingCoordinator.isPurchasing
-                || billingCoordinator.isRedeemingOfferCode
-
-            if isPro {
-                Button("Manage subscription") {
-                    showManageSubscriptions = true
-                }
-                .buttonStyle(SecondaryButtonStyle())
-
-                Button {
-                    showOfferCodeRedemption = true
-                } label: {
-                    if billingCoordinator.isRedeemingOfferCode {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(palette.accent)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    } else {
-                        Text("Redeem offer code")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(palette.accent)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                }
-                .contentShape(.rect)
-                .buttonStyle(.plain)
-                .disabled(isBillingBusy)
-                .accessibilityLabel(billingCoordinator.isRedeemingOfferCode ? "Redeeming offer code" : "Redeem offer code")
-            } else {
-                Button("Upgrade to Pro") {
-                    billingCoordinator.presentPaywall()
-                }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(isBillingBusy)
-
-                let billingActionsLayout = dynamicTypeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(spacing: 4))
-                    : AnyLayout(HStackLayout(spacing: 12))
-                billingActionsLayout {
-                    Button {
-                        showOfferCodeRedemption = true
-                    } label: {
-                        if billingCoordinator.isRedeemingOfferCode {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(palette.accent)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                        } else {
-                            Text("Redeem offer code")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(palette.accent)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                        }
-                    }
-                    .contentShape(.rect)
-                    .buttonStyle(.plain)
-                    .disabled(isBillingBusy)
-                    .accessibilityLabel(billingCoordinator.isRedeemingOfferCode ? "Redeeming offer code" : "Redeem offer code")
-
-                    if !dynamicTypeSize.isAccessibilitySize {
-                        Divider()
-                            .frame(height: 18)
-                            .overlay(palette.border)
-                    }
-
-                    Button {
-                        Task {
-                            await billingCoordinator.restorePurchases()
-                        }
-                    } label: {
-                        if billingCoordinator.isRestoring {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(palette.accent)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                        } else {
-                            Text("Restore purchases")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(palette.accent)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                        }
-                    }
-                    .contentShape(.rect)
-                    .buttonStyle(.plain)
-                    .disabled(isBillingBusy)
-                    .accessibilityLabel(billingCoordinator.isRestoring ? "Restoring purchases" : "Restore purchases")
-                }
-            }
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .editorialCard(cornerRadius: 20)
     }
 
     private func appearanceCard(palette: AppPalette) -> some View {
@@ -673,270 +422,6 @@ struct MeShellView: View {
             .pickerStyle(.segmented)
         }
         .padding(18)
-        .editorialCard(cornerRadius: 20)
-    }
-
-    private func encryptionVaultCard(palette: AppPalette) -> some View {
-        let isPro = activeEntitlement.isActivePro(at: Date())
-
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: vaultCoordinator.state.isUnlocked ? "lock.shield.fill" : "lock.shield")
-                    .foregroundStyle(palette.accent)
-                    .accessibilityHidden(true)
-
-                Text("Encryption Vault")
-                    .font(AppTypography.cardTitle)
-                    .foregroundStyle(palette.textPrimary)
-            }
-
-            switch vaultCoordinator.state {
-            case .unknown:
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(palette.accent)
-                    Text("Checking encryption vault status...")
-                        .font(AppTypography.footnote)
-                        .foregroundStyle(palette.textSecondary)
-                }
-
-            case let .unavailable(message):
-                InlineErrorBannerView(
-                    message: message,
-                    style: .error,
-                    retryTitle: "Try Again",
-                    onRetry: {
-                        vaultCoordinator.startRefresh(userID: profile.id, allowAutoPresentUnlock: false)
-                    }
-                )
-
-            case .needsSetup:
-                if isPro {
-                    Text("Set up a client-side encryption key so only your devices can decrypt your synced library and voice recordings.")
-                        .font(AppTypography.footnote)
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Button("Set up encryption vault") {
-                        vaultCoordinator.presentSheet(.setup)
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
-                } else {
-                    Text("Your library stays private on this device. Upgrade to Pro for zero-knowledge E2EE cloud sync and 5 GB encrypted backup across devices.")
-                        .font(AppTypography.footnote)
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Button("Upgrade to Pro") {
-                        billingCoordinator.presentPaywall(
-                            reason: "Upgrade to Reflection Read Pro to enable end-to-end encrypted cloud sync and 5 GB media backup."
-                        )
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
-                }
-
-            case .needsUnlock:
-                Text("Your account has an encrypted vault. Enter your Recovery Key to unlock it on this device.")
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Button("Unlock with Recovery Key") {
-                    vaultCoordinator.presentSheet(.unlock)
-                }
-                .buttonStyle(PrimaryButtonStyle())
-
-            case let .unlocked(info, _):
-                Text(
-                    info.map { "Unlocked on this device (Recovery Key v\($0.recoveryKeyVersion))." }
-                        ?? "Unlocked on this device."
-                )
-                .font(AppTypography.footnote)
-                .foregroundStyle(palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-                if !isPro {
-                    Text("Cloud sync uploads are paused until you renew Pro. Your existing encrypted backup remains readable.")
-                        .font(AppTypography.footnote)
-                        .foregroundStyle(palette.accent)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Button("Renew Pro") {
-                        billingCoordinator.presentPaywall(
-                            reason: "Renew Reflection Read Pro to resume encrypted cloud sync uploads."
-                        )
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
-                }
-
-                Toggle(isOn: $vaultICloudSyncEnabled) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("iCloud Keychain key sync")
-                            .font(AppTypography.subheadline)
-                            .foregroundStyle(palette.textPrimary)
-                        Text("Syncs your vault key across your Apple devices.")
-                            .font(AppTypography.footnote)
-                            .foregroundStyle(palette.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .tint(palette.accent)
-
-                Divider()
-                    .overlay(palette.border)
-
-                Button {
-                    if isPro {
-                        vaultCoordinator.presentSheet(.rotate)
-                    } else {
-                        billingCoordinator.presentPaywall(
-                            reason: "Renew Reflection Read Pro to rotate your Recovery Key."
-                        )
-                    }
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "arrow.triangle.2.circlepath")
-                            .foregroundStyle(palette.accent)
-                            .accessibilityHidden(true)
-                        Text("Rotate Recovery Key")
-                            .font(.system(.subheadline, design: .default, weight: .semibold))
-                            .foregroundStyle(palette.textPrimary)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.textSecondary)
-                            .accessibilityHidden(true)
-                    }
-                    .frame(minHeight: 44)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-            }
-
-            if let vaultNotice = vaultCoordinator.noticeMessage {
-                InlineErrorBannerView(
-                    message: vaultNotice,
-                    style: .notice,
-                    onDismiss: { vaultCoordinator.clearNotice() }
-                )
-            }
-
-            if !isVaultUnavailable, let vaultError = vaultCoordinator.errorMessage {
-                InlineErrorBannerView(
-                    message: vaultError,
-                    style: .error,
-                    onDismiss: { vaultCoordinator.clearError() }
-                )
-            }
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .editorialCard(cornerRadius: 20)
-    }
-
-    private func privacyAndAccountCard(palette: AppPalette) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Privacy & Data")
-                .font(AppTypography.cardTitle)
-                .foregroundStyle(palette.textPrimary)
-
-            Toggle(isOn: $aiConsentEnabled) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Cloud AI features")
-                        .font(AppTypography.subheadline)
-                        .foregroundStyle(palette.textPrimary)
-                    Text(
-                        profile.hasAIConsent
-                            ? "Requests go ephemerally to EU Vertex AI without server storage or logging."
-                            : "Off. Local-only mode. Your library and text notes remain available."
-                    )
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .tint(palette.accent)
-            .disabled(sessionStore.isSavingConsent)
-
-            Toggle(isOn: $preferOnDeviceSpeech) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Prefer on-device voice transcription")
-                        .font(AppTypography.subheadline)
-                        .foregroundStyle(palette.textPrimary)
-                    Text(
-                        speechSupportStatus?.caption
-                            ?? "0 MB app download via Apple SpeechAnalyzer for supported device languages."
-                    )
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .tint(palette.accent)
-
-            if sessionStore.isSavingConsent {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(palette.accent)
-                    Text("Updating AI consent...")
-                        .font(AppTypography.footnote)
-                        .foregroundStyle(palette.textSecondary)
-                }
-            }
-
-            Divider()
-                .overlay(palette.border)
-
-            Button {
-                startExportMyData()
-            } label: {
-                HStack(spacing: 10) {
-                    if isExportingData {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(palette.accent)
-                    } else {
-                        Image(systemName: "square.and.arrow.up")
-                            .foregroundStyle(palette.accent)
-                            .accessibilityHidden(true)
-                    }
-                    Text(isExportingData ? "Preparing data export..." : "Export my data")
-                        .font(.system(.subheadline, design: .default, weight: .semibold))
-                        .foregroundStyle(palette.accent)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .disabled(isExportingData)
-
-            Link("Privacy Policy", destination: GDPRConsentPolicy.privacyPolicyURL)
-                .font(.system(.subheadline, design: .default, weight: .semibold))
-                .foregroundStyle(palette.accent)
-                .frame(minHeight: 44, alignment: .leading)
-
-            Link("Terms of Use", destination: GDPRConsentPolicy.termsOfUseURL)
-                .font(.system(.subheadline, design: .default, weight: .semibold))
-                .foregroundStyle(palette.accent)
-                .frame(minHeight: 44, alignment: .leading)
-
-            Divider()
-                .overlay(palette.border)
-
-            Button("Delete account", role: .destructive) {
-                showDeleteAccountSheet = true
-            }
-            .font(.system(.subheadline, design: .default, weight: .semibold))
-            .foregroundStyle(palette.destructive)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(.rect)
-            .buttonStyle(.plain)
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .editorialCard(cornerRadius: 20)
     }
 
@@ -961,7 +446,10 @@ struct MeShellView: View {
     private func handlePickedAvatar(_ item: PhotosPickerItem) async {
         activeError = nil
         isUploadingAvatar = true
-        defer { isUploadingAvatar = false }
+        defer {
+            isUploadingAvatar = false
+            selectedAvatarPhoto = nil
+        }
 
         do {
             guard let rawData = try await item.loadTransferable(type: Data.self) else {
@@ -1015,7 +503,6 @@ struct MeShellView: View {
                 activeError = AppErrorMapper.map(error, context: .updateProfile)
             }
         }
-        selectedAvatarPhoto = nil
     }
 
     private func saveProfileEdits(_ validated: ValidatedProfileForm) async -> String? {
@@ -1090,6 +577,7 @@ struct MeShellView: View {
             aiConsentEnabled = updatedProfile.hasAIConsent
             await syncCoordinator?.applyAccountMetadata(updatedProfile)
         } else {
+            guard case .signedIn = sessionStore.state else { return }
             aiConsentEnabled = profile.hasAIConsent
             if let sessionError = sessionStore.errorMessage {
                 sessionStore.clearError()
@@ -1135,8 +623,6 @@ struct MeShellView: View {
             }
             pendingExportCleanupURL = fileURL
             exportShareItem = ExportShareItem(fileURL: fileURL)
-        } catch APIError.cancelled {
-            return
         } catch {
             if !Task.isCancelled, !AppErrorMapper.isCancellation(error) {
                 activeError = AppErrorMapper.map(error, context: .exportData)

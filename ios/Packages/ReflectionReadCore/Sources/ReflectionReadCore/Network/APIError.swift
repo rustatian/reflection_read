@@ -18,8 +18,6 @@ public enum APIError: Error, Sendable, Equatable, LocalizedError {
         switch authError {
         case .unauthenticated:
             self = .unauthenticated
-        case .consentRequired:
-            self = .consentRequired
         case .invalidEndpoint:
             self = .invalidArgument(authError.localizedDescription)
         case let .invalidRequest(message):
@@ -41,8 +39,16 @@ public enum APIError: Error, Sendable, Equatable, LocalizedError {
         guard case let .resourceExhausted(message) = self else {
             return false
         }
-        return message.localizedCaseInsensitiveContains("quota")
-            || message.localizedCaseInsensitiveContains("limit reached")
+        return message.localizedCaseInsensitiveContains("monthly")
+            && (message.localizedCaseInsensitiveContains("quota")
+                || message.localizedCaseInsensitiveContains("limit"))
+    }
+
+    public var isStorageQuotaExceeded: Bool {
+        guard case let .resourceExhausted(message) = self else {
+            return false
+        }
+        return message.localizedCaseInsensitiveContains("storage quota")
     }
 
     public var isRetryable: Bool {
@@ -50,7 +56,7 @@ public enum APIError: Error, Sendable, Equatable, LocalizedError {
         case .unavailable:
             true
         case .resourceExhausted:
-            !isMonthlyQuotaExceeded
+            !isMonthlyQuotaExceeded && !isStorageQuotaExceeded
         case let .mediaTransferFailed(statusCode):
             statusCode == 408 || statusCode == 429 || statusCode >= 500
         case .unauthenticated, .consentRequired, .proRequired, .invalidArgument, .notFound, .alreadyExists, .failedPrecondition, .cancelled, .localStorageFailed:

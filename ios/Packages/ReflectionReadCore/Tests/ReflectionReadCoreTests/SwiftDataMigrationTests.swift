@@ -5,7 +5,7 @@ import Testing
 
 struct SwiftDataMigrationTests {
     @Test
-    func migratesPersistedV1StoreToV2WithE2EEDefaults() throws {
+    func migratesPersistedV1StoreToV4WithE2EEDefaults() throws {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "swiftdata-v1-migration-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -65,11 +65,11 @@ struct SwiftDataMigrationTests {
             try v1Context.save()
         }
 
-        // Re-open the same SQLite file using the V2 container and migration plan.
-        let v2Container = try ModelContainerFactory.makePersistentContainer(storeURL: storeURL)
-        let v2Context = ModelContext(v2Container)
+        // Re-open the same SQLite file using the latest V4 container and migration plan.
+        let migratedContainer = try ModelContainerFactory.makePersistentContainer(storeURL: storeURL)
+        let migratedContext = ModelContext(migratedContainer)
 
-        let books = try v2Context.fetch(FetchDescriptor<LocalBook>())
+        let books = try migratedContext.fetch(FetchDescriptor<LocalBook>())
         #expect(books.count == 1)
         let book = try #require(books.first)
         #expect(book.title == "Deep Work")
@@ -77,7 +77,7 @@ struct SwiftDataMigrationTests {
         #expect(book.recordVersion == 0)
         #expect(book.customCoverBlobID == nil)
 
-        let notes = try v2Context.fetch(FetchDescriptor<LocalNote>())
+        let notes = try migratedContext.fetch(FetchDescriptor<LocalNote>())
         #expect(notes.count == 1)
         let note = try #require(notes.first)
         #expect(note.content == "Eliminate shallow work.")
@@ -85,7 +85,7 @@ struct SwiftDataMigrationTests {
         #expect(note.recordVersion == 0)
         #expect(note.audioBlobID == nil)
 
-        let profiles = try v2Context.fetch(FetchDescriptor<LocalReaderProfile>())
+        let profiles = try migratedContext.fetch(FetchDescriptor<LocalReaderProfile>())
         #expect(profiles.count == 1)
         let profile = try #require(profiles.first)
         #expect(profile.displayName == "Valery")
@@ -97,12 +97,12 @@ struct SwiftDataMigrationTests {
         #expect(profile.syncSeq == 0)
         #expect(profile.recordVersion == 0)
 
-        let syncStates = try v2Context.fetch(FetchDescriptor<LocalSyncState>())
+        let syncStates = try migratedContext.fetch(FetchDescriptor<LocalSyncState>())
         #expect(syncStates.first?.cursor == 42)
     }
 
     @Test
-    func migratesPersistedV2StoreToV3WithDefaultNilAISummary() throws {
+    func migratesPersistedV2StoreToV4WithDefaultNilAISummary() throws {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "swiftdata-v2-migration-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -148,10 +148,10 @@ struct SwiftDataMigrationTests {
             try v2Context.save()
         }
 
-        let v3Container = try ModelContainerFactory.makePersistentContainer(storeURL: storeURL)
-        let v3Context = ModelContext(v3Container)
+        let migratedContainer = try ModelContainerFactory.makePersistentContainer(storeURL: storeURL)
+        let migratedContext = ModelContext(migratedContainer)
 
-        let notes = try v3Context.fetch(FetchDescriptor<LocalNote>())
+        let notes = try migratedContext.fetch(FetchDescriptor<LocalNote>())
         #expect(notes.count == 1)
         let migratedNote = try #require(notes.first)
         #expect(migratedNote.id == "01950000-0000-7000-8000-000000000202")

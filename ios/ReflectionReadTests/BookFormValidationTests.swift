@@ -212,6 +212,48 @@ struct BookFormValidationTests {
             expectedSkills: nil
         ),
         ValidationCase(
+            name: "accepts exact inclusive lower and maximum field limits",
+            title: String(repeating: "a", count: BookFormValidator.maxTitleLength),
+            author: String(repeating: "b", count: BookFormValidator.maxAuthorLength),
+            yearText: "1000",
+            pagesText: "1",
+            skills: (1...14).map { "Skill \($0)" } + [String(repeating: "s", count: BookFormValidator.maxSkillLength)],
+            expectedError: nil,
+            expectedTitle: String(repeating: "a", count: BookFormValidator.maxTitleLength),
+            expectedAuthor: String(repeating: "b", count: BookFormValidator.maxAuthorLength),
+            expectedYear: 1000,
+            expectedPages: 1,
+            expectedSkills: (1...14).map { "Skill \($0)" } + [String(repeating: "s", count: BookFormValidator.maxSkillLength)]
+        ),
+        ValidationCase(
+            name: "accepts exact inclusive upper year and Int32 max page count",
+            title: "Upper Bound Book",
+            author: "Upper Bound Author",
+            yearText: "2100",
+            pagesText: "2147483647",
+            skills: [],
+            expectedError: nil,
+            expectedTitle: "Upper Bound Book",
+            expectedAuthor: "Upper Bound Author",
+            expectedYear: 2100,
+            expectedPages: Int(Int32.max),
+            expectedSkills: []
+        ),
+        ValidationCase(
+            name: "rejects blank skill inside skills array",
+            title: "Give and Take",
+            author: "Adam Grant",
+            yearText: "2013",
+            pagesText: "320",
+            skills: ["Leadership", "   "],
+            expectedError: .emptySkill,
+            expectedTitle: nil,
+            expectedAuthor: nil,
+            expectedYear: nil,
+            expectedPages: nil,
+            expectedSkills: nil
+        ),
+        ValidationCase(
             name: "rejects skill name longer than 60 characters",
             title: "Give and Take",
             author: "Adam Grant",
@@ -310,8 +352,29 @@ struct BookFormValidationTests {
 
     @Test(arguments: isbnCases)
     private func normalizesScannedBarcodesToValidISBN(_ testCase: ISBNCase) {
-        #expect(BookCoverFileStore.normalizedISBN(from: testCase.raw) == testCase.expected)
+        #expect(BookFormValidator.normalizedISBN(from: testCase.raw) == testCase.expected)
     }
+
+    private struct SanitizeSuggestedSkillsCase: Sendable, CustomTestStringConvertible {
+        let name: String
+        let input: [String]
+        let expected: [String]
+
+        var testDescription: String { name }
+    }
+
+    private static let sanitizeSuggestedSkillsCases: [SanitizeSuggestedSkillsCase] = [
+        SanitizeSuggestedSkillsCase(
+            name: "trims blanks deduplicates case-insensitively and drops oversized items",
+            input: ["  Focus ", "", "   ", "focus", String(repeating: "x", count: 61), "Systems"],
+            expected: ["Focus", "Systems"]
+        ),
+        SanitizeSuggestedSkillsCase(
+            name: "caps sanitized suggestions at 15 distinct items",
+            input: (1...20).map { "Skill \($0)" },
+            expected: (1...15).map { "Skill \($0)" }
+        ),
+    ]
 
     @Test(arguments: appendSkillCases)
     private func appendsSkillsWithDeduplicationAndLimits(_ testCase: AppendSkillCase) {
@@ -324,5 +387,10 @@ struct BookFormValidationTests {
         default:
             Issue.record("Unexpected appendSkill outcome for \(testCase.name): \(result)")
         }
+    }
+
+    @Test(arguments: sanitizeSuggestedSkillsCases)
+    private func sanitizesSuggestedSkillsAgainstLimits(_ testCase: SanitizeSuggestedSkillsCase) {
+        #expect(BookFormValidator.sanitizeSuggestedSkills(testCase.input) == testCase.expected)
     }
 }

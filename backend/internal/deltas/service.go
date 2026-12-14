@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"time"
 	"uuid"
 
@@ -183,19 +184,8 @@ func (s *Service) PushRecords(ctx context.Context, userID uuid.UUID, items []Pus
 	}
 
 	err = db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
-		var exists int
-		if err := tx.QueryRow(ctx, "SELECT 1 FROM users WHERE id = $1", userID.String()).Scan(&exists); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return auth.ErrUserNotFound
-			}
-			return fmt.Errorf("verify sync user exists: %w", err)
-		}
-		isPro, err := auth.HasActiveProTx(ctx, tx, userID, now)
-		if err != nil {
+		if err := auth.RequireActiveProTx(ctx, tx, userID, now); err != nil {
 			return err
-		}
-		if !isPro {
-			return auth.ErrProRequired
 		}
 
 		for i := range validated {
@@ -365,19 +355,8 @@ func (s *Service) InitBlobUpload(ctx context.Context, userID uuid.UUID, rawBlobI
 	var stalePending []pendingBlobRef
 	registerPending := func() error {
 		return db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
-			var exists int
-			if err := tx.QueryRow(ctx, "SELECT 1 FROM users WHERE id = $1", userID.String()).Scan(&exists); err != nil {
-				if errors.Is(err, pgx.ErrNoRows) {
-					return auth.ErrUserNotFound
-				}
-				return fmt.Errorf("verify blob upload user exists: %w", err)
-			}
-			isPro, err := auth.HasActiveProTx(ctx, tx, userID, now)
-			if err != nil {
+			if err := auth.RequireActiveProTx(ctx, tx, userID, now); err != nil {
 				return err
-			}
-			if !isPro {
-				return auth.ErrProRequired
 			}
 
 			var usedBytes int64
@@ -437,9 +416,10 @@ func (s *Service) InitBlobUpload(ctx context.Context, userID uuid.UUID, rawBlobI
 		})
 	}
 
+	const maxStaleReconcilePasses = 5
 	err = registerPending()
-	if errors.Is(err, ErrBlobQuotaExceeded) && len(stalePending) > 0 {
-		// Reconcile stale pending blobs against GCS: promote real uploaded objects to ready and delete only missing abandoned rows.
+	for pass := 0; pass < maxStaleReconcilePasses && errors.Is(err, ErrBlobQuotaExceeded) && len(stalePending) > 0; pass++ {
+		// Reconcile stale pending blobs against GCS: promote valid uploads to ready and delete missing or undersized abandoned rows.
 		var deletedIDs []string
 		type readyUpdate struct {
 			blobID string
@@ -452,37 +432,47 @@ func (s *Service) InitBlobUpload(ctx context.Context, userID uuid.UUID, rawBlobI
 				deletedIDs = append(deletedIDs, candidate.blobID.String())
 				continue
 			}
-			if statErr == nil && realSize >= MinBlobSizeBytes && realSize <= MaxBlobSizeBytes {
+			if statErr != nil {
+				continue
+			}
+			if realSize >= MinBlobSizeBytes && realSize <= MaxBlobSizeBytes {
 				readyUpdates = append(readyUpdates, readyUpdate{blobID: candidate.blobID.String(), size: realSize})
+				continue
 			}
-		}
-		if len(deletedIDs) > 0 || len(readyUpdates) > 0 {
-			reconcileErr := db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
-				for _, id := range deletedIDs {
-					if _, delErr := tx.Exec(ctx,
-						`DELETE FROM encrypted_blobs WHERE user_id = $1 AND blob_id = $2 AND status = 'pending'`,
-						userID.String(), id,
-					); delErr != nil {
-						return delErr
-					}
-				}
-				for _, upd := range readyUpdates {
-					if _, updErr := tx.Exec(ctx,
-						`UPDATE encrypted_blobs SET status = 'ready', size_bytes = $3 WHERE user_id = $1 AND blob_id = $2 AND status = 'pending'`,
-						userID.String(), upd.blobID, upd.size,
-					); updErr != nil {
-						return updErr
-					}
-				}
-				return nil
-			})
-			if reconcileErr != nil {
-				s.logger.WarnContext(ctx, "reconcile stale pending blobs failed", slog.String("error", reconcileErr.Error()))
-			} else {
-				stalePending = nil
-				err = registerPending()
+			if delErr := s.media.DeleteObject(ctx, candidate.objectKey); delErr != nil {
+				s.logger.WarnContext(ctx, "delete invalid-size stale blob failed", slog.String("error", delErr.Error()))
+				continue
 			}
+			deletedIDs = append(deletedIDs, candidate.blobID.String())
 		}
+		if len(deletedIDs) == 0 && len(readyUpdates) == 0 {
+			break
+		}
+		reconcileErr := db.WithTenantWriteTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+			for _, id := range deletedIDs {
+				if _, delErr := tx.Exec(ctx,
+					`DELETE FROM encrypted_blobs WHERE user_id = $1 AND blob_id = $2 AND status = 'pending'`,
+					userID.String(), id,
+				); delErr != nil {
+					return delErr
+				}
+			}
+			for _, upd := range readyUpdates {
+				if _, updErr := tx.Exec(ctx,
+					`UPDATE encrypted_blobs SET status = 'ready', size_bytes = $3 WHERE user_id = $1 AND blob_id = $2 AND status = 'pending'`,
+					userID.String(), upd.blobID, upd.size,
+				); updErr != nil {
+					return updErr
+				}
+			}
+			return nil
+		})
+		if reconcileErr != nil {
+			s.logger.WarnContext(ctx, "reconcile stale pending blobs failed", slog.String("error", reconcileErr.Error()))
+			break
+		}
+		stalePending = nil
+		err = registerPending()
 	}
 	if err != nil {
 		return nil, err
@@ -649,6 +639,9 @@ func validatePushItems(items []PushRecordItem) ([]PushRecordItem, error) {
 
 		if item.Version < 1 || item.Version != item.ExpectedVersion+1 {
 			return nil, fmt.Errorf("%w: record %s version must equal expected_version + 1", ErrInvalidInput, canonicalID)
+		}
+		if item.Version > math.MaxInt64 {
+			return nil, fmt.Errorf("%w: record %s version exceeds maximum", ErrInvalidInput, canonicalID)
 		}
 		if len(item.Ciphertext) < MinRecordCiphertextBytes || len(item.Ciphertext) > MaxRecordCiphertextBytes {
 			return nil, fmt.Errorf(

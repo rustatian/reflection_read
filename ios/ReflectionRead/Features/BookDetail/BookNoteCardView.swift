@@ -23,14 +23,11 @@ struct BookNoteCardView: View {
     @State private var isOriginalExpanded = false
 
     private var trimmedSummary: String? {
-        guard let raw = note.aiSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return nil
-        }
-        return raw
+        note.trimmedSummary
     }
 
     private var hasNoteContent: Bool {
-        !note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        note.hasContent
     }
 
     private var hasSummary: Bool {
@@ -268,7 +265,7 @@ private struct VoiceNotePlaybackRow: View {
         let isPlaying = isThisNoteActive && audioPlayer.isPlaying
         let playbackProgress = isThisNoteActive ? audioPlayer.progress : 0
         let currentPlaybackTime = isThisNoteActive ? audioPlayer.currentTime : 0
-        let durationLabel = if isPlaying, currentPlaybackTime > 0 {
+        let durationLabel = if isThisNoteActive, currentPlaybackTime > 0 {
             WaveformPeakSampler.formatDuration(Int(currentPlaybackTime.rounded(.down)))
         } else {
             WaveformPeakSampler.formatDuration(audioDurationSec ?? 0)
@@ -297,13 +294,13 @@ private struct VoiceNotePlaybackRow: View {
 
             WaveformBarsView(
                 peaks: displayedPeaks,
-                progress: isPlaying || playbackProgress > 0 ? playbackProgress : 0,
+                progress: playbackProgress,
                 activeColor: palette.accent,
                 inactiveColor: palette.textSecondary.opacity(0.68),
                 barWidth: 2.2,
                 barSpacing: 2.0,
                 height: 22,
-                onSeek: isPlaying ? onSeek : nil
+                onSeek: isThisNoteActive ? onSeek : nil
             )
 
             statusBadge

@@ -42,14 +42,7 @@ struct WaveformBarsView: View {
         } action: { width in
             containerWidth = width
         }
-        .gesture(
-            SpatialTapGesture()
-                .onEnded { value in
-                    guard let onSeek, containerWidth > 0 else { return }
-                    let fraction = min(1, max(0, Double(value.location.x / containerWidth)))
-                    onSeek(fraction)
-                }
-        )
+        .waveformSeekGesture(containerWidth: containerWidth, onSeek: onSeek)
         .accessibilityElement(children: .ignore)
         .accessibilityHidden(onSeek == nil)
         .accessibilityLabel("Audio timeline")
@@ -72,4 +65,25 @@ struct WaveformBarsView: View {
         0.85, 0.42, 0.60, 0.30, 0.75, 0.95, 0.52, 0.40, 0.68, 0.32,
         0.58, 0.80, 0.46, 0.28,
     ]
+}
+
+private extension View {
+    @ViewBuilder
+    func waveformSeekGesture(
+        containerWidth: CGFloat,
+        onSeek: ((Double) -> Void)?
+    ) -> some View {
+        if let onSeek {
+            gesture(
+                SpatialTapGesture()
+                    .onEnded { value in
+                        guard containerWidth > 0 else { return }
+                        let fraction = min(1, max(0, Double(value.location.x / containerWidth)))
+                        onSeek(fraction)
+                    }
+            )
+        } else {
+            self
+        }
+    }
 }

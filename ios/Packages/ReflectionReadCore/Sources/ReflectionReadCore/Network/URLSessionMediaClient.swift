@@ -2,13 +2,15 @@ import Foundation
 
 public struct URLSessionMediaClient: MediaTransferClientProtocol {
     private let session: URLSession
+    private let transferTimeout: TimeInterval
 
-    public init(session: URLSession = .shared) {
+    public init(session: URLSession = .shared, transferTimeout: TimeInterval = 60) {
         self.session = session
+        self.transferTimeout = transferTimeout
     }
 
     public func uploadFile(from localURL: URL, to upload: SignedUploadInfo) async throws(APIError) {
-        var request = URLRequest(url: upload.uploadURL)
+        var request = URLRequest(url: upload.uploadURL, timeoutInterval: transferTimeout)
         request.httpMethod = "PUT"
         for (header, value) in upload.uploadHeaders {
             request.setValue(value, forHTTPHeaderField: header)
@@ -26,14 +28,20 @@ public struct URLSessionMediaClient: MediaTransferClientProtocol {
             throw apiError
         } catch is CancellationError {
             throw .cancelled
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            throw .cancelled
         } catch {
             throw .unavailable("Media upload failed. Check your connection and try again.")
         }
     }
 
     public func downloadFile(from remoteURL: URL, to destinationURL: URL) async throws(APIError) {
+        let request = URLRequest(url: remoteURL, timeoutInterval: transferTimeout)
         do {
-            let (temporaryURL, response) = try await session.download(from: remoteURL)
+            let (temporaryURL, response) = try await session.download(for: request)
+            let fileManager = FileManager.default
+            defer { try? fileManager.removeItem(at: temporaryURL) }
+
             guard let httpResponse = response as? HTTPURLResponse else {
                 throw APIError.unavailable("Received an invalid download response.")
             }
@@ -41,7 +49,6 @@ public struct URLSessionMediaClient: MediaTransferClientProtocol {
                 throw APIError.mediaTransferFailed(httpResponse.statusCode)
             }
 
-            let fileManager = FileManager.default
             let directory = destinationURL.deletingLastPathComponent()
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
             if fileManager.fileExists(atPath: destinationURL.path) {
@@ -57,6 +64,8 @@ public struct URLSessionMediaClient: MediaTransferClientProtocol {
         } catch let apiError as APIError {
             throw apiError
         } catch is CancellationError {
+            throw .cancelled
+        } catch let urlError as URLError where urlError.code == .cancelled {
             throw .cancelled
         } catch {
             throw .unavailable("Media download failed. Check your connection and try again.")

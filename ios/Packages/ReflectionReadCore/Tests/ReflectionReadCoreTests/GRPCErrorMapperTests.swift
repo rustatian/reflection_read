@@ -21,19 +21,13 @@ struct GRPCErrorMapperTests {
             expected: .unauthenticated
         ),
         MappingCase(
-            name: "failed precondition consent_required maps to consentRequired",
-            code: .failedPrecondition,
-            message: "consent_required",
-            expected: .consentRequired
+            name: "not found from deleted account maps to unauthenticated",
+            code: .notFound,
+            message: "user profile not found",
+            expected: .unauthenticated
         ),
         MappingCase(
-            name: "failed precondition with wrapped consent_required maps to consentRequired",
-            code: .failedPrecondition,
-            message: "failed_precondition: consent_required",
-            expected: .consentRequired
-        ),
-        MappingCase(
-            name: "other failed precondition maps to unavailable",
+            name: "failed precondition maps to unavailable",
             code: .failedPrecondition,
             message: "account state mismatch",
             expected: .unavailable("account state mismatch")
@@ -96,6 +90,12 @@ struct GRPCErrorMapperTests {
             name: "monthly note chat quota error is non-retryable quota exceeded",
             error: .resourceExhausted("monthly ai quota exceeded: monthly note chat quota reached"),
             expectedQuota: true,
+            expectedRetryable: false
+        ),
+        QuotaErrorCase(
+            name: "encrypted blob storage quota is non-retryable and not monthly AI quota",
+            error: .resourceExhausted("encrypted blob storage quota exceeded"),
+            expectedQuota: false,
             expectedRetryable: false
         ),
         QuotaErrorCase(

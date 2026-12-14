@@ -74,6 +74,7 @@ extension SyncEngine {
             updatedAt: timestamp
         )
         modelContext.insert(entry)
+        mutationVersion &+= 1
     }
 
     func flushOutbox(
@@ -90,7 +91,7 @@ extension SyncEngine {
         )
 
         var flushedCount = 0
-        var blockedEntityKeys: Set<String> = []
+        var blockedEntityKeys = try permanentlyBlockedBlobTargetKeys()
         var conflictRetries: [String: Int] = [:]
         let currentNow = now()
 
@@ -163,6 +164,9 @@ extension SyncEngine {
                         generation: generation
                     )
                     try ensureActiveGeneration(generation)
+                    if case let .uploadEncryptedBlob(payload) = operation {
+                        try cleanupLocalMediaIfSupersededOrDeleted(for: payload)
+                    }
                     modelContext.delete(entry)
                     try saveContext()
                     flushedCount += 1
@@ -220,6 +224,14 @@ extension SyncEngine {
         return (flushedCount, false)
     }
 
+    private struct CoalescedRecordEntries {
+        let entityType: EncryptedRecordType
+        let recordID: String
+        let entityKey: String
+        var entries: [LocalOutboxEntry]
+        var latestIsDelete: Bool
+    }
+
     private struct PreparedRecordPush {
         let entityType: EncryptedRecordType
         let recordID: String
@@ -230,6 +242,30 @@ extension SyncEngine {
         let localDeletedAt: Date?
     }
 
+    private func permanentlyBlockedBlobTargetKeys() throws(APIError) -> Set<String> {
+        let failedRaw = OutboxStatus.failedPermanent.rawValue
+        let blobRaw = OutboxEntityType.blob.rawValue
+        let descriptor = FetchDescriptor<LocalOutboxEntry>(
+            predicate: #Predicate { $0.statusRaw == failedRaw && $0.entityTypeRaw == blobRaw }
+        )
+        let entries: [LocalOutboxEntry]
+        do {
+            entries = try modelContext.fetch(descriptor)
+        } catch {
+            throw .localStorageFailed("Could not inspect permanently failed blob uploads.")
+        }
+
+        var blocked: Set<String> = []
+        for entry in entries {
+            guard let op = try? JSONDecoder().decode(OutboxOperation.self, from: entry.operationData),
+                  case .uploadEncryptedBlob = op else {
+                continue
+            }
+            blockKeys(for: entry, operation: op, into: &blocked)
+        }
+        return blocked
+    }
+
     private func flushRecordBatch(
         entries: [(LocalOutboxEntry, OutboxOperation)],
         apiClient: any APIClientProtocol,
@@ -238,11 +274,8 @@ extension SyncEngine {
         conflictRetries: inout [String: Int],
         generation: UInt64
     ) async throws(APIError) -> (flushedCount: Int, progressCount: Int) {
-        var preparedByRecordID: [String: PreparedRecordPush] = [:]
+        var coalescedByRecordID: [String: CoalescedRecordEntries] = [:]
         var orderedRecordIDs: [String] = []
-        var skippedAndRemoved = 0
-        var mutatedEntries = false
-        var batchCiphertextBytes = 0
 
         for (entry, operation) in entries {
             let entityType: EncryptedRecordType
@@ -263,67 +296,77 @@ extension SyncEngine {
 
             let recordID = entityType == .profile ? credentials.userID : rawRecordID
             let resolvedKey = entityKey(entityType.outboxEntityType, id: recordID)
-            if blockedEntityKeys.contains(resolvedKey)
-                || blockedEntityKeys.contains(entityKey(for: entry))
-                || (entityType == .profile && blockedEntityKeys.contains(entityKey(.profile, id: "me"))) {
+            if blockedEntityKeys.contains(resolvedKey) || blockedEntityKeys.contains(entityKey(for: entry)) {
                 continue
             }
             let normalizedID = recordID.lowercased()
 
-            if var existing = preparedByRecordID[normalizedID] {
-                var covered = existing.coveredEntries
-                covered.append(entry)
-                existing = PreparedRecordPush(
-                    entityType: entityType,
-                    recordID: recordID,
-                    entityKey: resolvedKey,
-                    coveredEntries: covered,
-                    item: existing.item,
-                    localUpdatedAt: existing.localUpdatedAt,
-                    localDeletedAt: existing.localDeletedAt
-                )
-                preparedByRecordID[normalizedID] = existing
+            if var existing = coalescedByRecordID[normalizedID] {
+                existing.entries.append(entry)
+                existing.latestIsDelete = isDelete
+                coalescedByRecordID[normalizedID] = existing
                 continue
             }
 
-            if orderedRecordIDs.count >= Self.maxPushBatchSize {
+            coalescedByRecordID[normalizedID] = CoalescedRecordEntries(
+                entityType: entityType,
+                recordID: recordID,
+                entityKey: resolvedKey,
+                entries: [entry],
+                latestIsDelete: isDelete
+            )
+            orderedRecordIDs.append(normalizedID)
+        }
+
+        var finalBatch: [PreparedRecordPush] = []
+        var skippedAndRemoved = 0
+        var mutatedEntries = false
+        var batchCiphertextBytes = 0
+
+        for normalizedID in orderedRecordIDs {
+            if finalBatch.count >= Self.maxPushBatchSize {
                 break
             }
-
+            guard let group = coalescedByRecordID[normalizedID] else { continue }
             do {
                 guard let built = try buildPushItem(
-                    entityType: entityType,
-                    recordID: recordID,
-                    isDelete: isDelete,
+                    entityType: group.entityType,
+                    recordID: group.recordID,
+                    isDelete: group.latestIsDelete,
                     credentials: credentials
                 ) else {
-                    modelContext.delete(entry)
-                    skippedAndRemoved += 1
+                    for entry in group.entries {
+                        modelContext.delete(entry)
+                    }
+                    skippedAndRemoved += group.entries.count
                     mutatedEntries = true
                     continue
                 }
                 let itemBytes = built.item.ciphertext.count
-                if !orderedRecordIDs.isEmpty && batchCiphertextBytes + itemBytes > Self.maxPushBatchBytes {
+                if !finalBatch.isEmpty && batchCiphertextBytes + itemBytes > Self.maxPushBatchBytes {
                     break
                 }
-                preparedByRecordID[normalizedID] = PreparedRecordPush(
-                    entityType: entityType,
-                    recordID: recordID,
-                    entityKey: resolvedKey,
-                    coveredEntries: [entry],
-                    item: built.item,
-                    localUpdatedAt: built.updatedAt,
-                    localDeletedAt: built.deletedAt
+                finalBatch.append(
+                    PreparedRecordPush(
+                        entityType: group.entityType,
+                        recordID: group.recordID,
+                        entityKey: group.entityKey,
+                        coveredEntries: group.entries,
+                        item: built.item,
+                        localUpdatedAt: built.updatedAt,
+                        localDeletedAt: built.deletedAt
+                    )
                 )
-                orderedRecordIDs.append(normalizedID)
                 batchCiphertextBytes += itemBytes
             } catch let error {
-                entry.status = .failedPermanent
-                entry.lastError = error.localizedDescription
-                entry.updatedAt = now()
+                for entry in group.entries {
+                    entry.status = .failedPermanent
+                    entry.lastError = error.localizedDescription
+                    entry.updatedAt = now()
+                    blockedEntityKeys.insert(entityKey(for: entry))
+                }
                 mutatedEntries = true
-                blockedEntityKeys.insert(resolvedKey)
-                blockedEntityKeys.insert(entityKey(for: entry))
+                blockedEntityKeys.insert(group.entityKey)
             }
         }
 
@@ -331,43 +374,8 @@ extension SyncEngine {
             try saveContext()
         }
 
-        let batch = orderedRecordIDs.compactMap { preparedByRecordID[$0] }
-        guard !batch.isEmpty else {
+        guard !finalBatch.isEmpty else {
             return (0, skippedAndRemoved)
-        }
-
-        // Re-encode any record whose latest coalesced entry changed intent (for example upsert followed by delete).
-        var finalBatch: [PreparedRecordPush] = []
-        finalBatch.reserveCapacity(batch.count)
-        for prepared in batch {
-            if prepared.coveredEntries.count > 1,
-               let lastEntry = prepared.coveredEntries.last,
-               let lastOp = try? JSONDecoder().decode(OutboxOperation.self, from: lastEntry.operationData) {
-                let lastIsDelete: Bool
-                if case .deleteRecord = lastOp { lastIsDelete = true } else { lastIsDelete = false }
-                if lastIsDelete != prepared.item.deleted {
-                    if let rebuilt = try? buildPushItem(
-                        entityType: prepared.entityType,
-                        recordID: prepared.recordID,
-                        isDelete: lastIsDelete,
-                        credentials: credentials
-                    ) {
-                        finalBatch.append(
-                            PreparedRecordPush(
-                                entityType: prepared.entityType,
-                                recordID: prepared.recordID,
-                                entityKey: prepared.entityKey,
-                                coveredEntries: prepared.coveredEntries,
-                                item: rebuilt.item,
-                                localUpdatedAt: rebuilt.updatedAt,
-                                localDeletedAt: rebuilt.deletedAt
-                            )
-                        )
-                        continue
-                    }
-                }
-            }
-            finalBatch.append(prepared)
         }
 
         let batchEntryIDs = finalBatch.flatMap { $0.coveredEntries.map(\.id) }
@@ -415,6 +423,24 @@ extension SyncEngine {
         try ensureActiveGeneration(generation)
 
         let preparedMap = Dictionary(uniqueKeysWithValues: finalBatch.map { ($0.recordID.lowercased(), $0) })
+
+        // Decrypt all conflict envelopes before mutating SwiftData so decryption failures leave modelContext clean.
+        var decryptedConflicts: [(prepared: PreparedRecordPush, conflict: RecordConflictDTO, envelope: EncryptedRecordEnvelope)] = []
+        decryptedConflicts.reserveCapacity(response.conflicts.count)
+        for conflict in response.conflicts {
+            let key = conflict.recordID.lowercased()
+            guard let prepared = preparedMap[key] else { continue }
+            let serverRecord = conflict.serverRecord
+            let serverEnvelope = try EncryptedRecordEnvelope.decrypt(
+                serverRecord.ciphertext,
+                masterKey: credentials.masterKey,
+                userID: credentials.userID,
+                recordID: serverRecord.recordID,
+                version: serverRecord.version
+            )
+            decryptedConflicts.append((prepared, conflict, serverEnvelope))
+        }
+
         var committedCount = 0
         var conflictProgress = 0
         var handledIDs: Set<String> = []
@@ -435,13 +461,12 @@ extension SyncEngine {
             committedCount += 1
         }
 
-        for conflict in response.conflicts {
-            let key = conflict.recordID.lowercased()
-            handledIDs.insert(key)
-            guard let prepared = preparedMap[key] else { continue }
+        for item in decryptedConflicts {
+            handledIDs.insert(item.conflict.recordID.lowercased())
             let resolved = try resolveRecordConflict(
-                prepared: prepared,
-                conflict: conflict,
+                prepared: item.prepared,
+                conflict: item.conflict,
+                serverEnvelope: item.envelope,
                 credentials: credentials,
                 conflictRetries: &conflictRetries,
                 blockedEntityKeys: &blockedEntityKeys
@@ -459,25 +484,24 @@ extension SyncEngine {
             blockedEntityKeys.insert(prepared.entityKey)
         }
 
-        try saveContext()
+        do {
+            try saveContext()
+        } catch {
+            modelContext.rollback()
+            throw error
+        }
         return (committedCount, skippedAndRemoved + committedCount + conflictProgress)
     }
 
     private func resolveRecordConflict(
         prepared: PreparedRecordPush,
         conflict: RecordConflictDTO,
+        serverEnvelope: EncryptedRecordEnvelope,
         credentials: VaultSyncCredentials,
         conflictRetries: inout [String: Int],
         blockedEntityKeys: inout Set<String>
     ) throws(APIError) -> (flushed: Bool, retryImmediately: Bool) {
         let serverRecord = conflict.serverRecord
-        let serverEnvelope = try EncryptedRecordEnvelope.decrypt(
-            serverRecord.ciphertext,
-            masterKey: credentials.masterKey,
-            userID: credentials.userID,
-            recordID: serverRecord.recordID,
-            version: serverRecord.version
-        )
 
         try updateLocalRecordVersion(
             entityType: prepared.entityType,
@@ -490,7 +514,6 @@ extension SyncEngine {
         let coveredIDs = Set(prepared.coveredEntries.map(\.id))
         let newerPendingKeys = try activePendingEntityKeys(excludingEntryIDs: coveredIDs)
         let hasNewerPending = newerPendingKeys.contains(prepared.entityKey)
-            || (prepared.entityType == .profile && newerPendingKeys.contains(entityKey(.profile, id: "me")))
 
         if serverDeleted || hasNewerPending {
             let effectivePendingKeys = serverDeleted ? Set<String>() : newerPendingKeys
@@ -587,30 +610,52 @@ extension SyncEngine {
             .appending(path: "enc-upload-\(payload.blobID)-\(UUIDv7.generate()).enc")
         defer { try? FileManager.default.removeItem(at: tempEncURL) }
 
-        do {
-            try VaultCrypto.encryptBlobFile(
-                from: localURL,
-                to: tempEncURL,
-                masterKey: credentials.masterKey,
-                userID: credentials.userID,
-                blobID: payload.blobID
-            )
-        } catch {
-            throw .failedPrecondition("Could not encrypt media file for upload.")
+        let masterKey = credentials.masterKey
+        let userID = credentials.userID
+        let blobID = payload.blobID
+        let encryptTask = Task.detached(priority: .userInitiated) { () throws -> Int64 in
+            try Task.checkCancellation()
+            do {
+                try VaultCrypto.encryptBlobFile(
+                    from: localURL,
+                    to: tempEncURL,
+                    masterKey: masterKey,
+                    userID: userID,
+                    blobID: blobID
+                )
+            } catch {
+                throw APIError.failedPrecondition("Could not encrypt media file for upload.")
+            }
+
+            try Task.checkCancellation()
+            do {
+                let attrs = try FileManager.default.attributesOfItem(atPath: tempEncURL.path)
+                guard let sizeNumber = attrs[.size] as? NSNumber else {
+                    throw APIError.localStorageFailed("Could not determine encrypted blob size.")
+                }
+                return sizeNumber.int64Value
+            } catch let apiError as APIError {
+                throw apiError
+            } catch {
+                throw APIError.localStorageFailed("Could not inspect encrypted media file.")
+            }
         }
 
         let encryptedSizeBytes: Int64
         do {
-            let attrs = try FileManager.default.attributesOfItem(atPath: tempEncURL.path)
-            guard let sizeNumber = attrs[.size] as? NSNumber else {
-                throw APIError.localStorageFailed("Could not determine encrypted blob size.")
+            encryptedSizeBytes = try await withTaskCancellationHandler {
+                try await encryptTask.value
+            } onCancel: {
+                encryptTask.cancel()
             }
-            encryptedSizeBytes = sizeNumber.int64Value
         } catch let apiError as APIError {
             throw apiError
+        } catch is CancellationError {
+            throw .cancelled
         } catch {
-            throw .localStorageFailed("Could not inspect encrypted media file.")
+            throw .failedPrecondition("Could not encrypt media file for upload.")
         }
+        try ensureActiveGeneration(generation)
 
         guard encryptedSizeBytes >= Self.minEncryptedBlobBytes && encryptedSizeBytes <= Self.maxEncryptedBlobBytes else {
             throw .invalidArgument("Encrypted media file exceeds the 10 MiB blob limit.")
@@ -883,55 +928,33 @@ extension SyncEngine {
         return (item, updatedAt, deletedAt)
     }
 
+    private func fetchVersionedRecord(
+        entityType: EncryptedRecordType,
+        recordID: String
+    ) throws(APIError) -> (any SyncVersionedModel)? {
+        switch entityType {
+        case .book: try fetchBook(id: recordID)
+        case .note: try fetchNote(id: recordID)
+        case .quote: try fetchQuote(id: recordID)
+        case .reflection: try fetchReflection(id: recordID)
+        case .action: try fetchAction(id: recordID)
+        case .insightSnapshot: try fetchInsightSnapshot(id: recordID)
+        case .profile: try fetchProfileOrFirst(id: recordID)
+        case .skill: try fetchSkill(id: recordID)
+        }
+    }
+
     private func updateLocalRecordVersion(
         entityType: EncryptedRecordType,
         recordID: String,
         version: UInt64,
         syncSeq: Int64
     ) throws(APIError) {
-        let nextVersion = Int64(version)
-        switch entityType {
-        case .book:
-            if let book = try fetchBook(id: recordID) {
-                book.recordVersion = max(book.recordVersion, nextVersion)
-                book.syncSeq = max(book.syncSeq, syncSeq)
-            }
-        case .note:
-            if let note = try fetchNote(id: recordID) {
-                note.recordVersion = max(note.recordVersion, nextVersion)
-                note.syncSeq = max(note.syncSeq, syncSeq)
-            }
-        case .quote:
-            if let quote = try fetchQuote(id: recordID) {
-                quote.recordVersion = max(quote.recordVersion, nextVersion)
-                quote.syncSeq = max(quote.syncSeq, syncSeq)
-            }
-        case .reflection:
-            if let reflection = try fetchReflection(id: recordID) {
-                reflection.recordVersion = max(reflection.recordVersion, nextVersion)
-                reflection.syncSeq = max(reflection.syncSeq, syncSeq)
-            }
-        case .action:
-            if let action = try fetchAction(id: recordID) {
-                action.recordVersion = max(action.recordVersion, nextVersion)
-                action.syncSeq = max(action.syncSeq, syncSeq)
-            }
-        case .insightSnapshot:
-            if let snapshot = try fetchInsightSnapshot(id: recordID) {
-                snapshot.recordVersion = max(snapshot.recordVersion, nextVersion)
-                snapshot.syncSeq = max(snapshot.syncSeq, syncSeq)
-            }
-        case .profile:
-            if let profile = try fetchProfileOrFirst(id: recordID) {
-                profile.recordVersion = max(profile.recordVersion, nextVersion)
-                profile.syncSeq = max(profile.syncSeq, syncSeq)
-            }
-        case .skill:
-            if let skill = try fetchSkill(id: recordID) {
-                skill.recordVersion = max(skill.recordVersion, nextVersion)
-                skill.syncSeq = max(skill.syncSeq, syncSeq)
-            }
+        guard let record = try fetchVersionedRecord(entityType: entityType, recordID: recordID) else {
+            return
         }
+        record.recordVersion = max(record.recordVersion, Int64(version))
+        record.syncSeq = max(record.syncSeq, syncSeq)
     }
 
     private func persistBlobPayload(
@@ -986,17 +1009,17 @@ extension SyncEngine {
         blockedEntityKeys.insert(entityKey(for: entry))
         if case let .uploadEncryptedBlob(payload) = operation {
             blockedEntityKeys.insert(entityKey(payload.targetEntityType.outboxEntityType, id: payload.targetEntityID))
-            if payload.targetEntityType == .profile {
-                blockedEntityKeys.insert(entityKey(.profile, id: "me"))
-            }
         }
     }
 
     func entityKey(for entry: LocalOutboxEntry) -> String {
-        "\(entry.entityTypeRaw):\(entry.entityID)"
+        entityKey(entry.entityType, id: entry.entityID)
     }
 
     func entityKey(_ entityType: OutboxEntityType, id: String) -> String {
-        "\(entityType.rawValue):\(id)"
+        if entityType == .profile {
+            return OutboxEntityType.profile.rawValue
+        }
+        return "\(entityType.rawValue):\(id)"
     }
 }

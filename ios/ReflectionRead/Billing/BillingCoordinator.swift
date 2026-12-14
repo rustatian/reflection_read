@@ -169,14 +169,12 @@ final class BillingCoordinator {
         case .pending:
             statusMessage = "Your purchase is pending approval."
             return
-        case .purchased:
+        case let .purchased(finishTransaction):
             do {
                 let synced = try await syncBillingHandler()
                 onBillingSynced(synced)
-                preserveStatusOnPaywallDismiss = isPaywallPresented
-                isPaywallPresented = false
-                paywallTriggerMessage = nil
-                statusMessage = "Reflection Read Pro is now active."
+                await finishTransaction?()
+                completeProActivationSync(statusMessage: "Reflection Read Pro is now active.")
             } catch .cancelled {
                 return
             } catch {
@@ -211,10 +209,7 @@ final class BillingCoordinator {
             let synced = try await syncBillingHandler()
             onBillingSynced(synced)
             if synced.entitlement.isActivePro(at: Date()) {
-                preserveStatusOnPaywallDismiss = isPaywallPresented
-                isPaywallPresented = false
-                paywallTriggerMessage = nil
-                statusMessage = "Your Reflection Read Pro subscription is active."
+                completeProActivationSync(statusMessage: "Your Reflection Read Pro subscription is active.")
             } else if foundLocalEntitlement {
                 statusMessage = "Your App Store subscription is active on this device. Pro limits update once server sync completes."
             } else {
@@ -257,8 +252,10 @@ final class BillingCoordinator {
             do {
                 foundLocal = try await storeClient.syncAfterOfferCodeRedemption()
             } catch {
-                Self.logger.error("Store sync after offer code failed: \(error.localizedDescription, privacy: .private)")
-                errorMessage = "Offer code redeemed with Apple. Could not sync your Pro status right now; tap Restore purchases in a moment."
+                if !Task.isCancelled {
+                    Self.logger.error("Store sync after offer code failed: \(error.localizedDescription, privacy: .private)")
+                    errorMessage = "Offer code redeemed with Apple. Could not sync your Pro status right now; tap Restore purchases in a moment."
+                }
                 return
             }
 
@@ -267,10 +264,7 @@ final class BillingCoordinator {
                 onBillingSynced(synced)
                 await transaction.finish()
                 if synced.entitlement.isActivePro(at: Date()) {
-                    preserveStatusOnPaywallDismiss = isPaywallPresented
-                    isPaywallPresented = false
-                    paywallTriggerMessage = nil
-                    statusMessage = "Offer code applied. Reflection Read Pro is now active."
+                    completeProActivationSync(statusMessage: "Offer code applied. Reflection Read Pro is now active.")
                 } else if foundLocal {
                     statusMessage = "Offer code redeemed with Apple. Pro limits update once server sync completes."
                 } else {
@@ -279,17 +273,25 @@ final class BillingCoordinator {
             } catch .cancelled {
                 return
             } catch {
-                Self.logger.error("Billing sync after offer code failed: \(error.localizedDescription, privacy: .private)")
-                errorMessage = "Offer code redeemed with Apple. Could not sync your Pro status right now; tap Restore purchases in a moment."
+                if !Task.isCancelled {
+                    Self.logger.error("Billing sync after offer code failed: \(error.localizedDescription, privacy: .private)")
+                    errorMessage = "Offer code redeemed with Apple. Could not sync your Pro status right now; tap Restore purchases in a moment."
+                }
             }
         }
     }
 
+    private func completeProActivationSync(statusMessage: String) {
+        preserveStatusOnPaywallDismiss = isPaywallPresented
+        isPaywallPresented = false
+        paywallTriggerMessage = nil
+        self.statusMessage = statusMessage
+    }
+
     private func startEntitlementUpdatesListener() {
         entitlementUpdatesTask = storeClient.observeEntitlementUpdates { [weak self] in
-            await MainActor.run {
-                self
-            }?.syncFromEntitlementUpdate() ?? false
+            guard let self else { return false }
+            return await self.syncFromEntitlementUpdate()
         }
     }
 

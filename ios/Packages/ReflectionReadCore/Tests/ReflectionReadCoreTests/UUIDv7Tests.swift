@@ -62,7 +62,7 @@ struct UUIDv7Tests {
 
     @Test
     func generatesStrictlyMonotonicLowercaseUUIDv7sWithinSameMillisecond() {
-        let fixedTimestamp = Date(timeIntervalSince1970: 1_800_000_000.123)
+        let fixedTimestamp = Date(timeIntervalSince1970: 1_760_000_000.123)
         let generated = (0..<20).map { _ in UUIDv7.generate(now: fixedTimestamp) }
 
         for id in generated {

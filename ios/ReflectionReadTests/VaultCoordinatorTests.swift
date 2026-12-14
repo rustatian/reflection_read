@@ -66,6 +66,10 @@ private actor MockVaultAPIClient: VaultAPIClientProtocol {
         getError = error
     }
 
+    func setCreateError(_ error: APIError?) {
+        createError = error
+    }
+
     func setRotateError(_ error: APIError?) {
         rotateError = error
     }
@@ -175,12 +179,17 @@ struct VaultCoordinatorTests {
         coordinatorA.clearPendingRecoveryKey()
         #expect(coordinatorA.pendingRecoveryKeyDisplay == nil)
 
-        // 3. Second device without local key sees needsUnlock and presents unlock sheet.
+        // 3. Second device without local key sees needsUnlock and RootView presents unlock once.
         let deviceBKeys = InMemoryVaultKeyStore()
         let coordinatorB = VaultCoordinator(apiClient: api, keyStore: deviceBKeys)
         await coordinatorB.refreshStatus(userID: userID)
         #expect(coordinatorB.state.isUnlocked == false)
+        #expect(coordinatorB.activeSheet == nil)
+        coordinatorB.presentUnlockIfNeeded()
         #expect(coordinatorB.activeSheet == .unlock)
+        coordinatorB.activeSheet = nil
+        coordinatorB.presentUnlockIfNeeded()
+        #expect(coordinatorB.activeSheet == nil)
 
         // Wrong checksum fails before unlocking.
         var badRK = Array(originalRK)
@@ -283,7 +292,7 @@ struct VaultCoordinatorTests {
 
         // Device B caches v1 metadata and dismisses unlock.
         let coordinatorB = VaultCoordinator(apiClient: api, keyStore: deviceBKeys)
-        await coordinatorB.refreshStatus(userID: userID, allowAutoPresentUnlock: false)
+        await coordinatorB.refreshStatus(userID: userID)
         #expect(coordinatorB.state.vaultInfo?.recoveryKeyVersion == 1)
 
         // Device A rotates Recovery Key to v2.
@@ -356,6 +365,28 @@ struct VaultCoordinatorTests {
         let rotated = await coordinator.rotateRecoveryKey(userID: userID)
         #expect(rotated == false)
         #expect(coordinator.errorMessage?.localizedStandardContains("Another device") == true)
+    }
+
+    @Test("createVault queues Pro paywall until setup sheet finishes dismissing")
+    func createVaultProRequiredQueuesPaywallUntilDismiss() async {
+        let userID = UUID().uuidString
+        let api = MockVaultAPIClient()
+        await api.setCreateError(.proRequired("Pro required for encrypted cloud sync."))
+        let coordinator = VaultCoordinator(apiClient: api, keyStore: InMemoryVaultKeyStore())
+
+        var paywallReasons: [String] = []
+        coordinator.onProRequired = { reason in
+            paywallReasons.append(reason)
+        }
+        coordinator.presentSheet(.setup)
+
+        let created = await coordinator.createVault(userID: userID, syncToICloud: false)
+        #expect(created == false)
+        #expect(coordinator.activeSheet == nil)
+        #expect(paywallReasons.isEmpty)
+
+        coordinator.handleSheetDismissed()
+        #expect(paywallReasons == ["Pro required for encrypted cloud sync."])
     }
 
     @Test("KeychainVaultKeyStore saves, loads, overwrites, and deletes local key")

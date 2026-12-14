@@ -22,7 +22,7 @@ enum ActionFormValidator {
         if trimmed.isEmpty {
             return .failure(.emptyText)
         }
-        if trimmed.count > maxActionLength {
+        if trimmed.unicodeScalars.count > maxActionLength {
             return .failure(.textTooLong)
         }
         return .success(trimmed)

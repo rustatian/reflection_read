@@ -87,22 +87,23 @@ func (s *Service) AskBookNotes(ctx context.Context, userID uuid.UUID, in *AskBoo
 	if err != nil {
 		return nil, err
 	}
-
-	now := s.now().UTC()
-	if err := s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "ask_notes", s.freeNoteQuestionsLimit, s.proNoteQuestionsLimit, "monthly note chat quota reached"); err != nil {
-		return nil, err
-	}
-
-	callCtx, cancel := context.WithTimeout(ctx, noteChatTimeout)
-	defer cancel()
-
-	res, err := s.provider.AskBookNotes(callCtx, validated)
-	if err != nil {
-		return nil, err
-	}
-
-	s.recordUsageBestEffort(ctx, userID, "ask_notes", 0, res.Usage)
-	return res, nil
+	return s.runStateless(
+		ctx,
+		userID,
+		"ask_notes",
+		0,
+		noteChatTimeout,
+		func(now time.Time) error {
+			return s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "ask_notes", s.quotaLimits.FreeNoteQuestions, s.quotaLimits.ProNoteQuestions, "monthly note chat quota reached")
+		},
+		func(callCtx context.Context) (*AskBookNotesResult, Usage, error) {
+			res, err := s.provider.AskBookNotes(callCtx, validated)
+			if err != nil {
+				return nil, Usage{}, err
+			}
+			return res, res.Usage, nil
+		},
+	)
 }
 
 // AskBookNotes answers a reader question strictly from the provided book notes using Vertex AI with LOW thinking level.

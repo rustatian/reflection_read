@@ -41,6 +41,21 @@ func TestAPIConfigValidate(t *testing.T) {
 			wantErr: "JWT_SIGNING_KEY_PEM is required",
 		},
 		{
+			name:    "rejects Vertex AI project when JWT_SIGNING_KEY_PEM is missing",
+			cfg:     apiConfig{GCPProject: "reflection-read"},
+			wantErr: "JWT_SIGNING_KEY_PEM is required",
+		},
+		{
+			name:    "rejects GCS signing service account when JWT_SIGNING_KEY_PEM is missing",
+			cfg:     apiConfig{SigningServiceAccount: "api@reflection-read.iam.gserviceaccount.com"},
+			wantErr: "JWT_SIGNING_KEY_PEM is required",
+		},
+		{
+			name:    "rejects RevenueCat entitlement ID when JWT_SIGNING_KEY_PEM is missing",
+			cfg:     apiConfig{RevenueCatEntitlementID: "entl89c69535b2"},
+			wantErr: "JWT_SIGNING_KEY_PEM is required",
+		},
+		{
 			name:    "rejects REVENUECAT_API_KEY without REVENUECAT_PROJECT_ID",
 			cfg:     apiConfig{JWTKeyPEM: "pem", RevenueCatAPIKey: "sk_rc_v2", RevenueCatEntitlementID: "entl89c69535b2"},
 			hasPool: true,
@@ -129,10 +144,16 @@ func TestAPIConfigValidate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			err := tc.cfg.validate(tc.hasPool)
+			limits, err := tc.cfg.validate(tc.hasPool)
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("validate() = %v, want nil", err)
+				}
+				if tc.cfg.DailyAICostLimitMicros == "10000000" && limits.dailyAICostLimitMicros != 10000000 {
+					t.Fatalf("dailyAICostLimitMicros = %d, want 10000000", limits.dailyAICostLimitMicros)
+				}
+				if tc.cfg.ProNoteQuestionsLimit == "200" && limits.quota.ProNoteQuestions != 200 {
+					t.Fatalf("ProNoteQuestions = %d, want 200", limits.quota.ProNoteQuestions)
 				}
 				return
 			}
@@ -147,15 +168,46 @@ func TestLoadAPIConfig(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name        string
-		env         map[string]string
-		wantHasDB   bool
-		wantErrPart string
+		name         string
+		env          map[string]string
+		wantHasDB    bool
+		wantPort     string
+		wantIssuer   string
+		wantAudience string
+		wantJWTKey   string
+		wantAppleKey string
+		wantGCPProj  string
+		wantErrPart  string
 	}{
 		{
-			name:      "loads discrete DB variables",
-			env:       map[string]string{"DB_HOST": "10.20.0.3", "DB_NAME": "reflection_read", "DB_USER": "app_user", "DB_PASSWORD": "secret"},
-			wantHasDB: true,
+			name:         "applies defaults when environment is empty",
+			env:          map[string]string{},
+			wantHasDB:    false,
+			wantPort:     "8080",
+			wantIssuer:   defaultJWTIssuer,
+			wantAudience: defaultJWTAudience,
+		},
+		{
+			name: "trims values, unescapes PEM newlines, and loads discrete DB variables",
+			env: map[string]string{
+				"PORT":                  " 9090 ",
+				"JWT_ISSUER":            " custom-issuer ",
+				"JWT_AUDIENCE":          " custom-aud ",
+				"JWT_SIGNING_KEY_PEM":   `  PEM_HEADER\nLINE1\nPEM_FOOTER  `,
+				"APPLE_PRIVATE_KEY_PEM": `PEM_HEADER\nAPPLE\nPEM_FOOTER`,
+				"GOOGLE_CLOUD_PROJECT":  " reflection-read ",
+				"DB_HOST":               "10.20.0.3",
+				"DB_NAME":               "reflection_read",
+				"DB_USER":               "app_user",
+				"DB_PASSWORD":           "secret",
+			},
+			wantHasDB:    true,
+			wantPort:     "9090",
+			wantIssuer:   "custom-issuer",
+			wantAudience: "custom-aud",
+			wantJWTKey:   "PEM_HEADER\nLINE1\nPEM_FOOTER",
+			wantAppleKey: "PEM_HEADER\nAPPLE\nPEM_FOOTER",
+			wantGCPProj:  "reflection-read",
 		},
 		{
 			name:        "returns error on incomplete discrete DB variables",
@@ -182,6 +234,24 @@ func TestLoadAPIConfig(t *testing.T) {
 			}
 			if (cfg.DatabaseURL != "") != tc.wantHasDB {
 				t.Fatalf("DatabaseURL populated = %v, want %v", cfg.DatabaseURL != "", tc.wantHasDB)
+			}
+			if cfg.Port != tc.wantPort {
+				t.Fatalf("Port = %q, want %q", cfg.Port, tc.wantPort)
+			}
+			if cfg.JWTIssuer != tc.wantIssuer {
+				t.Fatalf("JWTIssuer = %q, want %q", cfg.JWTIssuer, tc.wantIssuer)
+			}
+			if cfg.JWTAudience != tc.wantAudience {
+				t.Fatalf("JWTAudience = %q, want %q", cfg.JWTAudience, tc.wantAudience)
+			}
+			if cfg.JWTKeyPEM != tc.wantJWTKey {
+				t.Fatalf("JWTKeyPEM = %q, want %q", cfg.JWTKeyPEM, tc.wantJWTKey)
+			}
+			if cfg.ApplePrivateKeyPEM != tc.wantAppleKey {
+				t.Fatalf("ApplePrivateKeyPEM = %q, want %q", cfg.ApplePrivateKeyPEM, tc.wantAppleKey)
+			}
+			if cfg.GCPProject != tc.wantGCPProj {
+				t.Fatalf("GCPProject = %q, want %q", cfg.GCPProject, tc.wantGCPProj)
 			}
 		})
 	}

@@ -499,8 +499,21 @@ func TestValidationRejectsInvalidInputs(t *testing.T) {
 		})
 	}
 
-	if _, err := svc.SuggestBookSkills(t.Context(), uid, &SkillsInput{Title: "", Author: "Author"}); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("SuggestBookSkills empty title error = %v, want ErrInvalidInput", err)
+	skillsCases := []struct {
+		name string
+		in   *SkillsInput
+	}{
+		{name: "nil input", in: nil},
+		{name: "empty title", in: &SkillsInput{Title: "", Author: "Author"}},
+		{name: "oversized title", in: &SkillsInput{Title: strings.Repeat("t", maxTitleRunes+1), Author: "Author"}},
+		{name: "oversized author", in: &SkillsInput{Title: "Title", Author: strings.Repeat("a", maxAuthorRunes+1)}},
+	}
+	for _, tc := range skillsCases {
+		t.Run("skills_"+tc.name, func(t *testing.T) {
+			if _, err := svc.SuggestBookSkills(t.Context(), uid, tc.in); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("SuggestBookSkills(%s) error = %v, want ErrInvalidInput", tc.name, err)
+			}
+		})
 	}
 
 	summarizeCases := []struct {
@@ -520,9 +533,6 @@ func TestValidationRejectsInvalidInputs(t *testing.T) {
 				t.Fatalf("SummarizeNote(%s) error = %v, want ErrInvalidInput", tc.name, err)
 			}
 		})
-	}
-	if _, err := svc.SummarizeNote(t.Context(), uid, &SummarizeNoteInput{Content: "  Generosity needs boundaries.  "}); err != nil {
-		t.Fatalf("SummarizeNote without optional metadata failed: %v", err)
 	}
 
 	askCases := []struct {
@@ -584,63 +594,94 @@ func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
 	uid := uuid.NewV7()
 	tok := signToken(t, signer, uid)
 
-	tReq := connect.NewRequest(&reflectionreadv1.TranscribeAudioRequest{
-		AudioData:       []byte("fake-m4a-bytes"),
-		ContentType:     "audio/m4a",
-		DurationSeconds: 12,
-	})
-	tReq.Header().Set("Authorization", "Bearer "+tok)
-	if _, err := noConsentClient.TranscribeAudio(t.Context(), tReq); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatalf("unconsented TranscribeAudio code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
+	unconsentedCases := []struct {
+		name string
+		call func(context.Context) error
+	}{
+		{
+			name: "TranscribeAudio",
+			call: func(ctx context.Context) error {
+				req := connect.NewRequest(&reflectionreadv1.TranscribeAudioRequest{
+					AudioData:       []byte("fake-m4a-bytes"),
+					ContentType:     "audio/m4a",
+					DurationSeconds: 12,
+				})
+				req.Header().Set("Authorization", "Bearer "+tok)
+				_, err := noConsentClient.TranscribeAudio(ctx, req)
+				return err
+			},
+		},
+		{
+			name: "GenerateReflection",
+			call: func(ctx context.Context) error {
+				req := connect.NewRequest(&reflectionreadv1.GenerateReflectionRequest{
+					BookTitle:  "DDIA",
+					BookAuthor: "Martin Kleppmann",
+					Notes:      []*reflectionreadv1.StatelessBookNote{{Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: "Note"}},
+				})
+				req.Header().Set("Authorization", "Bearer "+tok)
+				_, err := noConsentClient.GenerateReflection(ctx, req)
+				return err
+			},
+		},
+		{
+			name: "GenerateInsight",
+			call: func(ctx context.Context) error {
+				req := connect.NewRequest(&reflectionreadv1.GenerateInsightRequest{
+					Period:    reflectionreadv1.InsightsPeriod_INSIGHTS_PERIOD_YEAR,
+					BooksRead: 3,
+				})
+				req.Header().Set("Authorization", "Bearer "+tok)
+				_, err := noConsentClient.GenerateInsight(ctx, req)
+				return err
+			},
+		},
+		{
+			name: "SuggestBookSkills",
+			call: func(ctx context.Context) error {
+				req := connect.NewRequest(&reflectionreadv1.SuggestBookSkillsRequest{
+					Title:  "DDIA",
+					Author: "Martin Kleppmann",
+				})
+				req.Header().Set("Authorization", "Bearer "+tok)
+				_, err := noConsentClient.SuggestBookSkills(ctx, req)
+				return err
+			},
+		},
+		{
+			name: "SummarizeNote",
+			call: func(ctx context.Context) error {
+				req := connect.NewRequest(&reflectionreadv1.SummarizeNoteRequest{
+					Content:    "Giving without boundaries leads to burnout.",
+					BookTitle:  "Give and Take",
+					BookAuthor: "Adam Grant",
+				})
+				req.Header().Set("Authorization", "Bearer "+tok)
+				_, err := noConsentClient.SummarizeNote(ctx, req)
+				return err
+			},
+		},
+		{
+			name: "AskBookNotes",
+			call: func(ctx context.Context) error {
+				req := connect.NewRequest(&reflectionreadv1.AskBookNotesRequest{
+					BookTitle:  "Give and Take",
+					BookAuthor: "Adam Grant",
+					Question:   "What did I say about boundaries?",
+					Notes:      []*reflectionreadv1.AskBookNote{{Id: "note-1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: "Boundaries keep generosity sustainable."}},
+				})
+				req.Header().Set("Authorization", "Bearer "+tok)
+				_, err := noConsentClient.AskBookNotes(ctx, req)
+				return err
+			},
+		},
 	}
-
-	rNoConsent := connect.NewRequest(&reflectionreadv1.GenerateReflectionRequest{
-		BookTitle:  "DDIA",
-		BookAuthor: "Martin Kleppmann",
-		Notes:      []*reflectionreadv1.StatelessBookNote{{Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: "Note"}},
-	})
-	rNoConsent.Header().Set("Authorization", "Bearer "+tok)
-	if _, err := noConsentClient.GenerateReflection(t.Context(), rNoConsent); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatalf("unconsented GenerateReflection code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
-	}
-
-	iNoConsent := connect.NewRequest(&reflectionreadv1.GenerateInsightRequest{
-		Period:    reflectionreadv1.InsightsPeriod_INSIGHTS_PERIOD_YEAR,
-		BooksRead: 3,
-	})
-	iNoConsent.Header().Set("Authorization", "Bearer "+tok)
-	if _, err := noConsentClient.GenerateInsight(t.Context(), iNoConsent); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatalf("unconsented GenerateInsight code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
-	}
-
-	sNoConsent := connect.NewRequest(&reflectionreadv1.SuggestBookSkillsRequest{
-		Title:  "DDIA",
-		Author: "Martin Kleppmann",
-	})
-	sNoConsent.Header().Set("Authorization", "Bearer "+tok)
-	if _, err := noConsentClient.SuggestBookSkills(t.Context(), sNoConsent); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatalf("unconsented SuggestBookSkills code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
-	}
-
-	sumNoConsent := connect.NewRequest(&reflectionreadv1.SummarizeNoteRequest{
-		Content:    "Giving without boundaries leads to burnout.",
-		BookTitle:  "Give and Take",
-		BookAuthor: "Adam Grant",
-	})
-	sumNoConsent.Header().Set("Authorization", "Bearer "+tok)
-	if _, err := noConsentClient.SummarizeNote(t.Context(), sumNoConsent); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatalf("unconsented SummarizeNote code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
-	}
-
-	askNoConsent := connect.NewRequest(&reflectionreadv1.AskBookNotesRequest{
-		BookTitle:  "Give and Take",
-		BookAuthor: "Adam Grant",
-		Question:   "What did I say about boundaries?",
-		Notes:      []*reflectionreadv1.AskBookNote{{Id: "note-1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: "Boundaries keep generosity sustainable."}},
-	})
-	askNoConsent.Header().Set("Authorization", "Bearer "+tok)
-	if _, err := noConsentClient.AskBookNotes(t.Context(), askNoConsent); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatalf("unconsented AskBookNotes code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
+	for _, tc := range unconsentedCases {
+		t.Run("unconsented_"+tc.name, func(t *testing.T) {
+			if err := tc.call(t.Context()); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+				t.Fatalf("unconsented %s code = %v, want CodeFailedPrecondition", tc.name, connect.CodeOf(err))
+			}
+		})
 	}
 
 	// Verify daily global cost limit maps to CodeUnavailable (not CodeResourceExhausted / Pro paywall).
@@ -651,14 +692,6 @@ func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(mappedDaily.Error()), "limit reached") {
 		t.Fatalf("ErrDailyAICostLimitExceeded error %q must not contain 'limit reached'", mappedDaily.Error())
-	}
-	mappedSummaryDaily := h.mapError(t.Context(), "summarize note", db.ErrDailyAICostLimitExceeded)
-	if connect.CodeOf(mappedSummaryDaily) != connect.CodeUnavailable {
-		t.Fatalf("summarize note ErrDailyAICostLimitExceeded code = %v, want CodeUnavailable", connect.CodeOf(mappedSummaryDaily))
-	}
-	mappedAskDaily := h.mapError(t.Context(), "ask book notes", db.ErrDailyAICostLimitExceeded)
-	if connect.CodeOf(mappedAskDaily) != connect.CodeUnavailable {
-		t.Fatalf("ask book notes ErrDailyAICostLimitExceeded code = %v, want CodeUnavailable", connect.CodeOf(mappedAskDaily))
 	}
 
 	// 2. With AI consent, all 6 stateless RPCs succeed cleanly.
@@ -749,6 +782,9 @@ func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
 	}
 	if provider.summaryIn == nil || provider.summaryIn.BookTitle != "Give and Take" {
 		t.Fatalf("unexpected captured SummarizeNote input: %+v", provider.summaryIn)
+	}
+	if _, err := svc.SummarizeNote(t.Context(), uid, &SummarizeNoteInput{Content: "  Generosity needs boundaries.  "}); err != nil {
+		t.Fatalf("SummarizeNote without optional metadata failed: %v", err)
 	}
 
 	askReq := connect.NewRequest(&reflectionreadv1.AskBookNotesRequest{
@@ -897,13 +933,15 @@ func TestStatelessQuotaEnforcementAndNonContentLedger(t *testing.T) {
 
 	uid := seedUser(t, pool)
 	svc := NewService(&ServiceConfig{
-		Pool:                   pool,
-		Provider:               &stubProvider{},
-		FreeVoiceMinutesLimit:  1,
-		FreeReflectionsLimit:   1,
-		FreeInsightsLimit:      1,
-		FreeNoteSummariesLimit: 1,
-		FreeNoteQuestionsLimit: 1,
+		Pool:     pool,
+		Provider: &stubProvider{},
+		QuotaLimits: auth.QuotaLimits{
+			FreeVoiceMinutes:  1,
+			FreeReflections:   1,
+			FreeInsights:      1,
+			FreeNoteSummaries: 1,
+			FreeNoteQuestions: 1,
+		},
 		DailyAICostLimitMicros: 5_000_000,
 	})
 

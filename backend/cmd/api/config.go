@@ -105,16 +105,25 @@ func loadAPIConfig(lookup func(string) string) (*apiConfig, error) {
 }
 
 func (c *apiConfig) hasBillingConfig() bool {
-	return c.RevenueCatAPIKey != "" || c.RevenueCatProjectID != "" || c.RevenueCatWebhookSecret != ""
+	return c.RevenueCatAPIKey != "" ||
+		c.RevenueCatProjectID != "" ||
+		c.RevenueCatWebhookSecret != "" ||
+		c.RevenueCatEntitlementID != "" ||
+		c.RevenueCatEntitlementLookupKey != ""
 }
 
 func (c *apiConfig) hasDependentFeatureConfig() bool {
 	return c.TokenEncryptionKeyB64 != "" ||
 		c.AppleClientID != "" ||
+		c.AppleTeamID != "" ||
+		c.AppleKeyID != "" ||
+		c.ApplePrivateKeyPEM != "" ||
 		c.GoogleClientID != "" ||
 		c.UserMediaBucket != "" ||
+		c.SigningServiceAccount != "" ||
 		c.CatalogCoversBucket != "" ||
 		c.ISBNdbAPIKey != "" ||
+		c.GCPProject != "" ||
 		c.hasBillingConfig()
 }
 
@@ -183,29 +192,30 @@ func (c *apiConfig) parseLimits() (apiLimits, error) {
 	}, nil
 }
 
-func (c *apiConfig) validate(hasPool bool) error {
-	if _, err := c.parseLimits(); err != nil {
-		return err
+func (c *apiConfig) validate(hasPool bool) (apiLimits, error) {
+	limits, err := c.parseLimits()
+	if err != nil {
+		return apiLimits{}, err
 	}
 	if c.JWTKeyPEM == "" {
 		if c.hasDependentFeatureConfig() {
-			return errors.New("JWT_SIGNING_KEY_PEM is required when auth, media, catalog, or billing settings are configured")
+			return apiLimits{}, errors.New("JWT_SIGNING_KEY_PEM is required when auth, media, catalog, AI, or billing settings are configured")
 		}
-		return nil
+		return limits, nil
 	}
 	if !hasPool {
-		return errors.New("DATABASE_URL is required when JWT_SIGNING_KEY_PEM is configured")
+		return apiLimits{}, errors.New("DATABASE_URL is required when JWT_SIGNING_KEY_PEM is configured")
 	}
 	if c.AppleClientID != "" && c.TokenEncryptionKeyB64 == "" {
-		return errors.New("TOKEN_ENCRYPTION_KEY_BASE64 is required when APPLE_CLIENT_ID is configured")
+		return apiLimits{}, errors.New("TOKEN_ENCRYPTION_KEY_BASE64 is required when APPLE_CLIENT_ID is configured")
 	}
 	if c.RevenueCatAPIKey != "" && c.RevenueCatProjectID == "" {
-		return errors.New("REVENUECAT_PROJECT_ID is required when REVENUECAT_API_KEY is configured")
+		return apiLimits{}, errors.New("REVENUECAT_PROJECT_ID is required when REVENUECAT_API_KEY is configured")
 	}
 	if c.RevenueCatAPIKey != "" && c.RevenueCatEntitlementID == "" {
-		return errors.New("REVENUECAT_ENTITLEMENT_ID is required when REVENUECAT_API_KEY is configured")
+		return apiLimits{}, errors.New("REVENUECAT_ENTITLEMENT_ID is required when REVENUECAT_API_KEY is configured")
 	}
-	return nil
+	return limits, nil
 }
 
 func parseOptionalPositiveInt(envName, raw string, fallback int) (int, error) {

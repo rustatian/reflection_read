@@ -19,37 +19,34 @@ struct VoiceAudioFileStore: Sendable {
     }
 
     func applyProtection(to url: URL) throws {
-        var resourceValues = URLResourceValues()
-        resourceValues.isExcludedFromBackup = true
-        var mutableURL = url
-        try mutableURL.setResourceValues(resourceValues)
-        try FileManager.default.setAttributes(
-            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-            ofItemAtPath: url.path
-        )
+        try LocalMediaFileProtection.apply(to: url)
     }
 
     func wipeAllStoredAudio() {
-        if let dir = try? audioDirectory() {
-            try? FileManager.default.removeItem(at: dir)
+        guard let dir = try? resolvedAudioDirectoryURL(createBaseDirectory: false),
+              FileManager.default.fileExists(atPath: dir.path) else {
+            return
         }
+        try? FileManager.default.removeItem(at: dir)
     }
 
     private func audioDirectory() throws -> URL {
-        let directory: URL
-        if let audioDirectoryOverride {
-            directory = audioDirectoryOverride
-        } else {
-            let base = try FileManager.default.url(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask,
-                appropriateFor: nil,
-                create: true
-            )
-            directory = base.appending(path: "ReflectionRead/Audio", directoryHint: .isDirectory)
-        }
+        let directory = try resolvedAudioDirectoryURL(createBaseDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? applyProtection(to: directory)
         return directory
+    }
+
+    private func resolvedAudioDirectoryURL(createBaseDirectory: Bool) throws -> URL {
+        if let audioDirectoryOverride {
+            return audioDirectoryOverride
+        }
+        let base = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: createBaseDirectory
+        )
+        return base.appending(path: "ReflectionRead/Audio", directoryHint: .isDirectory)
     }
 }

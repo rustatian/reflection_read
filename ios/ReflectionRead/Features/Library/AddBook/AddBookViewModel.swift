@@ -108,7 +108,7 @@ final class AddBookViewModel {
             }
 
             do {
-                let isbn = BookCoverFileStore.normalizedISBN(from: trimmed)
+                let isbn = BookFormValidator.normalizedISBN(from: trimmed)
                 let results = try await searchAction(isbn == nil ? trimmed : "", isbn, 8)
                 guard !Task.isCancelled, self.searchGeneration == generation else { return }
                 self.searchResults = results
@@ -138,7 +138,7 @@ final class AddBookViewModel {
 
     func searchByScannedISBN(_ rawBarcode: String) {
         searchNoticeMessage = nil
-        guard let isbn = BookCoverFileStore.normalizedISBN(from: rawBarcode) else {
+        guard let isbn = BookFormValidator.normalizedISBN(from: rawBarcode) else {
             searchErrorMessage = "Scanned barcode is not a valid ISBN."
             return
         }
@@ -196,13 +196,12 @@ final class AddBookViewModel {
         suggestSkillsTask?.cancel()
         suggestSkillsGeneration += 1
         isSuggestingSkills = false
+        skills = []
 
-        if !item.suggestedSkills.isEmpty {
-            if case let .success(normalized) = BookFormValidator.normalizeSkills(item.suggestedSkills) {
-                skills = normalized
-            }
+        let sanitized = BookFormValidator.sanitizeSuggestedSkills(item.suggestedSkills)
+        if !sanitized.isEmpty {
+            skills = sanitized
         } else {
-            skills = []
             fetchSuggestedSkills(title: item.title, author: item.author)
         }
     }
@@ -289,12 +288,18 @@ final class AddBookViewModel {
 
         var coverUpload: BookCoverUploadMutation?
         if let customCoverJPEGData {
+            let store = coverFileStore
             do {
-                let fileURL = try coverFileStore.saveCustomCover(bookID: bookID, jpegData: customCoverJPEGData)
+                let fileURL = try await Task.detached(priority: .userInitiated) {
+                    try store.saveCustomCover(bookID: bookID, jpegData: customCoverJPEGData)
+                }.value
+                if Task.isCancelled {
+                    await removeCoverFile(atPath: fileURL.path)
+                    return false
+                }
                 coverUpload = BookCoverUploadMutation(
                     userBookID: bookID,
-                    localFilePath: fileURL.path,
-                    sizeBytes: Int64(customCoverJPEGData.count)
+                    localFilePath: fileURL.path
                 )
             } catch {
                 saveErrorMessage = "Could not save cover photo locally."
@@ -320,18 +325,24 @@ final class AddBookViewModel {
             _ = try await saveBookAction(mutation, remoteCoverURL?.absoluteString, coverUpload)
             cancelTasks()
             return true
-        } catch .proRequired {
-            if let path = coverUpload?.localFilePath {
-                try? FileManager.default.removeItem(atPath: path)
-            }
-            return false
         } catch {
             if let path = coverUpload?.localFilePath {
-                try? FileManager.default.removeItem(atPath: path)
+                await removeCoverFile(atPath: path)
             }
-            saveErrorMessage = AppErrorMapper.message(for: error, context: .addBook)
+            if case .proRequired = error {
+                return false
+            }
+            if !AppErrorMapper.isCancellation(error) {
+                saveErrorMessage = AppErrorMapper.message(for: error, context: .addBook)
+            }
             return false
         }
+    }
+
+    private func removeCoverFile(atPath path: String) async {
+        await Task.detached(priority: .utility) {
+            try? FileManager.default.removeItem(atPath: path)
+        }.value
     }
 
     private func fetchSuggestedSkills(title: String, author: String) {
@@ -354,9 +365,7 @@ final class AddBookViewModel {
                 guard !Task.isCancelled, self.suggestSkillsGeneration == generation, !self.hasUserModifiedSkills else {
                     return
                 }
-                if case let .success(normalized) = BookFormValidator.normalizeSkills(suggested) {
-                    self.skills = normalized
-                }
+                self.skills = BookFormValidator.sanitizeSuggestedSkills(suggested)
             } catch {
                 return
             }

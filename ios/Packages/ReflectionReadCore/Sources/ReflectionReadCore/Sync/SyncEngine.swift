@@ -1,9 +1,24 @@
 import Foundation
 import OSLog
 import SwiftData
+import Synchronization
 
 @ModelActor
 public actor SyncEngine {
+    private struct InFlightSync {
+        let token: UInt64
+        let ignoreBackoff: Bool
+        let startMutationVersion: UInt64
+        let task: Task<SyncReport, Error>
+    }
+
+    private enum SyncWaiterState {
+        case idle
+        case waiting(CheckedContinuation<SyncReport, Error>)
+        case completed(Result<SyncReport, Error>)
+        case cancelled
+    }
+
     static let logger = Logger(
         subsystem: "com.rustatian.reflectionread",
         category: "SyncEngine"
@@ -14,10 +29,11 @@ public actor SyncEngine {
     var vaultCredentialsProvider: @Sendable () async -> VaultSyncCredentials? = { nil }
     var now: @Sendable () -> Date = { Date() }
     var dataGeneration: UInt64 = 0
+    var mutationVersion: UInt64 = 0
     var inFlightOutboxEntryIDs: Set<String> = []
     var inFlightOutboxEntityKeys: Set<String> = []
     private var inFlightSyncToken: UInt64 = 0
-    private var inFlightSync: (token: UInt64, task: Task<SyncReport, Error>)?
+    private var inFlightSync: InFlightSync?
 
     public static func create(
         modelContainer: ModelContainer,
@@ -140,36 +156,6 @@ public actor SyncEngine {
         return mutation.id
     }
 
-    public func enqueueBookCoverUploadLocally(_ mutation: BookCoverUploadMutation) throws(APIError) {
-        guard let book = try fetchBook(id: mutation.userBookID) else {
-            throw .notFound("Book not found locally.")
-        }
-        let timestamp = now()
-        if let previousBlobID = book.customCoverBlobID, !previousBlobID.isEmpty {
-            try scheduleBlobDeletion(blobID: previousBlobID, timestamp: timestamp)
-        }
-        let blobID = UUIDv7.generate(now: timestamp)
-        book.customCoverBlobID = blobID
-        book.customCoverLocalPath = mutation.localFilePath
-        book.updatedAt = timestamp
-
-        try enqueueOutbox(
-            entityType: .blob,
-            entityID: blobID,
-            operation: .uploadEncryptedBlob(
-                EncryptedBlobUploadPayload(
-                    blobID: blobID,
-                    targetEntityType: .book,
-                    targetEntityID: mutation.userBookID,
-                    localFilePath: mutation.localFilePath
-                )
-            ),
-            timestamp: timestamp
-        )
-        try enqueueRecordUpsert(entityType: .book, recordID: mutation.userBookID, timestamp: timestamp)
-        try saveContext()
-    }
-
     public func setBookCustomCoverLocalPath(bookID: String, localPath: String) throws(APIError) {
         guard let book = try fetchBook(id: bookID), book.deletedAt == nil else {
             throw .notFound("Book not found locally.")
@@ -224,120 +210,42 @@ public actor SyncEngine {
     public func deleteBookLocally(bookID: String) throws(APIError) {
         let timestamp = now()
         let existingBook = try fetchBook(id: bookID)
-        let bookKey = entityKey(.book, id: bookID)
-        let isBookInFlight = inFlightOutboxEntityKeys.contains(bookKey)
-        let bookSynced = (existingBook?.recordVersion ?? 0) > 0 || (existingBook?.syncSeq ?? 0) > 0 || isBookInFlight
         var filesToRemove: [String] = []
 
         if let existingBook {
-            existingBook.deletedAt = timestamp
-            existingBook.updatedAt = timestamp
-            if let coverBlobID = existingBook.customCoverBlobID, !coverBlobID.isEmpty {
-                let blobInFlight = inFlightOutboxEntityKeys.contains(entityKey(.blob, id: coverBlobID))
-                try scheduleBlobDeletion(blobID: coverBlobID, timestamp: timestamp)
-                if !blobInFlight, let localCover = existingBook.customCoverLocalPath, !localCover.isEmpty {
-                    filesToRemove.append(localCover)
-                    existingBook.customCoverLocalPath = nil
-                }
-            } else if !isBookInFlight, let localCover = existingBook.customCoverLocalPath, !localCover.isEmpty {
-                filesToRemove.append(localCover)
-                existingBook.customCoverLocalPath = nil
-            }
-        }
-
-        for note in try fetchNotes(forBookID: bookID) {
-            let noteKey = entityKey(.note, id: note.id)
-            let noteInFlight = inFlightOutboxEntityKeys.contains(noteKey)
-            let noteSynced = note.recordVersion > 0 || note.syncSeq > 0 || noteInFlight
-            if note.deletedAt == nil {
-                note.deletedAt = timestamp
-                note.updatedAt = timestamp
-            }
-            if let audioBlobID = note.audioBlobID, !audioBlobID.isEmpty {
-                let blobInFlight = inFlightOutboxEntityKeys.contains(entityKey(.blob, id: audioBlobID))
-                try scheduleBlobDeletion(blobID: audioBlobID, timestamp: timestamp)
-                if !blobInFlight, let localAudio = note.localAudioPath, !localAudio.isEmpty {
-                    filesToRemove.append(localAudio)
-                    note.localAudioPath = nil
-                }
-            } else if !noteInFlight, let localAudio = note.localAudioPath, !localAudio.isEmpty {
-                filesToRemove.append(localAudio)
-                note.localAudioPath = nil
-            }
-            try prunePendingOutbox(entityType: .note, entityID: note.id)
-            if noteSynced {
-                try enqueueOutbox(
-                    entityType: .note,
-                    entityID: note.id,
-                    operation: .deleteRecord(entityType: .note, recordID: note.id),
-                    timestamp: timestamp
-                )
-            }
-        }
-
-        for reflection in try fetchReflections(forBookID: bookID) {
-            let reflKey = entityKey(.reflection, id: reflection.id)
-            let reflSynced = reflection.recordVersion > 0 || reflection.syncSeq > 0 || inFlightOutboxEntityKeys.contains(reflKey)
-            if reflection.deletedAt == nil {
-                reflection.deletedAt = timestamp
-                reflection.updatedAt = timestamp
-            }
-            try prunePendingOutbox(entityType: .reflection, entityID: reflection.id)
-            if reflSynced {
-                try enqueueOutbox(
-                    entityType: .reflection,
-                    entityID: reflection.id,
-                    operation: .deleteRecord(entityType: .reflection, recordID: reflection.id),
-                    timestamp: timestamp
-                )
-            }
-        }
-
-        for action in try fetchActions(forBookID: bookID) {
-            let actionKey = entityKey(.action, id: action.id)
-            let actionSynced = action.recordVersion > 0 || action.syncSeq > 0 || inFlightOutboxEntityKeys.contains(actionKey)
-            if action.deletedAt == nil {
-                action.deletedAt = timestamp
-                action.updatedAt = timestamp
-            }
-            try prunePendingOutbox(entityType: .action, entityID: action.id)
-            if actionSynced {
-                try enqueueOutbox(
-                    entityType: .action,
-                    entityID: action.id,
-                    operation: .deleteRecord(entityType: .action, recordID: action.id),
-                    timestamp: timestamp
-                )
-            }
-        }
-
-        for quote in try fetchQuotes(forBookID: bookID) {
-            let quoteKey = entityKey(.quote, id: quote.id)
-            let quoteSynced = quote.recordVersion > 0 || quote.syncSeq > 0 || inFlightOutboxEntityKeys.contains(quoteKey)
-            if quote.deletedAt == nil {
-                quote.deletedAt = timestamp
-                quote.updatedAt = timestamp
-            }
-            try prunePendingOutbox(entityType: .quote, entityID: quote.id)
-            if quoteSynced {
-                try enqueueOutbox(
-                    entityType: .quote,
-                    entityID: quote.id,
-                    operation: .deleteRecord(entityType: .quote, recordID: quote.id),
-                    timestamp: timestamp
-                )
-            }
-        }
-
-        try prunePendingOutbox(entityType: .book, entityID: bookID)
-        if bookSynced {
-            try enqueueOutbox(
-                entityType: .book,
-                entityID: bookID,
-                operation: .deleteRecord(entityType: .book, recordID: bookID),
-                timestamp: timestamp
+            try collectMediaDeletion(
+                blobID: existingBook.customCoverBlobID,
+                entityKey: entityKey(.book, id: bookID),
+                localPath: &existingBook.customCoverLocalPath,
+                timestamp: timestamp,
+                filesToRemove: &filesToRemove
             )
         }
+
+        for note in try fetchNotes(forBookID: bookID) where note.deletedAt == nil {
+            try collectMediaDeletion(
+                blobID: note.audioBlobID,
+                entityKey: entityKey(.note, id: note.id),
+                localPath: &note.localAudioPath,
+                timestamp: timestamp,
+                filesToRemove: &filesToRemove
+            )
+            try softDeleteAndEnqueueRecord(note, entityType: .note, recordID: note.id, timestamp: timestamp)
+        }
+
+        for reflection in try fetchReflections(forBookID: bookID) where reflection.deletedAt == nil {
+            try softDeleteAndEnqueueRecord(reflection, entityType: .reflection, recordID: reflection.id, timestamp: timestamp)
+        }
+
+        for action in try fetchActions(forBookID: bookID) where action.deletedAt == nil {
+            try softDeleteAndEnqueueRecord(action, entityType: .action, recordID: action.id, timestamp: timestamp)
+        }
+
+        for quote in try fetchQuotes(forBookID: bookID) where quote.deletedAt == nil {
+            try softDeleteAndEnqueueRecord(quote, entityType: .quote, recordID: quote.id, timestamp: timestamp)
+        }
+
+        try softDeleteAndEnqueueRecord(existingBook, entityType: .book, recordID: bookID, timestamp: timestamp)
         try saveContext()
 
         for path in Set(filesToRemove) where !path.isEmpty {
@@ -490,40 +398,24 @@ public actor SyncEngine {
     public func deleteNoteLocally(noteID: String) throws(APIError) {
         let timestamp = now()
         let existingNote = try fetchNote(id: noteID)
-        let noteKey = entityKey(.note, id: noteID)
-        let noteInFlight = inFlightOutboxEntityKeys.contains(noteKey)
-        let noteSynced = (existingNote?.recordVersion ?? 0) > 0 || (existingNote?.syncSeq ?? 0) > 0 || noteInFlight
-        var audioPathToRemove: String?
+        var filesToRemove: [String] = []
 
         if let existingNote {
-            existingNote.deletedAt = timestamp
-            existingNote.updatedAt = timestamp
-            if let audioBlobID = existingNote.audioBlobID, !audioBlobID.isEmpty {
-                let blobInFlight = inFlightOutboxEntityKeys.contains(entityKey(.blob, id: audioBlobID))
-                try scheduleBlobDeletion(blobID: audioBlobID, timestamp: timestamp)
-                if !blobInFlight, let localAudio = existingNote.localAudioPath, !localAudio.isEmpty {
-                    audioPathToRemove = localAudio
-                    existingNote.localAudioPath = nil
-                }
-            } else if !noteInFlight, let localAudio = existingNote.localAudioPath, !localAudio.isEmpty {
-                audioPathToRemove = localAudio
-                existingNote.localAudioPath = nil
-            }
-            try recomputeBookNotesCount(bookID: existingNote.userBookID)
-        }
-
-        try prunePendingOutbox(entityType: .note, entityID: noteID)
-        if noteSynced {
-            try enqueueOutbox(
-                entityType: .note,
-                entityID: noteID,
-                operation: .deleteRecord(entityType: .note, recordID: noteID),
-                timestamp: timestamp
+            try collectMediaDeletion(
+                blobID: existingNote.audioBlobID,
+                entityKey: entityKey(.note, id: noteID),
+                localPath: &existingNote.localAudioPath,
+                timestamp: timestamp,
+                filesToRemove: &filesToRemove
             )
         }
+        try softDeleteAndEnqueueRecord(existingNote, entityType: .note, recordID: noteID, timestamp: timestamp)
+        if let existingNote {
+            try recomputeBookNotesCount(bookID: existingNote.userBookID)
+        }
         try saveContext()
-        if let audioPathToRemove {
-            try? FileManager.default.removeItem(atPath: audioPathToRemove)
+        for path in Set(filesToRemove) where !path.isEmpty {
+            try? FileManager.default.removeItem(atPath: path)
         }
     }
 
@@ -583,25 +475,7 @@ public actor SyncEngine {
     public func deleteActionLocally(actionID: String) throws(APIError) {
         let timestamp = now()
         let existingAction = try fetchAction(id: actionID)
-        let actionKey = entityKey(.action, id: actionID)
-        let actionSynced = (existingAction?.recordVersion ?? 0) > 0
-            || (existingAction?.syncSeq ?? 0) > 0
-            || inFlightOutboxEntityKeys.contains(actionKey)
-
-        if let existingAction {
-            existingAction.deletedAt = timestamp
-            existingAction.updatedAt = timestamp
-        }
-
-        try prunePendingOutbox(entityType: .action, entityID: actionID)
-        if actionSynced {
-            try enqueueOutbox(
-                entityType: .action,
-                entityID: actionID,
-                operation: .deleteRecord(entityType: .action, recordID: actionID),
-                timestamp: timestamp
-            )
-        }
+        try softDeleteAndEnqueueRecord(existingAction, entityType: .action, recordID: actionID, timestamp: timestamp)
         try saveContext()
     }
 
@@ -641,26 +515,56 @@ public actor SyncEngine {
     public func deleteQuoteLocally(quoteID: String) throws(APIError) {
         let timestamp = now()
         let existingQuote = try fetchQuote(id: quoteID)
-        let quoteKey = entityKey(.quote, id: quoteID)
-        let quoteSynced = (existingQuote?.recordVersion ?? 0) > 0
-            || (existingQuote?.syncSeq ?? 0) > 0
-            || inFlightOutboxEntityKeys.contains(quoteKey)
+        try softDeleteAndEnqueueRecord(existingQuote, entityType: .quote, recordID: quoteID, timestamp: timestamp)
+        try saveContext()
+    }
 
-        if let existingQuote {
-            existingQuote.deletedAt = timestamp
-            existingQuote.updatedAt = timestamp
+    private func softDeleteAndEnqueueRecord<T: SyncableRecordModel>(
+        _ record: T?,
+        entityType: EncryptedRecordType,
+        recordID: String,
+        timestamp: Date
+    ) throws(APIError) {
+        let outboxType = entityType.outboxEntityType
+        let key = entityKey(outboxType, id: recordID)
+        let synced = (record?.recordVersion ?? 0) > 0
+            || (record?.syncSeq ?? 0) > 0
+            || inFlightOutboxEntityKeys.contains(key)
+
+        if let record, record.deletedAt == nil {
+            record.deletedAt = timestamp
+            record.updatedAt = timestamp
         }
 
-        try prunePendingOutbox(entityType: .quote, entityID: quoteID)
-        if quoteSynced {
+        try prunePendingOutbox(entityType: outboxType, entityID: recordID)
+        if synced {
             try enqueueOutbox(
-                entityType: .quote,
-                entityID: quoteID,
-                operation: .deleteRecord(entityType: .quote, recordID: quoteID),
+                entityType: outboxType,
+                entityID: recordID,
+                operation: .deleteRecord(entityType: entityType, recordID: recordID),
                 timestamp: timestamp
             )
         }
-        try saveContext()
+    }
+
+    private func collectMediaDeletion(
+        blobID: String?,
+        entityKey key: String,
+        localPath: inout String?,
+        timestamp: Date,
+        filesToRemove: inout [String]
+    ) throws(APIError) {
+        if let blobID, !blobID.isEmpty {
+            let blobInFlight = inFlightOutboxEntityKeys.contains(entityKey(.blob, id: blobID))
+            try scheduleBlobDeletion(blobID: blobID, timestamp: timestamp)
+            if !blobInFlight, let path = localPath, !path.isEmpty {
+                filesToRemove.append(path)
+                localPath = nil
+            }
+        } else if !inFlightOutboxEntityKeys.contains(key), let path = localPath, !path.isEmpty {
+            filesToRemove.append(path)
+            localPath = nil
+        }
     }
 
     @discardableResult
@@ -701,19 +605,12 @@ public actor SyncEngine {
                 maxSortOrder = max(maxSortOrder, action.sortOrder)
                 continue
             }
-            let actionKey = entityKey(.action, id: action.id)
-            let synced = action.recordVersion > 0 || action.syncSeq > 0 || inFlightOutboxEntityKeys.contains(actionKey)
-            action.deletedAt = timestamp
-            action.updatedAt = timestamp
-            try prunePendingOutbox(entityType: .action, entityID: action.id)
-            if synced {
-                try enqueueOutbox(
-                    entityType: .action,
-                    entityID: action.id,
-                    operation: .deleteRecord(entityType: .action, recordID: action.id),
-                    timestamp: timestamp
-                )
-            }
+            try softDeleteAndEnqueueRecord(
+                action,
+                entityType: .action,
+                recordID: action.id,
+                timestamp: timestamp
+            )
         }
 
         var nextSortOrder = maxSortOrder + 1
@@ -1051,24 +948,41 @@ public actor SyncEngine {
     }
 
     public func syncNow(ignoreBackoff: Bool = false) async throws(APIError) -> SyncReport {
-        if let existing = inFlightSync {
-            let report = try await awaitSyncTask(existing.task)
-            if !ignoreBackoff {
-                return report
+        while let existing = inFlightSync {
+            do {
+                let report = try await awaitSyncTask(existing.task)
+                if !ignoreBackoff {
+                    return report
+                }
+                if existing.ignoreBackoff && mutationVersion == existing.startMutationVersion {
+                    return report
+                }
+            } catch .cancelled {
+                throw .cancelled
+            } catch {
+                if !ignoreBackoff || existing.ignoreBackoff {
+                    throw error
+                }
             }
-            if let nextExisting = inFlightSync, nextExisting.token != existing.token {
-                return try await awaitSyncTask(nextExisting.task)
+            if inFlightSync?.token == existing.token {
+                break
             }
         }
 
         let generation = dataGeneration
+        let startMutationVersion = mutationVersion
         inFlightSyncToken &+= 1
         let token = inFlightSyncToken
         let task = Task<SyncReport, Error> {
             defer { self.clearInFlightSyncIfMatching(token: token) }
             return try await self.runSyncPass(ignoreBackoff: ignoreBackoff, generation: generation)
         }
-        inFlightSync = (token: token, task: task)
+        inFlightSync = InFlightSync(
+            token: token,
+            ignoreBackoff: ignoreBackoff,
+            startMutationVersion: startMutationVersion,
+            task: task
+        )
 
         return try await awaitSyncTask(task)
     }
@@ -1231,8 +1145,67 @@ public actor SyncEngine {
     }
 
     private func awaitSyncTask(_ task: Task<SyncReport, Error>) async throws(APIError) -> SyncReport {
+        if Task.isCancelled {
+            throw .cancelled
+        }
+
+        let state = Mutex<SyncWaiterState>(.idle)
+        let driver = Task {
+            let result: Result<SyncReport, Error>
+            do {
+                result = .success(try await task.value)
+            } catch {
+                result = .failure(error)
+            }
+            let continuation: CheckedContinuation<SyncReport, Error>? = state.withLock { current in
+                switch current {
+                case let .waiting(cont):
+                    current = .completed(result)
+                    return cont
+                case .idle:
+                    current = .completed(result)
+                    return nil
+                case .completed, .cancelled:
+                    return nil
+                }
+            }
+            continuation?.resume(with: result)
+        }
+        defer { driver.cancel() }
+
         do {
-            return try await task.value
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    let immediate: Result<SyncReport, Error>? = state.withLock { current in
+                        switch current {
+                        case let .completed(result):
+                            return result
+                        case .cancelled:
+                            return .failure(CancellationError())
+                        case .idle, .waiting:
+                            current = .waiting(continuation)
+                            return nil
+                        }
+                    }
+                    if let immediate {
+                        continuation.resume(with: immediate)
+                    }
+                }
+            } onCancel: {
+                let continuation: CheckedContinuation<SyncReport, Error>? = state.withLock { current in
+                    switch current {
+                    case let .waiting(cont):
+                        current = .cancelled
+                        return cont
+                    case .idle:
+                        current = .cancelled
+                        return nil
+                    case .completed, .cancelled:
+                        return nil
+                    }
+                }
+                continuation?.resume(throwing: CancellationError())
+            }
         } catch let apiError as APIError {
             throw apiError
         } catch is CancellationError {

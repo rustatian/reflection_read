@@ -147,19 +147,8 @@ func (s *Service) CreateVault(ctx context.Context, userID uuid.UUID, in *CreateV
 	now := s.now().UTC()
 	var out UserVault
 	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
-		var exists int
-		if err := tx.QueryRow(ctx, `SELECT 1 FROM users WHERE id = $1`, userID.String()).Scan(&exists); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return auth.ErrUserNotFound
-			}
-			return fmt.Errorf("verify vault user exists: %w", err)
-		}
-		isPro, err := auth.HasActiveProTx(ctx, tx, userID, now)
-		if err != nil {
+		if err := auth.RequireActiveProTx(ctx, tx, userID, now); err != nil {
 			return err
-		}
-		if !isPro {
-			return auth.ErrProRequired
 		}
 
 		v, err := scanUserVault(tx.QueryRow(ctx, `
@@ -201,19 +190,8 @@ func (s *Service) RotateRecoveryKey(ctx context.Context, userID uuid.UUID, in *R
 	now := s.now().UTC()
 	var out UserVault
 	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
-		var userExists int
-		if err := tx.QueryRow(ctx, `SELECT 1 FROM users WHERE id = $1`, userID.String()).Scan(&userExists); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return auth.ErrUserNotFound
-			}
-			return fmt.Errorf("verify vault user exists: %w", err)
-		}
-		isPro, err := auth.HasActiveProTx(ctx, tx, userID, now)
-		if err != nil {
+		if err := auth.RequireActiveProTx(ctx, tx, userID, now); err != nil {
 			return err
-		}
-		if !isPro {
-			return auth.ErrProRequired
 		}
 
 		v, err := scanUserVault(tx.QueryRow(ctx, `

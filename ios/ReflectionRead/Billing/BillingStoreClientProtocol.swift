@@ -1,9 +1,13 @@
 import Foundation
 
-enum BillingPurchaseOutcome: Sendable, Equatable {
-    case purchased
+enum BillingPurchaseOutcome: Sendable {
+    case purchased(finishTransaction: (@Sendable () async -> Void)?)
     case pending
     case cancelled
+
+    static var purchased: Self {
+        .purchased(finishTransaction: nil)
+    }
 }
 
 enum BillingError: Error, Sendable, Equatable, LocalizedError {

@@ -50,7 +50,6 @@ type ProviderBook struct {
 	PublishedYear  *int32
 	PageCount      *int32
 	SourceCoverURL *string
-	Subjects       []string
 }
 
 // BookProvider abstracts external book catalog search and ISBN lookup providers.
@@ -121,7 +120,6 @@ type isbndbBook struct {
 	PublishedDate any      `json:"published_date"`
 	Pages         int      `json:"pages"`
 	Image         string   `json:"image"`
-	Subjects      []string `json:"subjects"`
 }
 
 // Search queries ISBNdb v2 /books/{query} respecting the configured token bucket.
@@ -272,7 +270,6 @@ func convertISBNdbBook(raw *isbndbBook) *ProviderBook {
 		PublishedYear:  yearPtr,
 		PageCount:      pagesPtr,
 		SourceCoverURL: coverPtr,
-		Subjects:       raw.Subjects,
 	}
 }
 

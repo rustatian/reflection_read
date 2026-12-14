@@ -3,4 +3,7 @@ blank_issues_enabled: false
 contact_links:
   - name: 📖 OpenAPI Contract
     url: https://github.com/rustatian/reflection_read/blob/master/api/openapi.yaml
-    about: REST/JSON API contract for the Reflection Read iOS client and Go backend.
+    about: HTTP REST/JSON contract for Cloud Run probes and the RevenueCat webhook.
+  - name: 🔌 Protobuf RPC Contracts
+    url: https://github.com/rustatian/reflection_read/tree/master/proto/reflectionread/v1
+    about: ConnectRPC and gRPC contracts for the Reflection Read iOS client and Go backend.

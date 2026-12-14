@@ -5,13 +5,8 @@ public enum GRPCErrorMapper: Sendable {
         let message = error.message.trimmingCharacters(in: .whitespacesAndNewlines)
 
         switch error.code {
-        case .unauthenticated:
+        case .unauthenticated, .notFound:
             return .unauthenticated
-        case .failedPrecondition:
-            if message.localizedStandardContains("consent_required") {
-                return .consentRequired
-            }
-            return .unavailable(message.isEmpty ? "The request cannot be completed right now." : message)
         case .invalidArgument:
             return .invalidRequest(message.isEmpty ? "Invalid request." : message)
         case .cancelled:

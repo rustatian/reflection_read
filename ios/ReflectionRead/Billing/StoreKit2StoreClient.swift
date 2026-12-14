@@ -56,8 +56,9 @@ actor StoreKit2StoreClient: BillingStoreClientProtocol {
         let result = try await performPurchase(product: product, options: options)
         switch result {
         case let .success(.verified(transaction)):
-            await transaction.finish()
-            return .purchased
+            return .purchased(finishTransaction: {
+                await transaction.finish()
+            })
         case .success(.unverified):
             throw BillingError.verificationFailed
         case .pending:

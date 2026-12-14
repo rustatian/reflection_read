@@ -53,10 +53,11 @@ jobs:
           buf lint
           buf build --as-file-descriptor-set -o /tmp/reflectionread.binpb
 
-      - name: Verify generated Protobuf Go code is up to date
+      - name: Verify generated Protobuf Go and Swift code is up to date
         run: |
           buf generate
-          test -z "$(git status --porcelain -- backend/gen)"
+          buf generate --template buf.gen.swift.yaml
+          test -z "$(git status --porcelain -- backend/gen ios/Packages/ReflectionReadCore/Sources/ReflectionReadProto)"
 
       - name: Initialize PostgreSQL extensions and roles
         run: |
@@ -89,8 +90,39 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
+      - name: Install Redocly CLI
+        run: npm install --global --no-fund --no-audit @redocly/cli@2.91.0
+
       - name: Lint OpenAPI 3.1 specification
-        run: npx --yes @redocly/cli@2 lint api/openapi.yaml --config api/redocly.yaml
+        run: redocly lint api/openapi.yaml --config api/redocly.yaml
 
       - name: Run OpenAPI contract tests
         run: node --test api/openapi_test.mjs
+
+  terraform:
+    name: Terraform validation
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - name: Check Terraform formatting
+        run: terraform fmt -check -recursive
+
+      - name: Initialize Terraform without remote backend
+        run: terraform init -backend=false
+
+      - name: Validate Terraform configuration
+        run: terraform validate
+
+      - name: Run Terraform unit tests
+        run: terraform test

@@ -283,8 +283,6 @@ func (h *connectHandler) mapError(ctx context.Context, op string, err error) err
 	case errors.Is(err, db.ErrDailyAICostLimitExceeded):
 		h.svc.logger.WarnContext(ctx, "daily global ai cost limit tripped", slog.String("operation", op))
 		return connect.NewError(connect.CodeUnavailable, errors.New("ai service is temporarily unavailable"))
-	case errors.Is(err, auth.ErrUserNotFound):
-		return connect.NewError(connect.CodeNotFound, errors.New("user not found"))
 	default:
 		// Log only the operation name and error class, never request or response user content.
 		h.svc.logger.ErrorContext(ctx, op+" failed", slog.String("error", err.Error()))

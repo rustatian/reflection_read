@@ -2,14 +2,31 @@ import ReflectionReadCore
 import SwiftData
 import SwiftUI
 
-private enum QuoteDetailFollowUp {
-    case edit(LocalQuote)
-    case delete(LocalQuote)
+private enum BookDetailSheet: Identifiable {
+    case newTextNote
+    case editNote(LocalNote)
+    case newQuote
+    case viewQuote(LocalQuote)
+    case editQuote(LocalQuote)
+    case askMyNotes
+
+    var id: String {
+        switch self {
+        case .newTextNote: "new-text-note"
+        case let .editNote(note): "edit-note-\(note.id)"
+        case .newQuote: "new-quote"
+        case let .viewQuote(quote): "view-quote-\(quote.id)"
+        case let .editQuote(quote): "edit-quote-\(quote.id)"
+        case .askMyNotes: "ask-my-notes"
+        }
+    }
 }
 
-private enum AskNotesDismissAction {
+private enum SheetFollowUpAction {
+    case editQuote(LocalQuote)
+    case deleteQuote(LocalQuote)
     case jumpToNote(String)
-    case requestConsent
+    case requestAIConsent
     case upgradeToPro(String?)
 }
 
@@ -39,19 +56,14 @@ struct BookDetailView: View {
     @State private var selectedFilter: BookNotesFilter = .allTime
     @State private var recorder: VoiceRecorderController
     @State private var audioPlayer: VoiceAudioPlayerController
-    @State private var showNewTextNoteSheet = false
-    @State private var editingNote: LocalNote?
+    @State private var activeSheet: BookDetailSheet?
+    @State private var pendingSheetAction: SheetFollowUpAction?
     @State private var notePendingDeletion: LocalNote?
+    @State private var showDeleteNoteDialog = false
     @State private var selectedQuotesSort: BookQuotesSort = .newest
-    @State private var showNewQuoteSheet = false
-    @State private var viewingQuote: LocalQuote?
-    @State private var editingQuote: LocalQuote?
     @State private var quotePendingDeletion: LocalQuote?
     @State private var showDeleteQuoteDialog = false
-    @State private var pendingQuoteDetailAction: QuoteDetailFollowUp?
-    @State private var showAskMyNotesSheet: Bool
     @State private var askNotesMessages: [AskMyNotesMessage]
-    @State private var pendingAskNotesAction: AskNotesDismissAction?
     @State private var pendingScrollRequest: NoteHighlightRequest?
     @State private var activeHighlight: NoteHighlightRequest?
     @State private var retryingNoteIDs: Set<String> = []
@@ -122,7 +134,7 @@ struct BookDetailView: View {
         self.onUpgradeToPro = onUpgradeToPro
         self.onUpdateProgress = onUpdateProgress
         _selectedTab = State(initialValue: initialTab)
-        _showAskMyNotesSheet = State(initialValue: initialShowAskMyNotes)
+        _activeSheet = State(initialValue: initialShowAskMyNotes ? .askMyNotes : nil)
         _askNotesMessages = State(initialValue: initialAskNotesMessages)
 
         let targetBookID = book.id
@@ -169,30 +181,8 @@ struct BookDetailView: View {
                     activeHighlight = request
                     pendingScrollRequest = nil
                 }
-                .sheet(isPresented: $showAskMyNotesSheet) {
-                    handleAskMyNotesDismiss()
-                } content: {
-                    AskMyNotesSheetView(
-                        bookTitle: book.title,
-                        notes: bookNotes,
-                        hasAIConsent: hasAIConsent,
-                        messages: $askNotesMessages,
-                        onAsk: { question, history throws(APIError) in
-                            try await askBookNotes(question: question, history: history)
-                        },
-                        onSelectNote: { noteID in
-                            pendingAskNotesAction = .jumpToNote(noteID)
-                        },
-                        onRequestAIConsent: {
-                            pendingAskNotesAction = .requestConsent
-                            showAskMyNotesSheet = false
-                        },
-                        onUpgradeToPro: { reason in
-                            pendingAskNotesAction = .upgradeToPro(reason)
-                            showAskMyNotesSheet = false
-                        }
-                    )
-                    .presentationDetents([.large])
+                .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
+                    sheetContent(sheet)
                 }
         }
         .task(id: activeHighlight) {
@@ -213,12 +203,108 @@ struct BookDetailView: View {
             recorder.errorMessage = nil
             activeError = AppErrorMapper.fromMessage(message, context: .recordVoice)
         }
-        .onChange(of: audioPlayer.errorMessage) { _, message in
-            guard let message else { return }
-            audioPlayer.errorMessage = nil
-            activeError = AppErrorMapper.fromMessage(message, context: .playAudio)
+        .onChange(of: audioPlayer.errorPresentation) { _, presentation in
+            guard let presentation else { return }
+            audioPlayer.errorPresentation = nil
+            activeError = presentation
         }
         .appErrorAlert($activeError, onUpgrade: onUpgradeToPro)
+    }
+
+    @ViewBuilder
+    private func sheetContent(_ sheet: BookDetailSheet) -> some View {
+        switch sheet {
+        case .newTextNote:
+            TextEditorSheetView(
+                title: "New thought",
+                placeholder: "Write your thought...",
+                accessibilityLabel: "Thought content",
+                savingAccessibilityLabel: "Saving thought",
+                lineLimit: 6...14,
+                characterLimit: NoteFormValidator.maxNoteContentLength,
+                characterCounterThreshold: 15_000,
+                saveButtonTitle: "Save thought",
+                validate: NoteFormValidator.validate
+            ) { content in
+                await createTextNote(content: content)
+            }
+            .presentationDetents([.medium, .large])
+
+        case let .editNote(note):
+            TextEditorSheetView(
+                title: note.kind == .voice ? "Edit transcript" : "Edit thought",
+                placeholder: "Write your thought...",
+                accessibilityLabel: "Thought content",
+                savingAccessibilityLabel: "Saving thought",
+                initialText: note.content,
+                lineLimit: 6...14,
+                characterLimit: NoteFormValidator.maxNoteContentLength,
+                characterCounterThreshold: 15_000,
+                saveButtonTitle: "Save changes",
+                validate: NoteFormValidator.validate
+            ) { updatedContent in
+                await updateNote(note, content: updatedContent)
+            }
+            .presentationDetents([.medium, .large])
+
+        case .newQuote:
+            QuoteEditorSheetView(
+                title: "Add quote",
+                saveButtonTitle: "Save quote"
+            ) { input in
+                await createQuote(input)
+            }
+            .presentationDetents([.large])
+
+        case let .viewQuote(quote):
+            QuoteDetailSheetView(
+                quote: quote,
+                bookTitle: book.title,
+                bookAuthor: book.author,
+                onEdit: {
+                    pendingSheetAction = .editQuote(quote)
+                },
+                onDelete: {
+                    pendingSheetAction = .deleteQuote(quote)
+                }
+            )
+            .presentationDetents([.medium, .large])
+
+        case let .editQuote(quote):
+            QuoteEditorSheetView(
+                title: "Edit quote",
+                initialText: quote.text,
+                initialLocation: quote.location ?? "",
+                initialNote: quote.note ?? "",
+                saveButtonTitle: "Save changes"
+            ) { updatedInput in
+                await updateQuote(quote, input: updatedInput)
+            }
+            .presentationDetents([.large])
+
+        case .askMyNotes:
+            AskMyNotesSheetView(
+                bookTitle: book.title,
+                notes: bookNotes,
+                hasAIConsent: hasAIConsent,
+                messages: $askNotesMessages,
+                onAsk: { question, history throws(APIError) in
+                    try await askBookNotes(question: question, history: history)
+                },
+                onSelectNote: { noteID in
+                    pendingSheetAction = .jumpToNote(noteID)
+                },
+                onRequestAIConsent: {
+                    pendingSheetAction = .requestAIConsent
+                    activeSheet = nil
+                },
+                onUpgradeToPro: { reason in
+                    pendingSheetAction = .upgradeToPro(reason)
+                    activeSheet = nil
+                }
+            )
+            .presentationDetents([.large])
+        }
     }
 
     private func scrollContent(palette: AppPalette) -> some View {
@@ -236,10 +322,10 @@ struct BookDetailView: View {
                         bookTitle: book.title,
                         selectedSort: $selectedQuotesSort,
                         onOpenQuote: { quote in
-                            viewingQuote = quote
+                            activeSheet = .viewQuote(quote)
                         },
                         onEditQuote: { quote in
-                            editingQuote = quote
+                            activeSheet = .editQuote(quote)
                         },
                         onCopyQuote: { quote in
                             quote.copyToPasteboard()
@@ -276,14 +362,17 @@ struct BookDetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("Write text note", systemImage: "square.and.pencil") {
-                        audioPlayer.stop()
-                        showNewTextNoteSheet = true
+                        stopOrCancelAudio()
+                        activeSheet = .newTextNote
                     }
                     Button("Add quote", systemImage: "quote.opening") {
-                        audioPlayer.stop()
-                        showNewQuoteSheet = true
+                        stopOrCancelAudio()
+                        activeSheet = .newQuote
                     }
-                    Button("Update progress", systemImage: "slider.horizontal.3", action: onUpdateProgress)
+                    Button("Update progress", systemImage: "slider.horizontal.3") {
+                        stopOrCancelAudio()
+                        onUpdateProgress()
+                    }
                     if syncCoordinator != nil {
                         Button("Sync now", systemImage: "arrow.triangle.2.circlepath") {
                             Task {
@@ -320,15 +409,15 @@ struct BookDetailView: View {
                         recorder.cancelRecording()
                     },
                     onWriteTextNote: {
-                        audioPlayer.stop()
-                        showNewTextNoteSheet = true
+                        stopOrCancelAudio()
+                        activeSheet = .newTextNote
                     }
                 )
                 .padding(.top, 6)
 
             case .quotes:
                 Button {
-                    showNewQuoteSheet = true
+                    activeSheet = .newQuote
                 } label: {
                     Label("Add quote", systemImage: "plus")
                         .font(AppTypography.subheadline.weight(.semibold))
@@ -358,91 +447,26 @@ struct BookDetailView: View {
             }
         }
         .onDisappear {
-            audioPlayer.stop()
             recorder.onAutoFinalize = nil
-            if recorder.isRecording, let completed = recorder.stopAndFinalize() {
-                Task {
-                    await persistVoiceRecording(completed)
-                }
-            } else {
-                recorder.cancelRecording()
-            }
-        }
-        .sheet(isPresented: $showNewTextNoteSheet) {
-            NoteEditorSheetView(
-                title: "New thought",
-                saveButtonTitle: "Save thought"
-            ) { content in
-                await createTextNote(content: content)
-            }
-            .presentationDetents([.medium, .large])
-        }
-        .sheet(item: $editingNote) { note in
-            NoteEditorSheetView(
-                title: note.kind == .voice ? "Edit transcript" : "Edit thought",
-                initialContent: note.content,
-                saveButtonTitle: "Save changes"
-            ) { updatedContent in
-                await updateNote(note, content: updatedContent)
-            }
-            .presentationDetents([.medium, .large])
+            stopOrCancelAudio()
         }
         .confirmationDialog(
             "Delete Note?",
-            isPresented: Binding(
-                get: { notePendingDeletion != nil },
-                set: { if !$0 { notePendingDeletion = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
+            isPresented: $showDeleteNoteDialog,
+            titleVisibility: .visible,
+            presenting: notePendingDeletion
+        ) { note in
             Button("Delete note", role: .destructive) {
-                if let note = notePendingDeletion {
-                    notePendingDeletion = nil
-                    Task {
-                        await deleteNote(note)
-                    }
+                notePendingDeletion = nil
+                Task {
+                    await deleteNote(note)
                 }
             }
             Button("Cancel", role: .cancel) {
                 notePendingDeletion = nil
             }
-        } message: {
+        } message: { _ in
             Text("This removes the note and any local voice recording from your device.")
-        }
-        .sheet(isPresented: $showNewQuoteSheet) {
-            QuoteEditorSheetView(
-                title: "Add quote",
-                saveButtonTitle: "Save quote"
-            ) { input in
-                await createQuote(input)
-            }
-            .presentationDetents([.large])
-        }
-        .sheet(item: $viewingQuote, onDismiss: handleQuoteDetailDismiss) { quote in
-            QuoteDetailSheetView(
-                quote: quote,
-                bookTitle: book.title,
-                bookAuthor: book.author,
-                onEdit: {
-                    pendingQuoteDetailAction = .edit(quote)
-                },
-                onDelete: {
-                    pendingQuoteDetailAction = .delete(quote)
-                }
-            )
-            .presentationDetents([.medium, .large])
-        }
-        .sheet(item: $editingQuote) { quote in
-            QuoteEditorSheetView(
-                title: "Edit quote",
-                initialText: quote.text,
-                initialLocation: quote.location ?? "",
-                initialNote: quote.note ?? "",
-                saveButtonTitle: "Save changes"
-            ) { updatedInput in
-                await updateQuote(quote, input: updatedInput)
-            }
-            .presentationDetents([.large])
         }
         .confirmationDialog(
             "Delete Quote?",
@@ -564,12 +588,7 @@ struct BookDetailView: View {
         return Button {
             selectedTab = tab
             if tab != .notes {
-                audioPlayer.stop()
-                if recorder.isRecording, let completed = recorder.stopAndFinalize() {
-                    Task {
-                        await persistVoiceRecording(completed)
-                    }
-                }
+                stopOrCancelAudio()
             }
         } label: {
             HStack(spacing: 4) {
@@ -649,13 +668,12 @@ struct BookDetailView: View {
             } else {
                 LazyVStack(spacing: 12) {
                     ForEach(notes, id: \.id) { note in
-                        let hasNoteText = !note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         BookNoteCardView(
                             note: note,
                             audioPlayer: audioPlayer,
                             hasAIConsent: hasAIConsent,
                             isSummarizing: syncCoordinator?.summarizingNoteIDs.contains(note.id) ?? false,
-                            canRefreshSummary: hasAIConsent && syncCoordinator != nil && hasNoteText,
+                            canRefreshSummary: hasAIConsent && syncCoordinator != nil && note.hasContent,
                             isHighlighted: activeHighlight?.noteID == note.id,
                             onTogglePlayback: {
                                 Task {
@@ -669,7 +687,8 @@ struct BookDetailView: View {
                                 audioPlayer.seek(noteID: note.id, fraction: fraction)
                             },
                             onEdit: {
-                                editingNote = note
+                                stopOrCancelAudio()
+                                activeSheet = .editNote(note)
                             },
                             onRetryTranscription: {
                                 Task {
@@ -685,6 +704,7 @@ struct BookDetailView: View {
                             },
                             onDelete: {
                                 notePendingDeletion = note
+                                showDeleteNoteDialog = true
                             }
                         )
                         .id(note.id)
@@ -696,8 +716,8 @@ struct BookDetailView: View {
 
     private func askMyNotesButton(palette: AppPalette) -> some View {
         Button {
-            audioPlayer.stop()
-            showAskMyNotesSheet = true
+            stopOrCancelAudio()
+            activeSheet = .askMyNotes
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "bubble.left.and.text.bubble.right")
@@ -738,7 +758,7 @@ struct BookDetailView: View {
         if !hasAIConsent {
             return "Cloud AI is off. Tap to review settings."
         }
-        if !bookNotes.contains(where: { !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+        if !bookNotes.contains(where: \.hasContent) {
             return "Save a note first to ask questions."
         }
         return "Ask questions across your saved thoughts"
@@ -758,19 +778,51 @@ struct BookDetailView: View {
         )
     }
 
-    @MainActor
-    private func handleAskMyNotesDismiss() {
-        guard let action = pendingAskNotesAction else { return }
-        pendingAskNotesAction = nil
+    private func stopOrCancelAudio() {
+        audioPlayer.stop()
+        let canPersistRecording = (syncCoordinator?.hasActiveUser ?? true) && book.deletedAt == nil
+        if canPersistRecording, recorder.isRecording, let completed = recorder.stopAndFinalize() {
+            Task {
+                await persistVoiceRecording(completed)
+            }
+        } else {
+            recorder.cancelRecording()
+        }
+    }
+
+    private func requestAIConsentOrQueue() {
+        if activeSheet != nil {
+            pendingSheetAction = .requestAIConsent
+        } else {
+            onRequestAIConsent()
+        }
+    }
+
+    private func requestUpgradeToProOrQueue(_ reason: String?) {
+        if activeSheet != nil {
+            pendingSheetAction = .upgradeToPro(reason)
+        } else {
+            onUpgradeToPro(reason)
+        }
+    }
+
+    private func handleSheetDismiss() {
+        guard let action = pendingSheetAction else { return }
+        pendingSheetAction = nil
 
         switch action {
+        case let .editQuote(quote):
+            activeSheet = .editQuote(quote)
+        case let .deleteQuote(quote):
+            quotePendingDeletion = quote
+            showDeleteQuoteDialog = true
         case let .jumpToNote(targetNoteID):
             selectedTab = .notes
             if !filteredNotes.contains(where: { $0.id == targetNoteID }) {
                 selectedFilter = .allTime
             }
             pendingScrollRequest = NoteHighlightRequest(noteID: targetNoteID)
-        case .requestConsent:
+        case .requestAIConsent:
             onRequestAIConsent()
         case let .upgradeToPro(reason):
             onUpgradeToPro(reason)
@@ -905,14 +957,16 @@ struct BookDetailView: View {
                 contextualTerms: [book.title, book.author]
             )
             let trimmed = transcript?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let now = Date()
             if !trimmed.isEmpty {
                 localNote.content = trimmed
+                localNote.contentUpdatedAt = now
                 localNote.transcriptionStatus = .ready
                 localNote.transcriptionError = nil
             } else {
                 localNote.transcriptionStatus = .failed
             }
-            localNote.updatedAt = Date()
+            localNote.updatedAt = now
             try? modelContext.save()
         }
     }
@@ -952,7 +1006,7 @@ struct BookDetailView: View {
                 message: "Turn on Cloud AI or an offline speech language to transcribe this recording."
             )
             if !hasAIConsent {
-                onRequestAIConsent()
+                requestAIConsentOrQueue()
             }
         case .deferredToOutbox:
             try? await syncCoordinator.markVoiceTranscriptionFailed(
@@ -965,7 +1019,7 @@ struct BookDetailView: View {
                     noteID: noteID,
                     message: "Turn on Cloud AI to transcribe this voice note."
                 )
-                onRequestAIConsent()
+                requestAIConsentOrQueue()
             } else {
                 let cleanMessage = AppErrorMapper.message(for: apiError, context: .transcribeVoice)
                 try? await syncCoordinator.markVoiceTranscriptionFailed(
@@ -973,7 +1027,7 @@ struct BookDetailView: View {
                     message: cleanMessage
                 )
                 if apiError.isMonthlyQuotaExceeded {
-                    onUpgradeToPro(cleanMessage)
+                    requestUpgradeToProOrQueue(cleanMessage)
                 }
             }
         }
@@ -983,7 +1037,7 @@ struct BookDetailView: View {
         activeError = nil
         if let syncCoordinator {
             let contentChanged = note.content != content
-            let missingSummary = note.aiSummary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
+            let missingSummary = note.trimmedSummary == nil
             do {
                 try await syncCoordinator.updateNote(noteID: note.id, content: content)
                 if contentChanged || missingSummary {
@@ -1031,9 +1085,8 @@ struct BookDetailView: View {
     }
 
     private func refreshSummary(for note: LocalNote) {
-        guard let syncCoordinator else { return }
+        guard let syncCoordinator, note.hasContent else { return }
         let content = note.content
-        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         activeError = nil
         syncCoordinator.scheduleNoteSummary(
             noteID: note.id,
@@ -1042,9 +1095,9 @@ struct BookDetailView: View {
             bookAuthor: book.author
         ) { apiError in
             if apiError == .consentRequired {
-                onRequestAIConsent()
+                requestAIConsentOrQueue()
             } else if apiError.isMonthlyQuotaExceeded {
-                onUpgradeToPro(AppErrorMapper.message(for: apiError, context: .summarizeNote))
+                requestUpgradeToProOrQueue(AppErrorMapper.message(for: apiError, context: .summarizeNote))
             } else {
                 activeError = AppErrorMapper.map(apiError, context: .summarizeNote)
                     .withRetry { refreshSummary(for: note) }
@@ -1063,6 +1116,7 @@ struct BookDetailView: View {
         }
 
         if let syncCoordinator {
+            try? await syncCoordinator.markVoiceTranscriptionProcessing(noteID: note.id)
             let audioURL: URL
             if let localPath = note.localAudioPath,
                !localPath.isEmpty,
@@ -1072,14 +1126,21 @@ struct BookDetailView: View {
                 do {
                     audioURL = try await syncCoordinator.downloadVoiceNoteAudio(noteID: note.id)
                 } catch {
-                    guard !AppErrorMapper.isCancellation(error) else { return }
+                    if AppErrorMapper.isCancellation(error) {
+                        try? await syncCoordinator.markVoiceTranscriptionFailed(
+                            noteID: note.id,
+                            message: "Transcription was cancelled. Tap Retry to try again."
+                        )
+                        return
+                    }
+                    let message = AppErrorMapper.message(for: error, context: .transcribeVoice)
+                    try? await syncCoordinator.markVoiceTranscriptionFailed(noteID: note.id, message: message)
                     activeError = AppErrorMapper.map(error, context: .transcribeVoice)
                         .withRetry { await retryTranscription(note) }
                     return
                 }
             }
 
-            try? await syncCoordinator.markVoiceTranscriptionProcessing(noteID: note.id)
             await runClientVoiceTranscription(
                 noteID: note.id,
                 audioURL: audioURL,
@@ -1106,7 +1167,7 @@ struct BookDetailView: View {
     }
 
     private func deleteNote(_ note: LocalNote) async {
-        if audioPlayer.playingNoteID == note.id {
+        if audioPlayer.playingNoteID == note.id || audioPlayer.loadingNoteID == note.id {
             audioPlayer.stop()
         }
         activeError = nil
@@ -1124,19 +1185,8 @@ struct BookDetailView: View {
                 try? FileManager.default.removeItem(atPath: path)
             }
             note.deletedAt = Date()
+            book.notesCount = max(0, bookNotes.count - 1)
             try? modelContext.save()
-        }
-    }
-
-    private func handleQuoteDetailDismiss() {
-        guard let followUp = pendingQuoteDetailAction else { return }
-        pendingQuoteDetailAction = nil
-        switch followUp {
-        case let .edit(quote):
-            editingQuote = quote
-        case let .delete(quote):
-            quotePendingDeletion = quote
-            showDeleteQuoteDialog = true
         }
     }
 

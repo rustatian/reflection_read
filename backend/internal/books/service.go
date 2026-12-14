@@ -308,10 +308,12 @@ func (s *Service) writeSearchCacheBestEffort(ctx context.Context, queryHash stri
 	}
 }
 
+const catalogBookColumns = `id::text, isbn13, isbn10, title, author, published_year, page_count, cover_gcs_key, source_cover_url, suggested_skills`
+
 func (s *Service) lookupLocalCatalog(ctx context.Context, req *normalizedSearch) ([]*CatalogBook, bool, error) {
 	if req.isbn != "" {
 		rows, err := s.pool.Query(ctx,
-			`SELECT id::text, isbn13, isbn10, title, author, published_year, page_count, cover_gcs_key, source_cover_url, suggested_skills
+			`SELECT `+catalogBookColumns+`
 			 FROM books_catalog
 			 WHERE isbn13 = $1 OR isbn10 = $1
 			 LIMIT 1`,
@@ -327,7 +329,7 @@ func (s *Service) lookupLocalCatalog(ctx context.Context, req *normalizedSearch)
 
 	// Load up to maxSearchLimit so writing to limit-agnostic book_search_cache never truncates larger follow-up requests.
 	rows, err := s.pool.Query(ctx,
-		`SELECT id::text, isbn13, isbn10, title, author, published_year, page_count, cover_gcs_key, source_cover_url, suggested_skills
+		`SELECT `+catalogBookColumns+`
 		 FROM books_catalog
 		 WHERE title % $1 OR author % $1
 		 ORDER BY GREATEST(similarity(title, $1), similarity(author, $1)) DESC, updated_at DESC
@@ -345,7 +347,7 @@ func (s *Service) lookupLocalCatalog(ctx context.Context, req *normalizedSearch)
 
 func (s *Service) loadCatalogBooksByIDs(ctx context.Context, ids []string) ([]*CatalogBook, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id::text, isbn13, isbn10, title, author, published_year, page_count, cover_gcs_key, source_cover_url, suggested_skills
+		`SELECT `+catalogBookColumns+`
 		 FROM books_catalog
 		 WHERE id = ANY($1::uuid[])`,
 		ids,
@@ -386,7 +388,7 @@ func (s *Service) upsertCatalogBook(ctx context.Context, pb *ProviderBook) (*Cat
 			     published_year = COALESCE(books_catalog.published_year, EXCLUDED.published_year),
 			     page_count = COALESCE(books_catalog.page_count, EXCLUDED.page_count),
 			     source_cover_url = COALESCE(books_catalog.source_cover_url, EXCLUDED.source_cover_url)
-			 RETURNING id::text, isbn13, isbn10, title, author, published_year, page_count, cover_gcs_key, source_cover_url, suggested_skills`,
+			 RETURNING `+catalogBookColumns,
 			newID, pb.ISBN13, pb.ISBN10, pb.Title, pb.Author, pb.PublishedYear, pb.PageCount, pb.SourceCoverURL, provider, pb.ProviderBookID,
 		)
 		return s.scanCatalogBookRow(row)
@@ -394,7 +396,7 @@ func (s *Service) upsertCatalogBook(ctx context.Context, pb *ProviderBook) (*Cat
 
 	if pb.ISBN10 != nil {
 		existing, err := s.scanCatalogBookRow(s.pool.QueryRow(ctx,
-			`SELECT id::text, isbn13, isbn10, title, author, published_year, page_count, cover_gcs_key, source_cover_url, suggested_skills
+			`SELECT `+catalogBookColumns+`
 			 FROM books_catalog
 			 WHERE isbn10 = $1
 			 LIMIT 1`,
@@ -411,7 +413,7 @@ func (s *Service) upsertCatalogBook(ctx context.Context, pb *ProviderBook) (*Cat
 	row := s.pool.QueryRow(ctx,
 		`INSERT INTO books_catalog (id, isbn13, isbn10, title, author, published_year, page_count, source_cover_url, provider, provider_book_id)
 		 VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''))
-		 RETURNING id::text, isbn13, isbn10, title, author, published_year, page_count, cover_gcs_key, source_cover_url, suggested_skills`,
+		 RETURNING `+catalogBookColumns,
 		newID, pb.ISBN10, pb.Title, pb.Author, pb.PublishedYear, pb.PageCount, pb.SourceCoverURL, provider, pb.ProviderBookID,
 	)
 	return s.scanCatalogBookRow(row)

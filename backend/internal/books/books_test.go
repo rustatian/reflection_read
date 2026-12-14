@@ -186,8 +186,7 @@ func TestISBNdbProvider(t *testing.T) {
 						"authors": ["James Clear"],
 						"date_published": "2018-10-16",
 						"pages": 320,
-						"image": "https://images.isbndb.com/covers/12/92/9780735211292.jpg",
-						"subjects": ["Self-Help", "Habit"]
+						"image": "https://images.isbndb.com/covers/12/92/9780735211292.jpg"
 					},
 					{
 						"title": "No Author Book",

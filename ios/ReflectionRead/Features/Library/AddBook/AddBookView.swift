@@ -9,7 +9,6 @@ struct AddBookView: View {
         case author
         case year
         case pages
-        case newSkill
     }
 
     @Environment(\.colorScheme) private var colorScheme
@@ -21,6 +20,7 @@ struct AddBookView: View {
     @State private var showISBNScanner = false
     @State private var activeError: AppErrorPresentation?
     @FocusState private var focusedField: Field?
+    @FocusState private var isNewSkillFocused: Bool
 
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
@@ -43,6 +43,7 @@ struct AddBookView: View {
 
                 Button {
                     focusedField = nil
+                    isNewSkillFocused = false
                     Task {
                         if await viewModel.saveBook() {
                             dismiss()
@@ -76,11 +77,17 @@ struct AddBookView: View {
                 Spacer()
                 Button("Done") {
                     focusedField = nil
+                    isNewSkillFocused = false
                 }
             }
         }
         .task(id: selectedPhotoItem) {
             guard let selectedPhotoItem else { return }
+            defer {
+                if self.selectedPhotoItem == selectedPhotoItem {
+                    self.selectedPhotoItem = nil
+                }
+            }
             do {
                 guard let data = try await selectedPhotoItem.loadTransferable(type: Data.self) else {
                     if !Task.isCancelled {
@@ -365,43 +372,13 @@ struct AddBookView: View {
     }
 
     private func statusSection(palette: AppPalette) -> some View {
-        let pillsLayout = dynamicTypeSize >= .xxLarge
-            ? AnyLayout(VStackLayout(spacing: 8))
-            : AnyLayout(HStackLayout(spacing: 8))
-
-        return VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
             Text("Shelf")
                 .font(.system(.subheadline, design: .default, weight: .medium))
                 .foregroundStyle(palette.textSecondary)
 
-            pillsLayout {
-                ForEach([ReadingStatusValue.reading, ReadingStatusValue.read, ReadingStatusValue.wantToRead], id: \.rawValue) { option in
-                    let isSelected = viewModel.status == option
-                    let label = switch option {
-                    case .reading: "Reading"
-                    case .read: "Read"
-                    case .wantToRead: "Want to read"
-                    case .unspecified: "Reading"
-                    }
-                    Button {
-                        viewModel.status = option
-                    } label: {
-                        Text(label)
-                            .font(.system(.footnote, design: .default, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? palette.onAccent : palette.textSecondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .padding(.horizontal, 12)
-                            .frame(maxWidth: .infinity)
-                            .frame(minHeight: 44)
-                            .background {
-                                Capsule()
-                                    .fill(isSelected ? AnyShapeStyle(palette.accentGradient) : AnyShapeStyle(palette.surfaceSecondary))
-                            }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                }
+            ReadingStatusPickerView(selection: viewModel.status) { option in
+                viewModel.status = option
             }
         }
     }
@@ -444,57 +421,16 @@ struct AddBookView: View {
                     .foregroundStyle(palette.textSecondary)
             }
 
-            FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                ForEach(viewModel.skills, id: \.self) { skill in
-                    RemovableSkillChipView(title: skill) {
-                        viewModel.removeSkill(skill)
-                    }
-                }
-
-                Button {
-                    viewModel.isAddingSkill.toggle()
-                } label: {
-                    Label("Add skill", systemImage: "plus")
-                        .font(AppTypography.chip)
-                        .foregroundStyle(palette.textPrimary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .frame(minHeight: 44)
-                        .background {
-                            Capsule()
-                                .fill(palette.surface)
-                                .stroke(palette.border, lineWidth: 1)
-                        }
-                        .contentShape(.capsule)
-                }
-                .buttonStyle(.plain)
-            }
-
-            if viewModel.isAddingSkill {
-                HStack(spacing: 8) {
-                    TextField("Leadership, Focus, Strategy...", text: $viewModel.newSkillText)
-                        .font(AppTypography.subheadline)
-                        .foregroundStyle(palette.textPrimary)
-                        .submitLabel(.done)
-                        .focused($focusedField, equals: .newSkill)
-                        .onSubmit {
-                            viewModel.commitNewSkill()
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .editorialCard(cornerRadius: 12)
-
-                    Button("Add") {
-                        viewModel.commitNewSkill()
-                    }
-                    .font(.system(.subheadline, design: .default, weight: .semibold))
-                    .foregroundStyle(palette.onAccent)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 44)
-                    .background(palette.accentGradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .buttonStyle(.plain)
-                }
-            }
+            SkillTagsEditorView(
+                skills: viewModel.skills,
+                addButtonTitle: "Add skill",
+                placeholder: "Leadership, Focus, Strategy...",
+                isAdding: $viewModel.isAddingSkill,
+                newSkillText: $viewModel.newSkillText,
+                isInputFocused: $isNewSkillFocused,
+                onRemove: { viewModel.removeSkill($0) },
+                onSubmit: { viewModel.commitNewSkill() }
+            )
         }
     }
 }

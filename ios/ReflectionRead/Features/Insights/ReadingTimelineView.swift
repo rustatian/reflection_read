@@ -2,72 +2,6 @@ import ReflectionReadCore
 import SwiftData
 import SwiftUI
 
-struct ReadingTimelineBookFingerprint: Equatable {
-    let id: String
-    let title: String
-    let author: String
-    let coverURLString: String?
-    let customCoverLocalPath: String?
-    let customCoverBlobID: String?
-    let statusRaw: String
-    let skillNames: [String]
-    let startedAt: Date?
-    let finishedAt: Date?
-    let createdAt: Date
-    let updatedAt: Date
-    let deletedAt: Date?
-
-    init(_ book: LocalBook) {
-        id = book.id
-        title = book.title
-        author = book.author
-        coverURLString = book.coverURLString
-        customCoverLocalPath = book.customCoverLocalPath
-        customCoverBlobID = book.customCoverBlobID
-        statusRaw = book.statusRaw
-        skillNames = book.skillNames
-        startedAt = book.startedAt
-        finishedAt = book.finishedAt
-        createdAt = book.createdAt
-        updatedAt = book.updatedAt
-        deletedAt = book.deletedAt
-    }
-}
-
-struct ReadingTimelineCacheKey: Equatable {
-    let selectedYear: Int
-    let books: [ReadingTimelineBookFingerprint]
-
-    init(selectedYear: Int, books: [LocalBook]) {
-        self.selectedYear = selectedYear
-        self.books = books.map(ReadingTimelineBookFingerprint.init)
-    }
-}
-
-@MainActor
-final class ReadingTimelineCache {
-    struct CachedState {
-        let entries: [TimelineEntryDTO]
-        let booksByID: [String: LocalBook]
-    }
-
-    private var cachedKey: ReadingTimelineCacheKey?
-    private var cachedState: CachedState?
-
-    func resolve(
-        for key: ReadingTimelineCacheKey,
-        compute: () -> CachedState
-    ) -> CachedState {
-        if cachedKey == key, let cachedState {
-            return cachedState
-        }
-        let state = compute()
-        cachedKey = key
-        cachedState = state
-        return state
-    }
-}
-
 struct ReadingTimelineView: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.colorScheme) private var colorScheme
@@ -81,7 +15,6 @@ struct ReadingTimelineView: View {
     let syncCoordinator: AppSyncCoordinator?
 
     @State private var selectedYear: Int
-    @State private var timelineCache = ReadingTimelineCache()
 
     init(
         syncCoordinator: AppSyncCoordinator?,
@@ -97,27 +30,15 @@ struct ReadingTimelineView: View {
 
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
-        let cacheKey = ReadingTimelineCacheKey(
-            selectedYear: selectedYear,
-            books: activeBooks
+        let entries = InsightsLocalCalculator.timeline(
+            books: activeBooks,
+            year: selectedYear,
+            calendar: calendar
         )
-        let resolved = timelineCache.resolve(for: cacheKey) {
-            let entries = InsightsLocalCalculator.compute(
-                books: activeBooks,
-                actions: [],
-                snapshot: nil,
-                period: .year,
-                year: selectedYear
-            ).timeline
-            let booksByID = Dictionary(
-                activeBooks.map { ($0.id, $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
-            return ReadingTimelineCache.CachedState(
-                entries: entries,
-                booksByID: booksByID
-            )
-        }
+        let booksByID = Dictionary(
+            activeBooks.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
 
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -127,12 +48,12 @@ struct ReadingTimelineView: View {
 
                 yearSelector(palette: palette)
 
-                if resolved.entries.isEmpty {
+                if entries.isEmpty {
                     emptyYearCard(palette: palette)
                 } else {
                     timelineRows(
-                        entries: resolved.entries,
-                        booksByID: resolved.booksByID,
+                        entries: entries,
+                        booksByID: booksByID,
                         palette: palette
                     )
                 }
@@ -191,7 +112,7 @@ struct ReadingTimelineView: View {
     }
 
     private func timelineRows(
-        entries: [TimelineEntryDTO],
+        entries: [ReadingTimelineEntry],
         booksByID: [String: LocalBook],
         palette: AppPalette
     ) -> some View {
@@ -231,7 +152,7 @@ struct ReadingTimelineView: View {
                             title: entry.title,
                             author: entry.author,
                             localPath: localBook?.customCoverLocalPath,
-                            remoteURL: entry.coverURL ?? localBook?.coverURL,
+                            remoteURL: entry.coverURL,
                             encryptedBlobID: localBook?.customCoverBlobID,
                             resolveEncryptedCover: {
                                 guard let syncCoordinator, let book = localBook, let blobID = book.customCoverBlobID else { return nil }

@@ -38,7 +38,7 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
     public func pullRecords(cursor: Int64, limit: Int) async throws(APIError) -> PullRecordsPageDTO {
         let request = Reflectionread_V1_PullRecordsRequest.with {
             $0.cursor = cursor
-            $0.limit = Int32(limit)
+            $0.limit = Int32(clamping: limit)
         }
         let options = syncCallOptions()
         let response = try await runAuthenticatedRPC { grpcClient in
@@ -87,7 +87,7 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
     public func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] {
         let request = Reflectionread_V1_SearchBooksRequest.with {
             $0.query = query
-            $0.limit = Int32(limit)
+            $0.limit = Int32(clamping: limit)
             if let isbn { $0.isbn = isbn }
         }
         let options = callOptions()
@@ -136,10 +136,7 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
             let client = Reflectionread_V1_VaultService.Client(wrapping: grpcClient)
             return try await client.getVault(Reflectionread_V1_GetVaultRequest(), options: options)
         }
-        guard response.hasVault else {
-            throw .unavailable("Received empty vault response from the server.")
-        }
-        return try ProtoMapper.mapVault(response.vault)
+        return try requireVault(hasVault: response.hasVault, vault: response.vault)
     }
 
     public func createVault(
@@ -159,10 +156,7 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
             let client = Reflectionread_V1_VaultService.Client(wrapping: grpcClient)
             return try await client.createVault(request, options: options)
         }
-        guard response.hasVault else {
-            throw .unavailable("Received empty vault response from the server.")
-        }
-        return try ProtoMapper.mapVault(response.vault)
+        return try requireVault(hasVault: response.hasVault, vault: response.vault)
     }
 
     public func rotateRecoveryKey(
@@ -182,10 +176,7 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
             let client = Reflectionread_V1_VaultService.Client(wrapping: grpcClient)
             return try await client.rotateRecoveryKey(request, options: options)
         }
-        guard response.hasVault else {
-            throw .unavailable("Received empty vault response from the server.")
-        }
-        return try ProtoMapper.mapVault(response.vault)
+        return try requireVault(hasVault: response.hasVault, vault: response.vault)
     }
 
     public func transcribeAudio(_ input: TranscribeAudioInput) async throws(APIError) -> String {
@@ -203,11 +194,7 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
             let client = Reflectionread_V1_AiService.Client(wrapping: grpcClient)
             return try await client.transcribeAudio(request, options: audioOptions)
         }
-        let trimmed = response.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw .unavailable("Received an empty transcript from the server.")
-        }
-        return trimmed
+        return try requireNonEmpty(response.transcript, emptyMessage: "Received an empty transcript from the server.")
     }
 
     public func generateReflection(_ input: GenerateReflectionInput) async throws(APIError) -> StatelessReflectionResult {
@@ -280,11 +267,7 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
             let client = Reflectionread_V1_AiService.Client(wrapping: grpcClient)
             return try await client.generateInsight(request, options: options)
         }
-        let trimmed = response.keyInsight.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw .unavailable("Received an empty reading insight from the server.")
-        }
-        return trimmed
+        return try requireNonEmpty(response.keyInsight, emptyMessage: "Received an empty reading insight from the server.")
     }
 
     public func suggestBookSkills(title: String, author: String, subjects: [String]) async throws(APIError) -> [String] {
@@ -312,11 +295,7 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
             let client = Reflectionread_V1_AiService.Client(wrapping: grpcClient)
             return try await client.summarizeNote(request, options: options)
         }
-        let trimmed = response.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw .unavailable("Received an empty note summary from the server.")
-        }
-        return trimmed
+        return try requireNonEmpty(response.summary, emptyMessage: "Received an empty note summary from the server.")
     }
 
     public func askBookNotes(_ input: AskBookNotesInput) async throws(APIError) -> AskBookNotesResult {
@@ -344,10 +323,7 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
             let client = Reflectionread_V1_AiService.Client(wrapping: grpcClient)
             return try await client.askBookNotes(request, options: options)
         }
-        let answer = response.answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !answer.isEmpty else {
-            throw .unavailable("Received an empty answer from the server.")
-        }
+        let answer = try requireNonEmpty(response.answer, emptyMessage: "Received an empty answer from the server.")
         let quotes = response.directQuotes.compactMap { item -> AskBookNotesQuote? in
             let quote = item.quote.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !item.noteID.isEmpty, !quote.isEmpty else { return nil }
@@ -359,6 +335,24 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
             relatedNoteIDs: response.relatedNoteIds,
             insufficientNotes: response.insufficientNotes
         )
+    }
+
+    private func requireVault(
+        hasVault: Bool,
+        vault: Reflectionread_V1_UserVault
+    ) throws(APIError) -> UserVaultInfo {
+        guard hasVault else {
+            throw .unavailable("Received empty vault response from the server.")
+        }
+        return try ProtoMapper.mapVault(vault)
+    }
+
+    private func requireNonEmpty(_ raw: String, emptyMessage: String) throws(APIError) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw .unavailable(emptyMessage)
+        }
+        return trimmed
     }
 
     private func syncCallOptions() -> CallOptions {
@@ -375,48 +369,45 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
         return options
     }
 
+    private func fetchValidAccessToken(
+        forceRefresh: Bool = false,
+        failedAccessToken: String? = nil
+    ) async throws(APIError) -> String {
+        do {
+            return try await tokenCoordinator.validAccessToken(
+                forceRefresh: forceRefresh,
+                failedAccessToken: failedAccessToken
+            )
+        } catch {
+            throw APIError(error)
+        }
+    }
+
     private func runAuthenticatedRPC<Result: Sendable>(
         _ body: @Sendable (GRPCClient<HTTP2ClientTransport.TransportServices>) async throws -> Result
     ) async throws(APIError) -> Result {
-        let endpoint = self.endpoint
+        let accessToken = try await fetchValidAccessToken()
         do {
-            let accessToken = try await tokenCoordinator.validAccessToken(forceRefresh: false)
-            do {
-                return try await executeWithToken(accessToken, endpoint: endpoint, body: body)
-            } catch .unauthenticated {
-                let refreshedToken = try await tokenCoordinator.validAccessToken(
-                    forceRefresh: true,
-                    failedAccessToken: accessToken
-                )
-                return try await executeWithToken(refreshedToken, endpoint: endpoint, body: body)
-            }
-        } catch let apiError as APIError {
-            throw apiError
-        } catch let authError as AuthError {
-            throw APIError(authError)
-        } catch is CancellationError {
-            throw .cancelled
-        } catch {
-            throw .unavailable("Could not reach the server. Check your connection and try again.")
+            return try await executeWithToken(accessToken, body: body)
+        } catch .unauthenticated {
+            let refreshedToken = try await fetchValidAccessToken(
+                forceRefresh: true,
+                failedAccessToken: accessToken
+            )
+            return try await executeWithToken(refreshedToken, body: body)
         }
     }
 
     private func executeWithToken<Result: Sendable>(
         _ accessToken: String,
-        endpoint: APIEndpoint,
         body: @Sendable (GRPCClient<HTTP2ClientTransport.TransportServices>) async throws -> Result
     ) async throws(APIError) -> Result {
         do {
-            let transport = try HTTP2ClientTransport.TransportServices(
-                target: endpoint.resolvableTarget,
-                transportSecurity: endpoint.usesTLS ? .tls : .plaintext
+            return try await GRPCTransportRunner.run(
+                endpoint: endpoint,
+                accessToken: accessToken,
+                body
             )
-            return try await withGRPCClient(
-                transport: transport,
-                interceptors: [BearerAuthClientInterceptor(accessToken: accessToken)]
-            ) { grpcClient in
-                try await body(grpcClient)
-            }
         } catch let apiError as APIError {
             throw apiError
         } catch let rpcError as RPCError {
