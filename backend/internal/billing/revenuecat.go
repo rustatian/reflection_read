@@ -242,6 +242,21 @@ func isCustomerNotFoundResponse(raw []byte) bool {
 		strings.Contains(lowerMsg, "customer")
 }
 
+func (c *RevenueCatClient) getJSON[T any](ctx context.Context, endpoint, op string) (T, error) {
+	var out T
+	status, raw, err := c.doRequest(ctx, http.MethodGet, endpoint)
+	if err != nil {
+		return out, fmt.Errorf("call revenuecat %s: %w", op, err)
+	}
+	if status != http.StatusOK {
+		return out, fmt.Errorf("revenuecat %s returned status %d", op, status)
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return out, fmt.Errorf("decode revenuecat %s: %w", op, err)
+	}
+	return out, nil
+}
+
 func (c *RevenueCatClient) findActiveEntitlement(ctx context.Context, initial *rcV2ActiveEntitlementList, allowedPathPrefix string) (*rcV2ActiveEntitlement, error) {
 	if initial == nil {
 		return nil, nil
@@ -265,16 +280,9 @@ func (c *RevenueCatClient) findActiveEntitlement(ctx context.Context, initial *r
 		if err != nil {
 			return nil, err
 		}
-		status, raw, err := c.doRequest(ctx, http.MethodGet, nextURL)
+		next, err := c.getJSON[rcV2ActiveEntitlementList](ctx, nextURL, "active entitlements page")
 		if err != nil {
-			return nil, fmt.Errorf("call revenuecat active entitlements page: %w", err)
-		}
-		if status != http.StatusOK {
-			return nil, fmt.Errorf("revenuecat active entitlements api returned status %d", status)
-		}
-		var next rcV2ActiveEntitlementList
-		if err := json.Unmarshal(raw, &next); err != nil {
-			return nil, fmt.Errorf("decode revenuecat active entitlements page: %w", err)
+			return nil, err
 		}
 		page = &next
 	}
@@ -286,17 +294,9 @@ func (c *RevenueCatClient) fetchSubscriptions(ctx context.Context, firstURL, all
 	nextURL := firstURL
 
 	for pageNum := range maxPaginationPages {
-		status, raw, err := c.doRequest(ctx, http.MethodGet, nextURL)
+		page, err := c.getJSON[rcV2SubscriptionList](ctx, nextURL, "subscriptions api")
 		if err != nil {
-			return nil, fmt.Errorf("call revenuecat subscriptions api: %w", err)
-		}
-		if status != http.StatusOK {
-			return nil, fmt.Errorf("revenuecat subscriptions api returned status %d", status)
-		}
-
-		var page rcV2SubscriptionList
-		if err := json.Unmarshal(raw, &page); err != nil {
-			return nil, fmt.Errorf("decode revenuecat subscriptions response: %w", err)
+			return nil, err
 		}
 		all = append(all, page.Items...)
 
@@ -440,38 +440,37 @@ func resolveV2SubscriberEntitlement(
 		activeEntPastExp = activeExp
 	}
 
-	if bestActivePastExp != nil {
-		return &SubscriberEntitlement{
-			Tier:              "free",
-			Status:            "expired",
-			ExpiresAt:         bestActivePastExp,
-			WillRenew:         false,
-			OriginalAppUserID: cmp.Or(strings.TrimSpace(bestActive.OriginalCustomerID), fallbackOrigID),
-			SyncedAt:          now,
-		}
-	}
-
-	if latestInactive != nil {
+	var (
+		expired   bool
+		expiredAt *time.Time
+		expiredID = fallbackOrigID
+	)
+	switch {
+	case bestActivePastExp != nil:
+		expired = true
+		expiredAt = bestActivePastExp
+		expiredID = cmp.Or(strings.TrimSpace(bestActive.OriginalCustomerID), fallbackOrigID)
+	case latestInactive != nil:
 		inactiveExp := subscriptionEffectiveExpiry(latestInactive)
 		if activeEntPastExp == nil || (inactiveExp != nil && inactiveExp.After(*activeEntPastExp)) {
-			return &SubscriberEntitlement{
-				Tier:              "free",
-				Status:            "expired",
-				ExpiresAt:         inactiveExp,
-				WillRenew:         false,
-				OriginalAppUserID: cmp.Or(strings.TrimSpace(latestInactive.OriginalCustomerID), fallbackOrigID),
-				SyncedAt:          now,
-			}
+			expired = true
+			expiredAt = inactiveExp
+			expiredID = cmp.Or(strings.TrimSpace(latestInactive.OriginalCustomerID), fallbackOrigID)
+		} else {
+			expired = true
+			expiredAt = activeEntPastExp
 		}
+	case activeEntPastExp != nil:
+		expired = true
+		expiredAt = activeEntPastExp
 	}
-
-	if activeEntPastExp != nil {
+	if expired {
 		return &SubscriberEntitlement{
 			Tier:              "free",
 			Status:            "expired",
-			ExpiresAt:         activeEntPastExp,
+			ExpiresAt:         expiredAt,
 			WillRenew:         false,
-			OriginalAppUserID: fallbackOrigID,
+			OriginalAppUserID: expiredID,
 			SyncedAt:          now,
 		}
 	}

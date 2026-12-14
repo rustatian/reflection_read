@@ -56,16 +56,7 @@ var (
 type ServiceConfig struct {
 	Pool                   *pgxpool.Pool
 	Provider               Provider
-	FreeVoiceMinutesLimit  int
-	ProVoiceMinutesLimit   int
-	FreeReflectionsLimit   int
-	ProReflectionsLimit    int
-	FreeInsightsLimit      int
-	ProInsightsLimit       int
-	FreeNoteSummariesLimit int
-	ProNoteSummariesLimit  int
-	FreeNoteQuestionsLimit int
-	ProNoteQuestionsLimit  int
+	QuotaLimits            auth.QuotaLimits
 	DailyAICostLimitMicros int64
 	Logger                 *slog.Logger
 	Now                    func() time.Time
@@ -75,16 +66,7 @@ type ServiceConfig struct {
 type Service struct {
 	pool                   *pgxpool.Pool
 	provider               Provider
-	freeVoiceMinutesLimit  int
-	proVoiceMinutesLimit   int
-	freeReflectionsLimit   int
-	proReflectionsLimit    int
-	freeInsightsLimit      int
-	proInsightsLimit       int
-	freeNoteSummariesLimit int
-	proNoteSummariesLimit  int
-	freeNoteQuestionsLimit int
-	proNoteQuestionsLimit  int
+	quotaLimits            auth.QuotaLimits
 	dailyAICostLimitMicros int64
 	logger                 *slog.Logger
 	now                    func() time.Time
@@ -167,18 +149,8 @@ type SummarizeNoteInput struct {
 
 // NewService constructs a stateless AiService.
 func NewService(cfg *ServiceConfig) *Service {
-	defaults := auth.DefaultQuotaLimits()
 	svc := &Service{
-		freeVoiceMinutesLimit:  defaults.FreeVoiceMinutes,
-		proVoiceMinutesLimit:   defaults.ProVoiceMinutes,
-		freeReflectionsLimit:   defaults.FreeReflections,
-		proReflectionsLimit:    defaults.ProReflections,
-		freeInsightsLimit:      defaults.FreeInsights,
-		proInsightsLimit:       defaults.ProInsights,
-		freeNoteSummariesLimit: defaults.FreeNoteSummaries,
-		proNoteSummariesLimit:  defaults.ProNoteSummaries,
-		freeNoteQuestionsLimit: defaults.FreeNoteQuestions,
-		proNoteQuestionsLimit:  defaults.ProNoteQuestions,
+		quotaLimits:            auth.DefaultQuotaLimits(),
 		dailyAICostLimitMicros: db.DefaultDailyAICostLimitMicros,
 		logger:                 slog.Default(),
 		now:                    time.Now,
@@ -188,44 +160,42 @@ func NewService(cfg *ServiceConfig) *Service {
 	}
 	svc.pool = cfg.Pool
 	svc.provider = cfg.Provider
+	svc.quotaLimits = cfg.QuotaLimits.Normalize()
 	svc.logger = cmp.Or(cfg.Logger, slog.Default())
 	if cfg.Now != nil {
 		svc.now = cfg.Now
-	}
-	if cfg.FreeVoiceMinutesLimit > 0 {
-		svc.freeVoiceMinutesLimit = cfg.FreeVoiceMinutesLimit
-	}
-	if cfg.ProVoiceMinutesLimit > 0 {
-		svc.proVoiceMinutesLimit = cfg.ProVoiceMinutesLimit
-	}
-	if cfg.FreeReflectionsLimit > 0 {
-		svc.freeReflectionsLimit = cfg.FreeReflectionsLimit
-	}
-	if cfg.ProReflectionsLimit > 0 {
-		svc.proReflectionsLimit = cfg.ProReflectionsLimit
-	}
-	if cfg.FreeInsightsLimit > 0 {
-		svc.freeInsightsLimit = cfg.FreeInsightsLimit
-	}
-	if cfg.ProInsightsLimit > 0 {
-		svc.proInsightsLimit = cfg.ProInsightsLimit
-	}
-	if cfg.FreeNoteSummariesLimit > 0 {
-		svc.freeNoteSummariesLimit = cfg.FreeNoteSummariesLimit
-	}
-	if cfg.ProNoteSummariesLimit > 0 {
-		svc.proNoteSummariesLimit = cfg.ProNoteSummariesLimit
-	}
-	if cfg.FreeNoteQuestionsLimit > 0 {
-		svc.freeNoteQuestionsLimit = cfg.FreeNoteQuestionsLimit
-	}
-	if cfg.ProNoteQuestionsLimit > 0 {
-		svc.proNoteQuestionsLimit = cfg.ProNoteQuestionsLimit
 	}
 	if cfg.DailyAICostLimitMicros > 0 {
 		svc.dailyAICostLimitMicros = cfg.DailyAICostLimitMicros
 	}
 	return svc
+}
+
+func (s *Service) runStateless[T any](
+	ctx context.Context,
+	userID uuid.UUID,
+	operation string,
+	audioSeconds int32,
+	timeout time.Duration,
+	checkQuota func(now time.Time) error,
+	call func(context.Context) (T, Usage, error),
+) (T, error) {
+	var zero T
+	now := s.now().UTC()
+	if err := checkQuota(now); err != nil {
+		return zero, err
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	res, usage, err := call(callCtx)
+	if err != nil {
+		return zero, err
+	}
+
+	s.recordUsageBestEffort(ctx, userID, operation, audioSeconds, usage)
+	return res, nil
 }
 
 // TranscribeAudio checks quotas, calls the AI provider in memory, and records non-content usage telemetry.
@@ -237,22 +207,23 @@ func (s *Service) TranscribeAudio(ctx context.Context, userID uuid.UUID, in *Tra
 	if err != nil {
 		return nil, err
 	}
-
-	now := s.now().UTC()
-	if err := s.checkVoiceQuotaAndDailyCost(ctx, userID, validated.DurationSeconds, now); err != nil {
-		return nil, err
-	}
-
-	callCtx, cancel := context.WithTimeout(ctx, transcribeCallTimeout)
-	defer cancel()
-
-	res, err := s.provider.TranscribeAudio(callCtx, validated)
-	if err != nil {
-		return nil, err
-	}
-
-	s.recordUsageBestEffort(ctx, userID, "transcribe", validated.DurationSeconds, res.Usage)
-	return res, nil
+	return s.runStateless(
+		ctx,
+		userID,
+		"transcribe",
+		validated.DurationSeconds,
+		transcribeCallTimeout,
+		func(now time.Time) error {
+			return s.checkVoiceQuotaAndDailyCost(ctx, userID, validated.DurationSeconds, now)
+		},
+		func(callCtx context.Context) (*TranscribeResult, Usage, error) {
+			res, err := s.provider.TranscribeAudio(callCtx, validated)
+			if err != nil {
+				return nil, Usage{}, err
+			}
+			return res, res.Usage, nil
+		},
+	)
 }
 
 // GenerateReflection checks quotas, generates a structured reflection in memory, and records non-content usage.
@@ -264,22 +235,23 @@ func (s *Service) GenerateReflection(ctx context.Context, userID uuid.UUID, in *
 	if err != nil {
 		return nil, err
 	}
-
-	now := s.now().UTC()
-	if err := s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "reflect", s.freeReflectionsLimit, s.proReflectionsLimit, "monthly reflection quota reached"); err != nil {
-		return nil, err
-	}
-
-	callCtx, cancel := context.WithTimeout(ctx, generateCallTimeout)
-	defer cancel()
-
-	res, err := s.provider.GenerateReflection(callCtx, validated)
-	if err != nil {
-		return nil, err
-	}
-
-	s.recordUsageBestEffort(ctx, userID, "reflect", 0, res.Usage)
-	return res, nil
+	return s.runStateless(
+		ctx,
+		userID,
+		"reflect",
+		0,
+		generateCallTimeout,
+		func(now time.Time) error {
+			return s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "reflect", s.quotaLimits.FreeReflections, s.quotaLimits.ProReflections, "monthly reflection quota reached")
+		},
+		func(callCtx context.Context) (*ReflectResult, Usage, error) {
+			res, err := s.provider.GenerateReflection(callCtx, validated)
+			if err != nil {
+				return nil, Usage{}, err
+			}
+			return res, res.Usage, nil
+		},
+	)
 }
 
 // GenerateInsight checks monthly insight quota and daily cost limit, synthesizes a period insight in memory, and records non-content usage.
@@ -291,22 +263,23 @@ func (s *Service) GenerateInsight(ctx context.Context, userID uuid.UUID, in *Ins
 	if err != nil {
 		return nil, err
 	}
-
-	now := s.now().UTC()
-	if err := s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "insight", s.freeInsightsLimit, s.proInsightsLimit, "monthly insight quota reached"); err != nil {
-		return nil, err
-	}
-
-	callCtx, cancel := context.WithTimeout(ctx, generateCallTimeout)
-	defer cancel()
-
-	res, err := s.provider.GenerateInsight(callCtx, validated)
-	if err != nil {
-		return nil, err
-	}
-
-	s.recordUsageBestEffort(ctx, userID, "insight", 0, res.Usage)
-	return res, nil
+	return s.runStateless(
+		ctx,
+		userID,
+		"insight",
+		0,
+		generateCallTimeout,
+		func(now time.Time) error {
+			return s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "insight", s.quotaLimits.FreeInsights, s.quotaLimits.ProInsights, "monthly insight quota reached")
+		},
+		func(callCtx context.Context) (*InsightResult, Usage, error) {
+			res, err := s.provider.GenerateInsight(callCtx, validated)
+			if err != nil {
+				return nil, Usage{}, err
+			}
+			return res, res.Usage, nil
+		},
+	)
 }
 
 // SuggestBookSkills checks the daily cost limit, suggests concise skill tags in memory, and records non-content usage.
@@ -318,22 +291,23 @@ func (s *Service) SuggestBookSkills(ctx context.Context, userID uuid.UUID, in *S
 	if err != nil {
 		return nil, err
 	}
-
-	now := s.now().UTC()
-	if err := s.checkDailyCostOnly(ctx, now); err != nil {
-		return nil, err
-	}
-
-	callCtx, cancel := context.WithTimeout(ctx, skillSuggestTimeout)
-	defer cancel()
-
-	res, err := s.provider.SuggestBookSkills(callCtx, validated)
-	if err != nil {
-		return nil, err
-	}
-
-	s.recordUsageBestEffort(ctx, userID, "suggest_skills", 0, res.Usage)
-	return res, nil
+	return s.runStateless(
+		ctx,
+		userID,
+		"suggest_skills",
+		0,
+		skillSuggestTimeout,
+		func(now time.Time) error {
+			return s.checkDailyCostOnly(ctx, now)
+		},
+		func(callCtx context.Context) (*SkillsResult, Usage, error) {
+			res, err := s.provider.SuggestBookSkills(callCtx, validated)
+			if err != nil {
+				return nil, Usage{}, err
+			}
+			return res, res.Usage, nil
+		},
+	)
 }
 
 // SummarizeNote checks monthly quota and daily cost limit, summarizes a note in memory, and records non-content usage.
@@ -345,57 +319,32 @@ func (s *Service) SummarizeNote(ctx context.Context, userID uuid.UUID, in *Summa
 	if err != nil {
 		return nil, err
 	}
-
-	now := s.now().UTC()
-	if err := s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "summarize_note", s.freeNoteSummariesLimit, s.proNoteSummariesLimit, "monthly note summary quota reached"); err != nil {
-		return nil, err
-	}
-
-	callCtx, cancel := context.WithTimeout(ctx, noteSummaryTimeout)
-	defer cancel()
-
-	res, err := s.provider.SummarizeNote(callCtx, validated)
-	if err != nil {
-		return nil, err
-	}
-
-	s.recordUsageBestEffort(ctx, userID, "summarize_note", 0, res.Usage)
-	return res, nil
+	return s.runStateless(
+		ctx,
+		userID,
+		"summarize_note",
+		0,
+		noteSummaryTimeout,
+		func(now time.Time) error {
+			return s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "summarize_note", s.quotaLimits.FreeNoteSummaries, s.quotaLimits.ProNoteSummaries, "monthly note summary quota reached")
+		},
+		func(callCtx context.Context) (*SummarizeNoteResult, Usage, error) {
+			res, err := s.provider.SummarizeNote(callCtx, validated)
+			if err != nil {
+				return nil, Usage{}, err
+			}
+			return res, res.Usage, nil
+		},
+	)
 }
 
-func (s *Service) checkVoiceQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, requestedSec int32, now time.Time) error {
-	if s.pool == nil {
-		return nil
-	}
-	return db.WithTenantSnapshotTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
-		if err := db.CheckDailyAICostLimit(ctx, tx, now, s.dailyAICostLimitMicros); err != nil {
-			return err
-		}
-		isPro, err := auth.HasActiveProTx(ctx, tx, userID, now)
-		if err != nil {
-			return err
-		}
-		limitMinutes := s.freeVoiceMinutesLimit
-		if isPro {
-			limitMinutes = s.proVoiceMinutesLimit
-		}
-		monthStart, monthEnd := utcMonthWindow(now)
-		var usedSec int64
-		if err := tx.QueryRow(ctx, `
-			SELECT COALESCE(SUM(audio_seconds), 0)
-			FROM usage_ledger
-			WHERE user_id = $1 AND operation = 'transcribe' AND created_at >= $2 AND created_at < $3
-		`, userID.String(), monthStart, monthEnd).Scan(&usedSec); err != nil {
-			return fmt.Errorf("sum monthly voice usage: %w", err)
-		}
-		if usedSec+int64(requestedSec) > int64(limitMinutes)*60 {
-			return fmt.Errorf("%w: monthly voice transcription quota reached", ErrQuotaExceeded)
-		}
-		return nil
-	})
-}
-
-func (s *Service) checkOperationCountQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, now time.Time, operation string, freeLimit, proLimit int, exceededMsg string) error {
+func (s *Service) checkMonthlyQuotaAndDailyCost(
+	ctx context.Context,
+	userID uuid.UUID,
+	now time.Time,
+	freeLimit, proLimit int,
+	checkUsage func(tx pgx.Tx, limit int, monthStart, monthEnd time.Time) error,
+) error {
 	if s.pool == nil {
 		return nil
 	}
@@ -412,19 +361,46 @@ func (s *Service) checkOperationCountQuotaAndDailyCost(ctx context.Context, user
 			limit = proLimit
 		}
 		monthStart, monthEnd := utcMonthWindow(now)
-		var usedCount int64
-		if err := tx.QueryRow(ctx, `
-			SELECT COUNT(*)
-			FROM usage_ledger
-			WHERE user_id = $1 AND operation = $2 AND created_at >= $3 AND created_at < $4
-		`, userID.String(), operation, monthStart, monthEnd).Scan(&usedCount); err != nil {
-			return fmt.Errorf("count monthly %s usage: %w", operation, err)
-		}
-		if usedCount >= int64(limit) {
-			return fmt.Errorf("%w: %s", ErrQuotaExceeded, exceededMsg)
-		}
-		return nil
+		return checkUsage(tx, limit, monthStart, monthEnd)
 	})
+}
+
+func (s *Service) checkVoiceQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, requestedSec int32, now time.Time) error {
+	return s.checkMonthlyQuotaAndDailyCost(ctx, userID, now, s.quotaLimits.FreeVoiceMinutes, s.quotaLimits.ProVoiceMinutes,
+		func(tx pgx.Tx, limitMinutes int, monthStart, monthEnd time.Time) error {
+			var usedSec int64
+			if err := tx.QueryRow(ctx, `
+				SELECT COALESCE(SUM(audio_seconds), 0)
+				FROM usage_ledger
+				WHERE user_id = $1 AND operation = 'transcribe' AND created_at >= $2 AND created_at < $3
+			`, userID.String(), monthStart, monthEnd).Scan(&usedSec); err != nil {
+				return fmt.Errorf("sum monthly voice usage: %w", err)
+			}
+			if usedSec+int64(requestedSec) > int64(limitMinutes)*60 {
+				return fmt.Errorf("%w: monthly voice transcription quota reached", ErrQuotaExceeded)
+			}
+			return nil
+		},
+	)
+}
+
+func (s *Service) checkOperationCountQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, now time.Time, operation string, freeLimit, proLimit int, exceededMsg string) error {
+	return s.checkMonthlyQuotaAndDailyCost(ctx, userID, now, freeLimit, proLimit,
+		func(tx pgx.Tx, limit int, monthStart, monthEnd time.Time) error {
+			var usedCount int64
+			if err := tx.QueryRow(ctx, `
+				SELECT COUNT(*)
+				FROM usage_ledger
+				WHERE user_id = $1 AND operation = $2 AND created_at >= $3 AND created_at < $4
+			`, userID.String(), operation, monthStart, monthEnd).Scan(&usedCount); err != nil {
+				return fmt.Errorf("count monthly %s usage: %w", operation, err)
+			}
+			if usedCount >= int64(limit) {
+				return fmt.Errorf("%w: %s", ErrQuotaExceeded, exceededMsg)
+			}
+			return nil
+		},
+	)
 }
 
 func (s *Service) checkDailyCostOnly(ctx context.Context, now time.Time) error {

@@ -950,18 +950,11 @@ func newBillingHarness(t *testing.T, initialNow time.Time) *billingTestHarness {
 		Logger:      logger,
 	})
 	aiSvc := ai.NewService(&ai.ServiceConfig{
-		Pool:                   pool,
-		Provider:               stubAIProvider{},
-		FreeVoiceMinutesLimit:  limits.FreeVoiceMinutes,
-		ProVoiceMinutesLimit:   limits.ProVoiceMinutes,
-		FreeReflectionsLimit:   limits.FreeReflections,
-		ProReflectionsLimit:    limits.ProReflections,
-		FreeNoteSummariesLimit: limits.FreeNoteSummaries,
-		ProNoteSummariesLimit:  limits.ProNoteSummaries,
-		FreeNoteQuestionsLimit: limits.FreeNoteQuestions,
-		ProNoteQuestionsLimit:  limits.ProNoteQuestions,
-		Now:                    h.currentNow,
-		Logger:                 logger,
+		Pool:        pool,
+		Provider:    stubAIProvider{},
+		QuotaLimits: limits,
+		Now:         h.currentNow,
+		Logger:      logger,
 	})
 	billingSvc := billing.NewService(&billing.ServiceConfig{
 		Pool:                 pool,

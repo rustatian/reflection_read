@@ -278,134 +278,63 @@ func resolveWebhookTransition(
 ) webhookTransition {
 	expirationAt := millisToTimePtr(event.ExpirationAtMs)
 	graceExpAt := millisToTimePtr(event.GracePeriodExpirationAtMs)
-	origID := strings.TrimSpace(event.OriginalAppUserID)
+	update := entitlementUpdate{
+		originalAppUserID: strings.TrimSpace(event.OriginalAppUserID),
+		lastEventAt:       eventTime,
+	}
 
 	switch eventType {
 	case "INITIAL_PURCHASE", "RENEWAL", "UNCANCELLATION", "SUBSCRIPTION_EXTENDED", "PRODUCT_CHANGE":
-		return webhookTransition{
-			apply: true,
-			update: entitlementUpdate{
-				tier:              "pro",
-				status:            "active",
-				expiresAt:         expirationAt,
-				willRenew:         true,
-				originalAppUserID: origID,
-				lastEventAt:       eventTime,
-			},
-		}
+		update.tier = "pro"
+		update.status = "active"
+		update.expiresAt = expirationAt
+		update.willRenew = true
 	case "NON_RENEWING_PURCHASE", "TEMPORARY_ENTITLEMENT_GRANT":
-		return webhookTransition{
-			apply: true,
-			update: entitlementUpdate{
-				tier:              "pro",
-				status:            "active",
-				expiresAt:         expirationAt,
-				willRenew:         false,
-				originalAppUserID: origID,
-				lastEventAt:       eventTime,
-			},
-		}
+		update.tier = "pro"
+		update.status = "active"
+		update.expiresAt = expirationAt
 	case "BILLING_ISSUE":
-		effectiveExp := cmp.Or(graceExpAt, expirationAt, current.expiresAt)
-		return webhookTransition{
-			apply: true,
-			update: entitlementUpdate{
-				tier:              "pro",
-				status:            "grace_period",
-				expiresAt:         effectiveExp,
-				willRenew:         true,
-				originalAppUserID: origID,
-				lastEventAt:       eventTime,
-			},
-		}
+		update.tier = "pro"
+		update.status = "grace_period"
+		update.expiresAt = cmp.Or(graceExpAt, expirationAt, current.expiresAt)
+		update.willRenew = true
 	case "CANCELLATION":
-		if strings.EqualFold(strings.TrimSpace(event.CancelReason), "CUSTOMER_SUPPORT") {
-			return webhookTransition{
-				apply: true,
-				update: entitlementUpdate{
-					tier:              "free",
-					status:            "revoked",
-					expiresAt:         new(eventTime),
-					willRenew:         false,
-					originalAppUserID: origID,
-					lastEventAt:       eventTime,
-				},
+		switch {
+		case strings.EqualFold(strings.TrimSpace(event.CancelReason), "CUSTOMER_SUPPORT"):
+			update.tier = "free"
+			update.status = "revoked"
+			update.expiresAt = new(eventTime)
+		case graceExpAt != nil && graceExpAt.After(now):
+			update.tier = "pro"
+			update.status = "grace_period"
+			update.expiresAt = graceExpAt
+		case current.status == "grace_period" && current.expiresAt != nil && current.expiresAt.After(now):
+			update.tier = "pro"
+			update.status = "grace_period"
+			update.expiresAt = current.expiresAt
+		default:
+			effectiveExp := cmp.Or(expirationAt, current.expiresAt)
+			update.expiresAt = effectiveExp
+			if effectiveExp != nil && !effectiveExp.After(now) {
+				update.tier = "free"
+				update.status = "expired"
+			} else {
+				update.tier = "pro"
+				update.status = "active"
 			}
-		}
-		if graceExpAt != nil && graceExpAt.After(now) {
-			return webhookTransition{
-				apply: true,
-				update: entitlementUpdate{
-					tier:              "pro",
-					status:            "grace_period",
-					expiresAt:         graceExpAt,
-					willRenew:         false,
-					originalAppUserID: origID,
-					lastEventAt:       eventTime,
-				},
-			}
-		}
-		if current.status == "grace_period" && current.expiresAt != nil && current.expiresAt.After(now) {
-			return webhookTransition{
-				apply: true,
-				update: entitlementUpdate{
-					tier:              "pro",
-					status:            "grace_period",
-					expiresAt:         current.expiresAt,
-					willRenew:         false,
-					originalAppUserID: origID,
-					lastEventAt:       eventTime,
-				},
-			}
-		}
-		effectiveExp := cmp.Or(expirationAt, current.expiresAt)
-		if effectiveExp != nil && !effectiveExp.After(now) {
-			return webhookTransition{
-				apply: true,
-				update: entitlementUpdate{
-					tier:              "free",
-					status:            "expired",
-					expiresAt:         effectiveExp,
-					willRenew:         false,
-					originalAppUserID: origID,
-					lastEventAt:       eventTime,
-				},
-			}
-		}
-		return webhookTransition{
-			apply: true,
-			update: entitlementUpdate{
-				tier:              "pro",
-				status:            "active",
-				expiresAt:         effectiveExp,
-				willRenew:         false,
-				originalAppUserID: origID,
-				lastEventAt:       eventTime,
-			},
 		}
 	case "EXPIRATION":
-		status := "expired"
+		update.tier = "free"
+		update.status = "expired"
 		if strings.EqualFold(strings.TrimSpace(event.ExpirationReason), "CUSTOMER_SUPPORT") {
-			status = "revoked"
+			update.status = "revoked"
 		}
-		effectiveExp := expirationAt
-		if effectiveExp == nil {
-			effectiveExp = new(eventTime)
-		}
-		return webhookTransition{
-			apply: true,
-			update: entitlementUpdate{
-				tier:              "free",
-				status:            status,
-				expiresAt:         effectiveExp,
-				willRenew:         false,
-				originalAppUserID: origID,
-				lastEventAt:       eventTime,
-			},
-		}
+		update.expiresAt = cmp.Or(expirationAt, new(eventTime))
 	default:
 		return webhookTransition{}
 	}
+
+	return webhookTransition{apply: true, update: update}
 }
 
 func millisToTimePtr(ms *int64) *time.Time {
