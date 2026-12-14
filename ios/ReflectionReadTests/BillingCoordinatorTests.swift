@@ -1,4 +1,5 @@
 import Foundation
+import ObjectiveC
 import ReflectionReadCore
 import StoreKitTest
 import SwiftData
@@ -419,11 +420,8 @@ struct BillingCoordinatorTests {
     @Test(.timeLimit(.minutes(1)))
     @MainActor
     func localStoreKitConfigurationLoadsProductsWithTrialAndTriggersSyncBillingOnPurchase() async throws {
-        let testSession = try SKTestSession(configurationFileNamed: "ReflectionRead")
+        let testSession = try Self.makeStoreKitTestSession()
         defer { testSession.clearTransactions() }
-        testSession.resetToDefaultState()
-        testSession.disableDialogs = true
-        testSession.clearTransactions()
 
         let syncCount = Mutex(0)
         let syncedEntitlement = Mutex<EntitlementInfo?>(nil)
@@ -494,11 +492,8 @@ struct BillingCoordinatorTests {
     @Test(.timeLimit(.minutes(1)))
     @MainActor
     func localStoreKitOfferCodeRedemptionAppliesFreeMonthAndTriggersSyncBilling() async throws {
-        let testSession = try SKTestSession(configurationFileNamed: "ReflectionRead")
+        let testSession = try Self.makeStoreKitTestSession()
         defer { testSession.clearTransactions() }
-        testSession.resetToDefaultState()
-        testSession.disableDialogs = true
-        testSession.clearTransactions()
 
         let syncCount = Mutex(0)
         let syncedEntitlement = Mutex<EntitlementInfo?>(nil)
@@ -523,7 +518,6 @@ struct BillingCoordinatorTests {
             observeEntitlementUpdates: true
         )
 
-        await coordinator.identifyUser(userID: "01950000-0000-7000-8000-000000000889")
         let transaction = try await testSession.buyProduct(
             identifier: SubscriptionProductCatalog.monthlyProductID,
             options: [.codeOffer(referenceName: "FriendsFreeMonth")]
@@ -531,6 +525,9 @@ struct BillingCoordinatorTests {
 
         #expect(transaction.offer?.type == .code)
         #expect(transaction.offer?.paymentMode == .freeTrial)
+        #expect(await storeClient.hasActiveLocalProEntitlement() == true)
+
+        await coordinator.identifyUser(userID: "01950000-0000-7000-8000-000000000889")
 
         for await _ in syncedStream {
             break
@@ -541,6 +538,56 @@ struct BillingCoordinatorTests {
         #expect(await storeClient.hasActiveLocalProEntitlement() == true)
 
         await coordinator.resetUser()
+    }
+
+    @MainActor
+    private static func makeStoreKitTestSession() throws -> SKTestSession {
+        let testSession = try SKTestSession(configurationFileNamed: "ReflectionRead")
+        testSession.resetToDefaultState()
+        testSession.disableDialogs = true
+        testSession.clearTransactions()
+        resetStoreKitBrokerConnection()
+        return testSession
+    }
+
+    // SKTestSession opens SKServiceBroker's XPC connection before saving the local StoreKit file on a fresh simulator,
+    // so storekitd pins that initial connection to Sandbox. Clearing the cached connection forces StoreKit 2 to reconnect
+    // in XcodeTest mode once the local configuration exists.
+    @MainActor
+    private static func resetStoreKitBrokerConnection() {
+        guard let brokerClass = NSClassFromString("SKServiceBroker") as? NSObject.Type else { return }
+        let defaultBrokerSelector = NSSelectorFromString("defaultBroker")
+        let connectionSelector = NSSelectorFromString("_serviceConnection")
+        let invalidatedSelector = NSSelectorFromString("_serviceConnectionInvalidated")
+        guard brokerClass.responds(to: defaultBrokerSelector),
+            let broker = brokerClass.perform(defaultBrokerSelector)?.takeUnretainedValue() as? NSObject,
+            broker.responds(to: connectionSelector),
+            broker.responds(to: invalidatedSelector),
+            let connection = broker.perform(connectionSelector)?.takeUnretainedValue() as? NSObject
+        else { return }
+
+        typealias SetHandlerIMP = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
+        typealias VoidIMP = @convention(c) (AnyObject, Selector) -> Void
+
+        let connectionClass: AnyClass = type(of: connection)
+        for name in ["setInterruptionHandler:", "setInvalidationHandler:"] {
+            let selector = NSSelectorFromString(name)
+            if let method = class_getInstanceMethod(connectionClass, selector) {
+                let imp = unsafeBitCast(method_getImplementation(method), to: SetHandlerIMP.self)
+                imp(connection, selector, nil)
+            }
+        }
+
+        let invalidateSelector = NSSelectorFromString("invalidate")
+        if let method = class_getInstanceMethod(connectionClass, invalidateSelector) {
+            let imp = unsafeBitCast(method_getImplementation(method), to: VoidIMP.self)
+            imp(connection, invalidateSelector)
+        }
+
+        if let method = class_getInstanceMethod(brokerClass, invalidatedSelector) {
+            let imp = unsafeBitCast(method_getImplementation(method), to: VoidIMP.self)
+            imp(broker, invalidatedSelector)
+        }
     }
 }
 
