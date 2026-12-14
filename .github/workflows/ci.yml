@@ -195,20 +195,32 @@ jobs:
           printf 'id=%s\n' "${SIMULATOR_ID}" >> "${GITHUB_OUTPUT}"
 
       - name: Run iOS app tests
+        env:
+          SIMULATOR_ID: ${{ steps.simulator.outputs.id }}
         run: |
+          xcrun simctl boot "${SIMULATOR_ID}" || true
+          xcrun simctl bootstatus "${SIMULATOR_ID}" -b
           set -o pipefail
           XCODEBUILD_CMD=(
             xcodebuild test
             -project ios/ReflectionRead.xcodeproj
             -scheme ReflectionRead
-            -destination "id=${{ steps.simulator.outputs.id }}"
+            -destination "id=${SIMULATOR_ID}"
             -clonedSourcePackagesDirPath "${RUNNER_TEMP}/SourcePackages"
+            -parallel-testing-enabled NO
             CODE_SIGNING_ALLOWED=YES
             CODE_SIGN_IDENTITY=-
             DEVELOPMENT_TEAM=
           )
           if command -v xcbeautify >/dev/null 2>&1; then
-            "${XCODEBUILD_CMD[@]}" | xcbeautify
+            "${XCODEBUILD_CMD[@]}" 2>&1 | tee "${RUNNER_TEMP}/xcodebuild-test.log" | xcbeautify --renderer github-actions
           else
-            "${XCODEBUILD_CMD[@]}"
+            "${XCODEBUILD_CMD[@]}" 2>&1 | tee "${RUNNER_TEMP}/xcodebuild-test.log"
+          fi
+
+      - name: Print raw test failure details on error
+        if: failure()
+        run: |
+          if [ -f "${RUNNER_TEMP}/xcodebuild-test.log" ]; then
+            grep -E "✘|failed|error:|Issue recorded|Time limit|SKTestSession" "${RUNNER_TEMP}/xcodebuild-test.log" | tail -n 80 || true
           fi
