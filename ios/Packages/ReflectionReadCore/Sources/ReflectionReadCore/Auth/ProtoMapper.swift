@@ -57,10 +57,11 @@ public enum ProtoMapper: Sendable {
 
     public static func mapVault(_ proto: Reflectionread_V1_UserVault) throws(APIError) -> UserVaultInfo {
         guard proto.vaultVersion >= 1,
-              proto.recoveryKeyVersion >= 1,
-              !proto.kdfID.isEmpty,
-              proto.recoverySalt.count == VaultCrypto.saltByteCount,
-              !proto.wrappedMasterKey.isEmpty else {
+            proto.recoveryKeyVersion >= 1,
+            !proto.kdfID.isEmpty,
+            proto.recoverySalt.count == VaultCrypto.saltByteCount,
+            !proto.wrappedMasterKey.isEmpty
+        else {
             throw .unavailable("Received incomplete vault metadata from the server.")
         }
         return UserVaultInfo(

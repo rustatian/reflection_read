@@ -11,8 +11,8 @@ struct MainTabShellView: View {
     @Binding var selectedTab: AppTab
     @Binding var themeMode: AppThemeMode
     #if DEBUG
-    var previewLibraryRoute: LibraryRoute?
-    var previewOpensTimeline: Bool = false
+        var previewLibraryRoute: LibraryRoute?
+        var previewOpensTimeline: Bool = false
     #endif
 
     var body: some View {
@@ -43,43 +43,43 @@ struct MainTabShellView: View {
 
     private func makeLibraryShell() -> LibraryShellView {
         #if DEBUG
-        LibraryShellView(
-            syncCoordinator: syncCoordinator,
-            fallbackEntitlement: profile.entitlement,
-            hasAIConsent: profile.hasAIConsent,
-            onRequestAIConsent: { sessionStore.presentAIConsent() },
-            onUpgradeToPro: { reason in billingCoordinator.presentPaywall(reason: reason) },
-            onSelectProfile: { selectedTab = .me },
-            previewInitialRoute: previewLibraryRoute
-        )
+            LibraryShellView(
+                syncCoordinator: syncCoordinator,
+                fallbackEntitlement: profile.entitlement,
+                hasAIConsent: profile.hasAIConsent,
+                onRequestAIConsent: { sessionStore.presentAIConsent() },
+                onUpgradeToPro: { reason in billingCoordinator.presentPaywall(reason: reason) },
+                onSelectProfile: { selectedTab = .me },
+                previewInitialRoute: previewLibraryRoute
+            )
         #else
-        LibraryShellView(
-            syncCoordinator: syncCoordinator,
-            fallbackEntitlement: profile.entitlement,
-            hasAIConsent: profile.hasAIConsent,
-            onRequestAIConsent: { sessionStore.presentAIConsent() },
-            onUpgradeToPro: { reason in billingCoordinator.presentPaywall(reason: reason) },
-            onSelectProfile: { selectedTab = .me }
-        )
+            LibraryShellView(
+                syncCoordinator: syncCoordinator,
+                fallbackEntitlement: profile.entitlement,
+                hasAIConsent: profile.hasAIConsent,
+                onRequestAIConsent: { sessionStore.presentAIConsent() },
+                onUpgradeToPro: { reason in billingCoordinator.presentPaywall(reason: reason) },
+                onSelectProfile: { selectedTab = .me }
+            )
         #endif
     }
 
     private func makeInsightsShell() -> InsightsShellView {
         #if DEBUG
-        InsightsShellView(
-            syncCoordinator: syncCoordinator,
-            hasAIConsent: profile.hasAIConsent,
-            onRequestAIConsent: { sessionStore.presentAIConsent() },
-            onUpgradeToPro: { reason in billingCoordinator.presentPaywall(reason: reason) },
-            previewOpensTimeline: previewOpensTimeline
-        )
+            InsightsShellView(
+                syncCoordinator: syncCoordinator,
+                hasAIConsent: profile.hasAIConsent,
+                onRequestAIConsent: { sessionStore.presentAIConsent() },
+                onUpgradeToPro: { reason in billingCoordinator.presentPaywall(reason: reason) },
+                previewOpensTimeline: previewOpensTimeline
+            )
         #else
-        InsightsShellView(
-            syncCoordinator: syncCoordinator,
-            hasAIConsent: profile.hasAIConsent,
-            onRequestAIConsent: { sessionStore.presentAIConsent() },
-            onUpgradeToPro: { reason in billingCoordinator.presentPaywall(reason: reason) }
-        )
+            InsightsShellView(
+                syncCoordinator: syncCoordinator,
+                hasAIConsent: profile.hasAIConsent,
+                onRequestAIConsent: { sessionStore.presentAIConsent() },
+                onUpgradeToPro: { reason in billingCoordinator.presentPaywall(reason: reason) }
+            )
         #endif
     }
 }

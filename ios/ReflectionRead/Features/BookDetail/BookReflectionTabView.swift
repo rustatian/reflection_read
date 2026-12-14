@@ -256,7 +256,9 @@ struct BookReflectionTabView: View {
                                     .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(action.isCompleted ? "Mark incomplete: \(action.text)" : "Mark complete: \(action.text)")
+                            .accessibilityLabel(
+                                action.isCompleted ? "Mark incomplete: \(action.text)" : "Mark complete: \(action.text)"
+                            )
 
                             Text(action.text)
                                 .font(AppTypography.subheadline)
@@ -374,12 +376,14 @@ struct BookReflectionTabView: View {
                     .foregroundStyle(palette.textPrimary)
             }
 
-            Text(hasUsableNotes
-                ? "Turn your reading notes into key takeaways, personal connections, and concrete actions."
-                : "Record a voice thought or write a text note on the Notes tab first to generate a reflection.")
-                .font(AppTypography.subheadline)
-                .foregroundStyle(palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                hasUsableNotes
+                    ? "Turn your reading notes into key takeaways, personal connections, and concrete actions."
+                    : "Record a voice thought or write a text note on the Notes tab first to generate a reflection."
+            )
+            .font(AppTypography.subheadline)
+            .foregroundStyle(palette.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
 
             if !hasAIConsent {
                 Button("Enable AI reflection") {

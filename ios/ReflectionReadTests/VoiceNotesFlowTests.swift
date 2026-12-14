@@ -13,7 +13,8 @@ struct VoiceNotesFlowTests {
 
     @Test
     func textNoteCreateEditAndDeletePersistOfflineAndQueueOutbox() async throws {
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "notes-flow-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "notes-flow-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let container = try ModelContainerFactory.makeInMemoryContainer()
@@ -57,7 +58,8 @@ struct VoiceNotesFlowTests {
 
     @Test
     func secondaryDeviceDownloadDecryptsEncryptedBlobCachesAudioLocallyAndUpdatesSwiftData() async throws {
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "notes-download-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "notes-download-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let container = try ModelContainerFactory.makeInMemoryContainer()
@@ -109,7 +111,10 @@ struct VoiceNotesFlowTests {
             blobDownloadURLHandler: { requestedBlobID in
                 #expect(requestedBlobID == blobID)
                 return SignedBlobDownloadURL(
-                    downloadURL: URL(string: "https://storage.googleapis.com/reflection-read-user-media/users/u1/blobs/\(requestedBlobID).enc?sig=ok")!,
+                    downloadURL: URL(
+                        string:
+                            "https://storage.googleapis.com/reflection-read-user-media/users/u1/blobs/\(requestedBlobID).enc?sig=ok"
+                    )!,
                     expiresAt: Date().addingTimeInterval(900)
                 )
             }
@@ -142,7 +147,8 @@ struct VoiceNotesFlowTests {
     func audioPlayerDeduplicatesInFlightDownloadAndCancelsOnSecondTap() async throws {
         let gate = TestAsyncGate()
         let downloadCount = Mutex<Int>(0)
-        let tempFile = FileManager.default.temporaryDirectory.appending(path: "unused-download-\(UUID().uuidString).m4a")
+        let tempFile = FileManager.default.temporaryDirectory.appending(
+            path: "unused-download-\(UUID().uuidString).m4a")
         defer { try? FileManager.default.removeItem(at: tempFile) }
 
         let player = VoiceAudioPlayerController { _ throws(APIError) in
@@ -236,7 +242,8 @@ struct VoiceNotesFlowTests {
 
     @Test
     func downloadVoiceNoteAudioFailsCleanlyWhenNoteIsAlreadyDeleted() async throws {
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "deleted-download-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "deleted-download-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let container = try ModelContainerFactory.makeInMemoryContainer()
@@ -315,7 +322,8 @@ struct VoiceNotesFlowTests {
 
     @Test
     func voiceAudioFileStoreWipesStoredFilesWithoutRecreatingMissingDirectory() throws {
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "audio-store-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "audio-store-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let store = VoiceAudioFileStore(baseDirectory: tempDir)

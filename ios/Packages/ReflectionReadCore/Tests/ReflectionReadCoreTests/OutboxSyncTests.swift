@@ -30,11 +30,15 @@ struct OutboxSyncTests {
         let actionID = "01950000-0000-7000-8000-000000000103"
 
         try await firstEngine.addBookLocally(
-            AddBookMutation(id: bookID, title: "Give and Take", author: "Adam Grant", pageCount: 320, currentPage: 50, status: .reading, skills: ["Leadership"])
+            AddBookMutation(
+                id: bookID, title: "Give and Take", author: "Adam Grant", pageCount: 320, currentPage: 50,
+                status: .reading, skills: ["Leadership"])
         )
         try await firstEngine.updateBookLocally(UpdateBookMutation(id: bookID, currentPage: 108))
         try await firstEngine.createTextNoteLocally(
-            CreateTextNoteMutation(id: noteID, userBookID: bookID, content: "Strategic giving creates long-term value.", createdAt: Self.fixedNow)
+            CreateTextNoteMutation(
+                id: noteID, userBookID: bookID, content: "Strategic giving creates long-term value.",
+                createdAt: Self.fixedNow)
         )
         try await firstEngine.createBookActionLocally(
             CreateBookActionMutation(id: actionID, userBookID: bookID, text: "Try give-first in next 1:1", sortOrder: 0)
@@ -144,7 +148,7 @@ struct OutboxSyncTests {
                         ciphertext: item.ciphertext,
                         updatedAt: localNewerTime,
                         syncSeq: 56
-                    ),
+                    )
                 ],
                 conflicts: [],
                 serverTime: localNewerTime
@@ -159,7 +163,8 @@ struct OutboxSyncTests {
             now: { localNewerTime }
         )
 
-        try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Newer Local Title", author: "Author", currentPage: 150))
+        try await engine.addBookLocally(
+            AddBookMutation(id: bookID, title: "Newer Local Title", author: "Author", currentPage: 150))
 
         let report = try await engine.syncNow(ignoreBackoff: true)
         #expect(report.flushedCount == 1)
@@ -230,7 +235,8 @@ struct OutboxSyncTests {
             now: { localOlderTime }
         )
 
-        try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Stale Local Title", author: "Author", currentPage: 10))
+        try await engine.addBookLocally(
+            AddBookMutation(id: bookID, title: "Stale Local Title", author: "Author", currentPage: 10))
         let report = try await engine.syncNow(ignoreBackoff: true)
         #expect(report.flushedCount == 1)
         #expect(report.pendingOutboxCount == 0)
@@ -270,7 +276,9 @@ struct OutboxSyncTests {
             CreateTextNoteMutation(id: noteID, userBookID: bookID, content: "Focus blocks", createdAt: Self.fixedNow)
         )
         try await engine.createQuoteLocally(
-            CreateQuoteMutation(id: quoteID, userBookID: bookID, text: "Attention is scarce.", location: "p. 19", createdAt: Self.fixedNow)
+            CreateQuoteMutation(
+                id: quoteID, userBookID: bookID, text: "Attention is scarce.", location: "p. 19",
+                createdAt: Self.fixedNow)
         )
         _ = try await engine.syncNow(ignoreBackoff: true)
 
@@ -312,7 +320,8 @@ struct OutboxSyncTests {
         _ = try await engine.saveGeneratedReflectionLocally(userBookID: bookID, result: firstResult)
 
         let context = ModelContext(container)
-        let initialActions = try context.fetch(FetchDescriptor<LocalReflectionAction>(predicate: #Predicate { $0.deletedAt == nil }))
+        let initialActions = try context.fetch(
+            FetchDescriptor<LocalReflectionAction>(predicate: #Predicate { $0.deletedAt == nil }))
         let completedAction = try #require(initialActions.first(where: { $0.text == "Keep reading" }))
         try await engine.updateActionLocally(UpdateActionMutation(id: completedAction.id, isCompleted: true))
 
@@ -332,7 +341,8 @@ struct OutboxSyncTests {
         _ = try await engine.saveGeneratedReflectionLocally(userBookID: bookID, result: secondResult)
 
         let readContext = ModelContext(container)
-        let reflections = try readContext.fetch(FetchDescriptor<LocalReflection>(predicate: #Predicate { $0.deletedAt == nil }))
+        let reflections = try readContext.fetch(
+            FetchDescriptor<LocalReflection>(predicate: #Predicate { $0.deletedAt == nil }))
         #expect(reflections.map(\.version).sorted() == [1, 2])
 
         let activeActions = try readContext.fetch(
@@ -344,14 +354,19 @@ struct OutboxSyncTests {
         #expect(activeActions.map(\.text) == ["Keep reading", "Custom user action", "Fresh AI action"])
     }
 
-    @Test("enqueueInitialEncryptedMigration resets cursor, drops corrupt legacy outbox rows, and queues existing local records")
+    @Test(
+        "enqueueInitialEncryptedMigration resets cursor, drops corrupt legacy outbox rows, and queues existing local records"
+    )
     func initialEncryptedMigrationQueuesPreExistingRecords() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let setupContext = ModelContext(container)
         let bookID = "01950000-0000-7000-8000-000000000501"
         let quoteID = "01950000-0000-7000-8000-000000000502"
         setupContext.insert(LocalBook(id: bookID, title: "Legacy Book", author: "Author", updatedAt: Self.fixedNow))
-        setupContext.insert(LocalQuote(id: quoteID, userBookID: bookID, text: "Legacy quote", createdAt: Self.fixedNow, updatedAt: Self.fixedNow))
+        setupContext.insert(
+            LocalQuote(
+                id: quoteID, userBookID: bookID, text: "Legacy quote", createdAt: Self.fixedNow,
+                updatedAt: Self.fixedNow))
         setupContext.insert(LocalReaderProfile(id: "me", displayName: "Valery", updatedAt: Self.fixedNow))
         setupContext.insert(LocalSyncState(cursor: 999))
         setupContext.insert(
@@ -459,7 +474,8 @@ struct OutboxSyncTests {
         )
         let renewedProfile = ReaderProfile(
             id: Self.userID,
-            entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true, updatedAt: Self.fixedNow.addingTimeInterval(60)),
+            entitlement: EntitlementInfo(
+                tier: .pro, status: .active, willRenew: true, updatedAt: Self.fixedNow.addingTimeInterval(60)),
             quota: QuotaInfo(voiceMinutesLimit: 120, reflectionsLimit: 30, insightsLimit: 30),
             updatedAt: Self.fixedNow.addingTimeInterval(60)
         )
@@ -533,7 +549,9 @@ struct OutboxSyncTests {
         #expect(await apiClient.pushedBatches.count == 2)
     }
 
-    @Test("saveNoteSummaryLocally persists matching summaries, drops stale summaries, and updateNoteLocally clears summaries on content change")
+    @Test(
+        "saveNoteSummaryLocally persists matching summaries, drops stale summaries, and updateNoteLocally clears summaries on content change"
+    )
     func noteSummaryLifecycleAndContentMismatchProtection() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let apiClient = FakeAPIClient()
@@ -567,21 +585,24 @@ struct OutboxSyncTests {
         )
 
         let readContext = ModelContext(container)
-        var note = try #require(try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first)
+        var note = try #require(
+            try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first)
         #expect(note.aiSummary == "Generosity needs boundaries.")
         #expect(note.updatedAt == summaryTime)
         #expect(note.effectiveContentUpdatedAt == Self.fixedNow)
 
         // Saving with identical content preserves the existing summary and content timestamp.
         try await engine.updateNoteLocally(noteID: noteID, content: originalContent)
-        note = try #require(try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first)
+        note = try #require(
+            try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first)
         #expect(note.aiSummary == "Generosity needs boundaries.")
         #expect(note.effectiveContentUpdatedAt == Self.fixedNow)
 
         // Editing content clears the stale summary and advances contentUpdatedAt.
         currentNow.withLock { $0 = editTime }
         try await engine.updateNoteLocally(noteID: noteID, content: editedContent)
-        note = try #require(try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first)
+        note = try #require(
+            try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first)
         #expect(note.content == editedContent)
         #expect(note.aiSummary == nil)
         #expect(note.effectiveContentUpdatedAt == editTime)
@@ -592,7 +613,8 @@ struct OutboxSyncTests {
             summary: "Stale summary from old text.",
             expectedContent: originalContent
         )
-        note = try #require(try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first)
+        note = try #require(
+            try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first)
         #expect(note.aiSummary == nil)
 
         // Summary matching the edited content persists, preserves contentUpdatedAt, and is included in E2EE push payload.
@@ -602,7 +624,8 @@ struct OutboxSyncTests {
             summary: "Boundaries sustain generosity.",
             expectedContent: editedContent
         )
-        note = try #require(try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first)
+        note = try #require(
+            try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first)
         #expect(note.updatedAt == resummaryTime)
         #expect(note.effectiveContentUpdatedAt == editTime)
         _ = try await engine.syncNow(ignoreBackoff: true)

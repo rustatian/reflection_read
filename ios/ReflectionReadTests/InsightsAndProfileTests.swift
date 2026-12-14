@@ -212,7 +212,9 @@ struct InsightsAndProfileTests {
             expectedError: .textTooLong
         ),
         ActionValidationCase(name: "rejects empty action", text: " \n ", expectedText: nil, expectedError: .emptyText),
-        ActionValidationCase(name: "rejects action over 500 characters", text: String(repeating: "x", count: 501), expectedText: nil, expectedError: .textTooLong),
+        ActionValidationCase(
+            name: "rejects action over 500 characters", text: String(repeating: "x", count: 501), expectedText: nil,
+            expectedError: .textTooLong),
     ]
 
     @Test(arguments: profileCases)

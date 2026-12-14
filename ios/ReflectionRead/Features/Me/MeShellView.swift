@@ -120,21 +120,23 @@ struct MeShellView: View {
             .toolbarVisibility(.hidden, for: .navigationBar)
             .task(id: avatarLoadKey) {
                 if let localPath = localProfile?.avatarLocalPath,
-                   !localPath.isEmpty,
-                   let loaded = await BookCoverFileStore.shared.loadOrFetchCoverImage(
-                       localPath: localPath,
-                       remoteURL: nil,
-                       maxPixelSize: Self.avatarMaxPixelSize
-                   ) {
+                    !localPath.isEmpty,
+                    let loaded = await BookCoverFileStore.shared.loadOrFetchCoverImage(
+                        localPath: localPath,
+                        remoteURL: nil,
+                        maxPixelSize: Self.avatarMaxPixelSize
+                    )
+                {
                     guard !Task.isCancelled else { return }
                     avatarImage = loaded
                     return
                 }
                 guard !Task.isCancelled else { return }
                 if let blobID = localProfile?.avatarBlobID,
-                   !blobID.isEmpty,
-                   let syncCoordinator,
-                   let downloaded = try? await syncCoordinator.downloadAvatar(userID: profile.id, blobID: blobID) {
+                    !blobID.isEmpty,
+                    let syncCoordinator,
+                    let downloaded = try? await syncCoordinator.downloadAvatar(userID: profile.id, blobID: blobID)
+                {
                     let loaded = await BookCoverFileStore.shared.loadOrFetchCoverImage(
                         localPath: downloaded.path,
                         remoteURL: nil,
@@ -203,7 +205,8 @@ struct MeShellView: View {
             }
             .onChange(of: vaultICloudSyncEnabled) { _, newValue in
                 guard vaultCoordinator.state.isUnlocked,
-                      newValue != vaultCoordinator.state.isSyncedToICloud else { return }
+                    newValue != vaultCoordinator.state.isSyncedToICloud
+                else { return }
                 let updated = vaultCoordinator.setICloudKeychainSync(userID: profile.id, enabled: newValue)
                 if !updated {
                     vaultICloudSyncEnabled = vaultCoordinator.state.isSyncedToICloud
@@ -242,7 +245,9 @@ struct MeShellView: View {
                     aiConsentEnabled = profile.hasAIConsent
                 }
             } message: {
-                Text("Cloud AI voice transcription, book reflections, and reading insights will stop immediately. Your local library and text notes stay available, and you can allow AI again anytime.")
+                Text(
+                    "Cloud AI voice transcription, book reflections, and reading insights will stop immediately. Your local library and text notes stay available, and you can allow AI again anytime."
+                )
             }
             .sheet(item: $exportShareItem, onDismiss: cleanupExportFile) { item in
                 ShareActivitySheet(fileURL: item.fileURL)
@@ -464,11 +469,13 @@ struct MeShellView: View {
             guard !Task.isCancelled else { return }
 
             let processed: (jpegData: Data, previewImage: UIImage?)? = await Task.detached(priority: .userInitiated) {
-                guard let jpegData = BookCoverFileStore.normalizeCoverJPEG(
-                    from: rawData,
-                    maxDimension: 512,
-                    compressionQuality: 0.85
-                ) else {
+                guard
+                    let jpegData = BookCoverFileStore.normalizeCoverJPEG(
+                        from: rawData,
+                        maxDimension: 512,
+                        compressionQuality: 0.85
+                    )
+                else {
                     return nil
                 }
                 let previewImage = BookCoverFileStore.decodeThumbnail(
@@ -547,11 +554,13 @@ struct MeShellView: View {
             }
         }
 
-        let target = localProfile ?? {
-            let created = LocalReaderProfile(id: profile.id, displayName: "")
-            modelContext.insert(created)
-            return created
-        }()
+        let target =
+            localProfile
+            ?? {
+                let created = LocalReaderProfile(id: profile.id, displayName: "")
+                modelContext.insert(created)
+                return created
+            }()
         if let name = mutation.displayName { target.displayName = name }
         switch mutation.roleHeadline {
         case .unchanged: break

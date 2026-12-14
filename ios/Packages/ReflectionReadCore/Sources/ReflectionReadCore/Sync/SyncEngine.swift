@@ -77,33 +77,35 @@ public actor SyncEngine {
         let resolvedLocalCoverPath = coverUpload?.localFilePath ?? customCoverLocalPath
         let newCoverBlobID = coverUpload != nil ? UUIDv7.generate(now: timestamp) : nil
 
-        let book = try fetchBook(id: mutation.id) ?? {
-            let created = LocalBook(
-                id: mutation.id,
-                catalogBookID: mutation.catalogBookID,
-                title: mutation.title,
-                author: mutation.author,
-                publishedYear: mutation.publishedYear,
-                pageCount: mutation.pageCount,
-                currentPage: mutation.currentPage,
-                progressPercent: Self.computeProgressPercent(
-                    currentPage: mutation.currentPage,
+        let book =
+            try fetchBook(id: mutation.id)
+            ?? {
+                let created = LocalBook(
+                    id: mutation.id,
+                    catalogBookID: mutation.catalogBookID,
+                    title: mutation.title,
+                    author: mutation.author,
+                    publishedYear: mutation.publishedYear,
                     pageCount: mutation.pageCount,
-                    status: mutation.status
-                ),
-                status: mutation.status,
-                coverURLString: coverURLString,
-                customCoverLocalPath: resolvedLocalCoverPath,
-                customCoverBlobID: newCoverBlobID,
-                skillNames: mutation.skills,
-                startedAt: mutation.startedAt,
-                finishedAt: mutation.finishedAt,
-                createdAt: timestamp,
-                updatedAt: timestamp
-            )
-            modelContext.insert(created)
-            return created
-        }()
+                    currentPage: mutation.currentPage,
+                    progressPercent: Self.computeProgressPercent(
+                        currentPage: mutation.currentPage,
+                        pageCount: mutation.pageCount,
+                        status: mutation.status
+                    ),
+                    status: mutation.status,
+                    coverURLString: coverURLString,
+                    customCoverLocalPath: resolvedLocalCoverPath,
+                    customCoverBlobID: newCoverBlobID,
+                    skillNames: mutation.skills,
+                    startedAt: mutation.startedAt,
+                    finishedAt: mutation.finishedAt,
+                    createdAt: timestamp,
+                    updatedAt: timestamp
+                )
+                modelContext.insert(created)
+                return created
+            }()
 
         let previousCoverBlobID = book.customCoverBlobID
         book.catalogBookID = mutation.catalogBookID
@@ -234,7 +236,8 @@ public actor SyncEngine {
         }
 
         for reflection in try fetchReflections(forBookID: bookID) where reflection.deletedAt == nil {
-            try softDeleteAndEnqueueRecord(reflection, entityType: .reflection, recordID: reflection.id, timestamp: timestamp)
+            try softDeleteAndEnqueueRecord(
+                reflection, entityType: .reflection, recordID: reflection.id, timestamp: timestamp)
         }
 
         for action in try fetchActions(forBookID: bookID) where action.deletedAt == nil {
@@ -282,13 +285,14 @@ public actor SyncEngine {
         let timestamp = now()
         let initialTranscript = mutation.localTranscript?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let hasTranscript = !initialTranscript.isEmpty
-        let initialStatus: TranscriptionStatusValue = if hasTranscript {
-            .ready
-        } else if isTranscribing {
-            .processing
-        } else {
-            .failed
-        }
+        let initialStatus: TranscriptionStatusValue =
+            if hasTranscript {
+                .ready
+            } else if isTranscribing {
+                .processing
+            } else {
+                .failed
+            }
         let blobID = UUIDv7.generate(now: timestamp)
         let note = LocalNote(
             id: mutation.id,
@@ -527,7 +531,8 @@ public actor SyncEngine {
     ) throws(APIError) {
         let outboxType = entityType.outboxEntityType
         let key = entityKey(outboxType, id: recordID)
-        let synced = (record?.recordVersion ?? 0) > 0
+        let synced =
+            (record?.recordVersion ?? 0) > 0
             || (record?.syncSeq ?? 0) > 0
             || inFlightOutboxEntityKeys.contains(key)
 
@@ -817,9 +822,10 @@ public actor SyncEngine {
         let books = try fetchAllBooks()
         for book in books where book.deletedAt == nil && book.recordVersion == 0 {
             if let localCover = book.customCoverLocalPath,
-               !localCover.isEmpty,
-               fileManager.fileExists(atPath: localCover),
-               book.customCoverBlobID == nil {
+                !localCover.isEmpty,
+                fileManager.fileExists(atPath: localCover),
+                book.customCoverBlobID == nil
+            {
                 let blobID = UUIDv7.generate(now: timestamp)
                 book.customCoverBlobID = blobID
                 try enqueueOutbox(
@@ -841,9 +847,10 @@ public actor SyncEngine {
 
         for note in try fetchAllNotes() where note.deletedAt == nil && note.recordVersion == 0 {
             if let localAudio = note.localAudioPath,
-               !localAudio.isEmpty,
-               fileManager.fileExists(atPath: localAudio),
-               note.audioBlobID == nil {
+                !localAudio.isEmpty,
+                fileManager.fileExists(atPath: localAudio),
+                note.audioBlobID == nil
+            {
                 let blobID = UUIDv7.generate(now: timestamp)
                 note.audioBlobID = blobID
                 try enqueueOutbox(
@@ -888,7 +895,8 @@ public actor SyncEngine {
                 profile.id = trimmedUserID
             }
             if profile.recordVersion == 0 {
-                let hasIdentity = !profile.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let hasIdentity =
+                    !profile.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     || profile.roleHeadline != nil
                     || profile.bio != nil
                     || !profile.focusSkillNames.isEmpty
@@ -896,9 +904,10 @@ public actor SyncEngine {
                     || profile.avatarLocalPath != nil
                 if hasIdentity {
                     if let localAvatar = profile.avatarLocalPath,
-                       !localAvatar.isEmpty,
-                       fileManager.fileExists(atPath: localAvatar),
-                       profile.avatarBlobID == nil {
+                        !localAvatar.isEmpty,
+                        fileManager.fileExists(atPath: localAvatar),
+                        profile.avatarBlobID == nil
+                    {
                         let blobID = UUIDv7.generate(now: timestamp)
                         profile.avatarBlobID = blobID
                         try enqueueOutbox(
@@ -1011,7 +1020,8 @@ public actor SyncEngine {
         do {
             let audioPaths = try modelContext.fetch(FetchDescriptor<LocalNote>()).compactMap(\.localAudioPath)
             let coverPaths = try modelContext.fetch(FetchDescriptor<LocalBook>()).compactMap(\.customCoverLocalPath)
-            let avatarPaths = try modelContext.fetch(FetchDescriptor<LocalReaderProfile>()).compactMap(\.avatarLocalPath)
+            let avatarPaths = try modelContext.fetch(FetchDescriptor<LocalReaderProfile>()).compactMap(
+                \.avatarLocalPath)
 
             try modelContext.delete(model: LocalBook.self)
             try modelContext.delete(model: LocalSkill.self)
@@ -1042,8 +1052,9 @@ public actor SyncEngine {
 
         // Keep local mutations queued safely whenever the E2EE vault is locked or not yet configured.
         guard let credentials = await vaultCredentialsProvider(),
-              credentials.masterKey.count == VaultCrypto.masterKeyByteCount,
-              !credentials.userID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            credentials.masterKey.count == VaultCrypto.masterKeyByteCount,
+            !credentials.userID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
             return SyncReport(
                 flushedCount: 0,
                 pulledPages: 0,

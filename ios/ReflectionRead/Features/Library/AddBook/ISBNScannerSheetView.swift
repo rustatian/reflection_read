@@ -98,7 +98,8 @@ struct ISBNScannerSheetView: View {
 
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
-            availability = DataScannerViewController.isAvailable
+            availability =
+                DataScannerViewController.isAvailable
                 ? .ready
                 : .unavailable("Camera scanner is currently unavailable on this device.", opensSettings: false)
 
@@ -107,11 +108,14 @@ struct ISBNScannerSheetView: View {
             if granted && DataScannerViewController.isAvailable {
                 availability = .ready
             } else {
-                availability = .unavailable("Allow camera access in Settings to scan book ISBN barcodes.", opensSettings: true)
+                availability = .unavailable(
+                    "Allow camera access in Settings to scan book ISBN barcodes.", opensSettings: true)
             }
 
         case .denied, .restricted:
-            availability = .unavailable("Camera access is disabled. Allow camera access in Settings or enter the ISBN manually.", opensSettings: true)
+            availability = .unavailable(
+                "Camera access is disabled. Allow camera access in Settings or enter the ISBN manually.",
+                opensSettings: true)
 
         @unknown default:
             availability = .unavailable("Camera scanner is currently unavailable on this device.", opensSettings: false)
@@ -206,8 +210,9 @@ private struct ISBNDataScannerRepresentable: UIViewControllerRepresentable {
             guard !didEmit else { return }
             for item in items {
                 if case let .barcode(barcode) = item,
-                   let payload = barcode.payloadStringValue,
-                   let isbn = BookFormValidator.normalizedISBN(from: payload) {
+                    let payload = barcode.payloadStringValue,
+                    let isbn = BookFormValidator.normalizedISBN(from: payload)
+                {
                     didEmit = true
                     scanner.stopScanning()
                     onRecognizedCode(isbn)

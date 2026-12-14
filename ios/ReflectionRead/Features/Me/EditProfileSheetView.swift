@@ -69,11 +69,13 @@ struct EditProfileSheetView: View {
                             .font(.caption)
                             .foregroundStyle(palette.textSecondary)
 
-                        TextField("What themes or questions bring you to non-fiction books?", text: $bio, axis: .vertical)
-                            .font(AppTypography.body)
-                            .foregroundStyle(palette.textPrimary)
-                            .accessibilityLabel("About me")
-                            .lineLimit(4...8)
+                        TextField(
+                            "What themes or questions bring you to non-fiction books?", text: $bio, axis: .vertical
+                        )
+                        .font(AppTypography.body)
+                        .foregroundStyle(palette.textPrimary)
+                        .accessibilityLabel("About me")
+                        .lineLimit(4...8)
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)

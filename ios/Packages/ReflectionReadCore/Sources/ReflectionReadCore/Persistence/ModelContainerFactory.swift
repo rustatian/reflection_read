@@ -40,7 +40,7 @@ public enum ModelContainerFactory: Sendable {
         )
 
         #if os(iOS)
-        try? FileManager.default.setAttributes(dataProtectionAttributes(), ofItemAtPath: targetURL.path)
+            try? FileManager.default.setAttributes(dataProtectionAttributes(), ofItemAtPath: targetURL.path)
         #endif
         return container
     }
@@ -52,16 +52,17 @@ public enum ModelContainerFactory: Sendable {
             appropriateFor: nil,
             create: true
         )
-        return appSupport
+        return
+            appSupport
             .appending(path: "ReflectionRead", directoryHint: .isDirectory)
             .appending(path: "reflection_read.store", directoryHint: .notDirectory)
     }
 
     private static func dataProtectionAttributes() -> [FileAttributeKey: Any] {
         #if os(iOS)
-        return [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+            return [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
         #else
-        return [:]
+            return [:]
         #endif
     }
 }

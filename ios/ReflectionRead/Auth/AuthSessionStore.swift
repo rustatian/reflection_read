@@ -69,15 +69,18 @@ final class AuthSessionStore {
 
     func signInWithApple(_ payload: AppleSignInPayload) async {
         let localDisplayName = payload.displayName
-        await performSignIn(onAuthenticated: { profile in
-            await self.onSeedInitialProfile?(profile.id, localDisplayName)
-        }) { () async throws(AuthError) in
-            try await self.authClient.signInWithApple(
-                idToken: payload.idToken,
-                authorizationCode: payload.authorizationCode,
-                rawNonce: payload.rawNonce
-            )
-        }
+        await performSignIn(
+            onAuthenticated: { profile in
+                await self.onSeedInitialProfile?(profile.id, localDisplayName)
+            },
+            { () async throws(AuthError) in
+                try await self.authClient.signInWithApple(
+                    idToken: payload.idToken,
+                    authorizationCode: payload.authorizationCode,
+                    rawNonce: payload.rawNonce
+                )
+            }
+        )
     }
 
     func signInWithGoogle(_ payload: GoogleSignInPayload) async {

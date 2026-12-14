@@ -64,7 +64,8 @@ public struct KeychainVaultKeyStore: VaultKeyStore {
     }
 
     private func upsertKey(_ data: Data, account: String, synchronizable: Bool) throws(VaultError) {
-        let accessible: CFString = synchronizable
+        let accessible: CFString =
+            synchronizable
             ? kSecAttrAccessibleAfterFirstUnlock
             : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
 
@@ -116,9 +117,9 @@ public struct KeychainVaultKeyStore: VaultKeyStore {
             kSecAttrSynchronizable as String: synchronizable ? kCFBooleanTrue! : kCFBooleanFalse!,
         ]
         #if os(macOS)
-        if synchronizable {
-            query[kSecUseDataProtectionKeychain as String] = kCFBooleanTrue!
-        }
+            if synchronizable {
+                query[kSecUseDataProtectionKeychain as String] = kCFBooleanTrue!
+            }
         #endif
         return query
     }

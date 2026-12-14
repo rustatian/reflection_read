@@ -228,7 +228,9 @@ struct EncryptedRecordCodecTests {
 
     @Test("Decodes unknown future entity types safely without throwing")
     func decodesUnknownFutureEntityTypeSafely() throws {
-        let futureJSON = Data(#"{"schema_version":2,"entity_type":"future_widget","updated_at":"2026-12-05T12:00:00.000Z","payload":{"foo":"bar"}}"#.utf8)
+        let futureJSON = Data(
+            #"{"schema_version":2,"entity_type":"future_widget","updated_at":"2026-12-05T12:00:00.000Z","payload":{"foo":"bar"}}"#
+                .utf8)
         let ciphertext = try VaultCrypto.encryptRecord(
             futureJSON,
             masterKey: Self.masterKey,
@@ -282,7 +284,9 @@ struct EncryptedRecordCodecTests {
 
     @Test("Decodes legacy note payload lacking ai_summary as nil")
     func decodesLegacyNotePayloadWithoutAISummary() throws {
-        let legacyJSON = Data(#"{"schema_version":1,"entity_type":"note","updated_at":"2026-12-05T12:00:00.000Z","payload":{"id":"01950000-0000-7000-8000-000000000003","user_book_id":"01950000-0000-7000-8000-000000000010","kind":"text","content":"Legacy note text","waveform_peaks":[],"transcription_status":"ready","created_at":"2026-12-05T12:00:00.000Z"}}"#.utf8)
+        let legacyJSON = Data(
+            #"{"schema_version":1,"entity_type":"note","updated_at":"2026-12-05T12:00:00.000Z","payload":{"id":"01950000-0000-7000-8000-000000000003","user_book_id":"01950000-0000-7000-8000-000000000010","kind":"text","content":"Legacy note text","waveform_peaks":[],"transcription_status":"ready","created_at":"2026-12-05T12:00:00.000Z"}}"#
+                .utf8)
         let ciphertext = try VaultCrypto.encryptRecord(
             legacyJSON,
             masterKey: Self.masterKey,

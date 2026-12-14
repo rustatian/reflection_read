@@ -20,13 +20,19 @@ actor FakeAPIClient: APIClientProtocol {
 
     init(
         pushRecordsHandler: (@Sendable ([PushRecordItemDTO]) async throws(APIError) -> PushRecordsResultDTO)? = nil,
-        pullRecordsHandler: @escaping @Sendable (Int64, Int) async throws(APIError) -> PullRecordsPageDTO = { cursor, _ in
-            PullRecordsPageDTO(nextCursor: cursor, hasMore: false, serverTime: Date(timeIntervalSince1970: 1_800_000_000))
+        pullRecordsHandler: @escaping @Sendable (Int64, Int) async throws(APIError) -> PullRecordsPageDTO = {
+            cursor, _ in
+            PullRecordsPageDTO(
+                nextCursor: cursor, hasMore: false, serverTime: Date(timeIntervalSince1970: 1_800_000_000))
         },
-        initBlobUploadHandler: @escaping @Sendable (String, Int64) async throws(APIError) -> SignedUploadInfo = { blobID, sizeBytes in
+        initBlobUploadHandler: @escaping @Sendable (String, Int64) async throws(APIError) -> SignedUploadInfo = {
+            blobID, sizeBytes in
             SignedUploadInfo(
                 objectKey: "users/01950000-0000-7000-8000-000000000099/blobs/\(blobID).enc",
-                uploadURL: URL(string: "https://storage.googleapis.com/reflection-read-user-media/users/u1/blobs/\(blobID).enc?sig=test")!,
+                uploadURL: URL(
+                    string:
+                        "https://storage.googleapis.com/reflection-read-user-media/users/u1/blobs/\(blobID).enc?sig=test"
+                )!,
                 uploadHeaders: [
                     "Content-Type": "application/octet-stream",
                     "x-goog-content-length-range": "\(sizeBytes),\(sizeBytes)",
@@ -35,30 +41,34 @@ actor FakeAPIClient: APIClientProtocol {
                 maxBytes: sizeBytes
             )
         },
-        getBlobDownloadURLHandler: @escaping @Sendable (String) async throws(APIError) -> SignedBlobDownloadURL = { blobID in
+        getBlobDownloadURLHandler: @escaping @Sendable (String) async throws(APIError) -> SignedBlobDownloadURL = {
+            blobID in
             SignedBlobDownloadURL(
-                downloadURL: URL(string: "https://storage.googleapis.com/reflection-read-user-media/users/u1/blobs/\(blobID).enc?dl=1")!,
+                downloadURL: URL(
+                    string:
+                        "https://storage.googleapis.com/reflection-read-user-media/users/u1/blobs/\(blobID).enc?dl=1")!,
                 expiresAt: Date(timeIntervalSince1970: 1_800_000_900)
             )
         },
         deleteBlobHandler: @escaping @Sendable (String) async throws(APIError) -> Void = { _ in }
     ) {
-        self.pushRecordsHandler = pushRecordsHandler ?? { items in
-            let now = Date(timeIntervalSince1970: 1_800_000_050)
-            var seq: Int64 = 100
-            let committed = items.map { item -> EncryptedRecordDTO in
-                seq += 1
-                return EncryptedRecordDTO(
-                    recordID: item.recordID,
-                    version: item.version,
-                    ciphertext: item.ciphertext,
-                    updatedAt: now,
-                    deletedAt: item.deleted ? now : nil,
-                    syncSeq: seq
-                )
+        self.pushRecordsHandler =
+            pushRecordsHandler ?? { items in
+                let now = Date(timeIntervalSince1970: 1_800_000_050)
+                var seq: Int64 = 100
+                let committed = items.map { item -> EncryptedRecordDTO in
+                    seq += 1
+                    return EncryptedRecordDTO(
+                        recordID: item.recordID,
+                        version: item.version,
+                        ciphertext: item.ciphertext,
+                        updatedAt: now,
+                        deletedAt: item.deleted ? now : nil,
+                        syncSeq: seq
+                    )
+                }
+                return PushRecordsResultDTO(nextCursor: seq, committed: committed, conflicts: [], serverTime: now)
             }
-            return PushRecordsResultDTO(nextCursor: seq, committed: committed, conflicts: [], serverTime: now)
-        }
         self.pullRecordsHandler = pullRecordsHandler
         self.initBlobUploadHandler = initBlobUploadHandler
         self.getBlobDownloadURLHandler = getBlobDownloadURLHandler

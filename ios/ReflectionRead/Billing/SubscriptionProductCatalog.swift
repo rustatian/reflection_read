@@ -59,7 +59,9 @@ enum SubscriptionProductCatalog {
     ]
 
     static func period(for productID: String) -> SubscriptionPlanPeriod {
-        if productID == annualProductID || productID.localizedCaseInsensitiveContains("annual") || productID.localizedCaseInsensitiveContains("yearly") {
+        if productID == annualProductID || productID.localizedCaseInsensitiveContains("annual")
+            || productID.localizedCaseInsensitiveContains("yearly")
+        {
             return .annual
         }
         return .monthly
@@ -92,15 +94,17 @@ enum SubscriptionProductCatalog {
     static func applyAnnualSavingsBadges(to plans: [SubscriptionPlan]) -> [SubscriptionPlan] {
         let monthlyPrice = plans.first(where: { $0.period == .monthly })?.decimalPrice
         let annualPrice = plans.first(where: { $0.period == .annual })?.decimalPrice
-        let savingsBadge: String? = if let monthlyPrice, let annualPrice,
-            let percent = annualSavingsPercent(monthlyPrice: monthlyPrice, annualPrice: annualPrice)
-        {
-            "Save \(percent)%"
-        } else {
-            nil
-        }
+        let savingsBadge: String? =
+            if let monthlyPrice, let annualPrice,
+                let percent = annualSavingsPercent(monthlyPrice: monthlyPrice, annualPrice: annualPrice)
+            {
+                "Save \(percent)%"
+            } else {
+                nil
+            }
 
-        return plans
+        return
+            plans
             .map { plan in
                 guard plan.period == .annual else { return plan }
                 return SubscriptionPlan(

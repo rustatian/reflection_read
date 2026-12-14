@@ -121,10 +121,14 @@ private struct VoiceRecorderActiveControlsView: View {
                         .frame(width: 8, height: 8)
                         .accessibilityHidden(true)
 
-                    Text("\(WaveformPeakSampler.formatDuration(elapsedSeconds)) / \(WaveformPeakSampler.formatDuration(WaveformPeakSampler.maxRecordingDurationSec))")
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(isNearLimit ? palette.destructive : palette.textPrimary)
-                        .accessibilityLabel("Recording time \(elapsedSeconds) seconds of \(WaveformPeakSampler.maxRecordingDurationSec) seconds")
+                    Text(
+                        "\(WaveformPeakSampler.formatDuration(elapsedSeconds)) / \(WaveformPeakSampler.formatDuration(WaveformPeakSampler.maxRecordingDurationSec))"
+                    )
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(isNearLimit ? palette.destructive : palette.textPrimary)
+                    .accessibilityLabel(
+                        "Recording time \(elapsedSeconds) seconds of \(WaveformPeakSampler.maxRecordingDurationSec) seconds"
+                    )
                 }
 
                 WaveformBarsView(

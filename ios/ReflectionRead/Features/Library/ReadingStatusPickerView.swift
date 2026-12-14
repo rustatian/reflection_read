@@ -22,7 +22,8 @@ struct ReadingStatusPickerView: View {
 
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
-        let layout = dynamicTypeSize >= .xxLarge
+        let layout =
+            dynamicTypeSize >= .xxLarge
             ? AnyLayout(VStackLayout(spacing: 8))
             : AnyLayout(HStackLayout(spacing: 8))
 
@@ -42,7 +43,10 @@ struct ReadingStatusPickerView: View {
                         .frame(minHeight: 44)
                         .background {
                             Capsule()
-                                .fill(isSelected ? AnyShapeStyle(palette.accentGradient) : AnyShapeStyle(palette.surfaceSecondary))
+                                .fill(
+                                    isSelected
+                                        ? AnyShapeStyle(palette.accentGradient)
+                                        : AnyShapeStyle(palette.surfaceSecondary))
                         }
                 }
                 .buttonStyle(.plain)

@@ -61,7 +61,8 @@ enum InsightsLocalCalculator {
         let totalPages = activeBooks.reduce(0) { sum, book in
             let pages = pagesRead(for: book)
             guard pages > 0 else { return sum }
-            guard matchesPeriod(date: pagesDate(for: book), period: period, year: year, now: now, calendar: calendar) else {
+            guard matchesPeriod(date: pagesDate(for: book), period: period, year: year, now: now, calendar: calendar)
+            else {
                 return sum
             }
             return sum + pages
@@ -77,7 +78,8 @@ enum InsightsLocalCalculator {
 
         let periodEngagedBooks = activeBooks.filter { book in
             (book.status == .read || book.status == .reading)
-                && matchesPeriod(date: timelineDate(for: book), period: period, year: year, now: now, calendar: calendar)
+                && matchesPeriod(
+                    date: timelineDate(for: book), period: period, year: year, now: now, calendar: calendar)
         }
 
         let themes = computeThemes(for: periodEngagedBooks)
@@ -124,7 +126,8 @@ enum InsightsLocalCalculator {
             return (date, entry)
         }
 
-        return matching
+        return
+            matching
             .sorted { lhs, rhs in
                 if lhs.date != rhs.date {
                     return lhs.date > rhs.date

@@ -235,7 +235,7 @@ struct AskMyNotesTests {
         HistoryTrimCase(
             name: "clips multi-scalar emoji turn using unicode scalar count",
             turns: [
-                StatelessChatTurnInput(role: .user, content: String(repeating: "👨‍👩‍👧‍👦", count: 4)),
+                StatelessChatTurnInput(role: .user, content: String(repeating: "👨‍👩‍👧‍👦", count: 4))
             ],
             maxTurns: 8,
             maxTurnChars: 14,

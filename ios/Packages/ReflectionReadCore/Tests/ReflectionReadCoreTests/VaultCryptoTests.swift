@@ -337,7 +337,8 @@ struct VaultCryptoTests {
         BlobChunkCase(name: "multi_chunk", byteCount: 15_000),
     ]
 
-    @Test("Streaming file encryption round-trips empty, exact-boundary, and multi-chunk files", arguments: blobChunkCases)
+    @Test(
+        "Streaming file encryption round-trips empty, exact-boundary, and multi-chunk files", arguments: blobChunkCases)
     private func streamingFileRoundTripAndErrorCleanup(_ tc: BlobChunkCase) throws {
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("vault-blob-tests-\(UUID().uuidString)", isDirectory: true)

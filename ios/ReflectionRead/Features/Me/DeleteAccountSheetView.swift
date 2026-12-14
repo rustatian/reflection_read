@@ -30,10 +30,12 @@ struct DeleteAccountSheetView: View {
                             .foregroundStyle(palette.textPrimary)
                     }
 
-                    Text("This permanently deletes your Reflection Read account, library books, text and voice notes, audio files, reflections, reading insights, and sessions from both our servers and this iPhone. This action cannot be undone.")
-                        .font(AppTypography.subheadline)
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        "This permanently deletes your Reflection Read account, library books, text and voice notes, audio files, reflections, reading insights, and sessions from both our servers and this iPhone. This action cannot be undone."
+                    )
+                    .font(AppTypography.subheadline)
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
 
                     if isActivePro {
                         VStack(alignment: .leading, spacing: 10) {
@@ -41,10 +43,12 @@ struct DeleteAccountSheetView: View {
                                 .font(AppTypography.cardTitle)
                                 .foregroundStyle(palette.textPrimary)
 
-                            Text("Deleting your Reflection Read account does not cancel your Apple App Store subscription. Manage or cancel your subscription in App Store settings to avoid future renewals.")
-                                .font(AppTypography.footnote)
-                                .foregroundStyle(palette.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                            Text(
+                                "Deleting your Reflection Read account does not cancel your Apple App Store subscription. Manage or cancel your subscription in App Store settings to avoid future renewals."
+                            )
+                            .font(AppTypography.footnote)
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
 
                             Button("Manage subscription in App Store") {
                                 showManageSubscriptions = true

@@ -32,7 +32,9 @@ struct GoogleSignInCoordinator {
             return GoogleSignInPayload(idToken: idToken, rawNonce: nonce.rawValue)
         } catch let authError as AuthError {
             throw authError
-        } catch let nsError as NSError where nsError.domain == kGIDSignInErrorDomain && nsError.code == GIDSignInError.canceled.rawValue {
+        } catch let nsError as NSError
+            where nsError.domain == kGIDSignInErrorDomain && nsError.code == GIDSignInError.canceled.rawValue
+        {
             throw .cancelled
         } catch {
             throw .unavailable("Sign in with Google could not be completed.")
@@ -40,13 +42,15 @@ struct GoogleSignInCoordinator {
     }
 
     private static func topViewController() -> UIViewController? {
-        let activeScene = UIApplication.shared.connectedScenes
+        let activeScene =
+            UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive }
             ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
 
-        guard var controller = activeScene?.windows.first(where: \.isKeyWindow)?.rootViewController
-            ?? activeScene?.windows.first?.rootViewController
+        guard
+            var controller = activeScene?.windows.first(where: \.isKeyWindow)?.rootViewController
+                ?? activeScene?.windows.first?.rootViewController
         else {
             return nil
         }

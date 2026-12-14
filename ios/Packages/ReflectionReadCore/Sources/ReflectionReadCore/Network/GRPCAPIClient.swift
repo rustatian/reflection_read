@@ -197,7 +197,8 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
         return try requireNonEmpty(response.transcript, emptyMessage: "Received an empty transcript from the server.")
     }
 
-    public func generateReflection(_ input: GenerateReflectionInput) async throws(APIError) -> StatelessReflectionResult {
+    public func generateReflection(_ input: GenerateReflectionInput) async throws(APIError) -> StatelessReflectionResult
+    {
         let request = Reflectionread_V1_GenerateReflectionRequest.with {
             $0.profile = Reflectionread_V1_StatelessReaderProfile.with { p in
                 p.displayName = input.profile.displayName
@@ -267,10 +268,12 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
             let client = Reflectionread_V1_AiService.Client(wrapping: grpcClient)
             return try await client.generateInsight(request, options: options)
         }
-        return try requireNonEmpty(response.keyInsight, emptyMessage: "Received an empty reading insight from the server.")
+        return try requireNonEmpty(
+            response.keyInsight, emptyMessage: "Received an empty reading insight from the server.")
     }
 
-    public func suggestBookSkills(title: String, author: String, subjects: [String]) async throws(APIError) -> [String] {
+    public func suggestBookSkills(title: String, author: String, subjects: [String]) async throws(APIError) -> [String]
+    {
         let request = Reflectionread_V1_SuggestBookSkillsRequest.with {
             $0.title = title
             $0.author = author

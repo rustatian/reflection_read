@@ -11,9 +11,10 @@ enum GRPCTransportRunner {
             target: endpoint.resolvableTarget,
             transportSecurity: endpoint.usesTLS ? .tls : .plaintext
         )
-        let interceptors: [any ClientInterceptor] = accessToken.map {
-            [BearerAuthClientInterceptor(accessToken: $0)]
-        } ?? []
+        let interceptors: [any ClientInterceptor] =
+            accessToken.map {
+                [BearerAuthClientInterceptor(accessToken: $0)]
+            } ?? []
         return try await withGRPCClient(
             transport: transport,
             interceptors: interceptors

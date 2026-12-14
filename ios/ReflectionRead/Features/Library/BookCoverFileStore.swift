@@ -97,26 +97,29 @@ struct BookCoverFileStore: Sendable {
         compressionQuality: CGFloat = 0.82
     ) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let cgImage = createThumbnailCGImage(
-                  from: source,
-                  maxPixelSize: Int(maxDimension),
-                  cacheImmediately: false
-              ) else {
+            let cgImage = createThumbnailCGImage(
+                from: source,
+                maxPixelSize: Int(maxDimension),
+                cacheImmediately: false
+            )
+        else {
             return nil
         }
 
         let output = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(
-            output,
-            UTType.jpeg.identifier as CFString,
-            1,
-            nil
-        ) else {
+        guard
+            let destination = CGImageDestinationCreateWithData(
+                output,
+                UTType.jpeg.identifier as CFString,
+                1,
+                nil
+            )
+        else {
             return nil
         }
 
         let properties: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: compressionQuality,
+            kCGImageDestinationLossyCompressionQuality: compressionQuality
         ]
         CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else {
@@ -153,18 +156,21 @@ struct BookCoverFileStore: Sendable {
 
         let cachedURL = cachedFileURL(for: remoteURL)
         if let cachedURL,
-           let image = Self.decodeThumbnail(at: cachedURL, maxPixelSize: boundedPixelSize) {
+            let image = Self.decodeThumbnail(at: cachedURL, maxPixelSize: boundedPixelSize)
+        {
             memoryCache.insert(image, forSourceKey: remoteKey, maxPixelSize: boundedPixelSize)
             return image
         }
 
         guard !Task.isCancelled else { return nil }
-        guard let data = await remoteDownloadCoordinator.download(
-            remoteURL: remoteURL,
-            cacheKey: remoteKey,
-            destinationURL: cachedURL,
-            session: urlSession
-        ) else {
+        guard
+            let data = await remoteDownloadCoordinator.download(
+                remoteURL: remoteURL,
+                cacheKey: remoteKey,
+                destinationURL: cachedURL,
+                session: urlSession
+            )
+        else {
             return nil
         }
 
@@ -188,18 +194,21 @@ struct BookCoverFileStore: Sendable {
 
     private nonisolated static func decodeThumbnail(at fileURL: URL, maxPixelSize: Int) -> UIImage? {
         guard FileManager.default.fileExists(atPath: fileURL.path),
-              let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else {
+            let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil)
+        else {
             return nil
         }
         return createThumbnail(from: source, maxPixelSize: maxPixelSize)
     }
 
     private nonisolated static func createThumbnail(from source: CGImageSource, maxPixelSize: Int) -> UIImage? {
-        guard let cgImage = createThumbnailCGImage(
-            from: source,
-            maxPixelSize: maxPixelSize,
-            cacheImmediately: true
-        ) else {
+        guard
+            let cgImage = createThumbnailCGImage(
+                from: source,
+                maxPixelSize: maxPixelSize,
+                cacheImmediately: true
+            )
+        else {
             return nil
         }
         return UIImage(cgImage: cgImage)
@@ -503,15 +512,17 @@ private actor RemoteCoverDownloadCoordinator {
             request.timeoutInterval = 15
             let (data, response) = try await session.data(for: request)
             guard !Task.isCancelled,
-                  let http = response as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode),
-                  let source = CGImageSourceCreateWithData(data as CFData, nil),
-                  CGImageSourceGetCount(source) > 0,
-                  CGImageSourceCopyPropertiesAtIndex(source, 0, nil) != nil else {
+                let http = response as? HTTPURLResponse,
+                (200...299).contains(http.statusCode),
+                let source = CGImageSourceCreateWithData(data as CFData, nil),
+                CGImageSourceGetCount(source) > 0,
+                CGImageSourceCopyPropertiesAtIndex(source, 0, nil) != nil
+            else {
                 return nil
             }
             if let destinationURL {
-                try? data.write(to: destinationURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                try? data.write(
+                    to: destinationURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                 try? LocalMediaFileProtection.apply(to: destinationURL)
             }
             return data

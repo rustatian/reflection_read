@@ -33,10 +33,12 @@ struct VaultUnlockSheetView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
-                    Text("Enter your 56-character Recovery Key to restore access to your encrypted library and voice recordings on this device.")
-                        .font(AppTypography.subheadline)
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        "Enter your 56-character Recovery Key to restore access to your encrypted library and voice recordings on this device."
+                    )
+                    .font(AppTypography.subheadline)
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
 
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Recovery Key")

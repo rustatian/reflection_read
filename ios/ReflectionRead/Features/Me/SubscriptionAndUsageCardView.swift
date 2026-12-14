@@ -20,7 +20,8 @@ struct SubscriptionAndUsageCardView: View {
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
         let isPro = entitlement.isActivePro(at: Date())
-        let isBillingBusy = billingCoordinator.isRestoring
+        let isBillingBusy =
+            billingCoordinator.isRestoring
             || billingCoordinator.isPurchasing
             || billingCoordinator.isRedeemingOfferCode
 
@@ -39,7 +40,8 @@ struct SubscriptionAndUsageCardView: View {
                     .padding(.vertical, 5)
                     .background {
                         Capsule()
-                            .fill(isPro ? AnyShapeStyle(palette.accentGradient) : AnyShapeStyle(palette.surfaceSecondary))
+                            .fill(
+                                isPro ? AnyShapeStyle(palette.accentGradient) : AnyShapeStyle(palette.surfaceSecondary))
                     }
             }
 
@@ -105,7 +107,8 @@ struct SubscriptionAndUsageCardView: View {
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(isBillingBusy)
 
-                let actionsLayout = dynamicTypeSize.isAccessibilitySize
+                let actionsLayout =
+                    dynamicTypeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(spacing: 4))
                     : AnyLayout(HStackLayout(spacing: 12))
                 actionsLayout {
@@ -160,7 +163,8 @@ private struct QuotaUsageRow: View {
 
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
-        let layout = dynamicTypeSize.isAccessibilitySize
+        let layout =
+            dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout())
 

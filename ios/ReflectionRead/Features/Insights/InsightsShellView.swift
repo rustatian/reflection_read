@@ -34,32 +34,32 @@ struct InsightsShellView: View {
     @State private var activeError: AppErrorPresentation?
 
     #if DEBUG
-    init(
-        syncCoordinator: AppSyncCoordinator?,
-        hasAIConsent: Bool = true,
-        onRequestAIConsent: @escaping () -> Void = {},
-        onUpgradeToPro: @escaping (String?) -> Void = { _ in },
-        previewOpensTimeline: Bool = false
-    ) {
-        self.syncCoordinator = syncCoordinator
-        self.hasAIConsent = hasAIConsent
-        self.onRequestAIConsent = onRequestAIConsent
-        self.onUpgradeToPro = onUpgradeToPro
-        _navigationPath = State(initialValue: previewOpensTimeline ? [.timeline] : [])
-    }
+        init(
+            syncCoordinator: AppSyncCoordinator?,
+            hasAIConsent: Bool = true,
+            onRequestAIConsent: @escaping () -> Void = {},
+            onUpgradeToPro: @escaping (String?) -> Void = { _ in },
+            previewOpensTimeline: Bool = false
+        ) {
+            self.syncCoordinator = syncCoordinator
+            self.hasAIConsent = hasAIConsent
+            self.onRequestAIConsent = onRequestAIConsent
+            self.onUpgradeToPro = onUpgradeToPro
+            _navigationPath = State(initialValue: previewOpensTimeline ? [.timeline] : [])
+        }
     #else
-    init(
-        syncCoordinator: AppSyncCoordinator?,
-        hasAIConsent: Bool = true,
-        onRequestAIConsent: @escaping () -> Void = {},
-        onUpgradeToPro: @escaping (String?) -> Void = { _ in }
-    ) {
-        self.syncCoordinator = syncCoordinator
-        self.hasAIConsent = hasAIConsent
-        self.onRequestAIConsent = onRequestAIConsent
-        self.onUpgradeToPro = onUpgradeToPro
-        _navigationPath = State(initialValue: [])
-    }
+        init(
+            syncCoordinator: AppSyncCoordinator?,
+            hasAIConsent: Bool = true,
+            onRequestAIConsent: @escaping () -> Void = {},
+            onUpgradeToPro: @escaping (String?) -> Void = { _ in }
+        ) {
+            self.syncCoordinator = syncCoordinator
+            self.hasAIConsent = hasAIConsent
+            self.onRequestAIConsent = onRequestAIConsent
+            self.onUpgradeToPro = onUpgradeToPro
+            _navigationPath = State(initialValue: [])
+        }
     #endif
 
     private var currentYear: Int {
@@ -138,7 +138,10 @@ struct InsightsShellView: View {
                             .frame(minHeight: 44)
                             .background {
                                 Capsule()
-                                    .fill(isSelected ? AnyShapeStyle(palette.accentGradient) : AnyShapeStyle(palette.surfaceSecondary))
+                                    .fill(
+                                        isSelected
+                                            ? AnyShapeStyle(palette.accentGradient)
+                                            : AnyShapeStyle(palette.surfaceSecondary))
                             }
                     }
                     .buttonStyle(.plain)
@@ -280,10 +283,12 @@ struct InsightsShellView: View {
                     .buttonStyle(.plain)
                 }
             } else if !hasAIConsent {
-                Text("Enable AI consent to generate personalized key reading insights across your books and reflections.")
-                    .font(AppTypography.subheadline)
-                    .foregroundStyle(palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(
+                    "Enable AI consent to generate personalized key reading insights across your books and reflections."
+                )
+                .font(AppTypography.subheadline)
+                .foregroundStyle(palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
 
                 Button("Enable AI insights") {
                     onRequestAIConsent()
@@ -306,10 +311,12 @@ struct InsightsShellView: View {
                     }
 
                 case .insufficientData:
-                    Text("Record notes and generate a reflection on at least one book in this period to unlock a personalized key insight.")
-                        .font(AppTypography.subheadline)
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        "Record notes and generate a reflection on at least one book in this period to unlock a personalized key insight."
+                    )
+                    .font(AppTypography.subheadline)
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 case .failed:
                     InlineErrorBannerView(
@@ -326,10 +333,12 @@ struct InsightsShellView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                Text("As you add books and complete reflections, your reading themes, yearly timeline, and key insights appear here.")
-                    .font(AppTypography.subheadline)
-                    .foregroundStyle(palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(
+                    "As you add books and complete reflections, your reading themes, yearly timeline, and key insights appear here."
+                )
+                .font(AppTypography.subheadline)
+                .foregroundStyle(palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(18)

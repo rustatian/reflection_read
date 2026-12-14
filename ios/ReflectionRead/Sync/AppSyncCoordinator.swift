@@ -394,8 +394,9 @@ final class AppSyncCoordinator {
 
     nonisolated func resolveVaultCredentials() -> VaultSyncCredentials? {
         guard let userID = activeUserID.withLock({ $0 }),
-              !userID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let stored = try? vaultKeyStore?.loadKey(for: userID) else {
+            !userID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            let stored = try? vaultKeyStore?.loadKey(for: userID)
+        else {
             return nil
         }
         return VaultSyncCredentials(userID: userID, masterKey: stored.masterKeyData)

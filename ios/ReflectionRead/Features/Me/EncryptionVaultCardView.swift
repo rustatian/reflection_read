@@ -54,24 +54,29 @@ struct EncryptionVaultCardView: View {
 
             case .needsSetup:
                 if isPro {
-                    Text("Set up a client-side encryption key so only your devices can decrypt your synced library and voice recordings.")
-                        .font(AppTypography.footnote)
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        "Set up a client-side encryption key so only your devices can decrypt your synced library and voice recordings."
+                    )
+                    .font(AppTypography.footnote)
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
 
                     Button("Set up encryption vault") {
                         vaultCoordinator.presentSheet(.setup)
                     }
                     .buttonStyle(SecondaryButtonStyle())
                 } else {
-                    Text("Your library stays private on this device. Upgrade to Pro for zero-knowledge E2EE cloud sync and 5 GB encrypted backup across devices.")
-                        .font(AppTypography.footnote)
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        "Your library stays private on this device. Upgrade to Pro for zero-knowledge E2EE cloud sync and 5 GB encrypted backup across devices."
+                    )
+                    .font(AppTypography.footnote)
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
 
                     Button("Upgrade to Pro") {
                         billingCoordinator.presentPaywall(
-                            reason: "Upgrade to Reflection Read Pro to enable end-to-end encrypted cloud sync and 5 GB media backup."
+                            reason:
+                                "Upgrade to Reflection Read Pro to enable end-to-end encrypted cloud sync and 5 GB media backup."
                         )
                     }
                     .buttonStyle(SecondaryButtonStyle())
@@ -98,10 +103,12 @@ struct EncryptionVaultCardView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
                 if !isPro {
-                    Text("Cloud sync uploads are paused until you renew Pro. Your existing encrypted backup remains readable.")
-                        .font(AppTypography.footnote)
-                        .foregroundStyle(palette.accent)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        "Cloud sync uploads are paused until you renew Pro. Your existing encrypted backup remains readable."
+                    )
+                    .font(AppTypography.footnote)
+                    .foregroundStyle(palette.accent)
+                    .fixedSize(horizontal: false, vertical: true)
 
                     Button("Renew Pro") {
                         billingCoordinator.presentPaywall(

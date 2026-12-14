@@ -78,16 +78,20 @@ struct E2EEOpacityTests {
         let quoteID = "01950000-0000-7000-8000-000000000904"
 
         try await deviceAEngine.updateProfileLocally(
-            UpdateMeMutation(displayName: sentinelProfileName, roleHeadline: .set("Staff Reader"), bio: .set(sentinelPolishNote)),
+            UpdateMeMutation(
+                displayName: sentinelProfileName, roleHeadline: .set("Staff Reader"), bio: .set(sentinelPolishNote)),
             userID: Self.userID
         )
         try await deviceAEngine.enqueueAvatarUploadLocally(userID: Self.userID, localFilePath: avatarURL.path)
         try await deviceAEngine.addBookLocally(
-            AddBookMutation(id: bookID, title: sentinelTitle, author: sentinelAuthor, pageCount: 300, currentPage: 120, status: .reading),
+            AddBookMutation(
+                id: bookID, title: sentinelTitle, author: sentinelAuthor, pageCount: 300, currentPage: 120,
+                status: .reading),
             coverUpload: BookCoverUploadMutation(userBookID: bookID, localFilePath: coverURL.path)
         )
         try await deviceAEngine.createTextNoteLocally(
-            CreateTextNoteMutation(id: textNoteID, userBookID: bookID, content: sentinelPolishNote, createdAt: Self.fixedNow)
+            CreateTextNoteMutation(
+                id: textNoteID, userBookID: bookID, content: sentinelPolishNote, createdAt: Self.fixedNow)
         )
         try await deviceAEngine.createVoiceNoteLocally(
             VoiceNoteUploadMutation(

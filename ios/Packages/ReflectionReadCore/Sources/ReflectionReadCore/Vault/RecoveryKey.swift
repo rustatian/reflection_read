@@ -33,11 +33,12 @@ public struct RecoveryKey: Sendable, Equatable {
             case "-", " ", "\t", "\n", "\r":
                 continue
             default:
-                let normalized: Character = switch scalar {
-                case "O": "0"
-                case "I", "L": "1"
-                default: scalar
-                }
+                let normalized: Character =
+                    switch scalar {
+                    case "O": "0"
+                    case "I", "L": "1"
+                    default: scalar
+                    }
                 guard let index = Self.crockfordAlphabet.firstIndex(of: normalized) else {
                     throw .invalidRecoveryKeyFormat
                 }

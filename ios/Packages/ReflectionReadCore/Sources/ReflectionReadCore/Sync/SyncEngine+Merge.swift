@@ -181,7 +181,9 @@ extension SyncEngine {
         pendingEntityKeys: Set<String>,
         onTombstone: (T) throws(APIError) -> Void = { _ in }
     ) throws(APIError) -> RemoteMergeDecision<T> {
-        if let existing, shouldSkipStaleRemote(localSyncSeq: existing.syncSeq, localVersion: existing.recordVersion, remote: record) {
+        if let existing,
+            shouldSkipStaleRemote(localSyncSeq: existing.syncSeq, localVersion: existing.recordVersion, remote: record)
+        {
             return .skip
         }
 
@@ -198,7 +200,9 @@ extension SyncEngine {
 
         let key = entityKey(entityType, id: record.recordID)
         if let existing, pendingEntityKeys.contains(key) {
-            let localWins = existing.deletedAt != nil ? existing.updatedAt >= envelope.updatedAt : existing.updatedAt > envelope.updatedAt
+            let localWins =
+                existing.deletedAt != nil
+                ? existing.updatedAt >= envelope.updatedAt : existing.updatedAt > envelope.updatedAt
             if localWins {
                 existing.recordVersion = max(existing.recordVersion, Int64(record.version))
                 existing.syncSeq = max(existing.syncSeq, record.syncSeq)
@@ -243,9 +247,10 @@ extension SyncEngine {
             _ = try prunePendingBlobUploads(blobID: existingBlobID)
         }
         if !inFlightOutboxEntityKeys.contains(key),
-           !blobInFlight,
-           let path = localPath,
-           !path.isEmpty {
+            !blobInFlight,
+            let path = localPath,
+            !path.isEmpty
+        {
             try? FileManager.default.removeItem(atPath: path)
             localPath = nil
         }
@@ -256,22 +261,25 @@ extension SyncEngine {
         switch payload.targetEntityType {
         case .book:
             if let book = try fetchBook(id: payload.targetEntityID),
-               book.deletedAt != nil || book.customCoverBlobID != payload.blobID,
-               book.customCoverLocalPath == payload.localFilePath {
+                book.deletedAt != nil || book.customCoverBlobID != payload.blobID,
+                book.customCoverLocalPath == payload.localFilePath
+            {
                 pathToDelete = book.customCoverLocalPath
                 book.customCoverLocalPath = nil
             }
         case .note:
             if let note = try fetchNote(id: payload.targetEntityID),
-               note.deletedAt != nil || note.audioBlobID != payload.blobID,
-               note.localAudioPath == payload.localFilePath {
+                note.deletedAt != nil || note.audioBlobID != payload.blobID,
+                note.localAudioPath == payload.localFilePath
+            {
                 pathToDelete = note.localAudioPath
                 note.localAudioPath = nil
             }
         case .profile:
             if let profile = try fetchProfileOrFirst(id: payload.targetEntityID),
-               profile.avatarBlobID != payload.blobID,
-               profile.avatarLocalPath == payload.localFilePath {
+                profile.avatarBlobID != payload.blobID,
+                profile.avatarLocalPath == payload.localFilePath
+            {
                 pathToDelete = profile.avatarLocalPath
                 profile.avatarLocalPath = nil
             }
@@ -336,11 +344,13 @@ extension SyncEngine {
             return nil
         }
 
-        let book = existingBook ?? {
-            let inserted = LocalBook(id: payload.id, title: payload.title, author: payload.author)
-            modelContext.insert(inserted)
-            return inserted
-        }()
+        let book =
+            existingBook
+            ?? {
+                let inserted = LocalBook(id: payload.id, title: payload.title, author: payload.author)
+                modelContext.insert(inserted)
+                return inserted
+            }()
 
         try reconcileSupersededLocalMedia(
             oldBlobID: book.customCoverBlobID,
@@ -399,15 +409,17 @@ extension SyncEngine {
         }
         guard case let .note(payload) = envelope.payload else { return nil }
 
-        let note = existingNote ?? {
-            let inserted = LocalNote(
-                id: payload.id,
-                userBookID: payload.userBookID,
-                kind: NoteKindValue(rawValue: payload.kindRaw) ?? .unspecified
-            )
-            modelContext.insert(inserted)
-            return inserted
-        }()
+        let note =
+            existingNote
+            ?? {
+                let inserted = LocalNote(
+                    id: payload.id,
+                    userBookID: payload.userBookID,
+                    kind: NoteKindValue(rawValue: payload.kindRaw) ?? .unspecified
+                )
+                modelContext.insert(inserted)
+                return inserted
+            }()
 
         let contentChanged = existingNote == nil || note.content != payload.content
         let preservedContentUpdatedAt = note.contentUpdatedAt ?? note.updatedAt
@@ -461,11 +473,13 @@ extension SyncEngine {
         )
         guard case let .apply(existing) = decision, case let .reflection(payload) = envelope.payload else { return }
 
-        let reflection = existing ?? {
-            let inserted = LocalReflection(id: payload.id, userBookID: payload.userBookID)
-            modelContext.insert(inserted)
-            return inserted
-        }()
+        let reflection =
+            existing
+            ?? {
+                let inserted = LocalReflection(id: payload.id, userBookID: payload.userBookID)
+                modelContext.insert(inserted)
+                return inserted
+            }()
 
         reflection.userBookID = payload.userBookID
         reflection.version = payload.version
@@ -501,11 +515,13 @@ extension SyncEngine {
         )
         guard case let .apply(existing) = decision, case let .action(payload) = envelope.payload else { return }
 
-        let action = existing ?? {
-            let inserted = LocalReflectionAction(id: payload.id, userBookID: payload.userBookID, text: payload.text)
-            modelContext.insert(inserted)
-            return inserted
-        }()
+        let action =
+            existing
+            ?? {
+                let inserted = LocalReflectionAction(id: payload.id, userBookID: payload.userBookID, text: payload.text)
+                modelContext.insert(inserted)
+                return inserted
+            }()
 
         action.userBookID = payload.userBookID
         action.reflectionID = payload.reflectionID
@@ -538,11 +554,13 @@ extension SyncEngine {
         )
         guard case let .apply(existing) = decision, case let .quote(payload) = envelope.payload else { return }
 
-        let quote = existing ?? {
-            let inserted = LocalQuote(id: payload.id, userBookID: payload.userBookID, text: payload.text)
-            modelContext.insert(inserted)
-            return inserted
-        }()
+        let quote =
+            existing
+            ?? {
+                let inserted = LocalQuote(id: payload.id, userBookID: payload.userBookID, text: payload.text)
+                modelContext.insert(inserted)
+                return inserted
+            }()
 
         quote.userBookID = payload.userBookID
         quote.text = payload.text
@@ -571,17 +589,21 @@ extension SyncEngine {
             deletedAt: deletedAt,
             pendingEntityKeys: pendingEntityKeys
         )
-        guard case let .apply(existing) = decision, case let .insightSnapshot(payload) = envelope.payload else { return }
+        guard case let .apply(existing) = decision, case let .insightSnapshot(payload) = envelope.payload else {
+            return
+        }
 
-        let snapshot = existing ?? {
-            let inserted = LocalInsightSnapshot(
-                id: payload.id,
-                period: InsightsPeriodValue(rawValue: payload.periodRaw) ?? .unspecified,
-                status: InsightSnapshotStatusValue(rawValue: payload.statusRaw) ?? .unspecified
-            )
-            modelContext.insert(inserted)
-            return inserted
-        }()
+        let snapshot =
+            existing
+            ?? {
+                let inserted = LocalInsightSnapshot(
+                    id: payload.id,
+                    period: InsightsPeriodValue(rawValue: payload.periodRaw) ?? .unspecified,
+                    status: InsightSnapshotStatusValue(rawValue: payload.statusRaw) ?? .unspecified
+                )
+                modelContext.insert(inserted)
+                return inserted
+            }()
 
         snapshot.periodRaw = payload.periodRaw
         snapshot.statusRaw = payload.statusRaw
@@ -602,7 +624,9 @@ extension SyncEngine {
         guard case let .profile(payload) = envelope.payload else { return }
 
         let existing = try fetchProfileOrFirst(id: userID)
-        if let existing, shouldSkipStaleRemote(localSyncSeq: existing.syncSeq, localVersion: existing.recordVersion, remote: record) {
+        if let existing,
+            shouldSkipStaleRemote(localSyncSeq: existing.syncSeq, localVersion: existing.recordVersion, remote: record)
+        {
             return
         }
 
@@ -615,11 +639,13 @@ extension SyncEngine {
             try prunePendingOutbox(entityType: .profile, entityID: userID)
         }
 
-        let profile = existing ?? {
-            let inserted = LocalReaderProfile(id: userID, displayName: payload.displayName)
-            modelContext.insert(inserted)
-            return inserted
-        }()
+        let profile =
+            existing
+            ?? {
+                let inserted = LocalReaderProfile(id: userID, displayName: payload.displayName)
+                modelContext.insert(inserted)
+                return inserted
+            }()
 
         try reconcileSupersededLocalMedia(
             oldBlobID: profile.avatarBlobID,
@@ -645,7 +671,9 @@ extension SyncEngine {
         deletedAt: Date?
     ) throws(APIError) {
         let existing = try fetchSkill(id: record.recordID)
-        if let existing, shouldSkipStaleRemote(localSyncSeq: existing.syncSeq, localVersion: existing.recordVersion, remote: record) {
+        if let existing,
+            shouldSkipStaleRemote(localSyncSeq: existing.syncSeq, localVersion: existing.recordVersion, remote: record)
+        {
             return
         }
 
@@ -659,11 +687,13 @@ extension SyncEngine {
         }
 
         guard case let .skill(payload) = envelope.payload else { return }
-        let skill = existing ?? {
-            let inserted = LocalSkill(id: payload.id, name: payload.name)
-            modelContext.insert(inserted)
-            return inserted
-        }()
+        let skill =
+            existing
+            ?? {
+                let inserted = LocalSkill(id: payload.id, name: payload.name)
+                modelContext.insert(inserted)
+                return inserted
+            }()
         skill.name = payload.name
         skill.updatedAt = envelope.updatedAt
         skill.deletedAt = nil
@@ -694,11 +724,13 @@ extension SyncEngine {
     }
 
     func upsertEntitlement(_ remote: EntitlementInfo) throws(APIError) {
-        let entitlement = try fetchEntitlement() ?? {
-            let inserted = LocalEntitlement()
-            modelContext.insert(inserted)
-            return inserted
-        }()
+        let entitlement =
+            try fetchEntitlement()
+            ?? {
+                let inserted = LocalEntitlement()
+                modelContext.insert(inserted)
+                return inserted
+            }()
 
         entitlement.tier = remote.tier
         entitlement.status = remote.status
@@ -791,81 +823,111 @@ extension SyncEngine {
     }
 
     func fetchAllBooks() throws(APIError) -> [LocalBook] {
-        do { return try modelContext.fetch(FetchDescriptor<LocalBook>()) } catch { throw .localStorageFailed("Could not fetch books.") }
+        do { return try modelContext.fetch(FetchDescriptor<LocalBook>()) } catch {
+            throw .localStorageFailed("Could not fetch books.")
+        }
     }
 
     func fetchBook(id: String) throws(APIError) -> LocalBook? {
         let targetID = id
         let descriptor = FetchDescriptor<LocalBook>(predicate: #Predicate { $0.id == targetID })
-        do { return try modelContext.fetch(descriptor).first } catch { throw .localStorageFailed("Could not fetch book.") }
+        do { return try modelContext.fetch(descriptor).first } catch {
+            throw .localStorageFailed("Could not fetch book.")
+        }
     }
 
     func fetchAllSkills() throws(APIError) -> [LocalSkill] {
-        do { return try modelContext.fetch(FetchDescriptor<LocalSkill>()) } catch { throw .localStorageFailed("Could not fetch skills.") }
+        do { return try modelContext.fetch(FetchDescriptor<LocalSkill>()) } catch {
+            throw .localStorageFailed("Could not fetch skills.")
+        }
     }
 
     func fetchSkill(id: String) throws(APIError) -> LocalSkill? {
         let targetID = id
         let descriptor = FetchDescriptor<LocalSkill>(predicate: #Predicate { $0.id == targetID })
-        do { return try modelContext.fetch(descriptor).first } catch { throw .localStorageFailed("Could not fetch skill.") }
+        do { return try modelContext.fetch(descriptor).first } catch {
+            throw .localStorageFailed("Could not fetch skill.")
+        }
     }
 
     func fetchAllNotes() throws(APIError) -> [LocalNote] {
-        do { return try modelContext.fetch(FetchDescriptor<LocalNote>()) } catch { throw .localStorageFailed("Could not fetch notes.") }
+        do { return try modelContext.fetch(FetchDescriptor<LocalNote>()) } catch {
+            throw .localStorageFailed("Could not fetch notes.")
+        }
     }
 
     func fetchNote(id: String) throws(APIError) -> LocalNote? {
         let targetID = id
         let descriptor = FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == targetID })
-        do { return try modelContext.fetch(descriptor).first } catch { throw .localStorageFailed("Could not fetch note.") }
+        do { return try modelContext.fetch(descriptor).first } catch {
+            throw .localStorageFailed("Could not fetch note.")
+        }
     }
 
     func fetchNotes(forBookID bookID: String) throws(APIError) -> [LocalNote] {
         let targetBookID = bookID
         let descriptor = FetchDescriptor<LocalNote>(predicate: #Predicate { $0.userBookID == targetBookID })
-        do { return try modelContext.fetch(descriptor) } catch { throw .localStorageFailed("Could not fetch book notes.") }
+        do { return try modelContext.fetch(descriptor) } catch {
+            throw .localStorageFailed("Could not fetch book notes.")
+        }
     }
 
     func fetchAllQuotes() throws(APIError) -> [LocalQuote] {
-        do { return try modelContext.fetch(FetchDescriptor<LocalQuote>()) } catch { throw .localStorageFailed("Could not fetch quotes.") }
+        do { return try modelContext.fetch(FetchDescriptor<LocalQuote>()) } catch {
+            throw .localStorageFailed("Could not fetch quotes.")
+        }
     }
 
     func fetchQuote(id: String) throws(APIError) -> LocalQuote? {
         let targetID = id
         let descriptor = FetchDescriptor<LocalQuote>(predicate: #Predicate { $0.id == targetID })
-        do { return try modelContext.fetch(descriptor).first } catch { throw .localStorageFailed("Could not fetch quote.") }
+        do { return try modelContext.fetch(descriptor).first } catch {
+            throw .localStorageFailed("Could not fetch quote.")
+        }
     }
 
     func fetchQuotes(forBookID bookID: String) throws(APIError) -> [LocalQuote] {
         let targetBookID = bookID
         let descriptor = FetchDescriptor<LocalQuote>(predicate: #Predicate { $0.userBookID == targetBookID })
-        do { return try modelContext.fetch(descriptor) } catch { throw .localStorageFailed("Could not fetch book quotes.") }
+        do { return try modelContext.fetch(descriptor) } catch {
+            throw .localStorageFailed("Could not fetch book quotes.")
+        }
     }
 
     func fetchAllReflections() throws(APIError) -> [LocalReflection] {
-        do { return try modelContext.fetch(FetchDescriptor<LocalReflection>()) } catch { throw .localStorageFailed("Could not fetch reflections.") }
+        do { return try modelContext.fetch(FetchDescriptor<LocalReflection>()) } catch {
+            throw .localStorageFailed("Could not fetch reflections.")
+        }
     }
 
     func fetchReflection(id: String) throws(APIError) -> LocalReflection? {
         let targetID = id
         let descriptor = FetchDescriptor<LocalReflection>(predicate: #Predicate { $0.id == targetID })
-        do { return try modelContext.fetch(descriptor).first } catch { throw .localStorageFailed("Could not fetch reflection.") }
+        do { return try modelContext.fetch(descriptor).first } catch {
+            throw .localStorageFailed("Could not fetch reflection.")
+        }
     }
 
     func fetchReflections(forBookID bookID: String) throws(APIError) -> [LocalReflection] {
         let targetBookID = bookID
         let descriptor = FetchDescriptor<LocalReflection>(predicate: #Predicate { $0.userBookID == targetBookID })
-        do { return try modelContext.fetch(descriptor) } catch { throw .localStorageFailed("Could not fetch reflections.") }
+        do { return try modelContext.fetch(descriptor) } catch {
+            throw .localStorageFailed("Could not fetch reflections.")
+        }
     }
 
     func fetchAllActions() throws(APIError) -> [LocalReflectionAction] {
-        do { return try modelContext.fetch(FetchDescriptor<LocalReflectionAction>()) } catch { throw .localStorageFailed("Could not fetch actions.") }
+        do { return try modelContext.fetch(FetchDescriptor<LocalReflectionAction>()) } catch {
+            throw .localStorageFailed("Could not fetch actions.")
+        }
     }
 
     func fetchAction(id: String) throws(APIError) -> LocalReflectionAction? {
         let targetID = id
         let descriptor = FetchDescriptor<LocalReflectionAction>(predicate: #Predicate { $0.id == targetID })
-        do { return try modelContext.fetch(descriptor).first } catch { throw .localStorageFailed("Could not fetch action.") }
+        do { return try modelContext.fetch(descriptor).first } catch {
+            throw .localStorageFailed("Could not fetch action.")
+        }
     }
 
     func fetchActions(forBookID bookID: String) throws(APIError) -> [LocalReflectionAction] {
@@ -875,13 +937,17 @@ extension SyncEngine {
     }
 
     func fetchAllInsightSnapshots() throws(APIError) -> [LocalInsightSnapshot] {
-        do { return try modelContext.fetch(FetchDescriptor<LocalInsightSnapshot>()) } catch { throw .localStorageFailed("Could not fetch insight snapshots.") }
+        do { return try modelContext.fetch(FetchDescriptor<LocalInsightSnapshot>()) } catch {
+            throw .localStorageFailed("Could not fetch insight snapshots.")
+        }
     }
 
     func fetchInsightSnapshot(id: String) throws(APIError) -> LocalInsightSnapshot? {
         let targetID = id
         let descriptor = FetchDescriptor<LocalInsightSnapshot>(predicate: #Predicate { $0.id == targetID })
-        do { return try modelContext.fetch(descriptor).first } catch { throw .localStorageFailed("Could not fetch insight snapshot.") }
+        do { return try modelContext.fetch(descriptor).first } catch {
+            throw .localStorageFailed("Could not fetch insight snapshot.")
+        }
     }
 
     func fetchActiveInsightSnapshot(period: InsightsPeriodValue) throws(APIError) -> LocalInsightSnapshot? {
@@ -890,13 +956,17 @@ extension SyncEngine {
             predicate: #Predicate { $0.periodRaw == periodRaw && $0.deletedAt == nil },
             sortBy: [SortDescriptor(\LocalInsightSnapshot.updatedAt, order: .reverse)]
         )
-        do { return try modelContext.fetch(descriptor).first } catch { throw .localStorageFailed("Could not fetch insight snapshot.") }
+        do { return try modelContext.fetch(descriptor).first } catch {
+            throw .localStorageFailed("Could not fetch insight snapshot.")
+        }
     }
 
     func fetchProfile(id: String) throws(APIError) -> LocalReaderProfile? {
         let targetID = id
         let descriptor = FetchDescriptor<LocalReaderProfile>(predicate: #Predicate { $0.id == targetID })
-        do { return try modelContext.fetch(descriptor).first } catch { throw .localStorageFailed("Could not fetch profile.") }
+        do { return try modelContext.fetch(descriptor).first } catch {
+            throw .localStorageFailed("Could not fetch profile.")
+        }
     }
 
     func fetchFirstProfile() throws(APIError) -> LocalReaderProfile? {
@@ -915,6 +985,8 @@ extension SyncEngine {
     func fetchEntitlement() throws(APIError) -> LocalEntitlement? {
         let key = "current"
         let descriptor = FetchDescriptor<LocalEntitlement>(predicate: #Predicate { $0.singletonKey == key })
-        do { return try modelContext.fetch(descriptor).first } catch { throw .localStorageFailed("Could not fetch entitlement.") }
+        do { return try modelContext.fetch(descriptor).first } catch {
+            throw .localStorageFailed("Could not fetch entitlement.")
+        }
     }
 }

@@ -14,7 +14,8 @@ struct InlineErrorBannerView: View {
         let isError = style == .error
         let iconName = isError ? "exclamationmark.triangle.fill" : "info.circle.fill"
         let iconColor = isError ? palette.destructive : palette.accent
-        let fillColor = isError
+        let fillColor =
+            isError
             ? palette.destructive.opacity(colorScheme == .dark ? 0.16 : 0.08)
             : palette.reflectionAha
         let strokeColor = isError ? palette.destructive.opacity(0.42) : palette.border

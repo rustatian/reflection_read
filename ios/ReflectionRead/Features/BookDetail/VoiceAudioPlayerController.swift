@@ -76,7 +76,8 @@ final class VoiceAudioPlayerController {
                 defer { isResuming = false }
                 do {
                     let sessionGeneration = try await AudioSessionManager.shared.activateForPlayback()
-                    guard !Task.isCancelled, playbackGeneration == resumeGeneration, let activePlayer = self.player else {
+                    guard !Task.isCancelled, playbackGeneration == resumeGeneration, let activePlayer = self.player
+                    else {
                         await AudioSessionManager.shared.deactivate(generation: sessionGeneration)
                         return
                     }
@@ -318,8 +319,9 @@ final class VoiceAudioPlayerController {
             let reasonValue = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             Task { @MainActor [weak self] in
                 guard let self, let reasonValue,
-                      let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue),
-                      reason == .oldDeviceUnavailable else {
+                    let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue),
+                    reason == .oldDeviceUnavailable
+                else {
                     return
                 }
                 self.player?.pause()

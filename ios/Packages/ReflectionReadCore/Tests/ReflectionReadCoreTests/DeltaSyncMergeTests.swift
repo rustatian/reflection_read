@@ -33,7 +33,9 @@ struct DeltaSyncMergeTests {
         )
     }
 
-    @Test("Paginates PullRecords, decrypts entities, cascades tombstones, and merges account metadata without wiping E2EE profile")
+    @Test(
+        "Paginates PullRecords, decrypts entities, cascades tombstones, and merges account metadata without wiping E2EE profile"
+    )
     func paginatesPullRecordsDecryptsEntitiesAndPreservesEncryptedProfile() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let bookA = "01950000-0000-7000-8000-000000000501"
@@ -130,7 +132,9 @@ struct DeltaSyncMergeTests {
             id: Self.userID,
             aiConsentAt: Self.baseTime,
             entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true, updatedAt: Self.baseTime),
-            quota: QuotaInfo(voiceMinutesUsed: 4.0, voiceMinutesLimit: 120, reflectionsUsed: 3, reflectionsLimit: 30, insightsUsed: 1, insightsLimit: 30, periodResetsAt: Self.baseTime.addingTimeInterval(86_400)),
+            quota: QuotaInfo(
+                voiceMinutesUsed: 4.0, voiceMinutesLimit: 120, reflectionsUsed: 3, reflectionsLimit: 30,
+                insightsUsed: 1, insightsLimit: 30, periodResetsAt: Self.baseTime.addingTimeInterval(86_400)),
             updatedAt: Self.baseTime
         )
 
@@ -171,12 +175,14 @@ struct DeltaSyncMergeTests {
         #expect(await apiClient.pullCursors == [0, 100])
 
         let readContext = ModelContext(container)
-        let activeBooks = try readContext.fetch(FetchDescriptor<LocalBook>(predicate: #Predicate { $0.deletedAt == nil }))
+        let activeBooks = try readContext.fetch(
+            FetchDescriptor<LocalBook>(predicate: #Predicate { $0.deletedAt == nil }))
         #expect(activeBooks.map(\.id) == [bookA])
         #expect(activeBooks.first?.notesCount == 1)
         #expect(activeBooks.first?.recordVersion == 1)
 
-        let activeNotes = try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.deletedAt == nil }))
+        let activeNotes = try readContext.fetch(
+            FetchDescriptor<LocalNote>(predicate: #Predicate { $0.deletedAt == nil }))
         let syncedNote = try #require(activeNotes.first(where: { $0.id == noteA }))
         #expect(syncedNote.aiSummary == "Summary from Device A")
 
@@ -268,8 +274,10 @@ struct DeltaSyncMergeTests {
             now: { localTime }
         )
 
-        try await engine.addBookLocally(AddBookMutation(id: bookKeepLocal, title: "Newer Local Title", author: "Author", currentPage: 99))
-        try await engine.addBookLocally(AddBookMutation(id: bookRemoteWins, title: "Older Local Title", author: "Author", currentPage: 40))
+        try await engine.addBookLocally(
+            AddBookMutation(id: bookKeepLocal, title: "Newer Local Title", author: "Author", currentPage: 99))
+        try await engine.addBookLocally(
+            AddBookMutation(id: bookRemoteWins, title: "Older Local Title", author: "Author", currentPage: 40))
 
         let report = try await engine.syncNow(ignoreBackoff: true)
         #expect(report.finalCursor == 200)
@@ -362,7 +370,9 @@ struct DeltaSyncMergeTests {
         let newerTime = Self.baseTime.addingTimeInterval(60)
 
         let seedContext = ModelContext(container)
-        seedContext.insert(LocalBook(id: bookID, title: "Give and Take", author: "Adam Grant", createdAt: olderTime, updatedAt: olderTime))
+        seedContext.insert(
+            LocalBook(
+                id: bookID, title: "Give and Take", author: "Adam Grant", createdAt: olderTime, updatedAt: olderTime))
         seedContext.insert(
             LocalNote(
                 id: noteID,
@@ -418,7 +428,8 @@ struct DeltaSyncMergeTests {
         _ = try await engine.syncNow(ignoreBackoff: true)
 
         let readContext = ModelContext(container)
-        let mergedNote = try #require(try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first)
+        let mergedNote = try #require(
+            try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == noteID })).first)
         #expect(mergedNote.content == "Edited remote note text")
         #expect(mergedNote.aiSummary == nil)
         #expect(mergedNote.effectiveContentUpdatedAt == newerTime)
@@ -435,7 +446,9 @@ struct DeltaSyncMergeTests {
         let summaryTime = Self.baseTime.addingTimeInterval(180)
 
         let seedContext = ModelContext(container)
-        seedContext.insert(LocalBook(id: bookID, title: "Deep Work", author: "Cal Newport", createdAt: contentTime, updatedAt: contentTime))
+        seedContext.insert(
+            LocalBook(
+                id: bookID, title: "Deep Work", author: "Cal Newport", createdAt: contentTime, updatedAt: contentTime))
         seedContext.insert(
             LocalNote(
                 id: explicitNoteID,
@@ -525,12 +538,14 @@ struct DeltaSyncMergeTests {
         _ = try await engine.syncNow(ignoreBackoff: true)
 
         let readContext = ModelContext(container)
-        let explicitMerged = try #require(try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == explicitNoteID })).first)
+        let explicitMerged = try #require(
+            try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == explicitNoteID })).first)
         #expect(explicitMerged.aiSummary == "Updated remote summary.")
         #expect(explicitMerged.updatedAt == summaryTime)
         #expect(explicitMerged.effectiveContentUpdatedAt == contentTime)
 
-        let legacyMerged = try #require(try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == legacyNoteID })).first)
+        let legacyMerged = try #require(
+            try readContext.fetch(FetchDescriptor<LocalNote>(predicate: #Predicate { $0.id == legacyNoteID })).first)
         #expect(legacyMerged.aiSummary == "Remote summary from legacy payload.")
         #expect(legacyMerged.updatedAt == summaryTime)
         #expect(legacyMerged.effectiveContentUpdatedAt == contentTime)
@@ -619,13 +634,19 @@ struct DeltaSyncMergeTests {
         try await engine.addBookLocally(AddBookMutation(id: bookA, title: "Book A", author: "Author A"))
         try await engine.addBookLocally(AddBookMutation(id: bookB, title: "Book B", author: "Author B"))
         try await engine.createQuoteLocally(
-            CreateQuoteMutation(id: quoteKeepLocal, userBookID: bookA, text: "Newer local quote", location: "p. 11", createdAt: localTime)
+            CreateQuoteMutation(
+                id: quoteKeepLocal, userBookID: bookA, text: "Newer local quote", location: "p. 11",
+                createdAt: localTime)
         )
         try await engine.createQuoteLocally(
-            CreateQuoteMutation(id: quoteRemoteWins, userBookID: bookA, text: "Older local quote", location: "p. 40", createdAt: Self.baseTime)
+            CreateQuoteMutation(
+                id: quoteRemoteWins, userBookID: bookA, text: "Older local quote", location: "p. 40",
+                createdAt: Self.baseTime)
         )
         try await engine.createQuoteLocally(
-            CreateQuoteMutation(id: quoteCascadedDelete, userBookID: bookB, text: "Child quote on book B", location: nil, createdAt: Self.baseTime)
+            CreateQuoteMutation(
+                id: quoteCascadedDelete, userBookID: bookB, text: "Child quote on book B", location: nil,
+                createdAt: Self.baseTime)
         )
 
         let report = try await engine.syncNow(ignoreBackoff: true)

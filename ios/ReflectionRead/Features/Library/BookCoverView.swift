@@ -150,11 +150,12 @@ struct BookCoverView: View {
             }
 
             if let localPath, !localPath.isEmpty,
-               let localImage = await BookCoverFileStore.shared.loadOrFetchCoverImage(
-                   localPath: localPath,
-                   remoteURL: nil,
-                   maxPixelSize: pixelSize
-               ) {
+                let localImage = await BookCoverFileStore.shared.loadOrFetchCoverImage(
+                    localPath: localPath,
+                    remoteURL: nil,
+                    maxPixelSize: pixelSize
+                )
+            {
                 guard !Task.isCancelled else { return }
                 loadedImage = localImage
                 loadedTaskKey = currentTaskKey
@@ -164,9 +165,10 @@ struct BookCoverView: View {
 
             var resolvedLocalPath: String?
             if let encryptedBlobID,
-               !encryptedBlobID.isEmpty,
-               let resolveEncryptedCover,
-               let decryptedPath = await resolveEncryptedCover() {
+                !encryptedBlobID.isEmpty,
+                let resolveEncryptedCover,
+                let decryptedPath = await resolveEncryptedCover()
+            {
                 resolvedLocalPath = decryptedPath
             }
             guard !Task.isCancelled else { return }

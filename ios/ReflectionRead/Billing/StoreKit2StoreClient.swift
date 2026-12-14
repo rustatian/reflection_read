@@ -110,7 +110,8 @@ actor StoreKit2StoreClient: BillingStoreClientProtocol {
         product: Product,
         options: Set<Product.PurchaseOption>
     ) async throws -> Product.PurchaseResult {
-        let scene = UIApplication.shared.connectedScenes
+        let scene =
+            UIApplication.shared.connectedScenes
             .first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene
             ?? UIApplication.shared.connectedScenes.first as? UIWindowScene
         if let scene {

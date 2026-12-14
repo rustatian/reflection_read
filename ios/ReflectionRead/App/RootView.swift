@@ -13,8 +13,8 @@ struct RootView: View {
     @Binding var selectedTab: AppTab
     @Binding var themeMode: AppThemeMode
     #if DEBUG
-    var previewLibraryRoute: LibraryRoute?
-    var previewOpensTimeline: Bool = false
+        var previewLibraryRoute: LibraryRoute?
+        var previewOpensTimeline: Bool = false
     #endif
 
     var body: some View {
@@ -85,11 +85,12 @@ struct RootView: View {
         }
         .onChange(of: sessionStore.state) { oldState, newState in
             if case let .signedIn(newProfile) = newState {
-                let previousUserID: String? = if case let .signedIn(oldProfile) = oldState {
-                    oldProfile.id
-                } else {
-                    nil
-                }
+                let previousUserID: String? =
+                    if case let .signedIn(oldProfile) = oldState {
+                        oldProfile.id
+                    } else {
+                        nil
+                    }
                 syncCoordinator?.setActiveUserID(newProfile.id)
                 if previousUserID != newProfile.id {
                     Task {
@@ -99,16 +100,19 @@ struct RootView: View {
                 }
                 guard let syncCoordinator else { return }
                 syncCoordinator.startMonitoring()
-                let consentChangedNow: Bool = if case let .signedIn(oldProfile) = oldState {
-                    oldProfile.hasAIConsent != newProfile.hasAIConsent
-                } else {
-                    false
-                }
-                let proBecameActiveNow: Bool = if case let .signedIn(oldProfile) = oldState {
-                    !oldProfile.entitlement.isActivePro(at: Date()) && newProfile.entitlement.isActivePro(at: Date())
-                } else {
-                    false
-                }
+                let consentChangedNow: Bool =
+                    if case let .signedIn(oldProfile) = oldState {
+                        oldProfile.hasAIConsent != newProfile.hasAIConsent
+                    } else {
+                        false
+                    }
+                let proBecameActiveNow: Bool =
+                    if case let .signedIn(oldProfile) = oldState {
+                        !oldProfile.entitlement.isActivePro(at: Date())
+                            && newProfile.entitlement.isActivePro(at: Date())
+                    } else {
+                        false
+                    }
                 if previousUserID != newProfile.id || consentChangedNow || proBecameActiveNow {
                     let shouldIgnoreBackoff = consentChangedNow || proBecameActiveNow
                     Task {
@@ -155,16 +159,17 @@ struct RootView: View {
             themeMode: $themeMode
         )
         #if DEBUG
-        shell.previewLibraryRoute = previewLibraryRoute
-        shell.previewOpensTimeline = previewOpensTimeline
+            shell.previewLibraryRoute = previewLibraryRoute
+            shell.previewOpensTimeline = previewOpensTimeline
         #endif
         return shell
     }
 
     private func presentVaultUnlockIfReady() {
         guard case .signedIn = sessionStore.state,
-              !sessionStore.showAIConsentSheet,
-              !billingCoordinator.isPaywallPresented else {
+            !sessionStore.showAIConsentSheet,
+            !billingCoordinator.isPaywallPresented
+        else {
             return
         }
         vaultCoordinator.presentUnlockIfNeeded()

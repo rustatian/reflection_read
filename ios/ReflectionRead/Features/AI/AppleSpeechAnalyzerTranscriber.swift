@@ -55,7 +55,8 @@ struct AppleSpeechAnalyzerTranscriber: OnDeviceSpeechTranscribing {
 
         let audioFile = try AVAudioFile(forReading: audioURL)
         let context = AnalysisContext()
-        let cleanedTerms = contextualTerms
+        let cleanedTerms =
+            contextualTerms
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         if !cleanedTerms.isEmpty {

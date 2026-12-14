@@ -225,8 +225,10 @@ struct VaultCoordinatorTests {
         let deviceCKeys = InMemoryVaultKeyStore()
         let coordinatorC = VaultCoordinator(apiClient: api, keyStore: deviceCKeys)
         await coordinatorC.refreshStatus(userID: userID)
-        #expect(await coordinatorC.unlockVault(userID: userID, recoveryKeyInput: originalRK, syncToICloud: false) == false)
-        #expect(await coordinatorC.unlockVault(userID: userID, recoveryKeyInput: rotatedRK, syncToICloud: false) == true)
+        #expect(
+            await coordinatorC.unlockVault(userID: userID, recoveryKeyInput: originalRK, syncToICloud: false) == false)
+        #expect(
+            await coordinatorC.unlockVault(userID: userID, recoveryKeyInput: rotatedRK, syncToICloud: false) == true)
         #expect(try deviceCKeys.loadKey(for: userID)?.masterKeyData == originalMasterKey)
 
         // 6. Toggle iCloud Keychain sync updates stored scope cleanly.
@@ -340,7 +342,8 @@ struct VaultCoordinatorTests {
         await noKeyCoordinator.refreshStatus(userID: userID)
         #expect(
             noKeyCoordinator.state
-                == .unavailable("The encryption vault service is unavailable right now. Check your connection and try again.")
+                == .unavailable(
+                    "The encryption vault service is unavailable right now. Check your connection and try again.")
         )
         #expect(noKeyCoordinator.activeSheet == nil)
 

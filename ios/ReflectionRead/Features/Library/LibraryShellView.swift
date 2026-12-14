@@ -6,7 +6,7 @@ enum LibraryRoute: Hashable {
     case addBook
     case bookDetail(String, BookDetailTab = .notes)
     #if DEBUG
-    case bookAskMyNotes(String)
+        case bookAskMyNotes(String)
     #endif
 }
 
@@ -28,7 +28,7 @@ struct LibraryShellView: View {
     let onUpgradeToPro: (String?) -> Void
     let onSelectProfile: () -> Void
     #if DEBUG
-    let previewInitialRoute: LibraryRoute?
+        let previewInitialRoute: LibraryRoute?
     #endif
 
     @State private var selectedFilter: LibraryFilter = .reading
@@ -39,41 +39,41 @@ struct LibraryShellView: View {
     @State private var activeError: AppErrorPresentation?
 
     #if DEBUG
-    init(
-        syncCoordinator: AppSyncCoordinator?,
-        fallbackEntitlement: EntitlementInfo = EntitlementInfo(tier: .free, status: .active),
-        hasAIConsent: Bool = true,
-        onRequestAIConsent: @escaping () -> Void = {},
-        onUpgradeToPro: @escaping (String?) -> Void = { _ in },
-        onSelectProfile: @escaping () -> Void,
-        previewInitialRoute: LibraryRoute? = nil
-    ) {
-        self.syncCoordinator = syncCoordinator
-        self.fallbackEntitlement = fallbackEntitlement
-        self.hasAIConsent = hasAIConsent
-        self.onRequestAIConsent = onRequestAIConsent
-        self.onUpgradeToPro = onUpgradeToPro
-        self.onSelectProfile = onSelectProfile
-        self.previewInitialRoute = previewInitialRoute
-        _navigationPath = State(initialValue: previewInitialRoute.map { [$0] } ?? [])
-    }
+        init(
+            syncCoordinator: AppSyncCoordinator?,
+            fallbackEntitlement: EntitlementInfo = EntitlementInfo(tier: .free, status: .active),
+            hasAIConsent: Bool = true,
+            onRequestAIConsent: @escaping () -> Void = {},
+            onUpgradeToPro: @escaping (String?) -> Void = { _ in },
+            onSelectProfile: @escaping () -> Void,
+            previewInitialRoute: LibraryRoute? = nil
+        ) {
+            self.syncCoordinator = syncCoordinator
+            self.fallbackEntitlement = fallbackEntitlement
+            self.hasAIConsent = hasAIConsent
+            self.onRequestAIConsent = onRequestAIConsent
+            self.onUpgradeToPro = onUpgradeToPro
+            self.onSelectProfile = onSelectProfile
+            self.previewInitialRoute = previewInitialRoute
+            _navigationPath = State(initialValue: previewInitialRoute.map { [$0] } ?? [])
+        }
     #else
-    init(
-        syncCoordinator: AppSyncCoordinator?,
-        fallbackEntitlement: EntitlementInfo = EntitlementInfo(tier: .free, status: .active),
-        hasAIConsent: Bool = true,
-        onRequestAIConsent: @escaping () -> Void = {},
-        onUpgradeToPro: @escaping (String?) -> Void = { _ in },
-        onSelectProfile: @escaping () -> Void
-    ) {
-        self.syncCoordinator = syncCoordinator
-        self.fallbackEntitlement = fallbackEntitlement
-        self.hasAIConsent = hasAIConsent
-        self.onRequestAIConsent = onRequestAIConsent
-        self.onUpgradeToPro = onUpgradeToPro
-        self.onSelectProfile = onSelectProfile
-        _navigationPath = State(initialValue: [])
-    }
+        init(
+            syncCoordinator: AppSyncCoordinator?,
+            fallbackEntitlement: EntitlementInfo = EntitlementInfo(tier: .free, status: .active),
+            hasAIConsent: Bool = true,
+            onRequestAIConsent: @escaping () -> Void = {},
+            onUpgradeToPro: @escaping (String?) -> Void = { _ in },
+            onSelectProfile: @escaping () -> Void
+        ) {
+            self.syncCoordinator = syncCoordinator
+            self.fallbackEntitlement = fallbackEntitlement
+            self.hasAIConsent = hasAIConsent
+            self.onRequestAIConsent = onRequestAIConsent
+            self.onUpgradeToPro = onUpgradeToPro
+            self.onSelectProfile = onSelectProfile
+            _navigationPath = State(initialValue: [])
+        }
     #endif
 
     private var isPro: Bool {
@@ -118,8 +118,12 @@ struct LibraryShellView: View {
                                 BookLibraryCardView(
                                     book: book,
                                     resolveEncryptedCover: {
-                                        guard let syncCoordinator, let blobID = book.customCoverBlobID else { return nil }
-                                        return try? await syncCoordinator.downloadCustomCover(bookID: book.id, blobID: blobID).path
+                                        guard let syncCoordinator, let blobID = book.customCoverBlobID else {
+                                            return nil
+                                        }
+                                        return try? await syncCoordinator.downloadCustomCover(
+                                            bookID: book.id, blobID: blobID
+                                        ).path
                                     },
                                     onOpenBook: {
                                         navigationPath.append(.bookDetail(book.id))
@@ -176,21 +180,21 @@ struct LibraryShellView: View {
                         )
                     }
                 #if DEBUG
-                case let .bookAskMyNotes(bookID):
-                    if let book = activeBooks.first(where: { $0.id == bookID }) {
-                        BookDetailView(
-                            book: book,
-                            syncCoordinator: syncCoordinator,
-                            hasAIConsent: hasAIConsent,
-                            initialTab: .notes,
-                            previewAskNotesMessages: LaunchPreviewMode.sampleAskMyNotesMessages,
-                            onRequestAIConsent: onRequestAIConsent,
-                            onUpgradeToPro: onUpgradeToPro,
-                            onUpdateProgress: {
-                                progressSheetBook = book
-                            }
-                        )
-                    }
+                    case let .bookAskMyNotes(bookID):
+                        if let book = activeBooks.first(where: { $0.id == bookID }) {
+                            BookDetailView(
+                                book: book,
+                                syncCoordinator: syncCoordinator,
+                                hasAIConsent: hasAIConsent,
+                                initialTab: .notes,
+                                previewAskNotesMessages: LaunchPreviewMode.sampleAskMyNotesMessages,
+                                onRequestAIConsent: onRequestAIConsent,
+                                onUpgradeToPro: onUpgradeToPro,
+                                onUpdateProgress: {
+                                    progressSheetBook = book
+                                }
+                            )
+                        }
                 #endif
                 }
             }
@@ -296,7 +300,10 @@ struct LibraryShellView: View {
                             .frame(minHeight: 44)
                             .background {
                                 Capsule()
-                                    .fill(isSelected ? AnyShapeStyle(palette.accentGradient) : AnyShapeStyle(palette.surfaceSecondary))
+                                    .fill(
+                                        isSelected
+                                            ? AnyShapeStyle(palette.accentGradient)
+                                            : AnyShapeStyle(palette.surfaceSecondary))
                             }
                     }
                     .buttonStyle(.plain)
@@ -308,22 +315,24 @@ struct LibraryShellView: View {
     }
 
     private func emptyStateCard(palette: AppPalette) -> some View {
-        let heading: String = switch selectedFilter {
-        case .reading: activeBooks.isEmpty ? "Your bookshelf is ready" : "No books in progress"
-        case .read: "No finished books yet"
-        case .all: "Your bookshelf is ready"
-        }
+        let heading: String =
+            switch selectedFilter {
+            case .reading: activeBooks.isEmpty ? "Your bookshelf is ready" : "No books in progress"
+            case .read: "No finished books yet"
+            case .all: "Your bookshelf is ready"
+            }
 
-        let subtitle: String = switch selectedFilter {
-        case .reading:
-            activeBooks.isEmpty
-                ? "Add your current book to record voice or text thoughts offline and build structured reflections as you read."
-                : "Add a new book or mark an existing book as reading to track your progress here."
-        case .read:
-            "Books you finish appear here together with your reflections and key insights."
-        case .all:
-            "Add your current book to record voice or text thoughts offline and build structured reflections as you read."
-        }
+        let subtitle: String =
+            switch selectedFilter {
+            case .reading:
+                activeBooks.isEmpty
+                    ? "Add your current book to record voice or text thoughts offline and build structured reflections as you read."
+                    : "Add a new book or mark an existing book as reading to track your progress here."
+            case .read:
+                "Books you finish appear here together with your reflections and key insights."
+            case .all:
+                "Add your current book to record voice or text thoughts offline and build structured reflections as you read."
+            }
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
@@ -384,13 +393,16 @@ struct LibraryShellView: View {
             },
             saveBook: { mutation, coverURLString, coverUpload throws(APIError) in
                 let storedEntitlement = try? fallbackContext.fetch(FetchDescriptor<LocalEntitlement>()).first
-                let hasProEntitlement = storedEntitlement?.isActivePro(at: Date())
+                let hasProEntitlement =
+                    storedEntitlement?.isActivePro(at: Date())
                     ?? fallbackEntitlement.isActivePro(at: Date())
-                let currentActiveBookCount = (try? fallbackContext.fetchCount(
-                    FetchDescriptor<LocalBook>(predicate: #Predicate { $0.deletedAt == nil })
-                )) ?? 0
+                let currentActiveBookCount =
+                    (try? fallbackContext.fetchCount(
+                        FetchDescriptor<LocalBook>(predicate: #Predicate { $0.deletedAt == nil })
+                    )) ?? 0
                 if !hasProEntitlement && currentActiveBookCount >= SubscriptionProductCatalog.freeBookLimit {
-                    let message = "Free accounts include up to \(SubscriptionProductCatalog.freeBookLimit) books. Upgrade to Pro for unlimited books and end-to-end encrypted cloud sync."
+                    let message =
+                        "Free accounts include up to \(SubscriptionProductCatalog.freeBookLimit) books. Upgrade to Pro for unlimited books and end-to-end encrypted cloud sync."
                     requestUpgrade(message)
                     throw .proRequired(message)
                 }
@@ -423,9 +435,9 @@ struct LibraryShellView: View {
             }
         )
         #if DEBUG
-        if previewInitialRoute == .addBook {
-            viewModel.configurePreviewState()
-        }
+            if previewInitialRoute == .addBook {
+                viewModel.configurePreviewState()
+            }
         #endif
         return viewModel
     }
@@ -448,9 +460,12 @@ struct LibraryShellView: View {
                 case let .set(date): book.finishedAt = date
                 case .clear: book.finishedAt = nil
                 }
-                book.progressPercent = book.status == .read
+                book.progressPercent =
+                    book.status == .read
                     ? 100
-                    : (book.pageCount.map { $0 > 0 ? min(100, Int((Double(book.currentPage) * 100.0 / Double($0)).rounded())) : 0 } ?? 0)
+                    : (book.pageCount.map {
+                        $0 > 0 ? min(100, Int((Double(book.currentPage) * 100.0 / Double($0)).rounded())) : 0
+                    } ?? 0)
                 book.updatedAt = Date()
                 try? modelContext.save()
             }

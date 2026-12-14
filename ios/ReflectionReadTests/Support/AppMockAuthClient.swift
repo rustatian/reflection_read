@@ -14,22 +14,27 @@ actor AppMockAuthClient: AuthClientProtocol {
     private(set) var logoutRefreshTokens: [String] = []
 
     init(
-        appleHandler: @escaping @Sendable (String, String, String) async throws(AuthError) -> AuthSessionResult = { _, _, _ throws(AuthError) in
+        appleHandler: @escaping @Sendable (String, String, String) async throws(AuthError) -> AuthSessionResult = {
+            _, _, _ throws(AuthError) in
             throw .unauthenticated
         },
-        googleHandler: @escaping @Sendable (String, String) async throws(AuthError) -> AuthSessionResult = { _, _ throws(AuthError) in
+        googleHandler: @escaping @Sendable (String, String) async throws(AuthError) -> AuthSessionResult = {
+            _, _ throws(AuthError) in
             throw .unauthenticated
         },
-        refreshHandler: @escaping @Sendable (String) async throws(AuthError) -> AuthSessionResult = { _ throws(AuthError) in
+        refreshHandler: @escaping @Sendable (String) async throws(AuthError) -> AuthSessionResult = {
+            _ throws(AuthError) in
             throw .unauthenticated
         },
         getMeHandler: @escaping @Sendable (String) async throws(AuthError) -> ReaderProfile = { _ throws(AuthError) in
             throw .unauthenticated
         },
-        consentHandler: @escaping @Sendable (String, String) async throws(AuthError) -> ReaderProfile = { _, _ throws(AuthError) in
+        consentHandler: @escaping @Sendable (String, String) async throws(AuthError) -> ReaderProfile = {
+            _, _ throws(AuthError) in
             throw .unauthenticated
         },
-        revokeConsentHandler: @escaping @Sendable (String) async throws(AuthError) -> ReaderProfile = { _ throws(AuthError) in
+        revokeConsentHandler: @escaping @Sendable (String) async throws(AuthError) -> ReaderProfile = {
+            _ throws(AuthError) in
             throw .unauthenticated
         }
     ) {

@@ -174,7 +174,8 @@ final class VoiceRecorderController {
         do {
             try audioFileStore.applyProtection(to: fileURL)
         } catch {
-            Self.logger.error("Failed to protect voice recording file: \(error.localizedDescription, privacy: .private)")
+            Self.logger.error(
+                "Failed to protect voice recording file: \(error.localizedDescription, privacy: .private)")
         }
 
         let peaks = WaveformPeakSampler.resample(collectedSamples, to: WaveformPeakSampler.targetBarCount)
