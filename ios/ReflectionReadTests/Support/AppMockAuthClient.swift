@@ -11,6 +11,7 @@ actor AppMockAuthClient: AuthClientProtocol {
 
     private(set) var recordedConsentVersions: [String] = []
     private(set) var revokeConsentCallCount = 0
+    var logoutHandler: (@Sendable () async -> Void)?
     private(set) var logoutRefreshTokens: [String] = []
 
     init(
@@ -65,8 +66,13 @@ actor AppMockAuthClient: AuthClientProtocol {
         try await refreshHandler(refreshToken)
     }
 
+    func pauseLogout(at gate: TestAsyncGate) {
+        logoutHandler = { await gate.signalStartedAndWaitToResume() }
+    }
+
     func logout(accessToken: String, refreshToken: String) async throws(AuthError) {
         logoutRefreshTokens.append(refreshToken)
+        await logoutHandler?()
     }
 
     func getMe(accessToken: String) async throws(AuthError) -> ReaderProfile {

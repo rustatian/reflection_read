@@ -148,14 +148,18 @@ extension AppSyncCoordinator {
         invalidateCoverCache: Bool,
         applyProtection: @escaping @Sendable (URL) -> Void
     ) async throws(APIError) {
-        guard let credentials = resolveVaultCredentials() else {
-            throw .failedPrecondition("Unlock your encryption vault on this device to view synced media.")
+        guard !isLibrarySyncPaused else {
+            throw .failedPrecondition("Turn on library sync to download this file.")
+        }
+        guard let credentials = await resolveVaultCredentials() else {
+            throw .failedPrecondition("Unlock your library on this device to view synced media.")
         }
 
         let signedDownload = try await runAPICall { () async throws(APIError) in
             try await self.apiClient.getBlobDownloadURL(blobID: blobID)
         }
 
+        guard !Task.isCancelled, !isLibrarySyncPaused else { throw .cancelled }
         let tempEncURL = FileManager.default.temporaryDirectory
             .appending(path: "enc-download-\(blobID)-\(UUIDv7.generate()).enc")
 
@@ -214,7 +218,7 @@ extension AppSyncCoordinator {
                 )
                 applyProtection(stagingURL)
             } catch {
-                throw APIError.failedPrecondition("Could not decrypt synced media. Verify your Recovery Key.")
+                throw APIError.failedPrecondition("The app could not decrypt this file. Check library sync in Me.")
             }
 
             try Task.checkCancellation()

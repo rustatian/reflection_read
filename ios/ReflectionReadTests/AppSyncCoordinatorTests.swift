@@ -12,6 +12,225 @@ struct AppSyncCoordinatorTests {
     private static let testMasterKey = Data((0..<32).map(UInt8.init))
 
     @Test
+    func startupAppliesRenewalBeforeVaultCheckAndSkipsDuplicateGetMe() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let profile = ReaderProfile(
+            id: Self.testUserID, aiConsentAt: .distantPast, entitlement: EntitlementInfo(tier: .pro, status: .active)
+        )
+        let client = RecordingSyncAndAiClient(pulledProfile: profile)
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container, apiClient: client, mediaClient: AppStubMediaClient(),
+            initialUserID: profile.id
+        )
+        await coordinator.applyAccountMetadata(ReaderProfile(id: profile.id))
+        let gate = TestAsyncGate()
+        async let startup: Void = coordinator.syncNow(freshProfile: profile) {
+            await gate.signalStartedAndWaitToResume()
+        }
+        await gate.waitUntilStarted()
+        let context = ModelContext(container)
+        let entitlement = try? context.fetch(FetchDescriptor<LocalEntitlement>()).first
+        #expect(entitlement?.tier == .pro)
+        #expect(await client.calls.isEmpty)
+        await gate.resume()
+        await startup
+        #expect(await client.calls.isEmpty)
+        await coordinator.syncNow(ignoreBackoff: true)
+        #expect(await client.calls == ["GetMe"])
+    }
+
+    @Test
+    func pausedAccountRefreshUpdatesConsentAndSubscriptionWithoutLibraryTransfers() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let profile = ReaderProfile(
+            id: Self.testUserID, aiConsentAt: nil, entitlement: EntitlementInfo(tier: .pro, status: .active)
+        )
+        let client = RecordingSyncAndAiClient(pulledProfile: profile)
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container, apiClient: client, mediaClient: AppStubMediaClient(),
+            vaultKeyStore: AppTestVaultKeyStore(userID: profile.id, masterKey: Self.testMasterKey),
+            initialUserID: profile.id, syncPreferences: defaults
+        )
+        await coordinator.applyAccountMetadata(ReaderProfile(id: profile.id, aiConsentAt: .distantPast))
+        await coordinator.setLibrarySyncPaused(true, userID: profile.id)
+        var received: ReaderProfile?
+        coordinator.onProfileSynced = { received = $0 }
+
+        await coordinator.syncNow(refreshAccountIfPaused: true)
+
+        #expect(await client.calls == ["GetMe"])
+        #expect(coordinator.isLibrarySyncPaused)
+        #expect(received == profile)
+        let context = ModelContext(container)
+        let stored = try #require(try context.fetch(FetchDescriptor<LocalReaderProfile>()).first)
+        #expect(stored.aiConsentAt == nil)
+        #expect(try context.fetch(FetchDescriptor<LocalEntitlement>()).first?.tier == .pro)
+    }
+
+    @Test
+    func accountMetadataCannotReassignAnotherReadersLibrary() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let context = ModelContext(container)
+        context.insert(LocalReaderProfile(id: Self.testUserID, displayName: "Reader"))
+        try context.save()
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container, apiClient: AppStubAPIClient(), mediaClient: AppStubMediaClient(),
+            initialUserID: Self.testUserID
+        )
+        await coordinator.applyAccountMetadata(ReaderProfile(id: "other"))
+        await coordinator.seedInitialProfile(userID: "other", displayName: "Other")
+        let engine = await coordinator.resolveEngine()
+        await #expect(throws: APIError.self) {
+            try await engine.enqueueInitialEncryptedMigration(userID: "other")
+        }
+        let profiles = try ModelContext(container).fetch(FetchDescriptor<LocalReaderProfile>())
+        #expect(profiles.map(\.id) == [Self.testUserID])
+    }
+
+    @Test
+    func localReadingRequiresOneMatchingOwner() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container, apiClient: AppStubAPIClient(), mediaClient: AppStubMediaClient()
+        )
+        let userID = Self.testUserID
+        #expect(await coordinator.loadLocalProfile(userID) == nil)
+        try await coordinator.prepareLocalStore(userID)
+        await coordinator.applyAccountMetadata(ReaderProfile(id: userID, aiConsentAt: .distantPast))
+        let local = try #require(await coordinator.loadLocalProfile(userID))
+        #expect(local.id == userID)
+        #expect(local.hasAIConsent == false)
+        #expect(await coordinator.loadLocalProfile("other") == nil)
+        await #expect(throws: AuthError.self) {
+            try await coordinator.prepareLocalStore("other")
+        }
+        let context = ModelContext(container)
+        context.insert(LocalReaderProfile(id: "other"))
+        try context.save()
+        #expect(await coordinator.loadLocalProfile(userID) == nil)
+        await #expect(throws: AuthError.self) {
+            try await coordinator.prepareLocalStore(userID)
+        }
+    }
+
+    @Test
+    func readsTheSavedLibraryFromDiskWithoutANetworkCall() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let file = directory.appending(path: "library.store")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bookID = UUIDv7.generate()
+        let client = RecordingSyncAndAiClient()
+        do {
+            let container = try ModelContainerFactory.makePersistentContainer(storeURL: file)
+            let coordinator = AppSyncCoordinator(
+                modelContainer: container, apiClient: client, mediaClient: AppStubMediaClient()
+            )
+            try await coordinator.prepareLocalStore(Self.testUserID)
+            let context = ModelContext(container)
+            context.insert(LocalBook(id: bookID, title: "Saved book", author: "A"))
+            try context.save()
+        }
+
+        let reopened = try ModelContainerFactory.makePersistentContainer(storeURL: file)
+        let reader = AppSyncCoordinator(
+            modelContainer: reopened, apiClient: client, mediaClient: AppStubMediaClient()
+        )
+        #expect(await reader.loadLocalProfile("other") == nil)
+        #expect(await reader.loadLocalProfile(Self.testUserID)?.id == Self.testUserID)
+        let context = ModelContext(reopened)
+        let saved = try context.fetch(FetchDescriptor<LocalBook>())
+        #expect(saved.map(\.id) == [bookID])
+        #expect(await client.calls.isEmpty)
+    }
+
+    @Test
+    func unownedBooksCannotBeClaimedBySigningIn() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let context = ModelContext(container)
+        context.insert(LocalBook(id: UUIDv7.generate(), title: "A private book", author: "A"))
+        try context.save()
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container, apiClient: AppStubAPIClient(), mediaClient: AppStubMediaClient()
+        )
+        await #expect(throws: AuthError.self) {
+            try await coordinator.prepareLocalStore(Self.testUserID)
+        }
+        #expect(try context.fetchCount(FetchDescriptor<LocalBook>()) == 1)
+        #expect(await coordinator.loadLocalProfile(Self.testUserID) == nil)
+    }
+
+    @Test
+    func pauseSurvivesRelaunchAndPreservesLocalEditsAndKeys() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let client = RecordingSyncAndAiClient()
+        let keyStore = AppTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container, apiClient: client, mediaClient: AppStubMediaClient(),
+            vaultKeyStore: keyStore, initialUserID: Self.testUserID, syncPreferences: defaults
+        )
+        await coordinator.setLibrarySyncPaused(true, userID: Self.testUserID)
+        let mutation = AddBookMutation(id: UUIDv7.generate(), title: "Saved on this device", author: "A")
+        try await coordinator.addBook(mutation, coverURLString: nil, coverUpload: nil)
+        await coordinator.syncNow(ignoreBackoff: true)
+        let reopened = AppSyncCoordinator(
+            modelContainer: container, apiClient: client, mediaClient: AppStubMediaClient(),
+            vaultKeyStore: keyStore, initialUserID: Self.testUserID, syncPreferences: defaults
+        )
+        #expect(reopened.isLibrarySyncPaused)
+        reopened.handleVaultUnlocked(userID: Self.testUserID)
+        #expect(reopened.isLibrarySyncPaused)
+        await reopened.syncNow()
+        #expect(await reopened.resolveVaultCredentials() == nil)
+        await #expect(throws: APIError.self) {
+            _ = try await reopened.downloadCustomCover(bookID: mutation.id, blobID: UUIDv7.generate())
+        }
+        #expect(await client.calls.isEmpty)
+        let engine = await reopened.resolveEngine()
+        #expect(try await engine.pendingOutboxCount() > 0)
+        reopened.setActiveUserID("other")
+        #expect(reopened.isLibrarySyncPaused == false)
+        reopened.setActiveUserID(Self.testUserID)
+        #expect(reopened.isLibrarySyncPaused)
+        await reopened.setLibrarySyncPaused(false, userID: Self.testUserID)
+        #expect(await reopened.resolveVaultCredentials()?.masterKey == Self.testMasterKey)
+        await reopened.syncNow(ignoreBackoff: true)
+        #expect(try await engine.pendingOutboxCount() == 0)
+        #expect(await client.calls.contains("PushRecords"))
+    }
+
+    @Test
+    func pausingDuringAPullKeepsTheCursorUntilResume() async throws {
+        let suite = UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let gate = TestAsyncGate()
+        let client = RecordingSyncAndAiClient(pullGate: gate)
+        let coordinator = AppSyncCoordinator(
+            modelContainer: try ModelContainerFactory.makeInMemoryContainer(),
+            apiClient: client, mediaClient: AppStubMediaClient(),
+            vaultKeyStore: AppTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey),
+            initialUserID: Self.testUserID, syncPreferences: preferences
+        )
+        let engine = await coordinator.resolveEngine()
+        async let sync: Void = coordinator.syncNow()
+        await gate.waitUntilStarted()
+        await coordinator.setLibrarySyncPaused(true, userID: Self.testUserID)
+        await gate.resume()
+        await sync
+        #expect(try await engine.currentCursor() == 0)
+        await coordinator.setLibrarySyncPaused(false, userID: Self.testUserID)
+        await coordinator.syncNow()
+        #expect(try await engine.currentCursor() == 1)
+        #expect(await client.calls == ["PullRecords", "PullRecords"])
+    }
+
+    @Test
     func syncNowWipesLocalStoreWhenUnauthenticated() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let seedContext = ModelContext(container)
@@ -1132,15 +1351,18 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
     private(set) var lastInsightInput: GenerateInsightInput?
     private(set) var lastSummarizeInput: SummarizeNoteInput?
     private(set) var lastAskNotesInput: AskBookNotesInput?
+    private let pullGate: TestAsyncGate?
     private let pulledProfile: ReaderProfile?
     private let summarizeHandler: (@Sendable (SummarizeNoteInput) async throws(APIError) -> String)?
     private let askNotesHandler: (@Sendable (AskBookNotesInput) async throws(APIError) -> AskBookNotesResult)?
 
     init(
+        pullGate: TestAsyncGate? = nil,
         pulledProfile: ReaderProfile? = nil,
         summarizeHandler: (@Sendable (SummarizeNoteInput) async throws(APIError) -> String)? = nil,
         askNotesHandler: (@Sendable (AskBookNotesInput) async throws(APIError) -> AskBookNotesResult)? = nil
     ) {
+        self.pullGate = pullGate
         self.pulledProfile = pulledProfile
         self.summarizeHandler = summarizeHandler
         self.askNotesHandler = askNotesHandler
@@ -1165,6 +1387,7 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
 
     func pullRecords(cursor: Int64, limit: Int) async throws(APIError) -> PullRecordsPageDTO {
         calls.append("PullRecords")
+        await pullGate?.signalStartedAndWaitToResume()
         return PullRecordsPageDTO(
             nextCursor: max(cursor, 1),
             hasMore: false,
@@ -1178,6 +1401,7 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
         throw .unavailable("unused")
     }
     func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL {
+        calls.append("GetBlobDownloadURL")
         throw .unavailable("unused")
     }
     func deleteBlob(blobID: String) async throws(APIError) {}

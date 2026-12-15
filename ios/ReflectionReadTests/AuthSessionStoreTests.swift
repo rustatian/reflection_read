@@ -8,11 +8,12 @@ import Testing
 struct AuthSessionStoreTests {
     nonisolated private static let fixedNow = Date(timeIntervalSince1970: 1_800_000_000)
 
-    private static func makeTokens() -> AuthTokens {
+    private static func makeTokens(userID: String? = nil) -> AuthTokens {
         AuthTokens(
             accessToken: "jwt-access-valid",
             refreshToken: "refresh-token-valid-123456",
-            accessTokenExpiresAt: fixedNow.addingTimeInterval(900)
+            accessTokenExpiresAt: fixedNow.addingTimeInterval(900),
+            userID: userID
         )
     }
 
@@ -49,7 +50,7 @@ struct AuthSessionStoreTests {
     }
 
     @Test
-    func restoresSignedInAndPromptsConsentWhenUnconsented() async {
+    func restoresSignedInAndPromptsConsentWhenUnconsented() async throws {
         let profile = Self.makeProfile(consented: false)
         let tokenStore = AppTestTokenStore(initialTokens: Self.makeTokens())
         let client = AppMockAuthClient(getMeHandler: { accessToken in
@@ -67,11 +68,181 @@ struct AuthSessionStoreTests {
 
         #expect(store.state == .signedIn(profile))
         #expect(store.showAIConsentSheet == true)
+        #expect(try tokenStore.loadTokens()?.userID == profile.id)
     }
 
     @Test
-    func restoreClearsKeychainWhenUnauthenticated() async throws {
-        let tokenStore = AppTestTokenStore(initialTokens: Self.makeTokens())
+    func opensMatchingLocalLibraryBeforeValidationAndRetriesAfterTemporaryFailure() async {
+        let profile = Self.makeProfile(consented: false)
+        let tokenStore = AppTestTokenStore(initialTokens: Self.makeTokens(userID: profile.id))
+        let gate = TestAsyncGate()
+        let calls = Mutex(0)
+        let client = AppMockAuthClient(getMeHandler: { _ throws(AuthError) in
+            let first = calls.withLock { count in
+                count += 1
+                return count == 1
+            }
+            if first {
+                await gate.signalStartedAndWaitToResume()
+                throw .unavailable("Offline")
+            }
+            return profile
+        })
+        let coordinator = SessionTokenCoordinator(tokenStore: tokenStore, authClient: client, now: { Self.fixedNow })
+        let store = AuthSessionStore(authClient: client, tokenCoordinator: coordinator)
+        store.loadLocalProfile = { userID in
+            #expect(userID == profile.id)
+            return profile
+        }
+
+        async let restoration: Void = store.restoreSession()
+        await gate.waitUntilStarted()
+        #expect(store.state == .signedIn(profile))
+        #expect(store.isLocalOnly)
+        #expect(store.isValidating)
+        #expect(!store.showAIConsentSheet)
+        await store.retryValidation()
+        #expect(calls.withLock { $0 } == 1)
+        await gate.resume()
+        await restoration
+
+        #expect(store.state == .signedIn(profile))
+        #expect(store.isLocalOnly)
+        #expect(!store.isValidating)
+        #expect(!store.showAIConsentSheet)
+        #expect(store.errorMessage == nil)
+        await store.retryValidation()
+        #expect(!store.isLocalOnly)
+        #expect(store.showAIConsentSheet)
+        #expect(calls.withLock { $0 } == 2)
+    }
+
+    @Test(arguments: [nil, "other-account"] as [String?])
+    func doesNotDisplayAnUnlinkedOrMismatchedLocalProfile(userID: String?) async {
+        let tokenStore = AppTestTokenStore(initialTokens: Self.makeTokens(userID: userID))
+        let client = AppMockAuthClient(getMeHandler: { _ throws(AuthError) in throw .unavailable("Offline") })
+        let coordinator = SessionTokenCoordinator(tokenStore: tokenStore, authClient: client, now: { Self.fixedNow })
+        let store = AuthSessionStore(authClient: client, tokenCoordinator: coordinator)
+        store.loadLocalProfile = { _ in Self.makeProfile(consented: true) }
+
+        await store.restoreSession()
+
+        #expect(store.state == .signedOut)
+        #expect(!store.isLocalOnly)
+        #expect(store.errorMessage != nil)
+    }
+
+    @Test
+    func reconnectDuringValidationRetriesOnceAfterTemporaryFailure() async {
+        let profile = Self.makeProfile(consented: true)
+        let tokenStore = AppTestTokenStore(initialTokens: Self.makeTokens(userID: profile.id))
+        let gate = TestAsyncGate()
+        let calls = Mutex(0)
+        let client = AppMockAuthClient(getMeHandler: { _ throws(AuthError) in
+            let attempt = calls.withLock { count in
+                count += 1
+                return count
+            }
+            if attempt == 1 {
+                await gate.signalStartedAndWaitToResume()
+                throw .unavailable("Offline")
+            }
+            return profile
+        })
+        let coordinator = SessionTokenCoordinator(tokenStore: tokenStore, authClient: client, now: { Self.fixedNow })
+        let store = AuthSessionStore(authClient: client, tokenCoordinator: coordinator)
+        store.loadLocalProfile = { _ in profile }
+
+        async let restore: Void = store.restoreSession()
+        await gate.waitUntilStarted()
+        await store.connectionRestored()
+        await store.connectionRestored()
+        await gate.resume()
+        await restore
+        #expect(!store.isLocalOnly)
+        #expect(!store.isValidating)
+        #expect(calls.withLock { $0 } == 2)
+    }
+
+    @Test(arguments: [false, true])
+    func lateValidationCannotReplaceOrClearANewAccount(rejected: Bool) async throws {
+        let profile = Self.makeProfile(consented: false)
+        let next = ReaderProfile(id: "other-account", aiConsentAt: Self.fixedNow)
+        let nextTokens = Self.makeTokens(userID: next.id)
+        let tokenStore = AppTestTokenStore(initialTokens: Self.makeTokens(userID: profile.id))
+        let gate = TestAsyncGate()
+        let client = AppMockAuthClient(
+            googleHandler: { _, _ in AuthSessionResult(tokens: nextTokens, profile: next) },
+            getMeHandler: { _ throws(AuthError) in
+                await gate.signalStartedAndWaitToResume()
+                if rejected { throw .unauthenticated }
+                return profile
+            }
+        )
+        let coordinator = SessionTokenCoordinator(tokenStore: tokenStore, authClient: client, now: { Self.fixedNow })
+        let store = AuthSessionStore(authClient: client, tokenCoordinator: coordinator)
+        store.loadLocalProfile = { _ in profile }
+
+        async let restoration: Void = store.restoreSession()
+        await gate.waitUntilStarted()
+        await store.signOut()
+        await store.signInWithGoogle(GoogleSignInPayload(idToken: "google-id-token", rawNonce: "raw-google-nonce"))
+        await gate.resume()
+        await restoration
+
+        #expect(store.state == .signedIn(next))
+        #expect(!store.isLocalOnly)
+        #expect(!store.showAIConsentSheet)
+        #expect(try tokenStore.loadTokens() == nextTokens)
+    }
+
+    @Test
+    func refusesVerifiedSignInWhenLocalOwnershipCannotBeEstablished() async throws {
+        let profile = Self.makeProfile(consented: true)
+        let tokens = Self.makeTokens()
+        let tokenStore = AppTestTokenStore()
+        let client = AppMockAuthClient(googleHandler: { _, _ in AuthSessionResult(tokens: tokens, profile: profile) })
+        let coordinator = SessionTokenCoordinator(tokenStore: tokenStore, authClient: client)
+        let store = AuthSessionStore(authClient: client, tokenCoordinator: coordinator, initialState: .signedOut)
+        store.prepareLocalStore = { id throws(AuthError) in
+            #expect(id == profile.id)
+            throw .unavailable("Cannot open the local store.")
+        }
+
+        await store.signInWithGoogle(GoogleSignInPayload(idToken: "google-id-token", rawNonce: "raw-google-nonce"))
+
+        #expect(store.state == .signedOut)
+        #expect(try tokenStore.loadTokens() == nil)
+    }
+
+    @Test
+    func restoresFromRefreshResponseWithoutRequestingProfileAgain() async {
+        let profile = Self.makeProfile(consented: true)
+        let tokens = Self.makeTokens()
+        let tokenStore = AppTestTokenStore(initialTokens: tokens)
+        let client = AppMockAuthClient(
+            refreshHandler: { _ in AuthSessionResult(tokens: tokens, profile: profile) },
+            getMeHandler: { _ in
+                Issue.record("Refresh already returned the current profile.")
+                return profile
+            }
+        )
+        let coordinator = SessionTokenCoordinator(
+            tokenStore: tokenStore,
+            authClient: client,
+            now: { tokens.accessTokenExpiresAt }
+        )
+        let store = AuthSessionStore(authClient: client, tokenCoordinator: coordinator)
+
+        await store.restoreSession()
+
+        #expect(store.state == .signedIn(profile))
+    }
+
+    @Test
+    func rejectedRestoreClearsSessionAndLibraryButPreservesAccountRecovery() async throws {
+        let profile = Self.makeProfile(consented: true)
+        let tokenStore = AppTestTokenStore(initialTokens: Self.makeTokens(userID: profile.id))
         let client = AppMockAuthClient(
             refreshHandler: { _ throws(AuthError) in throw .unauthenticated },
             getMeHandler: { _ throws(AuthError) in throw .unauthenticated }
@@ -90,9 +261,14 @@ struct AuthSessionStoreTests {
             }
         )
 
+        store.loadLocalProfile = { _ in profile }
+        store.onSessionEnded = { userID in
+            #expect(userID == nil)
+        }
         await store.restoreSession()
 
         #expect(store.state == .signedOut)
+        #expect(!store.isLocalOnly)
         #expect(store.errorMessage == nil)
         #expect(try tokenStore.loadTokens() == nil)
         #expect(wiped.withLock { $0 } == true)
@@ -155,7 +331,7 @@ struct AuthSessionStoreTests {
             )
         )
 
-        #expect(try tokenStore.loadTokens() == tokens)
+        #expect(try tokenStore.loadTokens() == Self.makeTokens(userID: profile.id))
         #expect(seededName.withLock { $0 } == "Olga")
         #expect(store.state == .signedIn(profile))
         #expect(store.showAIConsentSheet == true)
@@ -194,7 +370,7 @@ struct AuthSessionStoreTests {
             )
         )
 
-        #expect(try tokenStore.loadTokens() == tokens)
+        #expect(try tokenStore.loadTokens() == Self.makeTokens(userID: profile.id))
         #expect(store.state == .signedIn(profile))
         #expect(store.showAIConsentSheet == false)
     }
@@ -280,7 +456,17 @@ struct AuthSessionStoreTests {
             }
         )
 
-        await store.signOut()
+        store.onSessionEnded = { userID in
+            #expect(userID == profile.id)
+        }
+        let gate = TestAsyncGate()
+        await client.pauseLogout(at: gate)
+        async let signOut: Void = store.signOut()
+        await gate.waitUntilStarted()
+        #expect(try tokenStore.loadTokens() == nil)
+        #expect(wiped.withLock { $0 })
+        await gate.resume()
+        await signOut
 
         #expect(await client.logoutRefreshTokens == [tokens.refreshToken])
         #expect(try tokenStore.loadTokens() == nil)
