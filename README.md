@@ -8,17 +8,21 @@ Reflection Read is a native iPhone application and Go modular monolith on Google
 
 ## Open a saved library
 
-The first launch after this update needs an online account check. On later launches, the app compares the account in Keychain with the owner of the SwiftData library. You can read saved books and notes while the app verifies the session. If the network is unavailable, you can still read saved content. The app retries when the connection returns. Editing and cloud features require a successful account check.
+The first launch after this update needs an online account check. On later launches, the app compares the account in Keychain with the owner of the SwiftData library. You can read saved books and notes while the app verifies the session.
+
+All three tabs stay visible. If the check fails because the service is unavailable, you can still read saved content in **Library**. The app retries when the connection returns. You can also select **Try again** in any tab. Editing, **Insights** and **Me** require a successful account check.
 
 ## Sync a library
 
 In **Me**, turn on **Sync library** with Pro. The app encrypts your content on this iPhone. It uses iCloud Keychain to unlock the library on your other approved Apple devices. To use a recovery code instead, select **Set up without iCloud Keychain**.
 
-Open **Recovery options** to save a copy of your recovery code. The app asks you to authenticate on your iPhone before it shows the stored code. A new device can take time to receive the key. If you lose the recovery code and access to all copies of the key, Reflection Read cannot restore the encrypted library.
+Open **Recovery options** to save a copy of your recovery code. The app asks you to authenticate on your iPhone before it shows the stored code. A new device can take time to receive the key. If the library stays locked, select **Try again** or **Use recovery code**. If you lose the recovery code and access to all copies of the key, Reflection Read cannot restore the encrypted library.
 
 Turn off **Sync library** to pause transfers on this iPhone. The app keeps saved content and pending changes. Signing out removes local data, including changes that have not synced.
 
 ## Optional On-Device Speech, Stateless EU AI, and Cost Guards
+
+The app asks for permission when you select a Cloud AI feature or turn on **Cloud AI** in **Me**. After you allow Cloud AI, the app can send new or edited notes and voice transcripts for automatic summaries. You can turn off **Cloud AI** in **Me**. This choice does not change library sync.
 
 Voice notes are captured locally on iPhone as 32 kbps AAC `.m4a` files (`<= 2 MiB`) and encrypted with streaming AES-256-GCM (`RRE1`) before direct upload to private Google Cloud Storage via 5-minute V4 signed PUT URLs on Pro. When enabled on supported OS locales, Apple's built-in `SpeechAnalyzer` (`0 MB` app bundle) transcribes voice notes locally without network access. For languages not supported on device (such as Polish) or when a reader asks a question about a book's notes or generates a note summary, reflection, insight, or skill suggestion with Cloud AI enabled, the client sends only that single request over TLS to stateless `AiService` RPCs (`TranscribeAudio`, `GenerateReflection`, `GenerateInsight`, `SuggestBookSkills`, `SummarizeNote`, `AskBookNotes`) in Cloud Run (`europe-west4`), which call EU Vertex AI `gemini-4-hydrogen` / `gemini-3.5-flash-lite` (`GOOGLE_CLOUD_LOCATION=eu`) ephemerally in RAM with zero DB/GCS content storage, zero payload logging, `ThinkingLevel=LOW` reasoning controls, `ThoughtsTokenCount` accounting, monthly tier quotas (`5 min / 2 reflections / 2 insights / 60 note summaries / 15 note chat questions` Free vs `120 min / 30 reflections / 30 insights / 600 note summaries / 200 note chat questions` Pro), and a daily global cost circuit breaker.
 
