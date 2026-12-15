@@ -36,36 +36,62 @@ public actor SessionTokenCoordinator {
         forceRefresh: Bool = false,
         failedAccessToken: String? = nil
     ) async throws(AuthError) -> String {
+        try await validSession(forceRefresh: forceRefresh, failedAccessToken: failedAccessToken).accessToken
+    }
+
+    private func validSession(
+        forceRefresh: Bool = false,
+        failedAccessToken: String? = nil
+    ) async throws(AuthError) -> (accessToken: String, refreshedProfile: ReaderProfile?) {
         guard let stored = try tokenStore.loadTokens() else {
             throw .unauthenticated
         }
 
-        if let failedAccessToken, stored.accessToken != failedAccessToken,
-            !stored.isAccessTokenExpired(at: now(), leeway: refreshLeeway)
-        {
-            return stored.accessToken
+        let alreadyRotated = failedAccessToken.map { stored.accessToken != $0 } ?? false
+        if (!forceRefresh || alreadyRotated) && !stored.isAccessTokenExpired(at: now(), leeway: refreshLeeway) {
+            return (stored.accessToken, nil)
         }
 
-        if !forceRefresh && !stored.isAccessTokenExpired(at: now(), leeway: refreshLeeway) {
-            return stored.accessToken
-        }
+        let refreshed = try await refreshSingleFlight(using: stored)
+        return (refreshed.tokens.accessToken, refreshed.profile)
+    }
 
-        let refreshed = try await refreshSingleFlight(using: stored.refreshToken)
-        return refreshed.tokens.accessToken
+    public func validatedProfile() async throws(AuthError) -> ReaderProfile {
+        let generation = sessionGeneration
+        let profile = try await withValidSession { [authClient] token, refreshed throws(AuthError) in
+            if let refreshed { return refreshed }
+            return try await authClient.getMe(accessToken: token)
+        }
+        guard sessionGeneration == generation else { throw .cancelled }
+        guard var stored = try tokenStore.loadTokens(),
+            !profile.id.isEmpty, stored.userID == nil || stored.userID == profile.id
+        else { throw .unauthenticated }
+        if stored.userID == nil {
+            stored.userID = profile.id
+            try tokenStore.saveTokens(stored)
+        }
+        return profile
     }
 
     public func performAuthenticated<T: Sendable>(
         _ operation: @Sendable (String) async throws(AuthError) -> T
     ) async throws(AuthError) -> T {
-        let accessToken = try await validAccessToken(forceRefresh: false)
+        try await withValidSession { token, _ throws(AuthError) in
+            try await operation(token)
+        }
+    }
+
+    private func withValidSession<T: Sendable>(
+        _ operation: @Sendable (String, ReaderProfile?) async throws(AuthError) -> T
+    ) async throws(AuthError) -> T {
+        let generation = sessionGeneration
+        let session = try await validSession()
         do {
-            return try await operation(accessToken)
+            return try await operation(session.accessToken, session.refreshedProfile)
         } catch .unauthenticated {
-            let refreshedToken = try await validAccessToken(
-                forceRefresh: true,
-                failedAccessToken: accessToken
-            )
-            return try await operation(refreshedToken)
+            guard sessionGeneration == generation else { throw .cancelled }
+            let retry = try await validSession(forceRefresh: true, failedAccessToken: session.accessToken)
+            return try await operation(retry.accessToken, retry.refreshedProfile)
         }
     }
 
@@ -76,7 +102,7 @@ public actor SessionTokenCoordinator {
         try tokenStore.clearTokens()
     }
 
-    private func refreshSingleFlight(using refreshToken: String) async throws(AuthError) -> AuthSessionResult {
+    private func refreshSingleFlight(using stored: AuthTokens) async throws(AuthError) -> AuthSessionResult {
         if let existing = inFlightRefresh {
             return try await awaitRefreshTask(existing.task)
         }
@@ -88,7 +114,8 @@ public actor SessionTokenCoordinator {
         let task = Task<AuthSessionResult, Error> {
             defer { self.clearInFlightIfMatching(token: token) }
             do {
-                let result = try await client.refreshSession(refreshToken: refreshToken)
+                let result = try await client.refreshSession(refreshToken: stored.refreshToken)
+                if let owner = stored.userID, owner != result.profile.id { throw AuthError.unauthenticated }
                 try self.commitRefreshResult(result, generation: generation)
                 return result
             } catch let authError as AuthError {
