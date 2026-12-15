@@ -54,6 +54,7 @@ struct BookDetailView: View {
     let onUpgradeToPro: (String?) -> Void
     let onUpdateProgress: () -> Void
 
+    @Namespace private var segmentPositions
     @State private var selectedTab: BookDetailTab
     @State private var selectedFilter: BookNotesFilter = .allTime
     @State private var recorder: VoiceRecorderController
@@ -315,37 +316,10 @@ struct BookDetailView: View {
                 bookHeader(palette: palette)
                 segmentedToggle(palette: palette)
 
-                switch selectedTab {
-                case .notes:
-                    notesSection(palette: palette)
-                case .quotes:
-                    BookQuotesTabView(
-                        quotes: bookQuotes,
-                        bookTitle: book.title,
-                        selectedSort: $selectedQuotesSort,
-                        onOpenQuote: { quote in
-                            activeSheet = .viewQuote(quote)
-                        },
-                        onEditQuote: { quote in
-                            activeSheet = .editQuote(quote)
-                        },
-                        onCopyQuote: { quote in
-                            quote.copyToPasteboard()
-                        },
-                        onDeleteQuote: { quote in
-                            quotePendingDeletion = quote
-                            showDeleteQuoteDialog = true
-                        }
-                    )
-                case .reflection:
-                    BookReflectionTabView(
-                        book: book,
-                        bookNotes: bookNotes,
-                        syncCoordinator: syncCoordinator,
-                        hasAIConsent: hasAIConsent,
-                        onRequestAIConsent: onRequestAIConsent,
-                        onUpgradeToPro: onUpgradeToPro
-                    )
+                ZStack(alignment: .topLeading) {
+                    selectedSection(palette: palette)
+                        .id(selectedTab)
+                        .transition(.opacity)
                 }
             }
             .padding(.horizontal, 20)
@@ -390,7 +364,7 @@ struct BookDetailView: View {
                 .disabled(isReadOnly)
             }
         }
-        .safeAreaBar(edge: .bottom) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             switch selectedTab {
             case _ where isReadOnly:
                 EmptyView()
@@ -420,6 +394,9 @@ struct BookDetailView: View {
                     }
                 )
                 .padding(.top, 6)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(palette.canvas, ignoresSafeAreaEdges: .bottom)
+                .transition(.opacity)
 
             case .quotes:
                 Button {
@@ -440,6 +417,9 @@ struct BookDetailView: View {
                 .buttonStyle(.plain)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 6)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(palette.canvas, ignoresSafeAreaEdges: .bottom)
+                .transition(.opacity)
 
             case .reflection:
                 EmptyView()
@@ -540,27 +520,58 @@ struct BookDetailView: View {
     }
 
     @ViewBuilder
+    private func selectedSection(palette: AppPalette) -> some View {
+        switch selectedTab {
+        case .notes:
+            notesSection(palette: palette)
+        case .quotes:
+            BookQuotesTabView(
+                quotes: bookQuotes,
+                bookTitle: book.title,
+                selectedSort: $selectedQuotesSort,
+                onOpenQuote: { quote in
+                    activeSheet = .viewQuote(quote)
+                },
+                onEditQuote: { quote in
+                    activeSheet = .editQuote(quote)
+                },
+                onCopyQuote: { quote in
+                    quote.copyToPasteboard()
+                },
+                onDeleteQuote: { quote in
+                    quotePendingDeletion = quote
+                    showDeleteQuoteDialog = true
+                }
+            )
+        case .reflection:
+            BookReflectionTabView(
+                book: book,
+                bookNotes: bookNotes,
+                syncCoordinator: syncCoordinator,
+                hasAIConsent: hasAIConsent,
+                onRequestAIConsent: onRequestAIConsent,
+                onUpgradeToPro: onUpgradeToPro
+            )
+        }
+    }
+
     private func segmentedToggle(palette: AppPalette) -> some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(spacing: 4) {
-                segmentButtons(palette: palette)
-            }
-            .padding(4)
-            .background {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(palette.surfaceSecondary)
-                    .stroke(palette.border.opacity(0.8), lineWidth: 1)
-            }
-        } else {
-            HStack(spacing: 4) {
-                segmentButtons(palette: palette)
-            }
-            .padding(4)
-            .background {
-                Capsule()
-                    .fill(palette.surfaceSecondary)
-                    .stroke(palette.border.opacity(0.8), lineWidth: 1)
-            }
+        let vertical = dynamicTypeSize.isAccessibilitySize
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
+        return layout {
+            segmentButtons(palette: palette)
+        }
+        .background {
+            RoundedRectangle(cornerRadius: vertical ? 18 : 22, style: .continuous)
+                .fill(palette.accentGradient)
+                .matchedGeometryEffect(id: selectedTab, in: segmentPositions, isSource: false)
+                .allowsHitTesting(false)
+        }
+        .padding(4)
+        .background {
+            RoundedRectangle(cornerRadius: vertical ? 22 : 26, style: .continuous)
+                .fill(palette.surfaceSecondary)
+                .stroke(palette.border.opacity(0.8), lineWidth: 1)
         }
     }
 
@@ -597,9 +608,10 @@ struct BookDetailView: View {
         let isSelected = selectedTab == tab
         let isAccessibilitySize = dynamicTypeSize.isAccessibilitySize
         return Button {
-            selectedTab = tab
-            if tab != .notes {
-                stopOrCancelAudio()
+            guard !isSelected else { return }
+            if selectedTab == .notes { stopOrCancelAudio() }
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.24)) {
+                selectedTab = tab
             }
         } label: {
             HStack(spacing: 4) {
@@ -618,17 +630,7 @@ struct BookDetailView: View {
             .foregroundStyle(isSelected ? palette.onAccent : palette.textSecondary)
             .frame(maxWidth: .infinity)
             .frame(minHeight: 44)
-            .background {
-                if isSelected {
-                    if isAccessibilitySize {
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(palette.accentGradient)
-                    } else {
-                        Capsule()
-                            .fill(palette.accentGradient)
-                    }
-                }
-            }
+            .matchedGeometryEffect(id: tab, in: segmentPositions)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
