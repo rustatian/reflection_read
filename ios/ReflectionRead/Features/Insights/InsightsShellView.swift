@@ -273,7 +273,7 @@ struct InsightsShellView: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 if !hasAIConsent {
-                    Button("Enable AI insights") {
+                    Button("Turn on Cloud AI") {
                         onRequestAIConsent()
                     }
                     .font(.system(.footnote, design: .default, weight: .semibold))
@@ -284,13 +284,13 @@ struct InsightsShellView: View {
                 }
             } else if !hasAIConsent {
                 Text(
-                    "Enable AI consent to generate personalized key reading insights across your books and reflections."
+                    "Turn on Cloud AI to find patterns in your books and reflections."
                 )
                 .font(AppTypography.subheadline)
                 .foregroundStyle(palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-                Button("Enable AI insights") {
+                Button("Turn on Cloud AI") {
                     onRequestAIConsent()
                 }
                 .font(.system(.footnote, design: .default, weight: .semibold))

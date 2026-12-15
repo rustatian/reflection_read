@@ -15,7 +15,7 @@ struct AIConsentSheetView: View {
                     Image(systemName: "sparkles")
                         .foregroundStyle(palette.accent)
                         .accessibilityHidden(true)
-                    Text("Privacy & AI Consent")
+                    Text("Privacy")
                         .font(AppTypography.chip)
                         .foregroundStyle(palette.chipForeground)
                 }
@@ -27,12 +27,13 @@ struct AIConsentSheetView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Allow AI voice transcription and reflections?")
+                    Text("Allow Cloud AI?")
                         .font(AppTypography.sectionTitle)
                         .foregroundStyle(palette.textPrimary)
+                        .accessibilityAddTraits(.isHeader)
 
                     Text(
-                        "Your library stays private on your device, with end-to-end encrypted cloud sync on Pro. Reflection Read sends content to EU Vertex AI only when you ask to transcribe a voice thought, generate a book reflection, or refresh reading insights."
+                        "Reflection Read sends relevant text or audio to Google Vertex AI in the EU. Cloud AI can transcribe voice notes, answer questions about your notes, suggest skills, and generate reflections and insights."
                     )
                     .font(AppTypography.subheadline)
                     .foregroundStyle(palette.textSecondary)
@@ -40,10 +41,10 @@ struct AIConsentSheetView: View {
 
                 VStack(alignment: .leading, spacing: 14) {
                     ConsentPointRow(
-                        systemImage: "waveform",
-                        title: "Ephemeral EU AI processing (Vertex AI Gemini)",
+                        systemImage: "text.alignleft",
+                        title: "Automatic summaries",
                         detail:
-                            "Audio and note context are processed in RAM in the European Union without server storage, logging, or model training. You can also turn on optional on-device voice transcription in Me."
+                            "When you save or edit a note, the app can send the text for an automatic summary. This includes voice transcripts."
                     )
 
                     Divider()
@@ -51,9 +52,9 @@ struct AIConsentSheetView: View {
 
                     ConsentPointRow(
                         systemImage: "lock.shield",
-                        title: "Encrypted library sync",
+                        title: "How Cloud AI uses your data",
                         detail:
-                            "If you turn on sync, this iPhone encrypts your library before upload. Reflection Read cannot read the encrypted copy. You can restore it with iCloud Keychain or your recovery code."
+                            "Our AI service processes your content in memory. It does not store or log the content. Google does not use it to train public AI models."
                     )
 
                     Divider()
@@ -61,9 +62,9 @@ struct AIConsentSheetView: View {
 
                     ConsentPointRow(
                         systemImage: "hand.raised",
-                        title: "Always your choice (GDPR)",
+                        title: "Your choice",
                         detail:
-                            "You can continue without cloud AI and still manage your library and text notes. You can allow or withdraw AI consent, export your data offline, or delete your account anytime in Me -> Privacy & Data."
+                            "You can use your library without Cloud AI. Turn off Cloud AI at any time in Me. Your encrypted library sync setting stays the same."
                     )
                 }
                 .padding(16)
@@ -109,13 +110,13 @@ struct AIConsentSheetView: View {
                             .tint(palette.onAccent)
                             .accessibilityLabel("Saving AI consent")
                     } else {
-                        Text("Allow AI features")
+                        Text("Allow Cloud AI")
                     }
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(sessionStore.isSavingConsent)
 
-                Button("Continue without AI") {
+                Button("Not now") {
                     sessionStore.deferAIConsent()
                 }
                 .buttonStyle(SecondaryButtonStyle())

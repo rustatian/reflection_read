@@ -8,6 +8,7 @@ extension EnvironmentValues {
 
 struct MainTabShellView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let profile: ReaderProfile
     let sessionStore: AuthSessionStore
     let billingCoordinator: BillingCoordinator
@@ -26,14 +27,27 @@ struct MainTabShellView: View {
         TabView(selection: $selectedTab) {
             Tab("Library", systemImage: "book", value: AppTab.library) {
                 makeLibraryShell()
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if sessionStore.isLocalOnly {
+                            readingStatus
+                        }
+                    }
             }
 
-            if !sessionStore.isLocalOnly {
-                Tab("Insights", systemImage: "chart.bar", value: AppTab.insights) {
+            Tab("Insights", systemImage: "chart.bar", value: AppTab.insights) {
+                if sessionStore.isLocalOnly {
+                    accountCheck(
+                        "Connect to the internet to open your insights. You can still read saved books in Library.")
+                } else {
                     makeInsightsShell()
                 }
+            }
 
-                Tab("Me", systemImage: "person", value: AppTab.me) {
+            Tab("Me", systemImage: "person", value: AppTab.me) {
+                if sessionStore.isLocalOnly {
+                    accountCheck(
+                        "Connect to the internet to open your settings. You can still read saved books in Library.")
+                } else {
                     MeShellView(
                         profile: profile,
                         sessionStore: sessionStore,
@@ -46,39 +60,73 @@ struct MainTabShellView: View {
             }
         }
         .environment(\.libraryIsReadOnly, sessionStore.isLocalOnly)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if sessionStore.isLocalOnly {
-                HStack(spacing: 12) {
-                    Text(
-                        sessionStore.isValidating
-                            ? "You can read while we check your account."
-                            : "Read-only. We could not verify your account."
-                    )
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.textPrimary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    if !sessionStore.isValidating {
-                        Button {
-                            Task { await sessionStore.retryValidation() }
-                        } label: {
-                            Text("Try again")
-                                .font(AppTypography.footnote.weight(.semibold))
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(.rect)
-                        }
-                    }
-                }
-                .padding(.horizontal, 20)
-                .frame(minHeight: 50)
-                .background(.regularMaterial)
+        .tint(palette.accent)
+    }
+
+    private var readingStatusText: LocalizedStringKey {
+        if dynamicTypeSize.isAccessibilitySize {
+            return sessionStore.isValidating ? "Checking account…" : "Read only"
+        }
+        return sessionStore.isValidating
+            ? "You can read while we check your account."
+            : "Reading offline. Editing needs an account check."
+    }
+
+    private var readingStatus: some View {
+        let layout =
+            dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 12))
+
+        return layout {
+            Text(readingStatusText)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if !sessionStore.isValidating {
+                retryButton
+                    .fontWeight(.semibold)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityHint("Check your account to enable editing.")
             }
         }
-        .tint(palette.accent)
+        .font(AppTypography.footnote)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 6)
+        .frame(minHeight: 50)
+        .background(.regularMaterial)
+    }
+
+    private func accountCheck(_ explanation: LocalizedStringKey) -> some View {
+        ContentUnavailableView {
+            if sessionStore.isValidating {
+                ProgressView("Checking your account")
+            } else {
+                Label("Check your account", systemImage: "person.crop.circle")
+            }
+        } description: {
+            if !sessionStore.isValidating {
+                Text(explanation)
+            }
+        } actions: {
+            if !sessionStore.isValidating {
+                retryButton.buttonStyle(.borderedProminent)
+            }
+        }
+        .background(AppPalette.forColorScheme(colorScheme).canvas.ignoresSafeArea())
+    }
+
+    private var retryButton: some View {
+        Button {
+            Task { await sessionStore.retryValidation() }
+        } label: {
+            Text("Try again")
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
+        }
     }
 
     private func makeLibraryShell() -> LibraryShellView {
         #if DEBUG
-            LibraryShellView(
+            var shell = LibraryShellView(
                 syncCoordinator: syncCoordinator,
                 fallbackEntitlement: profile.entitlement,
                 hasAIConsent: profile.hasAIConsent,
@@ -88,7 +136,7 @@ struct MainTabShellView: View {
                 previewInitialRoute: previewLibraryRoute
             )
         #else
-            LibraryShellView(
+            var shell = LibraryShellView(
                 syncCoordinator: syncCoordinator,
                 fallbackEntitlement: profile.entitlement,
                 hasAIConsent: profile.hasAIConsent,
@@ -97,6 +145,8 @@ struct MainTabShellView: View {
                 onSelectProfile: { selectedTab = .me }
             )
         #endif
+        shell.showsLatestNote = sessionStore.isLocalOnly && !sessionStore.isValidating
+        return shell
     }
 
     private func makeInsightsShell() -> InsightsShellView {

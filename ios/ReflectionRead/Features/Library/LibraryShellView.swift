@@ -12,6 +12,7 @@ enum LibraryRoute: Hashable {
 
 struct LibraryShellView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.libraryIsReadOnly) private var isReadOnly
     @Environment(\.modelContext) private var modelContext
 
@@ -28,6 +29,7 @@ struct LibraryShellView: View {
     let onRequestAIConsent: () -> Void
     let onUpgradeToPro: (String?) -> Void
     let onSelectProfile: () -> Void
+    var showsLatestNote = false
     #if DEBUG
         let previewInitialRoute: LibraryRoute?
     #endif
@@ -104,7 +106,9 @@ struct LibraryShellView: View {
         NavigationStack(path: $navigationPath) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    topBar(palette: palette)
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        topBar(palette: palette)
+                    }
                     headerRow(palette: palette)
                     filterBar(palette: palette)
 
@@ -142,6 +146,9 @@ struct LibraryShellView: View {
                                         bookPendingDeletion = book
                                     }
                                 )
+                                if showsLatestNote, book.id == filteredBooks.first?.id {
+                                    LatestSavedNoteView(bookID: book.id)
+                                }
                             }
                         }
                     }
@@ -157,12 +164,15 @@ struct LibraryShellView: View {
             }
             .background(palette.canvas.ignoresSafeArea())
             .toolbarVisibility(.hidden, for: .navigationBar)
-            .toolbarVisibility(isReadOnly ? .hidden : .automatic, for: .tabBar)
             .navigationDestination(for: LibraryRoute.self) { route in
                 switch route {
                 case .addBook:
                     if let viewModel = activeAddBookViewModel {
-                        AddBookView(viewModel: viewModel)
+                        AddBookView(
+                            viewModel: viewModel,
+                            hasAIConsent: hasAIConsent,
+                            onRequestAIConsent: onRequestAIConsent
+                        )
                     } else {
                         Color.clear
                             .task {
@@ -258,21 +268,22 @@ struct LibraryShellView: View {
                 .foregroundStyle(palette.textPrimary)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(.rect)
-                .disabled(isReadOnly)
-                .opacity(isReadOnly ? 0.4 : 1)
         }
     }
 
     private func headerRow(palette: AppPalette) -> some View {
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("My Library")
+                Text(dynamicTypeSize.isAccessibilitySize ? "Library" : "My Library")
                     .font(AppTypography.screenTitle)
                     .foregroundStyle(palette.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
 
-                Text("Books, notes and reflections that help me grow.")
-                    .font(AppTypography.subheadline)
-                    .foregroundStyle(palette.textSecondary)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Text("Books, notes and reflections that help me grow.")
+                        .font(AppTypography.subheadline)
+                        .foregroundStyle(palette.textSecondary)
+                }
             }
 
             Spacer()
@@ -518,6 +529,36 @@ struct LibraryShellView: View {
         } else {
             book.deletedAt = Date()
             try? modelContext.save()
+        }
+    }
+}
+
+private struct LatestSavedNoteView: View {
+    @Query private var notes: [LocalNote]
+
+    init(bookID: String) {
+        var query = FetchDescriptor<LocalNote>(
+            predicate: #Predicate { $0.userBookID == bookID && $0.deletedAt == nil && $0.content != "" },
+            sortBy: [SortDescriptor(\LocalNote.createdAt, order: .reverse)]
+        )
+        query.fetchLimit = 1
+        _notes = Query(query)
+    }
+
+    var body: some View {
+        if let note = notes.first {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Latest note")
+                    .font(AppTypography.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(note.content)
+                    .font(AppTypography.body)
+                    .lineLimit(4)
+                    .privacySensitive()
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .editorialCard(cornerRadius: 20)
         }
     }
 }

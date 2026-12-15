@@ -45,12 +45,13 @@ struct AuthSessionStoreTests {
         await store.restoreSession()
 
         #expect(store.state == .signedOut)
+        store.presentAIConsent()
         #expect(store.showAIConsentSheet == false)
         #expect(wiped.withLock { $0 } == true)
     }
 
     @Test
-    func restoresSignedInAndPromptsConsentWhenUnconsented() async throws {
+    func restoresUnconsentedAccountWithoutPrompting() async throws {
         let profile = Self.makeProfile(consented: false)
         let tokenStore = AppTestTokenStore(initialTokens: Self.makeTokens())
         let client = AppMockAuthClient(getMeHandler: { accessToken in
@@ -67,7 +68,7 @@ struct AuthSessionStoreTests {
         await store.restoreSession()
 
         #expect(store.state == .signedIn(profile))
-        #expect(store.showAIConsentSheet == true)
+        #expect(!store.showAIConsentSheet)
         #expect(try tokenStore.loadTokens()?.userID == profile.id)
     }
 
@@ -100,6 +101,7 @@ struct AuthSessionStoreTests {
         #expect(store.state == .signedIn(profile))
         #expect(store.isLocalOnly)
         #expect(store.isValidating)
+        store.presentAIConsent()
         #expect(!store.showAIConsentSheet)
         await store.retryValidation()
         #expect(calls.withLock { $0 } == 1)
@@ -113,7 +115,7 @@ struct AuthSessionStoreTests {
         #expect(store.errorMessage == nil)
         await store.retryValidation()
         #expect(!store.isLocalOnly)
-        #expect(store.showAIConsentSheet)
+        #expect(!store.showAIConsentSheet)
         #expect(calls.withLock { $0 } == 2)
     }
 
@@ -296,7 +298,7 @@ struct AuthSessionStoreTests {
     }
 
     @Test
-    func signsInWithApplePersistsTokensAndAllowsUnbundledConsentDeferral() async throws {
+    func appleSignInWaitsForAnExplicitCloudAIRequestAndAllowsDeferral() async throws {
         let tokens = Self.makeTokens()
         let profile = Self.makeProfile(consented: false)
         let tokenStore = AppTestTokenStore()
@@ -334,12 +336,16 @@ struct AuthSessionStoreTests {
         #expect(try tokenStore.loadTokens() == Self.makeTokens(userID: profile.id))
         #expect(seededName.withLock { $0 } == "Olga")
         #expect(store.state == .signedIn(profile))
-        #expect(store.showAIConsentSheet == true)
+        #expect(!store.showAIConsentSheet)
 
+        store.presentAIConsent()
+        #expect(store.showAIConsentSheet)
         store.deferAIConsent()
 
-        #expect(store.showAIConsentSheet == false)
+        #expect(!store.showAIConsentSheet)
         #expect(store.state == .signedIn(profile))
+        store.presentAIConsent()
+        #expect(store.showAIConsentSheet)
     }
 
     @Test
@@ -476,8 +482,8 @@ struct AuthSessionStoreTests {
 
     @Test
     func revokesAIConsentUpdatesProfileWithoutRepromptingSheet() async {
-        let consented = Self.makeProfile(consented: true)
-        let revoked = Self.makeProfile(consented: false)
+        let consented = ReaderProfile(id: "reader", aiConsentAt: Self.fixedNow, updatedAt: Self.fixedNow)
+        let revoked = ReaderProfile(id: consented.id, updatedAt: Self.fixedNow.addingTimeInterval(1))
         let tokenStore = AppTestTokenStore(initialTokens: Self.makeTokens())
         let client = AppMockAuthClient(revokeConsentHandler: { accessToken in
             #expect(accessToken == "jwt-access-valid")
@@ -501,6 +507,14 @@ struct AuthSessionStoreTests {
         #expect(store.state == .signedIn(revoked))
         #expect(store.showAIConsentSheet == false)
         #expect(store.errorMessage == nil)
+
+        store.applyProfileUpdate(consented)
+        #expect(store.state == .signedIn(revoked))
+
+        let later = Self.fixedNow.addingTimeInterval(2)
+        let grantedAgain = ReaderProfile(id: consented.id, aiConsentAt: later, updatedAt: later)
+        store.applyProfileUpdate(grantedAgain)
+        #expect(store.state == .signedIn(grantedAgain))
     }
 
     @Test

@@ -84,6 +84,60 @@ struct AddBookViewModelTests {
     }
 
     @Test
+    func skillSuggestionsAskForConsentOnlyWhenRequested() async {
+        let book = BookSearchItemDTO(
+            catalogBookID: "01950000-0000-7000-8000-000000000815",
+            title: "Deep Work",
+            author: "Cal Newport",
+            suggestedSkills: []
+        )
+        let viewModel = AddBookViewModel(
+            searchBooks: { _, _, _ in [book] },
+            suggestSkills: { _, _, _ in
+                Issue.record("Selecting a book must not send its details to Cloud AI without consent.")
+                return []
+            },
+            saveBook: { _, _, _ in "unused" }
+        )
+
+        var consentRequests = 0
+        viewModel.selectSearchResult(book)
+        await viewModel.suggestSkillsTask?.value
+
+        #expect(viewModel.canSubmit)
+        #expect(viewModel.skills.isEmpty)
+        viewModel.requestSuggestedSkills { consentRequests += 1 }
+        await viewModel.suggestSkillsTask?.value
+        #expect(consentRequests == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func staleSkillRequestOnlyPromptsIfStillActive(withdrawDuringRequest: Bool) async {
+        let gate = TestAsyncGate()
+        let viewModel = AddBookViewModel(
+            searchBooks: { _, _, _ in [] },
+            suggestSkills: { _, _, _ throws(APIError) in
+                await gate.signalStartedAndWaitToResume()
+                throw .consentRequired
+            },
+            saveBook: { _, _, _ in "unused" }
+        )
+        viewModel.title = "Deep Work"
+        viewModel.author = "Cal Newport"
+        viewModel.hasAIConsent = true
+        var consentRequests = 0
+        viewModel.requestSuggestedSkills { consentRequests += 1 }
+
+        await gate.waitUntilStarted()
+        if withdrawDuringRequest { viewModel.hasAIConsent = false }
+        await gate.resume()
+        await viewModel.suggestSkillsTask?.value
+
+        #expect(consentRequests == (withdrawDuringRequest ? 0 : 1))
+        #expect(!viewModel.isSuggestingSkills)
+    }
+
+    @Test
     func selectingSearchResultAutoFillsDetailsAndFetchesSuggestedSkillsWhenEmpty() async throws {
         let suggestedCalls = Mutex<Int>(0)
         let item = BookSearchItemDTO(
@@ -108,6 +162,7 @@ struct AddBookViewModelTests {
             debounceDuration: .milliseconds(10)
         )
 
+        viewModel.hasAIConsent = true
         viewModel.selectSearchResult(item)
         await viewModel.suggestSkillsTask?.value
 
@@ -206,6 +261,7 @@ struct AddBookViewModelTests {
             debounceDuration: .milliseconds(10)
         )
 
+        viewModel.hasAIConsent = true
         viewModel.selectSearchResult(item)
         await gate.waitUntilStarted()
 
