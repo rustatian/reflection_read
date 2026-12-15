@@ -75,6 +75,29 @@ struct MeShellView: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
 
+                VStack(alignment: .leading, spacing: 20) {
+                    avatarAndIdentitySection(palette: palette)
+                    aboutMeCard(palette: palette)
+                    readingFocusSection(palette: palette)
+                    SubscriptionAndUsageCardView(
+                        entitlement: activeEntitlement,
+                        voiceMinutesUsed: voiceMinutesUsed,
+                        voiceMinutesLimit: voiceMinutesLimit,
+                        reflectionsUsed: reflectionsUsed,
+                        reflectionsLimit: reflectionsLimit,
+                        insightsUsed: insightsUsed,
+                        insightsLimit: insightsLimit,
+                        isSyncPausedForPro: syncCoordinator?.isSyncPausedForPro == true,
+                        billingCoordinator: billingCoordinator,
+                        onManageSubscription: { showManageSubscriptions = true },
+                        onRedeemOfferCode: { showOfferCodeRedemption = true }
+                    )
+                }
+                .buttonStyle(.plain)
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+
                 EncryptionVaultCardView(
                     userID: profile.id,
                     isPro: isPro,
@@ -94,29 +117,11 @@ struct MeShellView: View {
                 )
                 .listRowBackground(palette.surface)
 
-                VStack(alignment: .leading, spacing: 20) {
-                    avatarAndIdentitySection(palette: palette)
-                    aboutMeCard(palette: palette)
-                    readingFocusSection(palette: palette)
-                    SubscriptionAndUsageCardView(
-                        entitlement: activeEntitlement,
-                        voiceMinutesUsed: voiceMinutesUsed,
-                        voiceMinutesLimit: voiceMinutesLimit,
-                        reflectionsUsed: reflectionsUsed,
-                        reflectionsLimit: reflectionsLimit,
-                        insightsUsed: insightsUsed,
-                        insightsLimit: insightsLimit,
-                        isSyncPausedForPro: syncCoordinator?.isSyncPausedForPro == true,
-                        billingCoordinator: billingCoordinator,
-                        onManageSubscription: { showManageSubscriptions = true },
-                        onRedeemOfferCode: { showOfferCodeRedemption = true }
-                    )
+                Section {
                     appearanceCard(palette: palette)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
                 }
-                .buttonStyle(.plain)
-                .listRowInsets(EdgeInsets())
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
 
                 dataAndAccountSection
                     .listRowBackground(palette.surface)
