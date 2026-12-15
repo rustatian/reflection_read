@@ -4,9 +4,10 @@ import Synchronization
 import Testing
 @testable import ReflectionRead
 
-private final class InMemoryVaultKeyStore: VaultKeyStore, Sendable {
+private final class InMemoryVaultKeyStore: VaultSetupKeyStore, Sendable {
     private struct Storage {
         var keys: [String: VaultStoredKey] = [:]
+        var recovery: [String: VaultRecoveryRecord] = [:]
         var failICloudSave = false
         var failLocalSave = false
     }
@@ -18,6 +19,21 @@ private final class InMemoryVaultKeyStore: VaultKeyStore, Sendable {
             $0.failICloudSave = iCloud
             $0.failLocalSave = local
         }
+    }
+
+    func loadRecovery(for userID: String) throws(VaultError) -> VaultRecoveryRecord? {
+        storage.withLock { $0.recovery[userID] }
+    }
+
+    func saveRecovery(_ record: VaultRecoveryRecord, for userID: String) throws(VaultError) {
+        try storage.withLock { state throws(VaultError) in
+            guard !state.failLocalSave else { throw .keychainFailure(-25308) }
+            state.recovery[userID] = record
+        }
+    }
+
+    func deleteRecovery(for userID: String) throws(VaultError) {
+        storage.withLock { $0.recovery[userID] = nil }
     }
 
     func loadKey(for userID: String) throws(VaultError) -> VaultStoredKey? {
@@ -55,11 +71,16 @@ private actor MockVaultAPIClient: VaultAPIClientProtocol {
     var getError: APIError?
     var createError: APIError?
     var rotateError: APIError?
-    var getContinuation: CheckedContinuation<Void, Never>?
-    var pauseNextGet = false
+    var getGate: TestAsyncGate?
+    var loseResponse = false
+    var competingVault: UserVaultInfo?
 
-    func setStoredVault(_ vault: UserVaultInfo?) {
-        storedVault = vault
+    func loseCreateResponse() {
+        loseResponse = true
+    }
+
+    func raceCreation(with other: UserVaultInfo) {
+        competingVault = other
     }
 
     func setGetError(_ error: APIError?) {
@@ -74,21 +95,14 @@ private actor MockVaultAPIClient: VaultAPIClientProtocol {
         rotateError = error
     }
 
-    func setPauseNextGet(_ pause: Bool) {
-        pauseNextGet = pause
-    }
-
-    func resumePausedGet() {
-        getContinuation?.resume()
-        getContinuation = nil
+    func pauseNextGet(at gate: TestAsyncGate) {
+        getGate = gate
     }
 
     func getVault() async throws(APIError) -> UserVaultInfo {
-        if pauseNextGet {
-            pauseNextGet = false
-            await withCheckedContinuation { continuation in
-                getContinuation = continuation
-            }
+        if let gate = getGate {
+            getGate = nil
+            await gate.signalStartedAndWaitToResume()
         }
         if let getError {
             throw getError
@@ -108,6 +122,9 @@ private actor MockVaultAPIClient: VaultAPIClientProtocol {
         if let createError {
             throw createError
         }
+        if let competingVault {
+            storedVault = competingVault
+        }
         if storedVault != nil {
             throw .alreadyExists("vault already exists")
         }
@@ -122,6 +139,10 @@ private actor MockVaultAPIClient: VaultAPIClientProtocol {
             updatedAt: now
         )
         storedVault = created
+        if loseResponse {
+            getError = .unavailable("Offline")
+            throw .unavailable("Lost response")
+        }
         return created
     }
 
@@ -157,7 +178,7 @@ private actor MockVaultAPIClient: VaultAPIClientProtocol {
 @Suite("VaultCoordinator Lifecycle and Recovery Key Flows")
 @MainActor
 struct VaultCoordinatorTests {
-    @Test("Create, restore on fresh device, rotate key, toggle iCloud sync, and delete account")
+    @Test("Create, restore on fresh device, rotate key, and delete account")
     func fullVaultLifecycle() async throws {
         let userID = UUID().uuidString
         let api = MockVaultAPIClient()
@@ -168,9 +189,12 @@ struct VaultCoordinatorTests {
         await coordinatorA.refreshStatus(userID: userID)
         #expect(coordinatorA.state == .needsSetup)
 
-        // 2. Create vault stores key locally and exposes Recovery Key once.
+        // 2. The manual path activates the key after confirmation.
         let created = await coordinatorA.createVault(userID: userID, syncToICloud: false)
         #expect(created)
+        #expect(coordinatorA.state.isUnlocked == false)
+        #expect(try deviceAKeys.loadKey(for: userID) == nil)
+        #expect(await coordinatorA.confirmManualSetup(userID: userID))
         #expect(coordinatorA.state.isUnlocked)
         #expect(coordinatorA.state.isSyncedToICloud == false)
         let originalRK = try #require(coordinatorA.pendingRecoveryKeyDisplay)
@@ -179,16 +203,11 @@ struct VaultCoordinatorTests {
         coordinatorA.clearPendingRecoveryKey()
         #expect(coordinatorA.pendingRecoveryKeyDisplay == nil)
 
-        // 3. Second device without local key sees needsUnlock and RootView presents unlock once.
+        // 3. Wait for a user request before showing manual recovery.
         let deviceBKeys = InMemoryVaultKeyStore()
         let coordinatorB = VaultCoordinator(apiClient: api, keyStore: deviceBKeys)
         await coordinatorB.refreshStatus(userID: userID)
         #expect(coordinatorB.state.isUnlocked == false)
-        #expect(coordinatorB.activeSheet == nil)
-        coordinatorB.presentUnlockIfNeeded()
-        #expect(coordinatorB.activeSheet == .unlock)
-        coordinatorB.activeSheet = nil
-        coordinatorB.presentUnlockIfNeeded()
         #expect(coordinatorB.activeSheet == nil)
 
         // Wrong checksum fails before unlocking.
@@ -231,54 +250,149 @@ struct VaultCoordinatorTests {
             await coordinatorC.unlockVault(userID: userID, recoveryKeyInput: rotatedRK, syncToICloud: false) == true)
         #expect(try deviceCKeys.loadKey(for: userID)?.masterKeyData == originalMasterKey)
 
-        // 6. Toggle iCloud Keychain sync updates stored scope cleanly.
-        #expect(coordinatorC.setICloudKeychainSync(userID: userID, enabled: true))
-        #expect(coordinatorC.state.isSyncedToICloud)
-
-        // 7. Sign-out preserves iCloud-synced key; account deletion removes it.
-        coordinatorC.handleSignOut(userID: userID)
-        #expect(try deviceCKeys.loadKey(for: userID) != nil)
-        coordinatorC.handleAccountDeleted(userID: userID)
-        #expect(try deviceCKeys.loadKey(for: userID) == nil)
+        // 6. Sign-out preserves synchronized keys. Account deletion removes them.
+        coordinatorB.handleSignOut(userID: userID)
+        #expect(try deviceBKeys.loadKey(for: userID) != nil)
+        #expect(try deviceBKeys.loadRecovery(for: userID) == nil)
+        coordinatorB.handleAccountDeleted(userID: userID)
+        #expect(try deviceBKeys.loadKey(for: userID) == nil)
     }
 
-    @Test("createVault preserves Recovery Key and falls back to local Keychain when iCloud Keychain fails")
-    func createVaultFallsBackWhenICloudKeychainFails() async throws {
+    @Test("Automatic setup keeps the code off screen and checks for rotation on another device")
+    func automaticSetupAndRemoteRotation() async throws {
         let userID = UUID().uuidString
         let api = MockVaultAPIClient()
-        let keyStore = InMemoryVaultKeyStore()
-        keyStore.setSaveFailures(iCloud: true, local: false)
+        let keys = InMemoryVaultKeyStore()
+        let first = VaultCoordinator(apiClient: api, keyStore: keys)
+        #expect(await first.enableAutomaticSync(userID: userID))
+        #expect(first.pendingRecoveryKeyDisplay == nil)
+        #expect(first.hasSavedRecoveryCode)
+        #expect(first.hasPendingSetup == false)
+        #expect(try keys.loadKey(for: userID)?.isSyncedToICloud == true)
+        let code = try #require(await first.recoveryCode(userID: userID))
 
-        let coordinator = VaultCoordinator(apiClient: api, keyStore: keyStore)
-        let created = await coordinator.createVault(userID: userID, syncToICloud: true)
-        #expect(created)
+        let other = VaultCoordinator(apiClient: api, keyStore: InMemoryVaultKeyStore())
+        #expect(await other.unlockVault(userID: userID, recoveryKeyInput: code, syncToICloud: false))
+        #expect(await other.rotateRecoveryKey(userID: userID))
+        #expect(await first.recoveryCode(userID: userID) == nil)
+        #expect(first.hasSavedRecoveryCode == false)
+        #expect(try keys.loadRecovery(for: userID) == nil)
+    }
+
+    @Test("A saved code can restore a missing Keychain key only after a fresh server check")
+    func restoreWithoutSynchronizedKey() async throws {
+        let userID = UUID().uuidString
+        let api = MockVaultAPIClient()
+        let keys = InMemoryVaultKeyStore()
+        let first = VaultCoordinator(apiClient: api, keyStore: keys)
+        try #require(await first.enableAutomaticSync(userID: userID))
+        let original = try #require(try keys.loadKey(for: userID))
+        try keys.deleteKey(for: userID, includeICloud: true)
+
+        let reopened = VaultCoordinator(apiClient: api, keyStore: keys)
+        await reopened.refreshStatus(userID: userID)
+        #expect(reopened.hasSavedRecoveryCode)
+        await api.setGetError(.unavailable("Offline"))
+        #expect(await reopened.recoveryCode(userID: userID) == nil)
+        await api.setGetError(nil)
+
+        let code = try #require(await reopened.recoveryCode(userID: userID))
+        #expect(reopened.state.isUnlocked == false)
+        #expect(try keys.loadKey(for: userID) == nil)
+        #expect(await reopened.unlockVault(userID: userID, recoveryKeyInput: code, syncToICloud: false))
+        #expect(try keys.loadKey(for: userID)?.masterKeyData == original.masterKeyData)
+
+        try keys.saveKey(VaultCrypto.generateMasterKey(), for: userID, syncToICloud: false)
+        #expect(await reopened.recoveryCode(userID: userID) == nil)
+    }
+
+    @Test("An interrupted registration resumes with the same envelope and no early sync credentials")
+    func resumeInterruptedSetup() async throws {
+        let userID = UUID().uuidString
+        let api = MockVaultAPIClient()
+        let keys = InMemoryVaultKeyStore()
+        await api.loseCreateResponse()
+        let first = VaultCoordinator(apiClient: api, keyStore: keys)
+        #expect(await first.enableAutomaticSync(userID: userID) == false)
+        let registered = try #require(await api.storedVault)
+        #expect(try keys.loadKey(for: userID) == nil)
+        first.handleSignOut(userID: userID)
+
+        await api.setGetError(nil)
+        let resumed = VaultCoordinator(apiClient: api, keyStore: keys)
+        await resumed.refreshStatus(userID: userID)
+        #expect(resumed.hasPendingSetup)
+        #expect(resumed.hasSavedRecoveryCode == false)
+        #expect(await resumed.recoveryCode(userID: userID) == nil)
+        #expect(resumed.state == .needsSetup)
+        #expect(await resumed.enableAutomaticSync(userID: userID))
+        let code = try #require(await resumed.recoveryCode(userID: userID))
+        let master = try VaultCrypto.unwrapMasterKey(
+            registered.wrappedMasterKey,
+            with: RecoveryKey(parsing: code),
+            userID: userID,
+            recoverySalt: registered.recoverySalt
+        )
+        #expect(try keys.loadKey(for: userID)?.masterKeyData == master)
+    }
+
+    @Test("A competing vault wins without exposing the staged credentials")
+    func competingRegistration() async throws {
+        let userID = UUID().uuidString
+        let otherAPI = MockVaultAPIClient()
+        let otherKeys = InMemoryVaultKeyStore()
+        let other = VaultCoordinator(apiClient: otherAPI, keyStore: otherKeys)
+        #expect(await other.enableAutomaticSync(userID: userID))
+        let remote = try #require(await otherAPI.storedVault)
+        let api = MockVaultAPIClient()
+        await api.raceCreation(with: remote)
+        let keys = InMemoryVaultKeyStore()
+        let coordinator = VaultCoordinator(apiClient: api, keyStore: keys)
+        #expect(await coordinator.enableAutomaticSync(userID: userID) == false)
+        #expect(coordinator.state == .needsUnlock(remote))
+        #expect(coordinator.activeSheet == nil)
+        #expect(try keys.loadKey(for: userID) == nil)
+        #expect(try keys.loadRecovery(for: userID) == nil)
+        let key = try #require(try otherKeys.loadKey(for: userID)?.masterKeyData)
+        try keys.saveKey(key, for: userID, syncToICloud: true)
+        coordinator.noticeMessage = "Waiting for iCloud Keychain"
+        #expect(await coordinator.retryKeychainUnlock(userID: userID))
+        #expect(coordinator.noticeMessage == nil)
+        #expect(coordinator.state.isUnlocked)
+    }
+
+    @Test("Setup stops before registration if secure staging fails")
+    func rejectFailedStaging() async throws {
+        let api = MockVaultAPIClient()
+        let keys = InMemoryVaultKeyStore()
+        keys.setSaveFailures(local: true)
+        let coordinator = VaultCoordinator(apiClient: api, keyStore: keys)
+        #expect(await coordinator.enableAutomaticSync(userID: UUID().uuidString) == false)
+        #expect(await api.storedVault == nil)
+        #expect(coordinator.errorMessage != nil)
+    }
+
+    @Test("A failed iCloud save requires manual confirmation before activation")
+    func explicitDeviceOnlyFallback() async throws {
+        let userID = UUID().uuidString
+        let api = MockVaultAPIClient()
+        let keys = InMemoryVaultKeyStore()
+        keys.setSaveFailures(iCloud: true)
+        let coordinator = VaultCoordinator(apiClient: api, keyStore: keys)
+        var created: [String] = []
+        coordinator.onVaultCreated = { created.append($0) }
+        #expect(await coordinator.enableAutomaticSync(userID: userID) == false)
+        #expect(coordinator.hasPendingSetup)
+        #expect(coordinator.pendingRecoveryKeyDisplay == nil)
+        #expect(try keys.loadKey(for: userID) == nil)
+
+        #expect(await coordinator.createVault(userID: userID, syncToICloud: false))
         #expect(coordinator.pendingRecoveryKeyDisplay != nil)
-        #expect(coordinator.state.isUnlocked)
-        #expect(coordinator.state.isSyncedToICloud == false)
-        #expect(coordinator.errorMessage == nil)
-        #expect(coordinator.noticeMessage?.localizedStandardContains("device only") == true)
-        #expect(try keyStore.loadKey(for: userID)?.isSyncedToICloud == false)
-    }
-
-    @Test("createVault still exposes Recovery Key if both iCloud and local Keychain saves fail")
-    func createVaultStillExposesRecoveryKeyOnKeychainFailure() async throws {
-        let userID = UUID().uuidString
-        let api = MockVaultAPIClient()
-        let keyStore = InMemoryVaultKeyStore()
-        keyStore.setSaveFailures(iCloud: true, local: true)
-
-        let coordinator = VaultCoordinator(apiClient: api, keyStore: keyStore)
-        let created = await coordinator.createVault(userID: userID, syncToICloud: false)
-        #expect(created)
-        let rk = try #require(coordinator.pendingRecoveryKeyDisplay)
-        #expect(coordinator.state.isUnlocked == false)
-        #expect(coordinator.state.vaultInfo?.recoveryKeyVersion == 1)
-
-        // Once Keychain is writable again, the shown Recovery Key unlocks the vault.
-        keyStore.setSaveFailures(iCloud: false, local: false)
-        let unlocked = await coordinator.unlockVault(userID: userID, recoveryKeyInput: rk, syncToICloud: false)
-        #expect(unlocked)
-        #expect(coordinator.state.isUnlocked)
+        #expect(created.isEmpty)
+        #expect(try keys.loadKey(for: userID) == nil)
+        #expect(await coordinator.confirmManualSetup(userID: userID))
+        #expect(created == [userID])
+        #expect(try keys.loadKey(for: userID)?.isSyncedToICloud == false)
     }
 
     @Test("unlockVault fetches fresh vault metadata after another device rotates Recovery Key")
@@ -289,7 +403,7 @@ struct VaultCoordinatorTests {
         let deviceBKeys = InMemoryVaultKeyStore()
 
         let coordinatorA = VaultCoordinator(apiClient: api, keyStore: deviceAKeys)
-        #expect(await coordinatorA.createVault(userID: userID, syncToICloud: false))
+        #expect(await coordinatorA.enableAutomaticSync(userID: userID))
         coordinatorA.clearPendingRecoveryKey()
 
         // Device B caches v1 metadata and dismisses unlock.
@@ -307,24 +421,71 @@ struct VaultCoordinatorTests {
         #expect(coordinatorB.state.vaultInfo?.recoveryKeyVersion == 2)
     }
 
+    @Test("Retry after an outage requests an initial pull when the key arrives")
+    func unavailableRetryStartsSync() async throws {
+        let userID = UUID().uuidString
+        let api = MockVaultAPIClient()
+        let keys = InMemoryVaultKeyStore()
+        let coordinator = VaultCoordinator(apiClient: api, keyStore: keys)
+        var unlocked: [String] = []
+        coordinator.onVaultUnlocked = { unlocked.append($0) }
+        await api.setGetError(.unavailable("Offline"))
+        await coordinator.refreshStatus(userID: userID)
+        await coordinator.retryUnavailableVault(userID: userID)
+        #expect(unlocked.isEmpty)
+
+        await api.setGetError(nil)
+        let other = VaultCoordinator(apiClient: api, keyStore: keys)
+        try #require(await other.enableAutomaticSync(userID: userID))
+        await coordinator.retryUnavailableVault(userID: userID)
+        #expect(coordinator.state.isUnlocked)
+        #expect(unlocked == [userID])
+    }
+
+    @Test("Refresh accepts a Keychain item that arrives during GetVault")
+    func delayedKeychainDelivery() async throws {
+        let userID = UUID().uuidString
+        let api = MockVaultAPIClient()
+        let masterKey = VaultCrypto.generateMasterKey()
+        let wrapped = try VaultCrypto.wrapMasterKey(masterKey, with: .generate(), userID: userID)
+        _ = try await api.createVault(
+            vaultVersion: VaultCrypto.currentVaultVersion,
+            kdfID: VaultCrypto.kdfIDHKDFSHA256V1,
+            recoverySalt: wrapped.recoverySalt,
+            wrappedMasterKey: wrapped.wrappedMasterKey
+        )
+        let gate = TestAsyncGate()
+        await api.pauseNextGet(at: gate)
+        let keys = InMemoryVaultKeyStore()
+        let coordinator = VaultCoordinator(apiClient: api, keyStore: keys)
+        let refresh = Task { await coordinator.refreshStatus(userID: userID) }
+        await gate.waitUntilStarted()
+        try keys.saveKey(masterKey, for: userID, syncToICloud: true)
+        await gate.resume()
+        await refresh.value
+        #expect(coordinator.state.isUnlocked)
+        #expect(coordinator.activeSheet == nil)
+    }
+
     @Test("Sign-out during in-flight refresh discards stale response")
     func signOutCancelsStaleRefresh() async throws {
         let userID = UUID().uuidString
         let api = MockVaultAPIClient()
         let setupStore = InMemoryVaultKeyStore()
         let setupCoordinator = VaultCoordinator(apiClient: api, keyStore: setupStore)
-        #expect(await setupCoordinator.createVault(userID: userID, syncToICloud: false))
+        #expect(await setupCoordinator.enableAutomaticSync(userID: userID))
 
-        await api.setPauseNextGet(true)
+        let gate = TestAsyncGate()
+        await api.pauseNextGet(at: gate)
         let freshStore = InMemoryVaultKeyStore()
         let coordinator = VaultCoordinator(apiClient: api, keyStore: freshStore)
 
         let refreshTask = Task {
             await coordinator.refreshStatus(userID: userID)
         }
-        await Task.yield()
+        await gate.waitUntilStarted()
         coordinator.handleSignOut(userID: userID)
-        await api.resumePausedGet()
+        await gate.resume()
         await refreshTask.value
 
         #expect(coordinator.state == .unknown)
@@ -343,7 +504,7 @@ struct VaultCoordinatorTests {
         #expect(
             noKeyCoordinator.state
                 == .unavailable(
-                    "The encryption vault service is unavailable right now. Check your connection and try again.")
+                    "Library sync is unavailable. Check your connection and try again.")
         )
         #expect(noKeyCoordinator.activeSheet == nil)
 
@@ -361,8 +522,7 @@ struct VaultCoordinatorTests {
         let keyStore = InMemoryVaultKeyStore()
 
         let coordinator = VaultCoordinator(apiClient: api, keyStore: keyStore)
-        #expect(await coordinator.createVault(userID: userID, syncToICloud: false))
-        coordinator.clearPendingRecoveryKey()
+        #expect(await coordinator.enableAutomaticSync(userID: userID))
 
         await api.setRotateError(.failedPrecondition("recovery key version conflict"))
         let rotated = await coordinator.rotateRecoveryKey(userID: userID)
@@ -390,6 +550,32 @@ struct VaultCoordinatorTests {
 
         coordinator.handleSheetDismissed()
         #expect(paywallReasons == ["Pro required for encrypted cloud sync."])
+    }
+
+    @Test
+    func recoveryRecordIsSeparateFromActiveCredentials() throws {
+        let store = KeychainVaultKeyStore(service: "com.rustatian.reflectionread.vault.test.\(UUID().uuidString)")
+        let userID = UUID().uuidString
+        defer {
+            try? store.deleteRecovery(for: userID)
+            try? store.deleteKey(for: userID, includeICloud: false)
+        }
+        let master = VaultCrypto.generateMasterKey()
+        var record = try VaultRecoveryRecord(masterKey: master, userID: userID, version: 1, isPending: true)
+        try store.saveRecovery(record, for: userID)
+        #expect(try store.loadKey(for: userID) == nil)
+        #expect(try store.loadRecovery(for: UUID().uuidString) == nil)
+        let staged = try #require(try store.loadRecovery(for: userID))
+        #expect(staged.isPending)
+        #expect(try staged.masterKey(for: userID) == master)
+
+        try store.saveKey(master, for: userID, syncToICloud: false)
+        record.isPending = false
+        try store.saveRecovery(record, for: userID)
+        #expect(try store.loadRecovery(for: userID)?.isPending == false)
+        try store.deleteRecovery(for: userID)
+        #expect(try store.loadRecovery(for: userID) == nil)
+        #expect(try store.loadKey(for: userID)?.masterKeyData == master)
     }
 
     @Test("KeychainVaultKeyStore saves, loads, overwrites, and deletes local key")

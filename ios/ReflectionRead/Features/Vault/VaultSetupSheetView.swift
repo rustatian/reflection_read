@@ -7,7 +7,6 @@ struct VaultSetupSheetView: View {
     let userID: String
     @Bindable var coordinator: VaultCoordinator
 
-    @State private var syncToICloudKeychain = false
     @State private var hasConfirmedBackup = false
 
     private var hasGeneratedKey: Bool {
@@ -30,19 +29,25 @@ struct VaultSetupSheetView: View {
             }
             .scrollIndicators(.hidden)
             .background(palette.canvas.ignoresSafeArea())
-            .navigationTitle(hasGeneratedKey ? "Save Recovery Key" : "Encryption Vault")
+            .navigationTitle(hasGeneratedKey ? "Save recovery code" : "Manual setup")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if !hasGeneratedKey {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Not now") {
-                            dismiss()
-                        }
-                        .disabled(coordinator.isWorking)
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(hasGeneratedKey ? "Finish later" : "Not now") {
+                        dismiss()
                     }
+                    .disabled(coordinator.isWorking)
                 }
             }
-            .interactiveDismissDisabled(coordinator.isWorking || (hasGeneratedKey && !hasConfirmedBackup))
+            .interactiveDismissDisabled(coordinator.isWorking)
+            .onChange(of: coordinator.state) { _, state in
+                switch state {
+                case .unlocked, .needsUnlock:
+                    dismiss()
+                default:
+                    break
+                }
+            }
         }
     }
 
@@ -54,36 +59,18 @@ struct VaultSetupSheetView: View {
                     .foregroundStyle(palette.accent)
                     .accessibilityHidden(true)
 
-                Text("Protect your library with your own key")
+                Text("Sync without iCloud Keychain")
                     .font(AppTypography.sectionTitle)
                     .foregroundStyle(palette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             Text(
-                "Your device creates a 256-bit encryption key for your books, notes, reflections, and voice recordings. Neither the developer nor cloud administrators can read your stored data."
+                "Save a recovery code to open your library on another device. Reflection Read cannot replace a lost code if you lose access to this iPhone."
             )
             .font(AppTypography.subheadline)
             .foregroundStyle(palette.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
-
-            Toggle(isOn: $syncToICloudKeychain) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Sync key with iCloud Keychain")
-                        .font(AppTypography.subheadline)
-                        .foregroundStyle(palette.textPrimary)
-                    Text(
-                        "Optional. Lets your other Apple devices unlock automatically without re-entering your Recovery Key."
-                    )
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .tint(palette.accent)
-            .padding(16)
-            .editorialCard(cornerRadius: 16)
-            .disabled(coordinator.isWorking)
 
             if let errorMessage = coordinator.errorMessage {
                 InlineErrorBannerView(
@@ -95,16 +82,16 @@ struct VaultSetupSheetView: View {
 
             Button {
                 Task {
-                    await coordinator.createVault(userID: userID, syncToICloud: syncToICloudKeychain)
+                    await coordinator.createVault(userID: userID, syncToICloud: false)
                 }
             } label: {
                 if coordinator.isWorking {
                     ProgressView()
                         .tint(palette.onAccent)
-                        .accessibilityLabel("Creating encryption vault")
+                        .accessibilityLabel("Creating recovery code")
                         .frame(maxWidth: .infinity)
                 } else {
-                    Text("Create encryption vault")
+                    Text("Create recovery code")
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -118,12 +105,12 @@ struct VaultSetupSheetView: View {
             RecoveryKeyDisplayCardView(recoveryKey: recoveryKey)
 
             VStack(alignment: .leading, spacing: 8) {
-                Label("Store this key safely", systemImage: "exclamationmark.triangle.fill")
+                Label("Store this code safely", systemImage: "exclamationmark.triangle.fill")
                     .font(AppTypography.cardTitle)
                     .foregroundStyle(palette.textPrimary)
 
                 Text(
-                    "This key is shown only once. No one can recover your synced library if you lose both your devices and this Recovery Key."
+                    "Save this code outside this iPhone. You will need it if you sign out or replace your phone."
                 )
                 .font(AppTypography.footnote)
                 .foregroundStyle(palette.textSecondary)
@@ -149,7 +136,7 @@ struct VaultSetupSheetView: View {
             }
 
             Toggle(isOn: $hasConfirmedBackup) {
-                Text("I saved my Recovery Key in a safe place.")
+                Text("I saved my recovery code in a safe place.")
                     .font(AppTypography.subheadline)
                     .foregroundStyle(palette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -158,11 +145,13 @@ struct VaultSetupSheetView: View {
             .padding(14)
             .editorialCard(cornerRadius: 14)
 
-            Button("Done") {
-                dismiss()
+            Button("Start sync") {
+                Task {
+                    _ = await coordinator.confirmManualSetup(userID: userID)
+                }
             }
             .buttonStyle(PrimaryButtonStyle())
-            .disabled(!hasConfirmedBackup)
+            .disabled(!hasConfirmedBackup || coordinator.isWorking)
         }
     }
 }

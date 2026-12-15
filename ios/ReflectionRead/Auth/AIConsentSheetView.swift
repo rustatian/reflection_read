@@ -51,9 +51,9 @@ struct AIConsentSheetView: View {
 
                     ConsentPointRow(
                         systemImage: "lock.shield",
-                        title: "Zero-knowledge encrypted storage",
+                        title: "Encrypted library sync",
                         detail:
-                            "Your books, notes, reflections, covers, and voice recordings are encrypted on your device before sync. Only your Recovery Key can decrypt them."
+                            "If you turn on sync, this iPhone encrypts your library before upload. Reflection Read cannot read the encrypted copy. You can restore it with iCloud Keychain or your recovery code."
                     )
 
                     Divider()

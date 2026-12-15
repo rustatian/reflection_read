@@ -282,7 +282,7 @@ enum AppErrorMapper {
         case .billing:
             "Could not connect to the billing service right now. Check your connection and try again."
         case .vault:
-            "The encryption vault service is unavailable right now. Check your connection and try again."
+            "Library sync is unavailable. Check your connection and try again."
         case .deleteAccount:
             "Could not reach the server to delete your account. Your data was not changed. Try again in a moment."
         default:
@@ -373,11 +373,11 @@ enum AppErrorMapper {
         case "authentication service is temporarily unavailable":
             return unavailableMessage(for: .signIn)
         case "vault not found":
-            return "No encryption vault exists for this account yet."
+            return "This account has no synced library yet."
         case "vault already exists":
-            return "An encryption vault already exists for this account. Enter your Recovery Key to unlock it."
+            return "This account already has a synced library. Check iCloud Keychain or use your recovery code."
         case "recovery key version conflict":
-            return "Another device rotated your Recovery Key. Refresh and try again."
+            return "Another device changed your recovery code. Refresh and try again."
         case "user not found":
             return "Your account could not be found. Sign in again to continue."
         default:

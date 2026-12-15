@@ -22,7 +22,8 @@ struct RootView: View {
 
         Group {
             switch sessionStore.state {
-            case .restoring:
+            case .restoring,
+                .signedOut where sessionStore.isSigningOut:
                 VStack(spacing: 14) {
                     BrandBookMarkView(size: 36)
                     ProgressView()
@@ -39,13 +40,13 @@ struct RootView: View {
 
             case let .signedIn(profile):
                 makeMainTabShell(profile: profile)
+                    .environment(\.libraryTransfersEnabled, transfersEnabled)
             }
         }
         .sheet(
             isPresented: $sessionStore.showAIConsentSheet,
             onDismiss: {
                 sessionStore.handleConsentSheetDismissed()
-                presentVaultUnlockIfReady()
             }
         ) {
             AIConsentSheetView(sessionStore: sessionStore)
@@ -56,7 +57,6 @@ struct RootView: View {
             isPresented: $billingCoordinator.isPaywallPresented,
             onDismiss: {
                 billingCoordinator.handlePaywallDismissed()
-                presentVaultUnlockIfReady()
             }
         ) {
             ProPaywallSheetView(billingCoordinator: billingCoordinator)
@@ -74,6 +74,9 @@ struct RootView: View {
                 case .unlock:
                     VaultUnlockSheetView(userID: profile.id, coordinator: vaultCoordinator)
                         .presentationDetents([.large])
+                case .recoveryCode:
+                    RecoveryCodeSheetView(userID: profile.id, coordinator: vaultCoordinator)
+                        .presentationDetents([.large])
                 case .rotate:
                     VaultRotateKeySheetView(userID: profile.id, coordinator: vaultCoordinator)
                         .presentationDetents([.large])
@@ -83,64 +86,38 @@ struct RootView: View {
         .task {
             await sessionStore.restoreSession()
         }
-        .onChange(of: sessionStore.state) { oldState, newState in
-            if case let .signedIn(newProfile) = newState {
-                let previousUserID: String? =
-                    if case let .signedIn(oldProfile) = oldState {
-                        oldProfile.id
-                    } else {
-                        nil
-                    }
-                syncCoordinator?.setActiveUserID(newProfile.id)
-                if previousUserID != newProfile.id {
-                    Task {
-                        await billingCoordinator.identifyUser(userID: newProfile.id)
-                    }
-                    vaultCoordinator.startRefresh(userID: newProfile.id)
+        .onChange(of: verifiedProfile) { previous, current in
+            accountChanged(from: previous, to: current)
+        }
+        .task(id: waitingForKey) {
+            guard let userID = waitingForKey else { return }
+            for delay in [2, 8, 20] {
+                do {
+                    try await Task.sleep(for: .seconds(delay))
+                } catch {
+                    return
                 }
-                guard let syncCoordinator else { return }
-                syncCoordinator.startMonitoring()
-                let consentChangedNow: Bool =
-                    if case let .signedIn(oldProfile) = oldState {
-                        oldProfile.hasAIConsent != newProfile.hasAIConsent
-                    } else {
-                        false
-                    }
-                let proBecameActiveNow: Bool =
-                    if case let .signedIn(oldProfile) = oldState {
-                        !oldProfile.entitlement.isActivePro(at: Date())
-                            && newProfile.entitlement.isActivePro(at: Date())
-                    } else {
-                        false
-                    }
-                if previousUserID != newProfile.id || consentChangedNow || proBecameActiveNow {
-                    let shouldIgnoreBackoff = consentChangedNow || proBecameActiveNow
-                    Task {
-                        await syncCoordinator.applyAccountMetadata(newProfile)
-                        await syncCoordinator.syncNow(ignoreBackoff: shouldIgnoreBackoff)
-                    }
-                }
-                if proBecameActiveNow {
-                    vaultCoordinator.startRefresh(userID: newProfile.id)
-                }
-            } else {
-                if case let .signedIn(oldProfile) = oldState {
-                    vaultCoordinator.handleSignOut(userID: oldProfile.id)
-                    Task {
-                        await billingCoordinator.resetUser()
-                    }
-                }
-                syncCoordinator?.setActiveUserID(nil)
-                syncCoordinator?.stopMonitoring()
+                guard waitingForKey == userID else { return }
+                if vaultCoordinator.activeSheet != nil { continue }
+                if await vaultCoordinator.retryKeychainUnlock(userID: userID) { return }
             }
         }
-        .onChange(of: vaultCoordinator.state) { _, _ in
-            presentVaultUnlockIfReady()
-        }
-        .onChange(of: scenePhase) { _, newPhase in
-            guard newPhase == .active, case .signedIn = sessionStore.state, let syncCoordinator else { return }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
             Task {
-                await syncCoordinator.syncNow(ignoreBackoff: false)
+                if sessionStore.isLocalOnly {
+                    await sessionStore.retryValidation()
+                } else if let profile = verifiedProfile {
+                    if let userID = waitingForKey, vaultCoordinator.activeSheet == nil,
+                        await vaultCoordinator.retryKeychainUnlock(userID: userID)
+                    {
+                        return
+                    }
+                    if case .unavailable = vaultCoordinator.state, syncCoordinator?.isLibrarySyncPaused != true {
+                        await vaultCoordinator.refreshStatus(userID: profile.id)
+                    }
+                    await syncCoordinator?.syncNow(refreshAccountIfPaused: true)
+                }
             }
         }
         .onOpenURL { url in
@@ -165,13 +142,50 @@ struct RootView: View {
         return shell
     }
 
-    private func presentVaultUnlockIfReady() {
-        guard case .signedIn = sessionStore.state,
-            !sessionStore.showAIConsentSheet,
-            !billingCoordinator.isPaywallPresented
-        else {
+    private var verifiedProfile: ReaderProfile? {
+        guard !sessionStore.isLocalOnly, case let .signedIn(profile) = sessionStore.state else { return nil }
+        return profile
+    }
+
+    private var transfersEnabled: Bool {
+        verifiedProfile != nil && vaultCoordinator.state.isUnlocked && syncCoordinator?.isLibrarySyncPaused != true
+    }
+
+    private var waitingForKey: String? {
+        guard case .needsUnlock = vaultCoordinator.state, syncCoordinator?.isLibrarySyncPaused != true else {
+            return nil
+        }
+        return verifiedProfile?.id
+    }
+
+    private func accountChanged(from previous: ReaderProfile?, to profile: ReaderProfile?) {
+        guard let profile else {
+            syncCoordinator?.setActiveUserID(nil)
+            syncCoordinator?.stopMonitoring()
+            selectedTab = .library
+            Task { await billingCoordinator.resetUser() }
             return
         }
-        vaultCoordinator.presentUnlockIfNeeded()
+
+        let isNewAccount = previous?.id != profile.id
+        let now = Date()
+        let proBecameActive =
+            previous?.entitlement.isActivePro(at: now) == false
+            && profile.entitlement.isActivePro(at: now)
+        if isNewAccount {
+            syncCoordinator?.setActiveUserID(profile.id)
+            syncCoordinator?.startMonitoring()
+            Task { await billingCoordinator.identifyUser(userID: profile.id) }
+        }
+        let needsVaultCheck = isNewAccount || proBecameActive
+        guard needsVaultCheck || previous?.hasAIConsent != profile.hasAIConsent else { return }
+        Task {
+            guard let current = verifiedProfile, current.id == profile.id else { return }
+            await syncCoordinator?.syncNow(ignoreBackoff: !isNewAccount, freshProfile: current) {
+                if needsVaultCheck {
+                    await vaultCoordinator.refreshStatus(userID: current.id)
+                }
+            }
+        }
     }
 }

@@ -49,7 +49,7 @@ enum AppErrorContext: Sendable, Equatable {
         case .deleteAccount: "Could Not Delete Account"
         case .signIn: "Could Not Sign In"
         case .billing: "Subscription Unavailable"
-        case .vault: "Encryption Vault Unavailable"
+        case .vault: "Library Sync Unavailable"
         }
     }
 }

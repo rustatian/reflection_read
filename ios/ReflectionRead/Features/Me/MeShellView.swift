@@ -6,6 +6,7 @@ import SwiftUI
 import UIKit
 
 struct MeShellView: View {
+    @Environment(\.libraryTransfersEnabled) private var transfersEnabled
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var modelContext
     @AppStorage("preferOnDeviceSpeech") private var preferOnDeviceSpeech = false
@@ -32,7 +33,7 @@ struct MeShellView: View {
     @State private var aiConsentEnabled = false
     @State private var speechSupportStatus: SpeechLocaleSupportStatus?
     @State private var speechCheckTrigger = 0
-    @State private var vaultICloudSyncEnabled = false
+    @State private var confirmSignOut = false
     @State private var showRevokeConsentDialog = false
     @State private var isConfirmingConsentRevoke = false
     @State private var isExportingData = false
@@ -44,14 +45,14 @@ struct MeShellView: View {
 
     private nonisolated static let avatarMaxPixelSize = 288
 
-    private var localProfile: LocalReaderProfile? { storedProfiles.first }
+    private var localProfile: LocalReaderProfile? { storedProfiles.first { $0.id == profile.id } }
     private var displayName: String { localProfile?.displayName ?? "" }
     private var roleHeadline: String? { localProfile?.roleHeadline }
     private var bio: String? { localProfile?.bio }
     private var focusSkills: [String] { localProfile?.focusSkillNames ?? [] }
 
     private var avatarLoadKey: String {
-        "\(localProfile?.avatarLocalPath ?? "")|\(localProfile?.avatarBlobID ?? "")"
+        "\(transfersEnabled)|\(localProfile?.avatarLocalPath ?? "")|\(localProfile?.avatarBlobID ?? "")"
     }
 
     private var activeEntitlement: EntitlementInfo {
@@ -95,7 +96,7 @@ struct MeShellView: View {
                         isPro: isPro,
                         vaultCoordinator: vaultCoordinator,
                         billingCoordinator: billingCoordinator,
-                        vaultICloudSyncEnabled: $vaultICloudSyncEnabled
+                        syncCoordinator: syncCoordinator
                     )
                     PrivacyAndDataCardView(
                         hasAIConsent: profile.hasAIConsent,
@@ -114,7 +115,7 @@ struct MeShellView: View {
             }
             .scrollIndicators(.hidden)
             .refreshable {
-                await syncCoordinator?.syncNow(ignoreBackoff: true)
+                await syncCoordinator?.syncNow(ignoreBackoff: true, refreshAccountIfPaused: true)
             }
             .background(palette.canvas.ignoresSafeArea())
             .toolbarVisibility(.hidden, for: .navigationBar)
@@ -132,7 +133,7 @@ struct MeShellView: View {
                     return
                 }
                 guard !Task.isCancelled else { return }
-                if let blobID = localProfile?.avatarBlobID,
+                if transfersEnabled, let blobID = localProfile?.avatarBlobID,
                     !blobID.isEmpty,
                     let syncCoordinator,
                     let downloaded = try? await syncCoordinator.downloadAvatar(userID: profile.id, blobID: blobID)
@@ -187,7 +188,6 @@ struct MeShellView: View {
             .manageSubscriptionsSheet(isPresented: $showManageSubscriptions)
             .onAppear {
                 aiConsentEnabled = profile.hasAIConsent
-                vaultICloudSyncEnabled = vaultCoordinator.state.isSyncedToICloud
                 speechCheckTrigger += 1
             }
             .onDisappear {
@@ -199,18 +199,6 @@ struct MeShellView: View {
             }
             .onChange(of: profile.hasAIConsent) { _, newValue in
                 aiConsentEnabled = newValue
-            }
-            .onChange(of: vaultCoordinator.state) { _, newState in
-                vaultICloudSyncEnabled = newState.isSyncedToICloud
-            }
-            .onChange(of: vaultICloudSyncEnabled) { _, newValue in
-                guard vaultCoordinator.state.isUnlocked,
-                    newValue != vaultCoordinator.state.isSyncedToICloud
-                else { return }
-                let updated = vaultCoordinator.setICloudKeychainSync(userID: profile.id, enabled: newValue)
-                if !updated {
-                    vaultICloudSyncEnabled = vaultCoordinator.state.isSyncedToICloud
-                }
             }
             .onChange(of: aiConsentEnabled) { _, newValue in
                 guard newValue != profile.hasAIConsent else { return }
@@ -432,9 +420,7 @@ struct MeShellView: View {
 
     private func signOutButton(palette: AppPalette) -> some View {
         Button {
-            Task {
-                await sessionStore.signOut()
-            }
+            confirmSignOut = true
         } label: {
             if sessionStore.isSigningOut {
                 ProgressView()
@@ -445,7 +431,17 @@ struct MeShellView: View {
             }
         }
         .buttonStyle(SecondaryButtonStyle())
-        .disabled(sessionStore.isSigningOut)
+        .disabled(sessionStore.isSigningOut || vaultCoordinator.isWorking)
+        .confirmationDialog("Sign out of Reflection Read?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive) {
+                Task { await sessionStore.signOut() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(
+                "Signing out removes saved data from this iPhone. You will lose changes that have not synced. To restore a synced library, you need iCloud Keychain or your recovery code."
+            )
+        }
     }
 
     private func handlePickedAvatar(_ item: PhotosPickerItem) async {
