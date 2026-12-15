@@ -3,6 +3,7 @@ import SwiftUI
 
 struct BookLibraryCardView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.libraryIsReadOnly) private var isReadOnly
     let book: LocalBook
     var resolveEncryptedCover: (@MainActor () async -> String?)? = nil
@@ -24,11 +25,15 @@ struct BookLibraryCardView: View {
 
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
+        let bookLayout =
+            dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 14))
 
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
                 Button(action: onOpenBook) {
-                    HStack(alignment: .top, spacing: 14) {
+                    bookLayout {
                         BookCoverView(
                             title: book.title,
                             author: book.author,
@@ -45,22 +50,20 @@ struct BookLibraryCardView: View {
                             Text(book.title)
                                 .font(AppTypography.cardTitle)
                                 .foregroundStyle(palette.textPrimary)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.leading)
 
                             Text(book.author)
                                 .font(AppTypography.subheadline)
                                 .foregroundStyle(palette.textSecondary)
-                                .lineLimit(1)
 
                             if let metadataLine {
                                 Text(metadataLine)
                                     .font(AppTypography.footnote)
                                     .foregroundStyle(palette.textSecondary)
-                                    .lineLimit(1)
                                     .padding(.top, 2)
                             }
                         }
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .contentShape(.rect)
@@ -94,7 +97,7 @@ struct BookLibraryCardView: View {
 
             Button(action: onUpdateProgress) {
                 BookProgressBarView(percent: book.progressPercent, isCompleted: book.status == .read)
-                    .padding(.vertical, 4)
+                    .frame(minHeight: 44)
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)

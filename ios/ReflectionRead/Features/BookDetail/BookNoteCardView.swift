@@ -245,7 +245,7 @@ struct BookNoteCardView: View {
             Text(
                 hasAIConsent
                     ? "Audio saved on device. Your transcript will appear here once transcription completes."
-                    : "Audio saved on device. Enable AI consent or on-device speech to transcribe voice notes."
+                    : "Audio saved on this iPhone. Turn on Cloud AI or on-device transcription in Me to transcribe voice notes."
             )
             .font(AppTypography.footnote)
             .foregroundStyle(palette.textSecondary)
@@ -284,7 +284,7 @@ private struct VoiceNotePlaybackRow: View {
                 WaveformPeakSampler.formatDuration(audioDurationSec ?? 0)
             }
 
-        HStack(spacing: 10) {
+        let playbackControls = HStack(spacing: 10) {
             Button(action: onTogglePlayback) {
                 Group {
                     if isLoadingAudio {
@@ -315,18 +315,29 @@ private struct VoiceNotePlaybackRow: View {
                 height: 22,
                 onSeek: isThisNoteActive ? onSeek : nil
             )
-
-            if !isReadOnly {
-                statusBadge
-            }
-
-            Spacer(minLength: 0)
-
-            Text(durationLabel)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(palette.textSecondary)
         }
         .padding(.leading, -6)
+
+        let duration = Text(durationLabel)
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(palette.textSecondary)
+
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                playbackControls
+                if !isReadOnly { statusBadge }
+                Spacer(minLength: 0)
+                duration
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 10) {
+                    playbackControls
+                    Spacer(minLength: 0)
+                    duration
+                }
+                if !isReadOnly { statusBadge }
+            }
+        }
     }
 
     @ViewBuilder

@@ -495,7 +495,11 @@ struct BookDetailView: View {
     }
 
     private func bookHeader(palette: AppPalette) -> some View {
-        HStack(alignment: .top, spacing: 14) {
+        let layout =
+            dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 14))
+        return layout {
             BookCoverView(
                 title: book.title,
                 author: book.author,
@@ -510,17 +514,18 @@ struct BookDetailView: View {
                 height: 98,
                 cornerRadius: 8
             )
+            .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(book.title)
                     .font(AppTypography.sectionTitle)
                     .foregroundStyle(palette.textPrimary)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 Text(book.author)
                     .font(AppTypography.subheadline)
                     .foregroundStyle(palette.textSecondary)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 if !book.skillNames.isEmpty {
                     FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
@@ -685,7 +690,7 @@ struct BookDetailView: View {
                             audioPlayer: audioPlayer,
                             hasAIConsent: hasAIConsent,
                             isSummarizing: syncCoordinator?.summarizingNoteIDs.contains(note.id) ?? false,
-                            canRefreshSummary: hasAIConsent && syncCoordinator != nil && note.hasContent,
+                            canRefreshSummary: syncCoordinator != nil && note.hasContent,
                             isHighlighted: activeHighlight?.noteID == note.id,
                             onTogglePlayback: {
                                 Task {
@@ -1020,9 +1025,6 @@ struct BookDetailView: View {
                 noteID: noteID,
                 message: "Turn on Cloud AI or an offline speech language to transcribe this recording."
             )
-            if !hasAIConsent {
-                requestAIConsentOrQueue()
-            }
         case .deferredToOutbox:
             try? await syncCoordinator.markVoiceTranscriptionFailed(
                 noteID: noteID,
@@ -1035,7 +1037,9 @@ struct BookDetailView: View {
                     noteID: noteID,
                     message: "Turn on Cloud AI to transcribe this voice note."
                 )
-                requestAIConsentOrQueue()
+                if retryingNoteIDs.contains(noteID) {
+                    requestAIConsentOrQueue()
+                }
             } else {
                 let cleanMessage = AppErrorMapper.message(for: apiError, context: .transcribeVoice)
                 try? await syncCoordinator.markVoiceTranscriptionFailed(
@@ -1102,6 +1106,10 @@ struct BookDetailView: View {
 
     private func refreshSummary(for note: LocalNote) {
         guard let syncCoordinator, note.hasContent else { return }
+        guard hasAIConsent else {
+            onRequestAIConsent()
+            return
+        }
         let content = note.content
         activeError = nil
         syncCoordinator.scheduleNoteSummary(

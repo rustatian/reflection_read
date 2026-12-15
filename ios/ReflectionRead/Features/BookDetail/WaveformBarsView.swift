@@ -35,7 +35,7 @@ struct WaveformBarsView: View {
                     .frame(width: barWidth, height: max(4, height * normalized))
             }
         }
-        .frame(height: height)
+        .frame(minWidth: onSeek == nil ? nil : 44, minHeight: onSeek == nil ? height : max(44, height))
         .contentShape(.rect)
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
