@@ -3,6 +3,7 @@ import SwiftUI
 
 struct BookQuotesTabView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.libraryIsReadOnly) private var isReadOnly
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let quotes: [LocalQuote]
@@ -28,7 +29,11 @@ struct BookQuotesTabView: View {
                 isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
             )
 
-            if sortedQuotes.isEmpty {
+            if isReadOnly && quotes.isEmpty {
+                Text("No quotes saved on this device.")
+                    .font(AppTypography.subheadline)
+                    .foregroundStyle(palette.textSecondary)
+            } else if quotes.isEmpty {
                 EmptyQuotesCardView(palette: palette)
             } else {
                 LazyVStack(spacing: 12) {

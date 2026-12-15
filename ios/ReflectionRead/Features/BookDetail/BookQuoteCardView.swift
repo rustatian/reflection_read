@@ -4,6 +4,7 @@ import SwiftUI
 struct BookQuoteCardView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.libraryIsReadOnly) private var isReadOnly
 
     let quote: LocalQuote
     let bookTitle: String
@@ -28,9 +29,11 @@ struct BookQuoteCardView: View {
                 Menu {
                     Button("Open quote", systemImage: "arrow.up.left.and.arrow.down.right", action: onOpen)
                     Button("Edit quote", systemImage: "pencil", action: onEdit)
+                        .disabled(isReadOnly)
                     Button("Copy quote", systemImage: "doc.on.doc", action: onCopy)
                     Divider()
                     Button("Delete quote", systemImage: "trash", role: .destructive, action: onDelete)
+                        .disabled(isReadOnly)
                 } label: {
                     Label("Quote options", systemImage: "ellipsis")
                         .labelStyle(.iconOnly)

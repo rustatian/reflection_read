@@ -39,6 +39,8 @@ struct BookDetailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.libraryIsReadOnly) private var isReadOnly
+    @Environment(\.libraryTransfersEnabled) private var transfersEnabled
     @Environment(\.modelContext) private var modelContext
     @AppStorage("preferOnDeviceSpeech") private var preferOnDeviceSpeech = false
 
@@ -352,6 +354,7 @@ struct BookDetailView: View {
         }
         .scrollIndicators(.hidden)
         .refreshable {
+            guard !isReadOnly else { return }
             await syncCoordinator?.syncNow(ignoreBackoff: true)
         }
         .background(palette.canvas.ignoresSafeArea())
@@ -373,7 +376,7 @@ struct BookDetailView: View {
                         stopOrCancelAudio()
                         onUpdateProgress()
                     }
-                    if syncCoordinator != nil {
+                    if transfersEnabled, syncCoordinator != nil {
                         Button("Sync now", systemImage: "arrow.triangle.2.circlepath") {
                             Task {
                                 await syncCoordinator?.syncNow(ignoreBackoff: true)
@@ -384,10 +387,13 @@ struct BookDetailView: View {
                     Label("Book actions", systemImage: "ellipsis")
                         .labelStyle(.iconOnly)
                 }
+                .disabled(isReadOnly)
             }
         }
         .safeAreaBar(edge: .bottom) {
             switch selectedTab {
+            case _ where isReadOnly:
+                EmptyView()
             case .notes:
                 VoiceRecorderDockView(
                     recorder: recorder,
@@ -628,7 +634,9 @@ struct BookDetailView: View {
         let notes = filteredNotes
 
         return VStack(alignment: .leading, spacing: 12) {
-            askMyNotesButton(palette: palette)
+            if !isReadOnly {
+                askMyNotesButton(palette: palette)
+            }
 
             HStack {
                 Text("My notes (\(notes.count))")
@@ -663,7 +671,11 @@ struct BookDetailView: View {
                 }
             }
 
-            if notes.isEmpty {
+            if isReadOnly && bookNotes.isEmpty {
+                Text("No notes saved on this device.")
+                    .font(AppTypography.subheadline)
+                    .foregroundStyle(palette.textSecondary)
+            } else if notes.isEmpty {
                 emptyNotesCard(palette: palette)
             } else {
                 LazyVStack(spacing: 12) {
@@ -679,7 +691,8 @@ struct BookDetailView: View {
                                 Task {
                                     await audioPlayer.togglePlayback(
                                         noteID: note.id,
-                                        localAudioPath: note.localAudioPath
+                                        localAudioPath: note.localAudioPath,
+                                        allowDownload: transfersEnabled
                                     )
                                 }
                             },
@@ -1119,7 +1132,6 @@ struct BookDetailView: View {
         }
 
         if let syncCoordinator {
-            try? await syncCoordinator.markVoiceTranscriptionProcessing(noteID: note.id)
             let audioURL: URL
             if let localPath = note.localAudioPath,
                 !localPath.isEmpty,
@@ -1127,6 +1139,13 @@ struct BookDetailView: View {
             {
                 audioURL = URL(fileURLWithPath: localPath)
             } else {
+                guard transfersEnabled else {
+                    activeError = AppErrorMapper.fromMessage(
+                        VoiceAudioPlayerController.missingRecordingMessage,
+                        context: .transcribeVoice
+                    )
+                    return
+                }
                 do {
                     audioURL = try await syncCoordinator.downloadVoiceNoteAudio(noteID: note.id)
                 } catch {
@@ -1145,6 +1164,7 @@ struct BookDetailView: View {
                 }
             }
 
+            try? await syncCoordinator.markVoiceTranscriptionProcessing(noteID: note.id)
             await runClientVoiceTranscription(
                 noteID: note.id,
                 audioURL: audioURL,

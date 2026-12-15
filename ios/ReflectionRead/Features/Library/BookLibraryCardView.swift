@@ -3,6 +3,7 @@ import SwiftUI
 
 struct BookLibraryCardView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.libraryIsReadOnly) private var isReadOnly
     let book: LocalBook
     var resolveEncryptedCover: (@MainActor () async -> String?)? = nil
     let onOpenBook: () -> Void
@@ -87,6 +88,8 @@ struct BookLibraryCardView: View {
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(.rect)
                 }
+                .disabled(isReadOnly)
+                .opacity(isReadOnly ? 0.4 : 1)
             }
 
             Button(action: onUpdateProgress) {
@@ -95,7 +98,9 @@ struct BookLibraryCardView: View {
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Reading progress \(book.progressPercent) percent. Tap to update.")
+            .disabled(isReadOnly)
+            .accessibilityLabel("Reading progress \(book.progressPercent) percent")
+            .accessibilityHint(isReadOnly ? "" : "Update reading progress")
 
             if !book.skillNames.isEmpty {
                 FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {

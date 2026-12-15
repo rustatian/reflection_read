@@ -4,6 +4,8 @@ import SwiftUI
 struct BookNoteCardView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.libraryIsReadOnly) private var isReadOnly
+    @Environment(\.libraryTransfersEnabled) private var transfersEnabled
 
     let note: LocalNote
     let audioPlayer: VoiceAudioPlayerController
@@ -136,6 +138,8 @@ struct BookNoteCardView: View {
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(.rect)
                     }
+                    .disabled(isReadOnly)
+                    .opacity(isReadOnly ? 0.4 : 1)
                 }
 
                 if dynamicTypeSize.isAccessibilitySize && hasBadge {
@@ -164,8 +168,9 @@ struct BookNoteCardView: View {
                     onSeek: onSeek,
                     onRetryTranscription: onRetryTranscription
                 )
+                .disabled(!transfersEnabled && (note.localAudioPath?.isEmpty ?? true))
 
-                if !hasAIConsent && note.transcriptionStatus != .ready {
+                if !isReadOnly && !hasAIConsent && note.transcriptionStatus != .ready {
                     Button("Enable AI transcription", systemImage: "sparkles", action: onRequestConsent)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.accent)
@@ -190,7 +195,7 @@ struct BookNoteCardView: View {
                     .foregroundStyle(palette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
-            } else if note.kind == .voice {
+            } else if note.kind == .voice && !isReadOnly {
                 voicePlaceholderCaption(palette: palette)
             }
         }
@@ -254,6 +259,8 @@ struct BookNoteCardView: View {
 }
 
 private struct VoiceNotePlaybackRow: View {
+    @Environment(\.libraryIsReadOnly) private var isReadOnly
+
     let noteID: String
     let displayedPeaks: [Float]
     let audioDurationSec: Int?
@@ -309,7 +316,9 @@ private struct VoiceNotePlaybackRow: View {
                 onSeek: isThisNoteActive ? onSeek : nil
             )
 
-            statusBadge
+            if !isReadOnly {
+                statusBadge
+            }
 
             Spacer(minLength: 0)
 

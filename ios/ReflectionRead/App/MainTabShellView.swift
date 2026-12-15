@@ -1,6 +1,11 @@
 import ReflectionReadCore
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var libraryIsReadOnly = false
+    @Entry var libraryTransfersEnabled = true
+}
+
 struct MainTabShellView: View {
     @Environment(\.colorScheme) private var colorScheme
     let profile: ReaderProfile
@@ -23,19 +28,49 @@ struct MainTabShellView: View {
                 makeLibraryShell()
             }
 
-            Tab("Insights", systemImage: "chart.bar", value: AppTab.insights) {
-                makeInsightsShell()
-            }
+            if !sessionStore.isLocalOnly {
+                Tab("Insights", systemImage: "chart.bar", value: AppTab.insights) {
+                    makeInsightsShell()
+                }
 
-            Tab("Me", systemImage: "person", value: AppTab.me) {
-                MeShellView(
-                    profile: profile,
-                    sessionStore: sessionStore,
-                    billingCoordinator: billingCoordinator,
-                    vaultCoordinator: vaultCoordinator,
-                    syncCoordinator: syncCoordinator,
-                    themeMode: $themeMode
-                )
+                Tab("Me", systemImage: "person", value: AppTab.me) {
+                    MeShellView(
+                        profile: profile,
+                        sessionStore: sessionStore,
+                        billingCoordinator: billingCoordinator,
+                        vaultCoordinator: vaultCoordinator,
+                        syncCoordinator: syncCoordinator,
+                        themeMode: $themeMode
+                    )
+                }
+            }
+        }
+        .environment(\.libraryIsReadOnly, sessionStore.isLocalOnly)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if sessionStore.isLocalOnly {
+                HStack(spacing: 12) {
+                    Text(
+                        sessionStore.isValidating
+                            ? "You can read while we check your account."
+                            : "Read-only. We could not verify your account."
+                    )
+                    .font(AppTypography.footnote)
+                    .foregroundStyle(palette.textPrimary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if !sessionStore.isValidating {
+                        Button {
+                            Task { await sessionStore.retryValidation() }
+                        } label: {
+                            Text("Try again")
+                                .font(AppTypography.footnote.weight(.semibold))
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(.rect)
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .frame(minHeight: 50)
+                .background(.regularMaterial)
             }
         }
         .tint(palette.accent)

@@ -12,6 +12,7 @@ enum LibraryRoute: Hashable {
 
 struct LibraryShellView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.libraryIsReadOnly) private var isReadOnly
     @Environment(\.modelContext) private var modelContext
 
     @Query(
@@ -88,10 +89,6 @@ struct LibraryShellView: View {
         activeBooks.count { $0.status == .read }
     }
 
-    private var filteredBooks: [LocalBook] {
-        activeBooks.filter { selectedFilter.matches($0.status) }
-    }
-
     private func count(for filter: LibraryFilter) -> Int {
         switch filter {
         case .reading: readingCount
@@ -102,6 +99,7 @@ struct LibraryShellView: View {
 
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
+        let filteredBooks = activeBooks.filter { selectedFilter.matches($0.status) }
 
         NavigationStack(path: $navigationPath) {
             ScrollView {
@@ -110,7 +108,11 @@ struct LibraryShellView: View {
                     headerRow(palette: palette)
                     filterBar(palette: palette)
 
-                    if filteredBooks.isEmpty {
+                    if filteredBooks.isEmpty && isReadOnly {
+                        Text(activeBooks.isEmpty ? "No books saved on this device." : "No books match this filter.")
+                            .font(AppTypography.subheadline)
+                            .foregroundStyle(palette.textSecondary)
+                    } else if filteredBooks.isEmpty {
                         emptyStateCard(palette: palette)
                     } else {
                         LazyVStack(spacing: 14) {
@@ -150,10 +152,12 @@ struct LibraryShellView: View {
             }
             .scrollIndicators(.hidden)
             .refreshable {
+                guard !isReadOnly else { return }
                 await syncCoordinator?.syncNow(ignoreBackoff: true)
             }
             .background(palette.canvas.ignoresSafeArea())
             .toolbarVisibility(.hidden, for: .navigationBar)
+            .toolbarVisibility(isReadOnly ? .hidden : .automatic, for: .tabBar)
             .navigationDestination(for: LibraryRoute.self) { route in
                 switch route {
                 case .addBook:
@@ -254,6 +258,8 @@ struct LibraryShellView: View {
                 .foregroundStyle(palette.textPrimary)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(.rect)
+                .disabled(isReadOnly)
+                .opacity(isReadOnly ? 0.4 : 1)
         }
     }
 
@@ -282,6 +288,8 @@ struct LibraryShellView: View {
                 Circle()
                     .fill(palette.accentGradient)
             }
+            .disabled(isReadOnly)
+            .opacity(isReadOnly ? 0.4 : 1)
         }
     }
 
