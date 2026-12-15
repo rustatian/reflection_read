@@ -126,6 +126,10 @@ struct ReflectionReadApp: App {
             keyStore: vaultKeyStore
         )
         sessionStore.onSessionEnded = vaultCoordinator.handleSignOut
+        coordinator.isVaultUnlocked = { [weak vaultCoordinator] in
+            vaultCoordinator?.state.isUnlocked == true
+        }
+        vaultCoordinator.prepareInitialSync = coordinator.prepareInitialSync
         vaultCoordinator.onVaultCreated = { userID in
             await coordinator.handleVaultCreated(userID: userID)
         }

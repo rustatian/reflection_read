@@ -18,6 +18,7 @@ final class AppSyncCoordinator {
     private(set) var summarizingNoteIDs: Set<String> = []
     var onUnauthenticated: (@MainActor () async -> Void)?
     var onProfileSynced: (@MainActor (ReaderProfile) -> Void)?
+    var isVaultUnlocked: @MainActor () -> Bool = { true }
 
     let modelContainer: ModelContainer
     let apiClient: any APIClientProtocol
@@ -151,14 +152,21 @@ final class AppSyncCoordinator {
         try? await syncEngine.seedInitialProfileIfNeeded(userID: userID, displayName: displayName)
     }
 
-    func handleVaultCreated(userID: String) async {
-        guard activeUserID == userID else { return }
+    func prepareInitialSync(userID: String) async -> Bool {
+        guard activeUserID == userID else { return false }
+        let session = sessionGeneration
         let syncEngine = await resolveEngine()
+        guard session == sessionGeneration, !Task.isCancelled else { return false }
         do {
             try await syncEngine.enqueueInitialEncryptedMigration(userID: userID)
+            return session == sessionGeneration
         } catch {
             Self.logger.error("Initial E2EE migration enqueue failed: \(error.localizedDescription, privacy: .private)")
+            return false
         }
+    }
+
+    func handleVaultCreated(userID: String) async {
         await setLibrarySyncPaused(false, userID: userID)
         handleVaultUnlocked(userID: userID)
     }
@@ -338,7 +346,7 @@ final class AppSyncCoordinator {
 
     func applyAccountMetadata(_ profile: ReaderProfile) async {
         let syncEngine = await resolveEngine()
-        try? await syncEngine.applyAccountMetadata(profile)
+        _ = try? await syncEngine.applyAccountMetadata(profile)
     }
 
     func syncNow(
@@ -380,7 +388,7 @@ final class AppSyncCoordinator {
             guard freshProfile == nil else { return }
             let profile = try await apiClient.getMe()
             guard activeUserID == profile.id, isCurrentSession() else { return }
-            try await syncEngine.applyAccountMetadata(profile, expectedGeneration: generation)
+            guard try await syncEngine.applyAccountMetadata(profile, expectedGeneration: generation) else { return }
             guard isCurrentSession() else { return }
             onProfileSynced?(profile)
         } catch .cancelled {
@@ -442,12 +450,17 @@ final class AppSyncCoordinator {
     }
 
     func resolveVaultCredentials() async -> VaultSyncCredentials? {
-        guard !isLibrarySyncPaused, hasActiveUser, let userID = activeUserID, let vaultKeyStore else { return nil }
+        guard !isLibrarySyncPaused, hasActiveUser, isVaultUnlocked(), let userID = activeUserID, let vaultKeyStore
+        else {
+            return nil
+        }
         let generation = sessionGeneration
         let key = await Task.detached {
             try? vaultKeyStore.loadKey(for: userID)
         }.value
-        guard let stored = key, generation == sessionGeneration, !isLibrarySyncPaused, !Task.isCancelled else {
+        guard let stored = key, generation == sessionGeneration, !isLibrarySyncPaused, isVaultUnlocked(),
+            !Task.isCancelled
+        else {
             return nil
         }
         return VaultSyncCredentials(userID: userID, masterKey: stored.masterKeyData)

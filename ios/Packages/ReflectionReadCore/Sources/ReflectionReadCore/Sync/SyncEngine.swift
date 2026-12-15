@@ -29,6 +29,8 @@ public actor SyncEngine {
     var vaultCredentialsProvider: @Sendable () async -> VaultSyncCredentials? = { nil }
     var now: @Sendable () -> Date = { Date() }
     var dataGeneration: UInt64 = 0
+    // Track the server revision separately because LocalReaderProfile.updatedAt tracks encrypted edits.
+    var latestAccountUpdate = Date.distantPast
     var mutationVersion: UInt64 = 0
     var inFlightOutboxEntryIDs: Set<String> = []
     var inFlightOutboxEntityKeys: Set<String> = []
@@ -777,16 +779,17 @@ public actor SyncEngine {
         try saveContext()
     }
 
+    @discardableResult
     public func applyAccountMetadata(
         _ profile: ReaderProfile,
         expectedGeneration: UInt64? = nil
-    ) throws(APIError) {
+    ) throws(APIError) -> Bool {
         if let expectedGeneration {
             try ensureActiveGeneration(expectedGeneration)
         }
-        try upsertAccountMetadata(profile)
-        try upsertEntitlement(profile.entitlement)
+        guard try upsertAccountMetadata(profile) else { return false }
         try saveContext()
+        return true
     }
 
     public func enqueueInitialEncryptedMigration(userID: String) throws(APIError) {
@@ -1016,6 +1019,7 @@ public actor SyncEngine {
 
     public func wipeAllLocalData() throws(APIError) {
         dataGeneration &+= 1
+        latestAccountUpdate = .distantPast
         cancelLibrarySync()
 
         do {
@@ -1118,7 +1122,7 @@ public actor SyncEngine {
             pulledPages: pulledPages,
             finalCursor: finalCursor,
             pendingOutboxCount: try pendingOutboxCount(),
-            syncedProfile: syncedProfile,
+            syncedProfile: syncedProfile.flatMap { $0.updatedAt >= latestAccountUpdate ? $0 : nil },
             skippedBecauseVaultLocked: false,
             pausedBecauseProRequired: pausedForPro
         )

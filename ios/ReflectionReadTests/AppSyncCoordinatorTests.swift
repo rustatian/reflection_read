@@ -70,6 +70,44 @@ struct AppSyncCoordinatorTests {
         #expect(try context.fetch(FetchDescriptor<LocalEntitlement>()).first?.tier == .pro)
     }
 
+    @Test(arguments: [true, false])
+    func lateRefreshCannotRestoreWithdrawnConsent(paused: Bool) async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let grantedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let granted = ReaderProfile(id: Self.testUserID, aiConsentAt: grantedAt, updatedAt: grantedAt)
+        let revoked = ReaderProfile(
+            id: Self.testUserID, entitlement: EntitlementInfo(tier: .pro, status: .active),
+            updatedAt: grantedAt.addingTimeInterval(1)
+        )
+        let gate = TestAsyncGate()
+        let client = RecordingSyncAndAiClient(pullGate: gate, pulledProfile: granted)
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container, apiClient: client, mediaClient: AppStubMediaClient(),
+            vaultKeyStore: AppTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey),
+            initialUserID: Self.testUserID, syncPreferences: defaults
+        )
+        await coordinator.applyAccountMetadata(granted)
+        await coordinator.setLibrarySyncPaused(paused, userID: Self.testUserID)
+        coordinator.onProfileSynced = { _ in Issue.record("A stale profile reached the session.") }
+
+        async let refresh: Void = coordinator.syncNow(refreshAccountIfPaused: true)
+        await gate.waitUntilStarted()
+        await coordinator.applyAccountMetadata(revoked)
+        await gate.resume()
+        await refresh
+
+        #expect(await client.calls == [paused ? "GetMe" : "PullRecords"])
+        let context = ModelContext(container)
+        let stored = try #require(try context.fetch(FetchDescriptor<LocalReaderProfile>()).first)
+        #expect(stored.aiConsentAt == nil)
+        #expect(try context.fetch(FetchDescriptor<LocalEntitlement>()).first?.tier == .pro)
+        let engine = await coordinator.resolveEngine()
+        #expect(try await engine.currentCursor() == (paused ? 0 : 1))
+    }
+
     @Test
     func accountMetadataCannotReassignAnotherReadersLibrary() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
@@ -160,6 +198,30 @@ struct AppSyncCoordinatorTests {
         }
         #expect(try context.fetchCount(FetchDescriptor<LocalBook>()) == 1)
         #expect(await coordinator.loadLocalProfile(Self.testUserID) == nil)
+    }
+
+    @Test
+    func initialLibrarySyncQueuesSavedBooksBeforeUnlock() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let context = ModelContext(container)
+        context.insert(LocalBook(id: UUIDv7.generate(), title: "Saved on this iPhone", author: "A"))
+        try context.save()
+        let client = RecordingSyncAndAiClient()
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container, apiClient: client, mediaClient: AppStubMediaClient(),
+            vaultKeyStore: AppTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey),
+            initialUserID: Self.testUserID
+        )
+        coordinator.isVaultUnlocked = { false }
+        #expect(await coordinator.resolveVaultCredentials() == nil)
+        #expect(await coordinator.prepareInitialSync(userID: "other") == false)
+        #expect(await coordinator.prepareInitialSync(userID: Self.testUserID))
+        #expect(await coordinator.prepareInitialSync(userID: Self.testUserID))
+        let engine = await coordinator.resolveEngine()
+        #expect(try await engine.pendingOutboxCount() == 1)
+        #expect(await client.calls.isEmpty)
+        coordinator.isVaultUnlocked = { true }
+        #expect(await coordinator.resolveVaultCredentials()?.masterKey == Self.testMasterKey)
     }
 
     @Test
@@ -1408,6 +1470,7 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
     func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { [] }
     func getMe() async throws(APIError) -> ReaderProfile {
         calls.append("GetMe")
+        await pullGate?.signalStartedAndWaitToResume()
         if let pulledProfile {
             return pulledProfile
         }

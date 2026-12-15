@@ -30,12 +30,9 @@ struct MeShellView: View {
     @State private var showDeleteAccountSheet = false
     @State private var showOfferCodeRedemption = false
     @State private var showManageSubscriptions = false
-    @State private var aiConsentEnabled = false
     @State private var speechSupportStatus: SpeechLocaleSupportStatus?
     @State private var speechCheckTrigger = 0
     @State private var confirmSignOut = false
-    @State private var showRevokeConsentDialog = false
-    @State private var isConfirmingConsentRevoke = false
     @State private var isExportingData = false
     @State private var exportTask: Task<Void, Never>?
     @State private var exportShareItem: ExportShareItem?
@@ -71,9 +68,33 @@ struct MeShellView: View {
         let isPro = activeEntitlement.isActivePro(at: Date())
 
         NavigationStack {
-            ScrollView {
+            List {
+                headerBar(palette: palette)
+                    .buttonStyle(.plain)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+
+                EncryptionVaultCardView(
+                    userID: profile.id,
+                    isPro: isPro,
+                    vaultCoordinator: vaultCoordinator,
+                    billingCoordinator: billingCoordinator,
+                    syncCoordinator: syncCoordinator
+                )
+                .listRowBackground(palette.surface)
+
+                PrivacyAndDataCardView(
+                    hasAIConsent: profile.hasAIConsent,
+                    isSavingConsent: sessionStore.isSavingConsent,
+                    speechSupportStatus: speechSupportStatus,
+                    preferOnDeviceSpeech: $preferOnDeviceSpeech,
+                    onRequestAIConsent: sessionStore.presentAIConsent,
+                    onRevokeAIConsent: { Task { await handleRevokeAIConsent() } }
+                )
+                .listRowBackground(palette.surface)
+
                 VStack(alignment: .leading, spacing: 20) {
-                    headerBar(palette: palette)
                     avatarAndIdentitySection(palette: palette)
                     aboutMeCard(palette: palette)
                     readingFocusSection(palette: palette)
@@ -91,28 +112,24 @@ struct MeShellView: View {
                         onRedeemOfferCode: { showOfferCodeRedemption = true }
                     )
                     appearanceCard(palette: palette)
-                    EncryptionVaultCardView(
-                        userID: profile.id,
-                        isPro: isPro,
-                        vaultCoordinator: vaultCoordinator,
-                        billingCoordinator: billingCoordinator,
-                        syncCoordinator: syncCoordinator
-                    )
-                    PrivacyAndDataCardView(
-                        hasAIConsent: profile.hasAIConsent,
-                        isSavingConsent: sessionStore.isSavingConsent,
-                        speechSupportStatus: speechSupportStatus,
-                        isExportingData: isExportingData,
-                        aiConsentEnabled: $aiConsentEnabled,
-                        preferOnDeviceSpeech: $preferOnDeviceSpeech,
-                        onExportData: startExportMyData,
-                        onDeleteAccount: { showDeleteAccountSheet = true }
-                    )
-                    signOutButton(palette: palette)
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 28)
+                .buttonStyle(.plain)
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+
+                dataAndAccountSection
+                    .listRowBackground(palette.surface)
+
+                Section {
+                    signOutButton(palette: palette)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
             }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .tint(palette.accent)
             .scrollIndicators(.hidden)
             .refreshable {
                 await syncCoordinator?.syncNow(ignoreBackoff: true, refreshAccountIfPaused: true)
@@ -187,7 +204,6 @@ struct MeShellView: View {
             }
             .manageSubscriptionsSheet(isPresented: $showManageSubscriptions)
             .onAppear {
-                aiConsentEnabled = profile.hasAIConsent
                 speechCheckTrigger += 1
             }
             .onDisappear {
@@ -196,46 +212,6 @@ struct MeShellView: View {
                 if exportShareItem == nil {
                     cleanupExportFile()
                 }
-            }
-            .onChange(of: profile.hasAIConsent) { _, newValue in
-                aiConsentEnabled = newValue
-            }
-            .onChange(of: aiConsentEnabled) { _, newValue in
-                guard newValue != profile.hasAIConsent else { return }
-                if newValue {
-                    sessionStore.presentAIConsent()
-                } else {
-                    showRevokeConsentDialog = true
-                }
-            }
-            .onChange(of: showRevokeConsentDialog) { _, isPresented in
-                if !isPresented && !isConfirmingConsentRevoke && !sessionStore.isSavingConsent {
-                    aiConsentEnabled = profile.hasAIConsent
-                }
-            }
-            .onChange(of: sessionStore.showAIConsentSheet) { _, isPresented in
-                if !isPresented && !sessionStore.isSavingConsent {
-                    aiConsentEnabled = profile.hasAIConsent
-                }
-            }
-            .confirmationDialog(
-                "Withdraw AI consent?",
-                isPresented: $showRevokeConsentDialog,
-                titleVisibility: .visible
-            ) {
-                Button("Withdraw consent", role: .destructive) {
-                    isConfirmingConsentRevoke = true
-                    Task {
-                        await handleRevokeAIConsent()
-                    }
-                }
-                Button("Cancel", role: .cancel) {
-                    aiConsentEnabled = profile.hasAIConsent
-                }
-            } message: {
-                Text(
-                    "Cloud AI voice transcription, book reflections, and reading insights will stop immediately. Your local library and text notes stay available, and you can allow AI again anytime."
-                )
             }
             .sheet(item: $exportShareItem, onDismiss: cleanupExportFile) { item in
                 ShareActivitySheet(fileURL: item.fileURL)
@@ -246,7 +222,7 @@ struct MeShellView: View {
 
     private func headerBar(palette: AppPalette) -> some View {
         HStack {
-            Text("My Reader Profile")
+            Text("Me")
                 .font(AppTypography.screenTitle)
                 .foregroundStyle(palette.textPrimary)
 
@@ -418,6 +394,22 @@ struct MeShellView: View {
         .editorialCard(cornerRadius: 20)
     }
 
+    private var dataAndAccountSection: some View {
+        Section("Data and account") {
+            Button(action: startExportMyData) {
+                if isExportingData {
+                    ProgressView("Preparing data export…")
+                } else {
+                    Label("Export my data", systemImage: "square.and.arrow.up")
+                }
+            }
+            .disabled(isExportingData)
+            Link("Privacy Policy", destination: GDPRConsentPolicy.privacyPolicyURL)
+            Link("Terms of Use", destination: GDPRConsentPolicy.termsOfUseURL)
+            Button("Delete account", role: .destructive) { showDeleteAccountSheet = true }
+        }
+    }
+
     private func signOutButton(palette: AppPalette) -> some View {
         Button {
             confirmSignOut = true
@@ -576,14 +568,11 @@ struct MeShellView: View {
 
     private func handleRevokeAIConsent() async {
         activeError = nil
-        defer { isConfirmingConsentRevoke = false }
 
         if let updatedProfile = await sessionStore.revokeAIConsent() {
-            aiConsentEnabled = updatedProfile.hasAIConsent
             await syncCoordinator?.applyAccountMetadata(updatedProfile)
         } else {
             guard case .signedIn = sessionStore.state else { return }
-            aiConsentEnabled = profile.hasAIConsent
             if let sessionError = sessionStore.errorMessage {
                 sessionStore.clearError()
                 activeError = AppErrorMapper.fromMessage(

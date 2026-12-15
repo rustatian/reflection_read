@@ -49,10 +49,10 @@ extension SyncEngine {
                 try recomputeBookNotesCount(bookID: bookID)
             }
             if let profile = page.profile {
-                try upsertAccountMetadata(profile)
-                latestProfile = profile
-            }
-            if let entitlement = page.entitlement ?? page.profile?.entitlement {
+                if try upsertAccountMetadata(profile, entitlement: page.entitlement) {
+                    latestProfile = profile
+                }
+            } else if let entitlement = page.entitlement {
                 try upsertEntitlement(entitlement)
             }
 
@@ -701,7 +701,8 @@ extension SyncEngine {
     }
 
     // Updates only server-owned account metadata without touching E2EE reader identity fields.
-    func upsertAccountMetadata(_ remote: ReaderProfile) throws(APIError) {
+    func upsertAccountMetadata(_ remote: ReaderProfile, entitlement: EntitlementInfo? = nil) throws(APIError) -> Bool {
+        guard remote.updatedAt >= latestAccountUpdate else { return false }
         let profile: LocalReaderProfile
         if let existing = try fetchLibraryProfile(for: remote.id) {
             profile = existing
@@ -719,6 +720,9 @@ extension SyncEngine {
         profile.insightsUsed = remote.quota.insightsUsed
         profile.insightsLimit = remote.quota.insightsLimit
         profile.periodResetsAt = remote.quota.periodResetsAt
+        try upsertEntitlement(entitlement ?? remote.entitlement)
+        latestAccountUpdate = remote.updatedAt
+        return true
     }
 
     func upsertEntitlement(_ remote: EntitlementInfo) throws(APIError) {

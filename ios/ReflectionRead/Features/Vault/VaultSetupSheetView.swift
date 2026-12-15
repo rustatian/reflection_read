@@ -120,13 +120,6 @@ struct VaultSetupSheetView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .editorialCard(cornerRadius: 16, background: palette.reflectionStuck)
 
-            if let noticeMessage = coordinator.noticeMessage {
-                InlineErrorBannerView(
-                    message: noticeMessage,
-                    style: .notice
-                )
-            }
-
             if let errorMessage = coordinator.errorMessage {
                 InlineErrorBannerView(
                     message: errorMessage,

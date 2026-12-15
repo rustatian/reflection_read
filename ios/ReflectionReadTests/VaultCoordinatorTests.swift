@@ -336,6 +336,87 @@ struct VaultCoordinatorTests {
         #expect(try keys.loadKey(for: userID)?.masterKeyData == master)
     }
 
+    @Test("Restart finishes setup only when the pending code unlocks the stored key", arguments: [false, true])
+    func resumeAfterSavingKey(matchingKey: Bool) async throws {
+        let userID = UUID().uuidString
+        let api = MockVaultAPIClient()
+        let keys = InMemoryVaultKeyStore()
+        let setup = VaultCoordinator(apiClient: api, keyStore: keys)
+        try #require(await setup.createVault(userID: userID, syncToICloud: false))
+        let staged = try #require(try keys.loadRecovery(for: userID))
+        let master = try matchingKey ? staged.masterKey(for: userID) : VaultCrypto.generateMasterKey()
+        try keys.saveKey(master, for: userID, syncToICloud: true)
+
+        let resumed = VaultCoordinator(apiClient: api, keyStore: keys)
+        var created: [String] = []
+        resumed.onVaultCreated = { created.append($0) }
+        await resumed.refreshStatus(userID: userID)
+        await resumed.refreshStatus(userID: userID)
+
+        #expect(resumed.state.isUnlocked == matchingKey)
+        #expect(resumed.hasSavedRecoveryCode == matchingKey)
+        #expect(try keys.loadRecovery(for: userID)?.isPending == !matchingKey)
+        #expect(created == (matchingKey ? [userID] : []))
+        #expect(resumed.pendingRecoveryKeyDisplay == nil)
+        if matchingKey {
+            #expect(resumed.state.isSyncedToICloud)
+            #expect(resumed.hasPendingSetup == false)
+            #expect(await resumed.recoveryCode(userID: userID) != nil)
+        }
+    }
+
+    @Test("A failed initial upload queue leaves a recoverable setup after restart")
+    func resumeAfterMigrationFailure() async throws {
+        let userID = UUID().uuidString
+        let api = MockVaultAPIClient()
+        let keys = InMemoryVaultKeyStore()
+        let setup = VaultCoordinator(apiClient: api, keyStore: keys)
+        setup.prepareInitialSync = { _ in false }
+        #expect(await setup.enableAutomaticSync(userID: userID) == false)
+        #expect(!setup.state.isUnlocked)
+        #expect(try keys.loadRecovery(for: userID)?.isPending == true)
+
+        let resumed = VaultCoordinator(apiClient: api, keyStore: keys)
+        var prepared: [String] = []
+        resumed.prepareInitialSync = { id in
+            prepared.append(id)
+            return true
+        }
+        await resumed.refreshStatus(userID: userID)
+        await resumed.refreshStatus(userID: userID)
+        #expect(prepared == [userID])
+        #expect(resumed.state.isUnlocked)
+        #expect(try keys.loadRecovery(for: userID)?.isPending == false)
+    }
+
+    @Test("A failed final recovery save keeps setup available for retry")
+    func failedFinalSave() async throws {
+        let userID = UUID().uuidString
+        let api = MockVaultAPIClient()
+        let keys = InMemoryVaultKeyStore()
+        let coordinator = VaultCoordinator(apiClient: api, keyStore: keys)
+        var created: [String] = []
+        coordinator.onVaultCreated = { created.append($0) }
+        try #require(await coordinator.createVault(userID: userID, syncToICloud: false))
+        keys.setSaveFailures(local: true)
+        #expect(await coordinator.enableAutomaticSync(userID: userID) == false)
+        #expect(try keys.loadKey(for: userID) != nil)
+        #expect(try keys.loadRecovery(for: userID)?.isPending == true)
+        #expect(created.isEmpty)
+        #expect(coordinator.hasSavedRecoveryCode == false)
+
+        keys.setSaveFailures()
+        await api.setGetError(.unavailable("Offline"))
+        await coordinator.retryUnavailableVault(userID: userID)
+        #expect(coordinator.state.isUnlocked == false)
+        #expect(created.isEmpty)
+        await api.setGetError(nil)
+        await coordinator.retryUnavailableVault(userID: userID)
+        #expect(coordinator.state.isUnlocked)
+        #expect(coordinator.hasSavedRecoveryCode)
+        #expect(created == [userID])
+    }
+
     @Test("A competing vault wins without exposing the staged credentials")
     func competingRegistration() async throws {
         let userID = UUID().uuidString
@@ -355,9 +436,7 @@ struct VaultCoordinatorTests {
         #expect(try keys.loadRecovery(for: userID) == nil)
         let key = try #require(try otherKeys.loadKey(for: userID)?.masterKeyData)
         try keys.saveKey(key, for: userID, syncToICloud: true)
-        coordinator.noticeMessage = "Waiting for iCloud Keychain"
         #expect(await coordinator.retryKeychainUnlock(userID: userID))
-        #expect(coordinator.noticeMessage == nil)
         #expect(coordinator.state.isUnlocked)
     }
 
@@ -419,6 +498,35 @@ struct VaultCoordinatorTests {
         #expect(await coordinatorB.unlockVault(userID: userID, recoveryKeyInput: rotatedRK, syncToICloud: false))
         #expect(coordinatorB.state.isUnlocked)
         #expect(coordinatorB.state.vaultInfo?.recoveryKeyVersion == 2)
+    }
+
+    @Test("Waiting ends after the automatic retries or a failed manual retry", arguments: [false, true])
+    func finishWaitingForKey(manual: Bool) async throws {
+        let userID = UUID().uuidString
+        let api = MockVaultAPIClient()
+        let sourceKeys = InMemoryVaultKeyStore()
+        let source = VaultCoordinator(apiClient: api, keyStore: sourceKeys)
+        try #require(await source.enableAutomaticSync(userID: userID))
+        let masterKey = try #require(try sourceKeys.loadKey(for: userID)?.masterKeyData)
+
+        let keys = InMemoryVaultKeyStore()
+        let coordinator = VaultCoordinator(apiClient: api, keyStore: keys)
+        await coordinator.refreshStatus(userID: userID)
+        #expect(await coordinator.retryKeychainUnlock(userID: userID) == false)
+        #expect(coordinator.hasFinishedWaitingForKey == false)
+        if manual {
+            #expect(await coordinator.retryKeychainUnlock(userID: userID, manual: true) == false)
+        } else {
+            coordinator.finishWaitingForKey()
+        }
+        #expect(coordinator.hasFinishedWaitingForKey)
+        #expect(coordinator.state.isUnlocked == false)
+        #expect(coordinator.activeSheet == nil)
+        try keys.saveKey(masterKey, for: userID, syncToICloud: true)
+        #expect(await coordinator.retryKeychainUnlock(userID: userID))
+        coordinator.finishWaitingForKey()
+        #expect(coordinator.hasFinishedWaitingForKey == false)
+        #expect(coordinator.state.isUnlocked)
     }
 
     @Test("Retry after an outage requests an initial pull when the key arrives")

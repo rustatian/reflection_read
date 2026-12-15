@@ -12,12 +12,19 @@ final class VaultCoordinator {
     private(set) var hasPendingSetup = false
     private(set) var hasSavedRecoveryCode = false
 
-    var state: VaultState
+    private(set) var hasFinishedWaitingForKey = false
+
+    var state: VaultState {
+        didSet {
+            if case .needsUnlock = state { return }
+            hasFinishedWaitingForKey = false
+        }
+    }
     var isWorking = false
     var errorMessage: String?
-    var noticeMessage: String?
     var activeSheet: VaultSheet?
     var pendingRecoveryKeyDisplay: String?
+    var prepareInitialSync: (@MainActor (String) async -> Bool)?
     var onVaultCreated: (@MainActor (String) async -> Void)?
     var onVaultUnlocked: (@MainActor (String) -> Void)?
     var onProRequired: (@MainActor (String) -> Void)?
@@ -34,30 +41,25 @@ final class VaultCoordinator {
 
     func retryUnavailableVault(userID: String) async {
         guard case .unavailable = state, !isWorking else { return }
-        let startGeneration = generation
         state = .unknown
-        await refreshStatus(userID: userID)
-        guard isActive(generation: startGeneration), state.isUnlocked else { return }
-        onVaultUnlocked?(userID)
+        await refreshStatus(userID: userID, notifyUnlock: true)
     }
 
-    func refreshStatus(userID: String) async {
+    func refreshStatus(userID: String, notifyUnlock: Bool = false) async {
         guard !isWorking else { return }
         let startGeneration = generation
         errorMessage = nil
-        noticeMessage = nil
         let vault: UserVaultInfo?
         do {
             vault = try await apiClient?.getVault()
         } catch .notFound {
             vault = nil
         } catch {
-            let stored = await Task.detached { [keyStore] in
-                try? keyStore.loadKey(for: userID)
-            }.value
+            let local = try? await Self.readKeys(from: keyStore, userID: userID)
             guard isActive(generation: startGeneration) else { return }
-            if let stored {
+            if let stored = local?.stored, local?.recovery?.isPending != true {
                 state = .unlocked(vault: nil, isSyncedToICloud: stored.isSyncedToICloud)
+                if notifyUnlock { onVaultUnlocked?(userID) }
             } else {
                 state = .unavailable(AppErrorMapper.message(for: error, context: .vault))
             }
@@ -69,7 +71,14 @@ final class VaultCoordinator {
             let local = try await Self.readKeys(from: keyStore, userID: userID)
             guard isActive(generation: startGeneration) else { return }
             if let vault {
-                try applyStatus(vault: vault, local: local, userID: userID)
+                let recovery = try applyStatus(vault: vault, local: local, userID: userID)
+                if let stored = local.stored, let recovery, recovery.isPending {
+                    let operation = beginOperation()
+                    defer { if generation == operation { isWorking = false } }
+                    await finishSetup(recovery, vault: vault, userID: userID, syncToICloud: stored.isSyncedToICloud)
+                } else if notifyUnlock && state.isUnlocked {
+                    onVaultUnlocked?(userID)
+                }
             } else {
                 hasPendingSetup = local.recovery?.isPending == true
                 hasSavedRecoveryCode = false
@@ -100,9 +109,14 @@ final class VaultCoordinator {
             try keyStore.deleteRecovery(for: userID)
             recovery = nil
         }
-        hasPendingSetup = recovery?.isPending == true && stored == nil
+        if let stored, let recovery, recovery.isPending,
+            try recovery.masterKey(for: userID) != stored.masterKeyData
+        {
+            throw .invalidEnvelope
+        }
+        hasPendingSetup = recovery?.isPending == true
         hasSavedRecoveryCode = recovery?.isPending == false
-        if let stored {
+        if let stored, !hasPendingSetup {
             state = .unlocked(vault: vault, isSyncedToICloud: stored.isSyncedToICloud)
         } else {
             state = hasPendingSetup ? .needsSetup : .needsUnlock(vault)
@@ -110,23 +124,31 @@ final class VaultCoordinator {
         return recovery
     }
 
+    func finishWaitingForKey() {
+        guard case .needsUnlock = state else { return }
+        hasFinishedWaitingForKey = true
+    }
+
     @discardableResult
-    func retryKeychainUnlock(userID: String) async -> Bool {
+    func retryKeychainUnlock(userID: String, manual: Bool = false) async -> Bool {
         guard case let .needsUnlock(vault) = state, !isWorking else { return false }
         let startGeneration = generation
+        defer {
+            if manual, isActive(generation: startGeneration) { finishWaitingForKey() }
+        }
         do {
             let local = try await Self.readKeys(from: keyStore, userID: userID)
             guard isActive(generation: startGeneration), state == .needsUnlock(vault), local.stored != nil else {
                 return false
             }
             try applyStatus(vault: vault, local: local, userID: userID)
+            guard state.isUnlocked else { return false }
         } catch {
             guard isActive(generation: startGeneration) else { return false }
             errorMessage = Self.describeVaultError(error)
             return false
         }
         errorMessage = nil
-        noticeMessage = nil
         onVaultUnlocked?(userID)
         return true
     }
@@ -187,7 +209,11 @@ final class VaultCoordinator {
             let local = try await Self.readKeys(from: keyStore, userID: userID)
             guard isActive(generation: startGeneration) else { return false }
             let recovery = try applyStatus(vault: vault, local: local, userID: userID)
-            if local.stored != nil {
+            if let stored = local.stored {
+                if let recovery, recovery.isPending {
+                    return await finishSetup(
+                        recovery, vault: vault, userID: userID, syncToICloud: stored.isSyncedToICloud)
+                }
                 onVaultUnlocked?(userID)
                 return true
             }
@@ -270,9 +296,37 @@ final class VaultCoordinator {
                 : Self.describeVaultError(error)
             return false
         }
+        return await finishSetup(staged, vault: vault, userID: userID, syncToICloud: syncToICloud)
+    }
+
+    @discardableResult
+    private func finishSetup(
+        _ staged: VaultRecoveryRecord,
+        vault: UserVaultInfo,
+        userID: String,
+        syncToICloud: Bool
+    ) async -> Bool {
+        // Keep setup pending until the saved library is in the persistent upload queue.
+        let operation = generation
+        let prepared = await prepareInitialSync?(userID) ?? true
+        guard isActive(generation: operation) else { return false }
+        guard prepared else {
+            let message = "Could not prepare your library for sync. Try again."
+            state = .unavailable(message)
+            if activeSheet == .setup { errorMessage = message }
+            return false
+        }
         var saved = staged
         saved.isPending = false
-        hasSavedRecoveryCode = (try? keyStore.saveRecovery(saved, for: userID)) != nil
+        do {
+            try keyStore.saveRecovery(saved, for: userID)
+        } catch {
+            let message = Self.describeVaultError(error)
+            state = .unavailable(message)
+            if activeSheet == .setup { errorMessage = message }
+            return false
+        }
+        hasSavedRecoveryCode = true
         hasPendingSetup = false
         state = .unlocked(vault: vault, isSyncedToICloud: syncToICloud)
         await onVaultCreated?(userID)
@@ -316,7 +370,6 @@ final class VaultCoordinator {
         generation &+= 1
         isWorking = true
         errorMessage = nil
-        noticeMessage = nil
         return generation
     }
 
@@ -475,15 +528,10 @@ final class VaultCoordinator {
     func clearPendingRecoveryKey() {
         pendingRecoveryKeyDisplay = nil
         errorMessage = nil
-        noticeMessage = nil
     }
 
     func clearError() {
         errorMessage = nil
-    }
-
-    func clearNotice() {
-        noticeMessage = nil
     }
 
     func handleSignOut(userID: String?) {
@@ -510,7 +558,6 @@ final class VaultCoordinator {
         state = .unknown
         isWorking = false
         errorMessage = nil
-        noticeMessage = nil
         activeSheet = nil
         pendingRecoveryKeyDisplay = nil
     }

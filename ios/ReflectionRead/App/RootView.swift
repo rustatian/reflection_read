@@ -89,6 +89,9 @@ struct RootView: View {
         .onChange(of: verifiedProfile) { previous, current in
             accountChanged(from: previous, to: current)
         }
+        .onChange(of: sessionStore.state == .signedOut) { _, signedOut in
+            if signedOut { selectedTab = .library }
+        }
         .task(id: waitingForKey) {
             guard let userID = waitingForKey else { return }
             for delay in [2, 8, 20] {
@@ -101,6 +104,8 @@ struct RootView: View {
                 if vaultCoordinator.activeSheet != nil { continue }
                 if await vaultCoordinator.retryKeychainUnlock(userID: userID) { return }
             }
+            guard !Task.isCancelled, waitingForKey == userID else { return }
+            vaultCoordinator.finishWaitingForKey()
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
@@ -162,7 +167,6 @@ struct RootView: View {
         guard let profile else {
             syncCoordinator?.setActiveUserID(nil)
             syncCoordinator?.stopMonitoring()
-            selectedTab = .library
             Task { await billingCoordinator.resetUser() }
             return
         }
