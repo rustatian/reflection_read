@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-public struct KeychainVaultKeyStore: VaultKeyStore {
+public struct KeychainVaultKeyStore: VaultSetupKeyStore {
     public let service: String
 
     public init(service: String = "com.rustatian.reflectionread.vault") {
@@ -25,8 +25,44 @@ public struct KeychainVaultKeyStore: VaultKeyStore {
         }
 
         let account = normalizedAccount(for: userID)
-        try upsertKey(masterKeyData, account: account, synchronizable: syncToICloud)
-        try deleteSingleScope(account: account, synchronizable: !syncToICloud, ignoreMissingEntitlement: !syncToICloud)
+        let accessibility =
+            syncToICloud ? kSecAttrAccessibleAfterFirstUnlock : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        try upsert(masterKeyData, account: account, synchronizable: syncToICloud, accessible: accessibility)
+    }
+
+    public func loadRecovery(for userID: String) throws(VaultError) -> VaultRecoveryRecord? {
+        guard let data = try query(account: recoveryAccount(for: userID), synchronizable: false) else {
+            return nil
+        }
+        do {
+            return try JSONDecoder().decode(VaultRecoveryRecord.self, from: data)
+        } catch {
+            throw .invalidEnvelope
+        }
+    }
+
+    public func saveRecovery(_ record: VaultRecoveryRecord, for userID: String) throws(VaultError) {
+        let data: Data
+        do {
+            data = try JSONEncoder().encode(record)
+        } catch {
+            throw .invalidEnvelope
+        }
+        try upsert(
+            data,
+            account: recoveryAccount(for: userID),
+            synchronizable: false,
+            accessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        )
+    }
+
+    public func deleteRecovery(for userID: String) throws(VaultError) {
+        try deleteSingleScope(
+            account: recoveryAccount(for: userID), synchronizable: false, ignoreMissingEntitlement: false)
+    }
+
+    private func recoveryAccount(for userID: String) -> String {
+        "vault-recovery-" + userID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     public func deleteKey(for userID: String, includeICloud: Bool) throws(VaultError) {
@@ -42,6 +78,14 @@ public struct KeychainVaultKeyStore: VaultKeyStore {
     }
 
     private func queryKey(account: String, synchronizable: Bool) throws(VaultError) -> Data? {
+        guard let data = try query(account: account, synchronizable: synchronizable) else { return nil }
+        guard data.count == VaultCrypto.masterKeyByteCount else {
+            throw .invalidKeyLength
+        }
+        return data
+    }
+
+    private func query(account: String, synchronizable: Bool) throws(VaultError) -> Data? {
         var query = baseQuery(account: account, synchronizable: synchronizable)
         query[kSecReturnData as String] = kCFBooleanTrue
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -57,18 +101,10 @@ public struct KeychainVaultKeyStore: VaultKeyStore {
         guard status == errSecSuccess, let data = result as? Data else {
             throw .keychainFailure(status)
         }
-        guard data.count == VaultCrypto.masterKeyByteCount else {
-            throw .invalidKeyLength
-        }
         return data
     }
 
-    private func upsertKey(_ data: Data, account: String, synchronizable: Bool) throws(VaultError) {
-        let accessible: CFString =
-            synchronizable
-            ? kSecAttrAccessibleAfterFirstUnlock
-            : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-
+    private func upsert(_ data: Data, account: String, synchronizable: Bool, accessible: CFString) throws(VaultError) {
         let updateAttributes: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: accessible,
