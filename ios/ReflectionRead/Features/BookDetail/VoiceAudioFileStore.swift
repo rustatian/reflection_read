@@ -24,7 +24,8 @@ struct VoiceAudioFileStore: Sendable {
 
     func wipeAllStoredAudio() {
         guard let dir = try? resolvedAudioDirectoryURL(createBaseDirectory: false),
-              FileManager.default.fileExists(atPath: dir.path) else {
+            FileManager.default.fileExists(atPath: dir.path)
+        else {
             return
         }
         try? FileManager.default.removeItem(at: dir)

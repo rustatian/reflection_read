@@ -70,7 +70,8 @@ enum QuoteFormValidator {
         let openingQuotes: Set<Character> = ["\"", "“", "‘", "«", "„"]
         let closingQuotes: Set<Character> = ["\"", "”", "’", "»"]
         if let first = trimmed.first, let last = trimmed.last,
-           openingQuotes.contains(first), closingQuotes.contains(last), trimmed.count >= 2 {
+            openingQuotes.contains(first), closingQuotes.contains(last), trimmed.count >= 2
+        {
             return trimmed
         }
         return "“\(trimmed)”"

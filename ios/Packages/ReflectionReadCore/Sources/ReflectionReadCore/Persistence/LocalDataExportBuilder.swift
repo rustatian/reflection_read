@@ -279,12 +279,22 @@ public enum LocalDataExportBuilder {
             let storedProfile = try context.fetch(FetchDescriptor<LocalReaderProfile>()).first
             let storedEntitlement = try context.fetch(FetchDescriptor<LocalEntitlement>()).first
             let skills = try context.fetch(FetchDescriptor<LocalSkill>(sortBy: [SortDescriptor(\.id)]))
-            let books = try context.fetch(FetchDescriptor<LocalBook>(sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]))
-            let notes = try context.fetch(FetchDescriptor<LocalNote>(sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]))
-            let quotes = try context.fetch(FetchDescriptor<LocalQuote>(sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]))
-            let reflections = try context.fetch(FetchDescriptor<LocalReflection>(sortBy: [SortDescriptor(\.userBookID), SortDescriptor(\.version), SortDescriptor(\.id)]))
-            let actions = try context.fetch(FetchDescriptor<LocalReflectionAction>(sortBy: [SortDescriptor(\.userBookID), SortDescriptor(\.sortOrder), SortDescriptor(\.id)]))
-            let insights = try context.fetch(FetchDescriptor<LocalInsightSnapshot>(sortBy: [SortDescriptor(\.periodRaw), SortDescriptor(\.id)]))
+            let books = try context.fetch(
+                FetchDescriptor<LocalBook>(sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]))
+            let notes = try context.fetch(
+                FetchDescriptor<LocalNote>(sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]))
+            let quotes = try context.fetch(
+                FetchDescriptor<LocalQuote>(sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]))
+            let reflections = try context.fetch(
+                FetchDescriptor<LocalReflection>(sortBy: [
+                    SortDescriptor(\.userBookID), SortDescriptor(\.version), SortDescriptor(\.id),
+                ]))
+            let actions = try context.fetch(
+                FetchDescriptor<LocalReflectionAction>(sortBy: [
+                    SortDescriptor(\.userBookID), SortDescriptor(\.sortOrder), SortDescriptor(\.id),
+                ]))
+            let insights = try context.fetch(
+                FetchDescriptor<LocalInsightSnapshot>(sortBy: [SortDescriptor(\.periodRaw), SortDescriptor(\.id)]))
 
             let profilePayload: ProfilePayload
             if let storedProfile {

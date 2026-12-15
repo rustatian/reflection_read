@@ -59,7 +59,8 @@ public enum APIError: Error, Sendable, Equatable, LocalizedError {
             !isMonthlyQuotaExceeded && !isStorageQuotaExceeded
         case let .mediaTransferFailed(statusCode):
             statusCode == 408 || statusCode == 429 || statusCode >= 500
-        case .unauthenticated, .consentRequired, .proRequired, .invalidArgument, .notFound, .alreadyExists, .failedPrecondition, .cancelled, .localStorageFailed:
+        case .unauthenticated, .consentRequired, .proRequired, .invalidArgument, .notFound, .alreadyExists,
+            .failedPrecondition, .cancelled, .localStorageFailed:
             false
         }
     }
@@ -71,13 +72,13 @@ public enum APIError: Error, Sendable, Equatable, LocalizedError {
         case .consentRequired:
             "AI consent is required before using cloud transcription or reflections."
         case let .proRequired(message),
-             let .invalidArgument(message),
-             let .notFound(message),
-             let .alreadyExists(message),
-             let .failedPrecondition(message),
-             let .resourceExhausted(message),
-             let .unavailable(message),
-             let .localStorageFailed(message):
+            let .invalidArgument(message),
+            let .notFound(message),
+            let .alreadyExists(message),
+            let .failedPrecondition(message),
+            let .resourceExhausted(message),
+            let .unavailable(message),
+            let .localStorageFailed(message):
             message
         case .cancelled:
             "The request was cancelled."

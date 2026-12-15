@@ -1,4 +1,5 @@
 import Foundation
+import ObjectiveC
 import ReflectionReadCore
 import StoreKitTest
 import SwiftData
@@ -68,10 +69,16 @@ struct BillingCoordinatorTests {
     ]
 
     private static let trialCases: [TrialTextCase] = [
-        TrialTextCase(name: "one week formats as 7-day free trial", unit: .week, value: 1, expected: "7-day free trial"),
-        TrialTextCase(name: "three days formats as 3-day free trial", unit: .day, value: 3, expected: "3-day free trial"),
-        TrialTextCase(name: "one month formats as singular 1-month free trial", unit: .month, value: 1, expected: "1-month free trial"),
-        TrialTextCase(name: "two months formats as plural 2-month free trial", unit: .month, value: 2, expected: "2-month free trial"),
+        TrialTextCase(
+            name: "one week formats as 7-day free trial", unit: .week, value: 1, expected: "7-day free trial"),
+        TrialTextCase(
+            name: "three days formats as 3-day free trial", unit: .day, value: 3, expected: "3-day free trial"),
+        TrialTextCase(
+            name: "one month formats as singular 1-month free trial", unit: .month, value: 1,
+            expected: "1-month free trial"),
+        TrialTextCase(
+            name: "two months formats as plural 2-month free trial", unit: .month, value: 2,
+            expected: "2-month free trial"),
     ]
 
     private static let missingProductsCases: [MissingProductsCase] = [
@@ -92,7 +99,9 @@ struct BillingCoordinatorTests {
         ),
         MissingProductsCase(
             name: "both products loaded returns empty",
-            loadedProductIDs: [SubscriptionProductCatalog.annualProductID, SubscriptionProductCatalog.monthlyProductID],
+            loadedProductIDs: [
+                SubscriptionProductCatalog.annualProductID, SubscriptionProductCatalog.monthlyProductID,
+            ],
             expectedMissing: []
         ),
     ]
@@ -127,7 +136,9 @@ struct BillingCoordinatorTests {
         let storeClient = MockBillingStoreClient()
         let coordinator = BillingCoordinator(
             storeClient: storeClient,
-            syncBillingHandler: { BillingSyncResult(entitlement: EntitlementInfo(tier: .free, status: .active), quota: QuotaInfo()) },
+            syncBillingHandler: {
+                BillingSyncResult(entitlement: EntitlementInfo(tier: .free, status: .active), quota: QuotaInfo())
+            },
             onBillingSynced: { _ in }
         )
         let userID = "01950000-0000-7000-8000-000000000777"
@@ -158,11 +169,14 @@ struct BillingCoordinatorTests {
                 syncBillingCallCount.withLock { $0 += 1 }
                 return BillingSyncResult(
                     entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true),
-                    quota: QuotaInfo(voiceMinutesUsed: 3.5, voiceMinutesLimit: 120, reflectionsUsed: 1, reflectionsLimit: 30, insightsUsed: 1, insightsLimit: 30)
+                    quota: QuotaInfo(
+                        voiceMinutesUsed: 3.5, voiceMinutesLimit: 120, reflectionsUsed: 1, reflectionsLimit: 30,
+                        insightsUsed: 1, insightsLimit: 30)
                 )
             }
         )
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "billing-test-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "billing-test-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let syncCoordinator = AppSyncCoordinator(
             modelContainer: container,
@@ -275,7 +289,9 @@ struct BillingCoordinatorTests {
             syncBillingHandler: {
                 BillingSyncResult(
                     entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true),
-                    quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 120, reflectionsUsed: 0, reflectionsLimit: 30, insightsUsed: 0, insightsLimit: 30)
+                    quota: QuotaInfo(
+                        voiceMinutesUsed: 0, voiceMinutesLimit: 120, reflectionsUsed: 0, reflectionsLimit: 30,
+                        insightsUsed: 0, insightsLimit: 30)
                 )
             },
             onBillingSynced: { _ in }
@@ -377,7 +393,9 @@ struct BillingCoordinatorTests {
         let storeClient = OrderedIdentityStoreClient()
         let coordinator = BillingCoordinator(
             storeClient: storeClient,
-            syncBillingHandler: { BillingSyncResult(entitlement: EntitlementInfo(tier: .free, status: .active), quota: QuotaInfo()) },
+            syncBillingHandler: {
+                BillingSyncResult(entitlement: EntitlementInfo(tier: .free, status: .active), quota: QuotaInfo())
+            },
             onBillingSynced: { _ in }
         )
 
@@ -402,11 +420,8 @@ struct BillingCoordinatorTests {
     @Test(.timeLimit(.minutes(1)))
     @MainActor
     func localStoreKitConfigurationLoadsProductsWithTrialAndTriggersSyncBillingOnPurchase() async throws {
-        let testSession = try SKTestSession(configurationFileNamed: "ReflectionRead")
+        let testSession = try Self.makeStoreKitTestSession()
         defer { testSession.clearTransactions() }
-        testSession.resetToDefaultState()
-        testSession.disableDialogs = true
-        testSession.clearTransactions()
 
         let syncCount = Mutex(0)
         let syncedEntitlement = Mutex<EntitlementInfo?>(nil)
@@ -417,7 +432,9 @@ struct BillingCoordinatorTests {
                 syncCount.withLock { $0 += 1 }
                 return BillingSyncResult(
                     entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true),
-                    quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 120, reflectionsUsed: 0, reflectionsLimit: 30, insightsUsed: 0, insightsLimit: 30)
+                    quota: QuotaInfo(
+                        voiceMinutesUsed: 0, voiceMinutesLimit: 120, reflectionsUsed: 0, reflectionsLimit: 30,
+                        insightsUsed: 0, insightsLimit: 30)
                 )
             },
             onBillingSynced: { result in
@@ -431,8 +448,10 @@ struct BillingCoordinatorTests {
         await coordinator.loadPlans(force: true)
 
         #expect(coordinator.plans.count == 2)
-        let annual = try #require(coordinator.plans.first(where: { $0.productID == SubscriptionProductCatalog.annualProductID }))
-        let monthly = try #require(coordinator.plans.first(where: { $0.productID == SubscriptionProductCatalog.monthlyProductID }))
+        let annual = try #require(
+            coordinator.plans.first(where: { $0.productID == SubscriptionProductCatalog.annualProductID }))
+        let monthly = try #require(
+            coordinator.plans.first(where: { $0.productID == SubscriptionProductCatalog.monthlyProductID }))
         #expect(annual.introductoryOfferText == "7-day free trial")
         #expect(annual.savingsBadgeText == "Save 30%")
         #expect(monthly.introductoryOfferText == "7-day free trial")
@@ -473,11 +492,8 @@ struct BillingCoordinatorTests {
     @Test(.timeLimit(.minutes(1)))
     @MainActor
     func localStoreKitOfferCodeRedemptionAppliesFreeMonthAndTriggersSyncBilling() async throws {
-        let testSession = try SKTestSession(configurationFileNamed: "ReflectionRead")
+        let testSession = try Self.makeStoreKitTestSession()
         defer { testSession.clearTransactions() }
-        testSession.resetToDefaultState()
-        testSession.disableDialogs = true
-        testSession.clearTransactions()
 
         let syncCount = Mutex(0)
         let syncedEntitlement = Mutex<EntitlementInfo?>(nil)
@@ -490,7 +506,9 @@ struct BillingCoordinatorTests {
                 syncCount.withLock { $0 += 1 }
                 return BillingSyncResult(
                     entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true),
-                    quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 120, reflectionsUsed: 0, reflectionsLimit: 30, insightsUsed: 0, insightsLimit: 30)
+                    quota: QuotaInfo(
+                        voiceMinutesUsed: 0, voiceMinutesLimit: 120, reflectionsUsed: 0, reflectionsLimit: 30,
+                        insightsUsed: 0, insightsLimit: 30)
                 )
             },
             onBillingSynced: { result in
@@ -500,7 +518,12 @@ struct BillingCoordinatorTests {
             observeEntitlementUpdates: true
         )
 
+        _ = await storeClient.hasActiveLocalProEntitlement()
         await coordinator.identifyUser(userID: "01950000-0000-7000-8000-000000000889")
+        // Allow StoreKit 2's Transaction.updates task to complete initial daemon registration before buyProduct stamps
+        // purchaseDate.
+        try await Task.sleep(for: .milliseconds(500))
+
         let transaction = try await testSession.buyProduct(
             identifier: SubscriptionProductCatalog.monthlyProductID,
             options: [.codeOffer(referenceName: "FriendsFreeMonth")]
@@ -518,6 +541,56 @@ struct BillingCoordinatorTests {
         #expect(await storeClient.hasActiveLocalProEntitlement() == true)
 
         await coordinator.resetUser()
+    }
+
+    @MainActor
+    private static func makeStoreKitTestSession() throws -> SKTestSession {
+        let testSession = try SKTestSession(configurationFileNamed: "ReflectionRead")
+        testSession.resetToDefaultState()
+        testSession.disableDialogs = true
+        testSession.clearTransactions()
+        resetStoreKitBrokerConnection()
+        return testSession
+    }
+
+    // SKTestSession opens SKServiceBroker's XPC connection before saving the local StoreKit file on a fresh simulator,
+    // so storekitd pins that initial connection to Sandbox. Clearing the cached connection forces StoreKit 2 to reconnect
+    // in XcodeTest mode once the local configuration exists.
+    @MainActor
+    private static func resetStoreKitBrokerConnection() {
+        guard let brokerClass = NSClassFromString("SKServiceBroker") as? NSObject.Type else { return }
+        let defaultBrokerSelector = NSSelectorFromString("defaultBroker")
+        let connectionSelector = NSSelectorFromString("_serviceConnection")
+        let invalidatedSelector = NSSelectorFromString("_serviceConnectionInvalidated")
+        guard brokerClass.responds(to: defaultBrokerSelector),
+            let broker = brokerClass.perform(defaultBrokerSelector)?.takeUnretainedValue() as? NSObject,
+            broker.responds(to: connectionSelector),
+            broker.responds(to: invalidatedSelector),
+            let connection = broker.perform(connectionSelector)?.takeUnretainedValue() as? NSObject
+        else { return }
+
+        typealias SetHandlerIMP = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
+        typealias VoidIMP = @convention(c) (AnyObject, Selector) -> Void
+
+        let connectionClass: AnyClass = type(of: connection)
+        for name in ["setInterruptionHandler:", "setInvalidationHandler:"] {
+            let selector = NSSelectorFromString(name)
+            if let method = class_getInstanceMethod(connectionClass, selector) {
+                let imp = unsafeBitCast(method_getImplementation(method), to: SetHandlerIMP.self)
+                imp(connection, selector, nil)
+            }
+        }
+
+        let invalidateSelector = NSSelectorFromString("invalidate")
+        if let method = class_getInstanceMethod(connectionClass, invalidateSelector) {
+            let imp = unsafeBitCast(method_getImplementation(method), to: VoidIMP.self)
+            imp(connection, invalidateSelector)
+        }
+
+        if let method = class_getInstanceMethod(brokerClass, invalidatedSelector) {
+            let imp = unsafeBitCast(method_getImplementation(method), to: VoidIMP.self)
+            imp(broker, invalidatedSelector)
+        }
     }
 }
 

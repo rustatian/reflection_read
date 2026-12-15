@@ -7,7 +7,8 @@ import ReflectionReadCore
 final class AddBookViewModel {
     typealias SearchBooksAction = @MainActor (String, String?, Int) async throws(APIError) -> [BookSearchItemDTO]
     typealias SuggestSkillsAction = @MainActor (String, String, [String]) async throws(APIError) -> [String]
-    typealias SaveBookAction = @MainActor (AddBookMutation, String?, BookCoverUploadMutation?) async throws(APIError) -> String
+    typealias SaveBookAction =
+        @MainActor (AddBookMutation, String?, BookCoverUploadMutation?) async throws(APIError) -> String
 
     var searchQuery = ""
     private(set) var searchResults: [BookSearchItemDTO] = []
@@ -170,7 +171,8 @@ final class AddBookViewModel {
                 if results.count == 1, let only = results.first {
                     self.selectSearchResult(only)
                 } else if results.isEmpty {
-                    self.searchNoticeMessage = "No book found for ISBN \(isbn). You can enter the details manually below."
+                    self.searchNoticeMessage =
+                        "No book found for ISBN \(isbn). You can enter the details manually below."
                 }
             } catch APIError.cancelled {
                 return
@@ -373,20 +375,20 @@ final class AddBookViewModel {
     }
 
     #if DEBUG
-    func configurePreviewState() {
-        let previewItem = BookSearchItemDTO(
-            catalogBookID: "01950000-0000-7000-8000-000000000991",
-            isbn13: "9780143124986",
-            title: "Give and Take",
-            author: "Adam Grant",
-            publishedYear: 2013,
-            pageCount: 320,
-            suggestedSkills: ["Collaboration", "Leadership", "Relationships", "Work & Culture"]
-        )
-        suppressedDebounceQuery = "Give and"
-        searchQuery = "Give and"
-        searchResults = [previewItem]
-        selectSearchResult(previewItem)
-    }
+        func configurePreviewState() {
+            let previewItem = BookSearchItemDTO(
+                catalogBookID: "01950000-0000-7000-8000-000000000991",
+                isbn13: "9780143124986",
+                title: "Give and Take",
+                author: "Adam Grant",
+                publishedYear: 2013,
+                pageCount: 320,
+                suggestedSkills: ["Collaboration", "Leadership", "Relationships", "Work & Culture"]
+            )
+            suppressedDebounceQuery = "Give and"
+            searchQuery = "Give and"
+            searchResults = [previewItem]
+            selectSearchResult(previewItem)
+        }
     #endif
 }

@@ -148,7 +148,8 @@ final class VaultCoordinator {
         } else if syncToICloud, (try? keyStore.saveKey(masterKey, for: userID, syncToICloud: false)) != nil {
             savedLocally = true
             syncedToICloud = false
-            noticeMessage = "Vault created. iCloud Keychain sync was unavailable, so the key was saved on this device only."
+            noticeMessage =
+                "Vault created. iCloud Keychain sync was unavailable, so the key was saved on this device only."
         } else {
             savedLocally = false
             syncedToICloud = false

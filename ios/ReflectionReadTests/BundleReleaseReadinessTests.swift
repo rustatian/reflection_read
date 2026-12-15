@@ -161,16 +161,37 @@ struct AppPaletteContrastTests {
     }
 
     private static let contrastCases: [ContrastCase] = [
-        ContrastCase(name: "Light destructive button text meets WCAG AA", foreground: AppPalette.light.onDestructive, background: AppPalette.light.destructive, minimumRatio: 4.5),
-        ContrastCase(name: "Dark destructive button text meets WCAG AA", foreground: AppPalette.dark.onDestructive, background: AppPalette.dark.destructive, minimumRatio: 4.5),
-        ContrastCase(name: "Light voice waveform over dock meets WCAG AA", foreground: AppPalette.light.voiceWaveform, background: AppPalette.light.reflectionStay, minimumRatio: 4.5),
-        ContrastCase(name: "Dark voice waveform over dock meets WCAG AA", foreground: AppPalette.dark.voiceWaveform, background: AppPalette.dark.reflectionStay, minimumRatio: 4.5),
-        ContrastCase(name: "Light stuck icon over card meets WCAG AA", foreground: AppPalette.light.reflectionStuckIcon, background: AppPalette.light.reflectionStuck, minimumRatio: 4.5),
-        ContrastCase(name: "Dark stuck icon over card meets WCAG AA", foreground: AppPalette.dark.reflectionStuckIcon, background: AppPalette.dark.reflectionStuck, minimumRatio: 4.5),
-        ContrastCase(name: "Light aha icon over card meets WCAG AA", foreground: AppPalette.light.reflectionAhaIcon, background: AppPalette.light.reflectionAha, minimumRatio: 4.5),
-        ContrastCase(name: "Dark aha icon over card meets WCAG AA", foreground: AppPalette.dark.reflectionAhaIcon, background: AppPalette.dark.reflectionAha, minimumRatio: 4.5),
-        ContrastCase(name: "Light connection icon over card meets WCAG AA", foreground: AppPalette.light.reflectionConnectionIcon, background: AppPalette.light.reflectionConnection, minimumRatio: 4.5),
-        ContrastCase(name: "Dark connection icon over card meets WCAG AA", foreground: AppPalette.dark.reflectionConnectionIcon, background: AppPalette.dark.reflectionConnection, minimumRatio: 4.5),
+        ContrastCase(
+            name: "Light destructive button text meets WCAG AA", foreground: AppPalette.light.onDestructive,
+            background: AppPalette.light.destructive, minimumRatio: 4.5),
+        ContrastCase(
+            name: "Dark destructive button text meets WCAG AA", foreground: AppPalette.dark.onDestructive,
+            background: AppPalette.dark.destructive, minimumRatio: 4.5),
+        ContrastCase(
+            name: "Light voice waveform over dock meets WCAG AA", foreground: AppPalette.light.voiceWaveform,
+            background: AppPalette.light.reflectionStay, minimumRatio: 4.5),
+        ContrastCase(
+            name: "Dark voice waveform over dock meets WCAG AA", foreground: AppPalette.dark.voiceWaveform,
+            background: AppPalette.dark.reflectionStay, minimumRatio: 4.5),
+        ContrastCase(
+            name: "Light stuck icon over card meets WCAG AA", foreground: AppPalette.light.reflectionStuckIcon,
+            background: AppPalette.light.reflectionStuck, minimumRatio: 4.5),
+        ContrastCase(
+            name: "Dark stuck icon over card meets WCAG AA", foreground: AppPalette.dark.reflectionStuckIcon,
+            background: AppPalette.dark.reflectionStuck, minimumRatio: 4.5),
+        ContrastCase(
+            name: "Light aha icon over card meets WCAG AA", foreground: AppPalette.light.reflectionAhaIcon,
+            background: AppPalette.light.reflectionAha, minimumRatio: 4.5),
+        ContrastCase(
+            name: "Dark aha icon over card meets WCAG AA", foreground: AppPalette.dark.reflectionAhaIcon,
+            background: AppPalette.dark.reflectionAha, minimumRatio: 4.5),
+        ContrastCase(
+            name: "Light connection icon over card meets WCAG AA",
+            foreground: AppPalette.light.reflectionConnectionIcon, background: AppPalette.light.reflectionConnection,
+            minimumRatio: 4.5),
+        ContrastCase(
+            name: "Dark connection icon over card meets WCAG AA", foreground: AppPalette.dark.reflectionConnectionIcon,
+            background: AppPalette.dark.reflectionConnection, minimumRatio: 4.5),
     ]
 
     @Test(arguments: Self.contrastCases)

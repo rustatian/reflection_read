@@ -67,7 +67,9 @@ struct URLSessionMediaClientTests {
         ]
         try await client.uploadFile(
             from: tempURL,
-            to: SignedUploadInfo(objectKey: "k1", uploadURL: successURL, uploadHeaders: headers, expiresAt: Date().addingTimeInterval(300), maxBytes: 2_097_152)
+            to: SignedUploadInfo(
+                objectKey: "k1", uploadURL: successURL, uploadHeaders: headers,
+                expiresAt: Date().addingTimeInterval(300), maxBytes: 2_097_152)
         )
         let seen = capturedHeaders.withLock { $0 }
         #expect(seen["Content-Type"] == "audio/mp4")
@@ -76,7 +78,9 @@ struct URLSessionMediaClientTests {
         let error = await #expect(throws: APIError.self) {
             try await client.uploadFile(
                 from: tempURL,
-                to: SignedUploadInfo(objectKey: "k2", uploadURL: deniedURL, uploadHeaders: headers, expiresAt: Date().addingTimeInterval(300), maxBytes: 2_097_152)
+                to: SignedUploadInfo(
+                    objectKey: "k2", uploadURL: deniedURL, uploadHeaders: headers,
+                    expiresAt: Date().addingTimeInterval(300), maxBytes: 2_097_152)
             )
         }
         #expect(error == .mediaTransferFailed(403))
@@ -124,7 +128,8 @@ struct URLSessionMediaClientTests {
     @Test
     func mapsURLErrorCancelledToAPIErrorCancelled() async throws {
         let tempURL = FileManager.default.temporaryDirectory.appending(path: "media-cancel-\(UUID().uuidString).enc")
-        let destURL = FileManager.default.temporaryDirectory.appending(path: "media-cancel-dst-\(UUID().uuidString).enc")
+        let destURL = FileManager.default.temporaryDirectory.appending(
+            path: "media-cancel-dst-\(UUID().uuidString).enc")
         try Data("encrypted-bytes".utf8).write(to: tempURL)
         defer {
             try? FileManager.default.removeItem(at: tempURL)

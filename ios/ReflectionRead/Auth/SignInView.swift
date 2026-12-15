@@ -73,10 +73,12 @@ struct SignInView: View {
                                 .font(.system(.caption, design: .default, weight: .semibold))
                                 .foregroundStyle(palette.textPrimary)
                         }
-                        Text("Capture quick thoughts by voice or text while reading, then turn them into clear actions.")
-                            .font(AppTypography.footnote)
-                            .foregroundStyle(palette.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        Text(
+                            "Capture quick thoughts by voice or text while reading, then turn them into clear actions."
+                        )
+                        .font(AppTypography.footnote)
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -105,11 +107,13 @@ struct SignInView: View {
                             .frame(minHeight: 52)
                             .background(colorScheme == .dark ? Color.white : Color.black, in: Capsule())
                     } else {
-                        SignInWithAppleButton(.continue, onRequest: configureAppleRequest, onCompletion: handleAppleCompletion)
-                            .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
-                            .frame(height: 52)
-                            .clipShape(.capsule)
-                            .disabled(isBusy)
+                        SignInWithAppleButton(
+                            .continue, onRequest: configureAppleRequest, onCompletion: handleAppleCompletion
+                        )
+                        .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
+                        .frame(height: 52)
+                        .clipShape(.capsule)
+                        .disabled(isBusy)
                     }
 
                     Button {
@@ -134,12 +138,15 @@ struct SignInView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("No passwords stored. Your library stays private on your device, Pro syncs end-to-end encrypted, and optional cloud AI requires your explicit consent.")
-                        .font(AppTypography.footnote)
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        "No passwords stored. Your library stays private on your device, Pro syncs end-to-end encrypted, and optional cloud AI requires your explicit consent."
+                    )
+                    .font(AppTypography.footnote)
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
 
-                    let linksLayout = dynamicTypeSize.isAccessibilitySize
+                    let linksLayout =
+                        dynamicTypeSize.isAccessibilitySize
                         ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
                         : AnyLayout(HStackLayout(spacing: 14))
                     linksLayout {
@@ -203,7 +210,9 @@ struct SignInView: View {
             }
 
             let formattedName = credential.fullName
-                .map { PersonNameComponentsFormatter().string(from: $0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .map {
+                    PersonNameComponentsFormatter().string(from: $0).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
             let displayName = formattedName?.isEmpty == true ? nil : formattedName
 
             let payload = AppleSignInPayload(

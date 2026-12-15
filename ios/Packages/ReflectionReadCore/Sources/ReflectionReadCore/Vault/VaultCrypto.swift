@@ -148,9 +148,10 @@ public enum VaultCrypto {
         vaultVersion: UInt32 = currentVaultVersion
     ) throws(VaultError) -> Data {
         guard vaultVersion == currentVaultVersion,
-              recoverySalt.count == saltByteCount,
-              wrappedMasterKey.count == wrappedMasterKeyV1ByteCount,
-              wrappedMasterKey[wrappedMasterKey.startIndex] == envelopeVersionV1 else {
+            recoverySalt.count == saltByteCount,
+            wrappedMasterKey.count == wrappedMasterKeyV1ByteCount,
+            wrappedMasterKey[wrappedMasterKey.startIndex] == envelopeVersionV1
+        else {
             throw .invalidEnvelope
         }
 
@@ -158,7 +159,8 @@ public enum VaultCrypto {
         let aad = vaultWrapAAD(userID: userID, vaultVersion: vaultVersion)
         let start = wrappedMasterKey.startIndex
         let nonceBytes = Data(wrappedMasterKey[(start + 1)..<(start + 1 + nonceByteCount)])
-        let ciphertext = Data(wrappedMasterKey[(start + 1 + nonceByteCount)..<(wrappedMasterKey.endIndex - tagByteCount)])
+        let ciphertext = Data(
+            wrappedMasterKey[(start + 1 + nonceByteCount)..<(wrappedMasterKey.endIndex - tagByteCount)])
         let tag = Data(wrappedMasterKey[(wrappedMasterKey.endIndex - tagByteCount)..<wrappedMasterKey.endIndex])
 
         let plaintext = try openAESGCM(ciphertext: ciphertext, tag: tag, key: wrapKey, nonceBytes: nonceBytes, aad: aad)
@@ -224,7 +226,8 @@ public enum VaultCrypto {
     ) throws(VaultError) -> Data {
         let minLength = 1 + saltByteCount + nonceByteCount + tagByteCount
         guard envelope.count >= minLength,
-              envelope[envelope.startIndex] == envelopeVersionV1 else {
+            envelope[envelope.startIndex] == envelopeVersionV1
+        else {
             throw .invalidEnvelope
         }
 
@@ -358,7 +361,8 @@ public enum VaultCrypto {
 
             let isFinal = offset == encrypted.endIndex
             let aad = blobChunkAAD(userID: userID, blobID: blobID, chunkIndex: chunkIndex, isFinal: isFinal)
-            let plainChunk = try openAESGCM(ciphertext: ciphertext, tag: tag, key: blobKey, nonceBytes: nonceBytes, aad: aad)
+            let plainChunk = try openAESGCM(
+                ciphertext: ciphertext, tag: tag, key: blobKey, nonceBytes: nonceBytes, aad: aad)
             output.append(plainChunk)
 
             if isFinal {
@@ -524,7 +528,8 @@ public enum VaultCrypto {
             let tag = Data(frameBytes[tagStart..<frameBytes.endIndex])
 
             let aad = blobChunkAAD(userID: userID, blobID: blobID, chunkIndex: chunkIndex, isFinal: isFinal)
-            let plainChunk = try openAESGCM(ciphertext: ciphertext, tag: tag, key: blobKey, nonceBytes: nonceBytes, aad: aad)
+            let plainChunk = try openAESGCM(
+                ciphertext: ciphertext, tag: tag, key: blobKey, nonceBytes: nonceBytes, aad: aad)
             if !plainChunk.isEmpty {
                 try writeAll(plainChunk, to: writer)
             }
@@ -555,7 +560,8 @@ public enum VaultCrypto {
         }
         let start = data.startIndex
         guard Data(data[start..<(start + 4)]) == blobMagic,
-              data[start + 4] == envelopeVersionV1 else {
+            data[start + 4] == envelopeVersionV1
+        else {
             throw .invalidEnvelope
         }
         let salt = Data(data[(start + 5)..<(start + 5 + saltByteCount)])

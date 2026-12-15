@@ -56,10 +56,10 @@ public struct URLSessionMediaClient: MediaTransferClientProtocol {
             }
             try fileManager.moveItem(at: temporaryURL, to: destinationURL)
             #if os(iOS)
-            try? fileManager.setAttributes(
-                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-                ofItemAtPath: destinationURL.path
-            )
+                try? fileManager.setAttributes(
+                    [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                    ofItemAtPath: destinationURL.path
+                )
             #endif
         } catch let apiError as APIError {
             throw apiError

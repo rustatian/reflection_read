@@ -97,10 +97,12 @@ struct ProPaywallSheetView: View {
                 .font(AppTypography.screenTitle)
                 .foregroundStyle(palette.textPrimary)
 
-            Text("Sync your encrypted library across devices with 5 GB media backup, unlimited books, and generous monthly EU AI quotas.")
-                .font(AppTypography.subheadline)
-                .foregroundStyle(palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                "Sync your encrypted library across devices with 5 GB media backup, unlimited books, and generous monthly EU AI quotas."
+            )
+            .font(AppTypography.subheadline)
+            .foregroundStyle(palette.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -342,7 +344,9 @@ struct ProPaywallSheetView: View {
             }
             .buttonStyle(PrimaryButtonStyle())
             .disabled(isBusy || billingCoordinator.selectedPlan == nil)
-            .accessibilityLabel(billingCoordinator.isPurchasing ? "Completing purchase" : (billingCoordinator.selectedPlan?.ctaTitle ?? "Continue with Pro"))
+            .accessibilityLabel(
+                billingCoordinator.isPurchasing
+                    ? "Completing purchase" : (billingCoordinator.selectedPlan?.ctaTitle ?? "Continue with Pro"))
 
             if let selected = billingCoordinator.selectedPlan {
                 Text("\(selected.renewalSummary). Cancel anytime in App Store settings.")
@@ -355,7 +359,8 @@ struct ProPaywallSheetView: View {
     }
 
     private func footerDisclosures(palette: AppPalette) -> some View {
-        let actionStack = dynamicTypeSize.isAccessibilitySize
+        let actionStack =
+            dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(spacing: 4))
             : AnyLayout(HStackLayout(spacing: 14))
 
@@ -378,7 +383,8 @@ struct ProPaywallSheetView: View {
                 .contentShape(.rect)
                 .buttonStyle(.plain)
                 .disabled(isBusy)
-                .accessibilityLabel(billingCoordinator.isRedeemingOfferCode ? "Redeeming offer code" : "Redeem offer code")
+                .accessibilityLabel(
+                    billingCoordinator.isRedeemingOfferCode ? "Redeeming offer code" : "Redeem offer code")
 
                 if !dynamicTypeSize.isAccessibilitySize {
                     Text("·")
@@ -428,11 +434,13 @@ struct ProPaywallSheetView: View {
             }
             .frame(maxWidth: .infinity)
 
-            Text("Subscriptions automatically renew unless canceled at least 24 hours before the end of the current period. Payment is charged to your Apple Account at confirmation of purchase or at the end of any free trial. You can manage or cancel your subscription at any time in App Store Account Settings.")
-                .font(.caption)
-                .foregroundStyle(palette.textSecondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                "Subscriptions automatically renew unless canceled at least 24 hours before the end of the current period. Payment is charged to your Apple Account at confirmation of purchase or at the end of any free trial. You can manage or cancel your subscription at any time in App Store Account Settings."
+            )
+            .font(.caption)
+            .foregroundStyle(palette.textSecondary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

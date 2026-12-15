@@ -11,9 +11,10 @@ struct FlowLayout: Layout {
     ) -> CGSize {
         let maxWidth = proposal.width ?? .greatestFiniteMagnitude
         let rows = arrangeRows(maxWidth: maxWidth, subviews: subviews)
-        let totalHeight = rows.reduce(CGFloat.zero) { partial, row in
-            partial + row.height
-        } + CGFloat(max(0, rows.count - 1)) * verticalSpacing
+        let totalHeight =
+            rows.reduce(CGFloat.zero) { partial, row in
+                partial + row.height
+            } + CGFloat(max(0, rows.count - 1)) * verticalSpacing
         let widestRow = rows.map(\.width).max() ?? 0
         return CGSize(
             width: proposal.width ?? widestRow,
@@ -61,7 +62,8 @@ struct FlowLayout: Layout {
 
         for subview in subviews {
             let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
-            let proposedWidth = currentRow.items.isEmpty
+            let proposedWidth =
+                currentRow.items.isEmpty
                 ? size.width
                 : currentRow.width + horizontalSpacing + size.width
 
@@ -71,7 +73,8 @@ struct FlowLayout: Layout {
             }
 
             currentRow.items.append(PlacedItem(subview: subview, size: size))
-            currentRow.width = currentRow.items.count == 1
+            currentRow.width =
+                currentRow.items.count == 1
                 ? size.width
                 : currentRow.width + horizontalSpacing + size.width
             currentRow.height = max(currentRow.height, size.height)

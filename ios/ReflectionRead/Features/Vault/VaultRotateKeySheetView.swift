@@ -59,10 +59,12 @@ struct VaultRotateKeySheetView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Text("This creates a new 256-bit Recovery Key and invalidates your previous Recovery Key right away. Your existing encrypted books and recordings stay unlocked on this device without re-uploading.")
-                .font(AppTypography.subheadline)
-                .foregroundStyle(palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                "This creates a new 256-bit Recovery Key and invalidates your previous Recovery Key right away. Your existing encrypted books and recordings stay unlocked on this device without re-uploading."
+            )
+            .font(AppTypography.subheadline)
+            .foregroundStyle(palette.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
 
             if let errorMessage = coordinator.errorMessage {
                 InlineErrorBannerView(

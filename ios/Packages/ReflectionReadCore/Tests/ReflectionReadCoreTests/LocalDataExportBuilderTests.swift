@@ -117,8 +117,11 @@ struct LocalDataExportBuilderTests {
         let fallback = ReaderProfile(
             id: "user-1",
             aiConsentAt: nil,
-            entitlement: EntitlementInfo(tier: .free, status: .active, expiresAt: nil, willRenew: false, updatedAt: fixedDate),
-            quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 5, reflectionsUsed: 0, reflectionsLimit: 2, insightsUsed: 0, insightsLimit: 2, periodResetsAt: fixedDate),
+            entitlement: EntitlementInfo(
+                tier: .free, status: .active, expiresAt: nil, willRenew: false, updatedAt: fixedDate),
+            quota: QuotaInfo(
+                voiceMinutesUsed: 0, voiceMinutesLimit: 5, reflectionsUsed: 0, reflectionsLimit: 2, insightsUsed: 0,
+                insightsLimit: 2, periodResetsAt: fixedDate),
             updatedAt: fixedDate
         )
 
@@ -170,8 +173,11 @@ struct LocalDataExportBuilderTests {
         let fallback = ReaderProfile(
             id: "user-empty",
             aiConsentAt: fixedDate,
-            entitlement: EntitlementInfo(tier: .pro, status: .active, expiresAt: nil, willRenew: true, updatedAt: fixedDate),
-            quota: QuotaInfo(voiceMinutesUsed: 3, voiceMinutesLimit: 120, reflectionsUsed: 1, reflectionsLimit: 30, insightsUsed: 4, insightsLimit: 30, periodResetsAt: fixedDate),
+            entitlement: EntitlementInfo(
+                tier: .pro, status: .active, expiresAt: nil, willRenew: true, updatedAt: fixedDate),
+            quota: QuotaInfo(
+                voiceMinutesUsed: 3, voiceMinutesLimit: 120, reflectionsUsed: 1, reflectionsLimit: 30, insightsUsed: 4,
+                insightsLimit: 30, periodResetsAt: fixedDate),
             updatedAt: fixedDate
         )
 
@@ -240,12 +246,16 @@ struct LocalDataExportBuilderTests {
         let staleFallback = ReaderProfile(
             id: "user-1",
             aiConsentAt: fixedDate,
-            entitlement: EntitlementInfo(tier: .free, status: .active, expiresAt: nil, willRenew: false, updatedAt: fixedDate),
-            quota: QuotaInfo(voiceMinutesUsed: 0, voiceMinutesLimit: 5, reflectionsUsed: 0, reflectionsLimit: 2, insightsUsed: 0, insightsLimit: 2, periodResetsAt: fixedDate),
+            entitlement: EntitlementInfo(
+                tier: .free, status: .active, expiresAt: nil, willRenew: false, updatedAt: fixedDate),
+            quota: QuotaInfo(
+                voiceMinutesUsed: 0, voiceMinutesLimit: 5, reflectionsUsed: 0, reflectionsLimit: 2, insightsUsed: 0,
+                insightsLimit: 2, periodResetsAt: fixedDate),
             updatedAt: fixedDate
         )
 
-        let archive = try LocalDataExportBuilder.buildArchive(from: context, fallbackProfile: staleFallback, now: fixedDate)
+        let archive = try LocalDataExportBuilder.buildArchive(
+            from: context, fallbackProfile: staleFallback, now: fixedDate)
         let decoded = try #require(try JSONSerialization.jsonObject(with: archive.jsonData) as? [String: Any])
 
         let exportedProfile = try #require(decoded["profile"] as? [String: Any])

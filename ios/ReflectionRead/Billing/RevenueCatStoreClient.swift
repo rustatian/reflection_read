@@ -72,7 +72,8 @@ actor RevenueCatStoreClient: BillingStoreClientProtocol {
         }
 
         let productIDs = rawItems.map { $0.product.productIdentifier }
-        let introEligibility = productIDs.isEmpty
+        let introEligibility =
+            productIDs.isEmpty
             ? [:]
             : await Purchases.shared.checkTrialOrIntroDiscountEligibility(productIdentifiers: productIDs)
 
@@ -185,8 +186,10 @@ actor RevenueCatStoreClient: BillingStoreClientProtocol {
             do {
                 _ = try await Purchases.shared.logIn(expectedUserID)
             } catch {
-                Self.logger.error("RevenueCat identity verification failed: \(error.localizedDescription, privacy: .private)")
-                throw BillingError.purchaseFailed("Could not verify your account with the subscription service. Try again.")
+                Self.logger.error(
+                    "RevenueCat identity verification failed: \(error.localizedDescription, privacy: .private)")
+                throw BillingError.purchaseFailed(
+                    "Could not verify your account with the subscription service. Try again.")
             }
         }
     }
@@ -194,9 +197,9 @@ actor RevenueCatStoreClient: BillingStoreClientProtocol {
     private func ensureConfigured(initialAppUserID: String? = nil) {
         guard !Purchases.isConfigured else { return }
         #if DEBUG
-        Purchases.logLevel = .info
+            Purchases.logLevel = .info
         #else
-        Purchases.logLevel = .warn
+            Purchases.logLevel = .warn
         #endif
 
         var builder = Configuration.builder(withAPIKey: apiKey)
@@ -245,7 +248,8 @@ actor RevenueCatStoreClient: BillingStoreClientProtocol {
             case .year: unit = .year
             @unknown default: unit = .day
             }
-            introText = SubscriptionProductCatalog.trialDurationText(unit: unit, value: discount.subscriptionPeriod.value)
+            introText = SubscriptionProductCatalog.trialDurationText(
+                unit: unit, value: discount.subscriptionPeriod.value)
         } else {
             introText = nil
         }

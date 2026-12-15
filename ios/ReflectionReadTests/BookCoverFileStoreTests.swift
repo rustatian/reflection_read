@@ -32,7 +32,9 @@ struct BookCoverFileStoreTests {
                     return
                 }
                 guard !self.cancelled.withLock({ $0 }), let url = capturedRequest.url,
-                      let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: nil) else {
+                    let response = HTTPURLResponse(
+                        url: url, statusCode: statusCode, httpVersion: nil, headerFields: nil)
+                else {
                     return
                 }
                 self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -134,7 +136,8 @@ struct BookCoverFileStoreTests {
 
         // Overwrite via saveAvatar must also evict cached avatar variants.
         let avatarURL = try store.saveAvatar(userID: "user-1", jpegData: redJPEG)
-        _ = try #require(await store.loadOrFetchCoverImage(localPath: avatarURL.path, remoteURL: nil, maxPixelSize: 180))
+        _ = try #require(
+            await store.loadOrFetchCoverImage(localPath: avatarURL.path, remoteURL: nil, maxPixelSize: 180))
         _ = try store.saveAvatar(userID: "user-1", jpegData: blueJPEG)
         #expect(store.cachedCoverImage(localPath: avatarURL.path, remoteURL: nil, maxPixelSize: 180) == nil)
         let updatedAvatar = try #require(
@@ -316,7 +319,8 @@ struct BookCoverFileStoreTests {
         )
         #expect(TestImageHelpers.dominantChannel(of: resolvedLocal) == .red)
 
-        let nonStandardizedPath = localCoverURL
+        let nonStandardizedPath =
+            localCoverURL
             .deletingLastPathComponent()
             .appending(path: "../Covers/\(localCoverURL.lastPathComponent)")
             .path
@@ -352,7 +356,8 @@ struct BookCoverFileStoreTests {
 
         #expect(await store.loadOrFetchCoverImage(localPath: missingPath, remoteURL: nil) == nil)
 
-        let fallback = await store.loadOrFetchCoverImage(localPath: missingPath, remoteURL: remoteURL, maxPixelSize: 210)
+        let fallback = await store.loadOrFetchCoverImage(
+            localPath: missingPath, remoteURL: remoteURL, maxPixelSize: 210)
         #expect(fallback != nil)
         #expect(store.cachedCoverImage(localPath: missingPath, remoteURL: remoteURL, maxPixelSize: 210) != nil)
     }

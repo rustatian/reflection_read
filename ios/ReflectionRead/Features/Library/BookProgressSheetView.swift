@@ -192,7 +192,8 @@ struct BookProgressSheetView: View {
 
         let trimmedCurrent = currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let parsedPage = Int(trimmedCurrent.isEmpty ? "0" : trimmedCurrent),
-              (0...Int(Int32.max)).contains(parsedPage) else {
+            (0...Int(Int32.max)).contains(parsedPage)
+        else {
             errorMessage = "Current page must be between 0 and \(Int32.max)."
             return
         }

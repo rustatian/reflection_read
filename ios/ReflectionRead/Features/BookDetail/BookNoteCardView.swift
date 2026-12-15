@@ -149,7 +149,8 @@ struct BookNoteCardView: View {
 
             if note.kind == .voice {
                 let rawPeaks = note.waveformPeaks
-                let displayedPeaks = rawPeaks.count > 24
+                let displayedPeaks =
+                    rawPeaks.count > 24
                     ? WaveformPeakSampler.resample(rawPeaks, to: 24)
                     : rawPeaks
                 VoiceNotePlaybackRow(
@@ -212,9 +213,11 @@ struct BookNoteCardView: View {
     private func voicePlaceholderCaption(palette: AppPalette) -> some View {
         switch note.transcriptionStatus {
         case .failed:
-            let rawErrorText = note.transcriptionError ?? "Transcription failed. Tap Retry to transcribe this recording again."
+            let rawErrorText =
+                note.transcriptionError ?? "Transcription failed. Tap Retry to transcribe this recording again."
             let errorText = AppErrorMapper.fromMessage(rawErrorText, context: .transcribeVoice).message
-            let isQuotaError = rawErrorText.localizedCaseInsensitiveContains("quota")
+            let isQuotaError =
+                rawErrorText.localizedCaseInsensitiveContains("quota")
                 || rawErrorText.localizedCaseInsensitiveContains("limit reached")
                 || errorText.localizedCaseInsensitiveContains("monthly voice transcription limit")
 
@@ -234,13 +237,15 @@ struct BookNoteCardView: View {
             }
 
         case .pendingUpload, .processing, .unspecified:
-            Text(hasAIConsent
-                ? "Audio saved on device. Your transcript will appear here once transcription completes."
-                : "Audio saved on device. Enable AI consent or on-device speech to transcribe voice notes.")
-                .font(AppTypography.footnote)
-                .foregroundStyle(palette.textSecondary)
-                .italic()
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                hasAIConsent
+                    ? "Audio saved on device. Your transcript will appear here once transcription completes."
+                    : "Audio saved on device. Enable AI consent or on-device speech to transcribe voice notes."
+            )
+            .font(AppTypography.footnote)
+            .foregroundStyle(palette.textSecondary)
+            .italic()
+            .fixedSize(horizontal: false, vertical: true)
 
         case .ready:
             EmptyView()
@@ -265,11 +270,12 @@ private struct VoiceNotePlaybackRow: View {
         let isPlaying = isThisNoteActive && audioPlayer.isPlaying
         let playbackProgress = isThisNoteActive ? audioPlayer.progress : 0
         let currentPlaybackTime = isThisNoteActive ? audioPlayer.currentTime : 0
-        let durationLabel = if isThisNoteActive, currentPlaybackTime > 0 {
-            WaveformPeakSampler.formatDuration(Int(currentPlaybackTime.rounded(.down)))
-        } else {
-            WaveformPeakSampler.formatDuration(audioDurationSec ?? 0)
-        }
+        let durationLabel =
+            if isThisNoteActive, currentPlaybackTime > 0 {
+                WaveformPeakSampler.formatDuration(Int(currentPlaybackTime.rounded(.down)))
+            } else {
+                WaveformPeakSampler.formatDuration(audioDurationSec ?? 0)
+            }
 
         HStack(spacing: 10) {
             Button(action: onTogglePlayback) {

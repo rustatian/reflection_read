@@ -15,13 +15,16 @@ struct AppSyncCoordinatorTests {
     func syncNowWipesLocalStoreWhenUnauthenticated() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let seedContext = ModelContext(container)
-        seedContext.insert(LocalBook(id: "01950000-0000-7000-8000-000000000901", title: "Private Book", author: "Author"))
+        seedContext.insert(
+            LocalBook(id: "01950000-0000-7000-8000-000000000901", title: "Private Book", author: "Author"))
         try seedContext.save()
 
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-test-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-test-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let coverStore = BookCoverFileStore(baseDirectory: tempDir)
-        let savedCover = try coverStore.saveCustomCover(bookID: "01950000-0000-7000-8000-000000000901", jpegData: Data([0xFF, 0xD8]))
+        let savedCover = try coverStore.saveCustomCover(
+            bookID: "01950000-0000-7000-8000-000000000901", jpegData: Data([0xFF, 0xD8]))
 
         let keyStore = AppTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey)
         let coordinator = AppSyncCoordinator(
@@ -45,10 +48,12 @@ struct AppSyncCoordinatorTests {
     func syncNowUnauthenticatedInvokesSessionResetAndWipesStore() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let seedContext = ModelContext(container)
-        seedContext.insert(LocalBook(id: "01950000-0000-7000-8000-000000000902", title: "Private Book", author: "Author"))
+        seedContext.insert(
+            LocalBook(id: "01950000-0000-7000-8000-000000000902", title: "Private Book", author: "Author"))
         try seedContext.save()
 
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-reset-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-reset-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let tokenStore = AppTestTokenStore(
@@ -112,7 +117,8 @@ struct AppSyncCoordinatorTests {
         )
         try seedContext.save()
 
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-reflect-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-reflect-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let coordinator = AppSyncCoordinator(
@@ -156,7 +162,8 @@ struct AppSyncCoordinatorTests {
         )
         try seedContext.save()
 
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-meta-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-meta-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let coordinator = AppSyncCoordinator(
@@ -189,7 +196,8 @@ struct AppSyncCoordinatorTests {
     @Test
     func syncNowPropagatesRemoteProfileUpdatesViaOnProfileSynced() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-profile-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-profile-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let remoteRevokedProfile = ReaderProfile(
@@ -220,7 +228,8 @@ struct AppSyncCoordinatorTests {
     @Test
     func syncNowRefreshesAccountQuotasViaGetMeWhenVaultIsAbsent() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-free-me-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-free-me-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let freeProfile = ReaderProfile(
@@ -318,7 +327,8 @@ struct AppSyncCoordinatorTests {
         )
         try seedContext.save()
 
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-pages-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-pages-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let recorder = RecordingSyncAndAiClient()
@@ -331,7 +341,8 @@ struct AppSyncCoordinatorTests {
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
 
-        let initialBooks = try container.mainContext.fetch(FetchDescriptor<LocalBook>(predicate: #Predicate { $0.deletedAt == nil }))
+        let initialBooks = try container.mainContext.fetch(
+            FetchDescriptor<LocalBook>(predicate: #Predicate { $0.deletedAt == nil }))
         let initialOverview = InsightsLocalCalculator.compute(
             books: initialBooks,
             actions: [],
@@ -346,7 +357,8 @@ struct AppSyncCoordinatorTests {
 
         try await coordinator.updateBook(UpdateBookMutation(id: bookID, currentPage: 214, status: .reading))
 
-        let updatedBooks = try container.mainContext.fetch(FetchDescriptor<LocalBook>(predicate: #Predicate { $0.deletedAt == nil }))
+        let updatedBooks = try container.mainContext.fetch(
+            FetchDescriptor<LocalBook>(predicate: #Predicate { $0.deletedAt == nil }))
         let updatedBook = try #require(updatedBooks.first(where: { $0.id == bookID }))
         #expect(updatedBook.currentPage == 214)
 
@@ -373,7 +385,8 @@ struct AppSyncCoordinatorTests {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let bookID = "01950000-0000-7000-8000-000000000961"
         let noteID = "01950000-0000-7000-8000-000000000962"
-        let originalTranscript = "I was reflecting on how generosity can be a strength, yet burnout happens without boundaries."
+        let originalTranscript =
+            "I was reflecting on how generosity can be a strength, yet burnout happens without boundaries."
         let earlierTime = Date().addingTimeInterval(-300)
 
         let seedContext = ModelContext(container)
@@ -392,7 +405,8 @@ struct AppSyncCoordinatorTests {
         )
         try seedContext.save()
 
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-summary-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-summary-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let recorder = RecordingSyncAndAiClient { _ in
@@ -452,7 +466,8 @@ struct AppSyncCoordinatorTests {
         )
         try seedContext.save()
 
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-stale-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-stale-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let (enteredStream, enteredContinuation) = AsyncStream<Void>.makeStream()
@@ -518,7 +533,8 @@ struct AppSyncCoordinatorTests {
         )
         try seedContext.save()
 
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-fail-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-fail-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let recorder = RecordingSyncAndAiClient { _ throws(APIError) in
@@ -586,7 +602,8 @@ struct AppSyncCoordinatorTests {
         )
         try seedContext.save()
 
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-callback-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-callback-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let recorder = RecordingSyncAndAiClient { _ throws(APIError) in
@@ -638,7 +655,8 @@ struct AppSyncCoordinatorTests {
         )
         try seedContext.save()
 
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-delete-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-delete-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let (enteredStream, enteredContinuation) = AsyncStream<Void>.makeStream()
@@ -699,7 +717,8 @@ struct AppSyncCoordinatorTests {
         seedContext.insert(LocalBook(id: bookID, title: "Give and Take", author: "Adam Grant"))
         try seedContext.save()
 
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-quote-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-quote-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let recorder = RecordingSyncAndAiClient()
@@ -725,7 +744,8 @@ struct AppSyncCoordinatorTests {
         #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) >= 1)
 
         var storedQuote = try #require(
-            try container.mainContext.fetch(FetchDescriptor<LocalQuote>(predicate: #Predicate { $0.id == quoteID })).first
+            try container.mainContext.fetch(FetchDescriptor<LocalQuote>(predicate: #Predicate { $0.id == quoteID }))
+                .first
         )
         #expect(storedQuote.text == "Generosity creates value.")
         #expect(storedQuote.location == "p. 112")
@@ -740,7 +760,8 @@ struct AppSyncCoordinatorTests {
             )
         )
         storedQuote = try #require(
-            try container.mainContext.fetch(FetchDescriptor<LocalQuote>(predicate: #Predicate { $0.id == quoteID })).first
+            try container.mainContext.fetch(FetchDescriptor<LocalQuote>(predicate: #Predicate { $0.id == quoteID }))
+                .first
         )
         #expect(storedQuote.text == "Generosity creates value not only for others, but also for ourselves.")
         #expect(storedQuote.location == "p. 113")
@@ -748,7 +769,8 @@ struct AppSyncCoordinatorTests {
 
         try await coordinator.deleteQuote(quoteID: quoteID)
         storedQuote = try #require(
-            try container.mainContext.fetch(FetchDescriptor<LocalQuote>(predicate: #Predicate { $0.id == quoteID })).first
+            try container.mainContext.fetch(FetchDescriptor<LocalQuote>(predicate: #Predicate { $0.id == quoteID }))
+                .first
         )
         #expect(storedQuote.deletedAt != nil)
 
@@ -821,7 +843,8 @@ struct AppSyncCoordinatorTests {
         )
         try seedContext.save()
 
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-ask-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-ask-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let recorder = RecordingSyncAndAiClient()
@@ -886,7 +909,8 @@ struct AppSyncCoordinatorTests {
         )
         try seedContext.save()
 
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-ask-err-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-ask-err-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let recorder = RecordingSyncAndAiClient()
@@ -899,12 +923,17 @@ struct AppSyncCoordinatorTests {
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
 
-        await #expect(throws: APIError.invalidArgument(AskMyNotesValidation.ValidationError.emptyQuestion.localizedDescription)) {
+        await #expect(
+            throws: APIError.invalidArgument(AskMyNotesValidation.ValidationError.emptyQuestion.localizedDescription)
+        ) {
             _ = try await coordinator.askBookNotes(userBookID: activeBookID, question: " \n ", history: [])
         }
-        await #expect(throws: APIError.invalidArgument(
-            AskMyNotesValidation.ValidationError.questionTooLong(max: AskMyNotesValidation.maxQuestionLength).localizedDescription
-        )) {
+        await #expect(
+            throws: APIError.invalidArgument(
+                AskMyNotesValidation.ValidationError.questionTooLong(max: AskMyNotesValidation.maxQuestionLength)
+                    .localizedDescription
+            )
+        ) {
             _ = try await coordinator.askBookNotes(
                 userBookID: activeBookID,
                 question: String(repeating: "q", count: AskMyNotesValidation.maxQuestionLength + 1),
@@ -940,7 +969,8 @@ struct AppSyncCoordinatorTests {
         )
         try seedContext.save()
 
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "sync-coord-ask-unauth-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-ask-unauth-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let recorder = RecordingSyncAndAiClient(
@@ -958,7 +988,8 @@ struct AppSyncCoordinatorTests {
         )
 
         await #expect(throws: APIError.unauthenticated) {
-            _ = try await coordinator.askBookNotes(userBookID: bookID, question: "What helps sustainability?", history: [])
+            _ = try await coordinator.askBookNotes(
+                userBookID: bookID, question: "What helps sustainability?", history: [])
         }
 
         let readContext = ModelContext(container)
@@ -1004,7 +1035,8 @@ struct AppSyncCoordinatorTests {
         #expect(TestImageHelpers.dominantChannel(of: cachedCoverBefore) == .red)
         #expect(TestImageHelpers.dominantChannel(of: cachedAvatarBefore) == .red)
         #expect(coverStore.cachedCoverImage(localPath: existingCoverURL.path, remoteURL: nil, maxPixelSize: 162) != nil)
-        #expect(coverStore.cachedCoverImage(localPath: existingAvatarURL.path, remoteURL: nil, maxPixelSize: 162) != nil)
+        #expect(
+            coverStore.cachedCoverImage(localPath: existingAvatarURL.path, remoteURL: nil, maxPixelSize: 162) != nil)
 
         let sourcePlainURL = tempDir.appending(path: "blue-plain.jpg")
         try blueJPEG.write(to: sourcePlainURL)
@@ -1057,20 +1089,26 @@ struct AppSyncCoordinatorTests {
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
 
-        let overwrittenCoverURL = try await coordinator.downloadCustomCover(bookID: overwriteBookID, blobID: coverBlobID)
+        let overwrittenCoverURL = try await coordinator.downloadCustomCover(
+            bookID: overwriteBookID, blobID: coverBlobID)
         #expect(overwrittenCoverURL.standardizedFileURL == existingCoverURL.standardizedFileURL)
-        #expect(coverStore.cachedCoverImage(localPath: overwrittenCoverURL.path, remoteURL: nil, maxPixelSize: 162) == nil)
-        #expect(coverStore.cachedCoverImage(localPath: overwrittenCoverURL.path, remoteURL: nil, maxPixelSize: 420) == nil)
+        #expect(
+            coverStore.cachedCoverImage(localPath: overwrittenCoverURL.path, remoteURL: nil, maxPixelSize: 162) == nil)
+        #expect(
+            coverStore.cachedCoverImage(localPath: overwrittenCoverURL.path, remoteURL: nil, maxPixelSize: 420) == nil)
         let updatedCover = try #require(
-            await coverStore.loadOrFetchCoverImage(localPath: overwrittenCoverURL.path, remoteURL: nil, maxPixelSize: 162)
+            await coverStore.loadOrFetchCoverImage(
+                localPath: overwrittenCoverURL.path, remoteURL: nil, maxPixelSize: 162)
         )
         #expect(TestImageHelpers.dominantChannel(of: updatedCover) == .blue)
 
         let overwrittenAvatarURL = try await coordinator.downloadAvatar(userID: Self.testUserID, blobID: avatarBlobID)
         #expect(overwrittenAvatarURL.standardizedFileURL == existingAvatarURL.standardizedFileURL)
-        #expect(coverStore.cachedCoverImage(localPath: overwrittenAvatarURL.path, remoteURL: nil, maxPixelSize: 162) == nil)
+        #expect(
+            coverStore.cachedCoverImage(localPath: overwrittenAvatarURL.path, remoteURL: nil, maxPixelSize: 162) == nil)
         let updatedAvatar = try #require(
-            await coverStore.loadOrFetchCoverImage(localPath: overwrittenAvatarURL.path, remoteURL: nil, maxPixelSize: 162)
+            await coverStore.loadOrFetchCoverImage(
+                localPath: overwrittenAvatarURL.path, remoteURL: nil, maxPixelSize: 162)
         )
         #expect(TestImageHelpers.dominantChannel(of: updatedAvatar) == .blue)
 
@@ -1121,7 +1159,8 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
                 syncSeq: Int64(index + 1)
             )
         }
-        return PushRecordsResultDTO(nextCursor: Int64(committed.count), committed: committed, conflicts: [], serverTime: now)
+        return PushRecordsResultDTO(
+            nextCursor: Int64(committed.count), committed: committed, conflicts: [], serverTime: now)
     }
 
     func pullRecords(cursor: Int64, limit: Int) async throws(APIError) -> PullRecordsPageDTO {
@@ -1135,8 +1174,12 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
         )
     }
 
-    func initBlobUpload(blobID: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo { throw .unavailable("unused") }
-    func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL { throw .unavailable("unused") }
+    func initBlobUpload(blobID: String, sizeBytes: Int64) async throws(APIError) -> SignedUploadInfo {
+        throw .unavailable("unused")
+    }
+    func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL {
+        throw .unavailable("unused")
+    }
     func deleteBlob(blobID: String) async throws(APIError) {}
     func searchBooks(query: String, isbn: String?, limit: Int) async throws(APIError) -> [BookSearchItemDTO] { [] }
     func getMe() async throws(APIError) -> ReaderProfile {
@@ -1194,9 +1237,11 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
         let citedID = input.notes.last?.id ?? ""
         return AskBookNotesResult(
             answer: "Your notes emphasize healthy boundaries for sustainable giving.",
-            directQuotes: citedID.isEmpty ? [] : [
-                AskBookNotesQuote(noteID: citedID, quote: "Boundaries protect givers from burnout."),
-            ],
+            directQuotes: citedID.isEmpty
+                ? []
+                : [
+                    AskBookNotesQuote(noteID: citedID, quote: "Boundaries protect givers from burnout.")
+                ],
             relatedNoteIDs: citedID.isEmpty ? [] : [citedID],
             insufficientNotes: false
         )

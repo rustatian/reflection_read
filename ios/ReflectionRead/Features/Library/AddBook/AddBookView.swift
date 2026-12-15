@@ -246,7 +246,9 @@ struct AddBookView: View {
                                 let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
                                 shape
                                     .fill(palette.surface)
-                                    .stroke(isSelected ? palette.accent.opacity(0.7) : palette.border, lineWidth: isSelected ? 1.5 : 1)
+                                    .stroke(
+                                        isSelected ? palette.accent.opacity(0.7) : palette.border,
+                                        lineWidth: isSelected ? 1.5 : 1)
                             }
                         }
                         .buttonStyle(.plain)
@@ -261,7 +263,8 @@ struct AddBookView: View {
         let coverAuthor = viewModel.author
         let coverRemoteURL = viewModel.customCoverJPEGData == nil ? viewModel.remoteCoverURL : nil
         let coverJPEGData = viewModel.customCoverJPEGData
-        let containerLayout = dynamicTypeSize.isAccessibilitySize
+        let containerLayout =
+            dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
             : AnyLayout(HStackLayout(alignment: .top, spacing: 14))
 
@@ -319,7 +322,8 @@ struct AddBookView: View {
                     field: .author
                 )
 
-                let numericLayout = dynamicTypeSize.isAccessibilitySize
+                let numericLayout =
+                    dynamicTypeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(spacing: 10))
                     : AnyLayout(HStackLayout(spacing: 10))
                 numericLayout {

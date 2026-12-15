@@ -21,7 +21,8 @@ enum DataExportFileWriter {
             return defaultFilename
         }
 
-        let cleaned = baseName
+        let cleaned =
+            baseName
             .replacingOccurrences(of: ":", with: "-")
             .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
         guard !cleaned.isEmpty else { return defaultFilename }
@@ -95,11 +96,13 @@ enum DataExportFileWriter {
 
     nonisolated static func wipeAllTemporaryExports(in baseDirectory: URL = FileManager.default.temporaryDirectory) {
         let fileManager = FileManager.default
-        guard let entries = try? fileManager.contentsOfDirectory(
-            at: baseDirectory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsSubdirectoryDescendants]
-        ) else {
+        guard
+            let entries = try? fileManager.contentsOfDirectory(
+                at: baseDirectory,
+                includingPropertiesForKeys: nil,
+                options: [.skipsSubdirectoryDescendants]
+            )
+        else {
             return
         }
         for url in entries where url.lastPathComponent.hasPrefix(tempDirectoryPrefix) {

@@ -31,16 +31,19 @@ struct AIConsentSheetView: View {
                         .font(AppTypography.sectionTitle)
                         .foregroundStyle(palette.textPrimary)
 
-                    Text("Your library stays private on your device, with end-to-end encrypted cloud sync on Pro. Reflection Read sends content to EU Vertex AI only when you ask to transcribe a voice thought, generate a book reflection, or refresh reading insights.")
-                        .font(AppTypography.subheadline)
-                        .foregroundStyle(palette.textSecondary)
+                    Text(
+                        "Your library stays private on your device, with end-to-end encrypted cloud sync on Pro. Reflection Read sends content to EU Vertex AI only when you ask to transcribe a voice thought, generate a book reflection, or refresh reading insights."
+                    )
+                    .font(AppTypography.subheadline)
+                    .foregroundStyle(palette.textSecondary)
                 }
 
                 VStack(alignment: .leading, spacing: 14) {
                     ConsentPointRow(
                         systemImage: "waveform",
                         title: "Ephemeral EU AI processing (Vertex AI Gemini)",
-                        detail: "Audio and note context are processed in RAM in the European Union without server storage, logging, or model training. You can also turn on optional on-device voice transcription in Me."
+                        detail:
+                            "Audio and note context are processed in RAM in the European Union without server storage, logging, or model training. You can also turn on optional on-device voice transcription in Me."
                     )
 
                     Divider()
@@ -49,7 +52,8 @@ struct AIConsentSheetView: View {
                     ConsentPointRow(
                         systemImage: "lock.shield",
                         title: "Zero-knowledge encrypted storage",
-                        detail: "Your books, notes, reflections, covers, and voice recordings are encrypted on your device before sync. Only your Recovery Key can decrypt them."
+                        detail:
+                            "Your books, notes, reflections, covers, and voice recordings are encrypted on your device before sync. Only your Recovery Key can decrypt them."
                     )
 
                     Divider()
@@ -58,7 +62,8 @@ struct AIConsentSheetView: View {
                     ConsentPointRow(
                         systemImage: "hand.raised",
                         title: "Always your choice (GDPR)",
-                        detail: "You can continue without cloud AI and still manage your library and text notes. You can allow or withdraw AI consent, export your data offline, or delete your account anytime in Me -> Privacy & Data."
+                        detail:
+                            "You can continue without cloud AI and still manage your library and text notes. You can allow or withdraw AI consent, export your data offline, or delete your account anytime in Me -> Privacy & Data."
                     )
                 }
                 .padding(16)
@@ -72,7 +77,8 @@ struct AIConsentSheetView: View {
                     )
                 }
 
-                let legalLayout = dynamicTypeSize.isAccessibilitySize
+                let legalLayout =
+                    dynamicTypeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
                     : AnyLayout(HStackLayout(spacing: 8))
                 legalLayout {

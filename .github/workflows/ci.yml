@@ -126,3 +126,109 @@ jobs:
 
       - name: Run Terraform unit tests
         run: terraform test
+
+  ios:
+    name: iOS checks
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Log Xcode and Swift versions
+        run: |
+          xcodebuild -version
+          swift --version
+          swift format --version
+
+      - name: Lint Swift sources
+        run: |
+          swift format lint --strict --recursive --parallel \
+            --configuration ios/.swift-format \
+            ios/ReflectionRead \
+            ios/ReflectionReadTests \
+            ios/Packages/ReflectionReadCore/Package.swift \
+            ios/Packages/ReflectionReadCore/Sources/ReflectionReadCore \
+            ios/Packages/ReflectionReadCore/Tests
+
+      - name: Cache SwiftPM packages
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ runner.temp }}/SourcePackages
+            ~/Library/Caches/org.swift.swiftpm
+          key: ${{ runner.os }}-xcode27-spm-${{ hashFiles('ios/ReflectionRead.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'ios/Packages/ReflectionReadCore/Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-xcode27-spm-
+
+      - name: Run ReflectionReadCore package tests
+        run: swift test --package-path ios/Packages/ReflectionReadCore
+
+      - name: Resolve iOS Simulator destination
+        id: simulator
+        run: |
+          SIMULATOR_ID="$(python3 - <<'PY'
+          import json, re, subprocess, sys
+
+          data = json.loads(subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "--json"],
+              text=True,
+          ))
+          runtimes = []
+          for rt, devices in data.get("devices", {}).items():
+              match = re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+(?:-\d+)*)", rt)
+              if match:
+                  version = tuple(int(part) for part in match.group(1).split("-"))
+                  runtimes.append((version, devices))
+          runtimes.sort(key=lambda item: item[0], reverse=True)
+
+          for _, devices in runtimes:
+              iphones = [d for d in devices if d.get("isAvailable") and d.get("name", "").startswith("iPhone")]
+              pick = next((d for d in iphones if d["name"].endswith("Pro")), iphones[0] if iphones else None)
+              if pick:
+                  print(pick["udid"])
+                  sys.exit(0)
+          sys.exit("No available standard iPhone Simulator found.")
+          PY
+          )"
+          echo "Using simulator UDID: ${SIMULATOR_ID}"
+          printf 'id=%s\n' "${SIMULATOR_ID}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build iOS app for testing
+        env:
+          SIMULATOR_ID: ${{ steps.simulator.outputs.id }}
+        run: |
+          set -o pipefail
+          BUILD_CMD=(
+            xcodebuild build-for-testing
+            -project ios/ReflectionRead.xcodeproj
+            -scheme ReflectionRead
+            -destination "id=${SIMULATOR_ID}"
+            -derivedDataPath "${RUNNER_TEMP}/DerivedData"
+            -clonedSourcePackagesDirPath "${RUNNER_TEMP}/SourcePackages"
+            CODE_SIGNING_ALLOWED=YES
+            CODE_SIGN_IDENTITY=-
+            DEVELOPMENT_TEAM=
+          )
+          if command -v xcbeautify >/dev/null 2>&1; then
+            "${BUILD_CMD[@]}" 2>&1 | xcbeautify --renderer github-actions
+          else
+            "${BUILD_CMD[@]}"
+          fi
+
+      - name: Run iOS app tests
+        env:
+          SIMULATOR_ID: ${{ steps.simulator.outputs.id }}
+        run: |
+          xcrun simctl boot "${SIMULATOR_ID}" || true
+          xcrun simctl bootstatus "${SIMULATOR_ID}" -b
+          xcodebuild test-without-building \
+            -project ios/ReflectionRead.xcodeproj \
+            -scheme ReflectionRead \
+            -destination "id=${SIMULATOR_ID}" \
+            -derivedDataPath "${RUNNER_TEMP}/DerivedData" \
+            -clonedSourcePackagesDirPath "${RUNNER_TEMP}/SourcePackages" \
+            -parallel-testing-enabled NO \
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGN_IDENTITY=- \
+            DEVELOPMENT_TEAM=

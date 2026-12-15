@@ -60,20 +60,24 @@ struct VaultSetupSheetView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Text("Your device creates a 256-bit encryption key for your books, notes, reflections, and voice recordings. Neither the developer nor cloud administrators can read your stored data.")
-                .font(AppTypography.subheadline)
-                .foregroundStyle(palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                "Your device creates a 256-bit encryption key for your books, notes, reflections, and voice recordings. Neither the developer nor cloud administrators can read your stored data."
+            )
+            .font(AppTypography.subheadline)
+            .foregroundStyle(palette.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
 
             Toggle(isOn: $syncToICloudKeychain) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Sync key with iCloud Keychain")
                         .font(AppTypography.subheadline)
                         .foregroundStyle(palette.textPrimary)
-                    Text("Optional. Lets your other Apple devices unlock automatically without re-entering your Recovery Key.")
-                        .font(AppTypography.footnote)
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        "Optional. Lets your other Apple devices unlock automatically without re-entering your Recovery Key."
+                    )
+                    .font(AppTypography.footnote)
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .tint(palette.accent)
@@ -118,10 +122,12 @@ struct VaultSetupSheetView: View {
                     .font(AppTypography.cardTitle)
                     .foregroundStyle(palette.textPrimary)
 
-                Text("This key is shown only once. No one can recover your synced library if you lose both your devices and this Recovery Key.")
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(
+                    "This key is shown only once. No one can recover your synced library if you lose both your devices and this Recovery Key."
+                )
+                .font(AppTypography.footnote)
+                .foregroundStyle(palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)

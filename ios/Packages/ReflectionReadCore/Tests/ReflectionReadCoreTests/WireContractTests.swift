@@ -23,7 +23,8 @@ struct WireContractTests {
     }
 
     private static let errorCases: [APIErrorCase] = [
-        APIErrorCase(name: "unauthenticated", code: .unauthenticated, message: "auth required", expected: .unauthenticated),
+        APIErrorCase(
+            name: "unauthenticated", code: .unauthenticated, message: "auth required", expected: .unauthenticated),
         APIErrorCase(
             name: "permission denied pro_required",
             code: .permissionDenied,
@@ -36,13 +37,22 @@ struct WireContractTests {
             message: "forbidden",
             expected: .failedPrecondition("forbidden")
         ),
-        APIErrorCase(name: "consent required", code: .failedPrecondition, message: "consent_required", expected: .consentRequired),
-        APIErrorCase(name: "invalid argument", code: .invalidArgument, message: "bad uuid", expected: .invalidArgument("bad uuid")),
-        APIErrorCase(name: "not found", code: .notFound, message: "blob not found", expected: .notFound("blob not found")),
-        APIErrorCase(name: "already exists", code: .alreadyExists, message: "conflict", expected: .alreadyExists("conflict")),
-        APIErrorCase(name: "resource exhausted quota", code: .resourceExhausted, message: "quota reached", expected: .resourceExhausted("quota reached")),
+        APIErrorCase(
+            name: "consent required", code: .failedPrecondition, message: "consent_required", expected: .consentRequired
+        ),
+        APIErrorCase(
+            name: "invalid argument", code: .invalidArgument, message: "bad uuid",
+            expected: .invalidArgument("bad uuid")),
+        APIErrorCase(
+            name: "not found", code: .notFound, message: "blob not found", expected: .notFound("blob not found")),
+        APIErrorCase(
+            name: "already exists", code: .alreadyExists, message: "conflict", expected: .alreadyExists("conflict")),
+        APIErrorCase(
+            name: "resource exhausted quota", code: .resourceExhausted, message: "quota reached",
+            expected: .resourceExhausted("quota reached")),
         APIErrorCase(name: "cancelled", code: .cancelled, message: "cancelled", expected: .cancelled),
-        APIErrorCase(name: "unavailable", code: .unavailable, message: "daily cap", expected: .unavailable("daily cap")),
+        APIErrorCase(
+            name: "unavailable", code: .unavailable, message: "daily cap", expected: .unavailable("daily cap")),
     ]
 
     private static let periodCases: [PeriodCase] = [

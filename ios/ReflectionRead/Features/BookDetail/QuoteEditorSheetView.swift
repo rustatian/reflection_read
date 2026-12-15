@@ -61,7 +61,9 @@ struct QuoteEditorSheetView: View {
                         if text.count > 3_000 {
                             Text("\(text.count) / \(QuoteFormValidator.maxQuoteTextLength) characters")
                                 .font(.caption.monospacedDigit())
-                                .foregroundStyle(text.count > QuoteFormValidator.maxQuoteTextLength ? palette.destructive : palette.textSecondary)
+                                .foregroundStyle(
+                                    text.count > QuoteFormValidator.maxQuoteTextLength
+                                        ? palette.destructive : palette.textSecondary)
                         }
                     }
 

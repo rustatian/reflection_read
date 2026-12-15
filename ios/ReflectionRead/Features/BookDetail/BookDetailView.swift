@@ -92,28 +92,28 @@ struct BookDetailView: View {
     }
 
     #if DEBUG
-    init(
-        book: LocalBook,
-        syncCoordinator: AppSyncCoordinator?,
-        hasAIConsent: Bool,
-        initialTab: BookDetailTab = .notes,
-        previewAskNotesMessages: [AskMyNotesMessage],
-        onRequestAIConsent: @escaping () -> Void,
-        onUpgradeToPro: @escaping (String?) -> Void = { _ in },
-        onUpdateProgress: @escaping () -> Void
-    ) {
-        self.init(
-            book: book,
-            syncCoordinator: syncCoordinator,
-            hasAIConsent: hasAIConsent,
-            initialTab: initialTab,
-            initialShowAskMyNotes: true,
-            initialAskNotesMessages: previewAskNotesMessages,
-            onRequestAIConsent: onRequestAIConsent,
-            onUpgradeToPro: onUpgradeToPro,
-            onUpdateProgress: onUpdateProgress
-        )
-    }
+        init(
+            book: LocalBook,
+            syncCoordinator: AppSyncCoordinator?,
+            hasAIConsent: Bool,
+            initialTab: BookDetailTab = .notes,
+            previewAskNotesMessages: [AskMyNotesMessage],
+            onRequestAIConsent: @escaping () -> Void,
+            onUpgradeToPro: @escaping (String?) -> Void = { _ in },
+            onUpdateProgress: @escaping () -> Void
+        ) {
+            self.init(
+                book: book,
+                syncCoordinator: syncCoordinator,
+                hasAIConsent: hasAIConsent,
+                initialTab: initialTab,
+                initialShowAskMyNotes: true,
+                initialAskNotesMessages: previewAskNotesMessages,
+                onRequestAIConsent: onRequestAIConsent,
+                onUpgradeToPro: onUpgradeToPro,
+                onUpdateProgress: onUpdateProgress
+            )
+        }
     #endif
 
     private init(
@@ -842,12 +842,14 @@ struct BookDetailView: View {
                     .foregroundStyle(palette.textPrimary)
             }
 
-            Text(bookNotes.isEmpty
-                ? "Tap Record a thought below to save a voice note offline, or tap the pencil icon to write a text note."
-                : "Switch the filter above to see all notes for this book.")
-                .font(AppTypography.subheadline)
-                .foregroundStyle(palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                bookNotes.isEmpty
+                    ? "Tap Record a thought below to save a voice note offline, or tap the pencil icon to write a text note."
+                    : "Switch the filter above to see all notes for this book."
+            )
+            .font(AppTypography.subheadline)
+            .foregroundStyle(palette.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1011,7 +1013,8 @@ struct BookDetailView: View {
         case .deferredToOutbox:
             try? await syncCoordinator.markVoiceTranscriptionFailed(
                 noteID: noteID,
-                message: "Transcription is unavailable right now. Your audio stays saved on this device. Tap Retry in a moment."
+                message:
+                    "Transcription is unavailable right now. Your audio stays saved on this device. Tap Retry in a moment."
             )
         case let .failed(apiError):
             if apiError == .consentRequired {
@@ -1119,8 +1122,9 @@ struct BookDetailView: View {
             try? await syncCoordinator.markVoiceTranscriptionProcessing(noteID: note.id)
             let audioURL: URL
             if let localPath = note.localAudioPath,
-               !localPath.isEmpty,
-               await VoiceAudioPlayerController.fileExists(atPath: localPath) {
+                !localPath.isEmpty,
+                await VoiceAudioPlayerController.fileExists(atPath: localPath)
+            {
                 audioURL = URL(fileURLWithPath: localPath)
             } else {
                 do {
@@ -1151,9 +1155,10 @@ struct BookDetailView: View {
         }
 
         if preferOnDeviceSpeech,
-           let localPath = note.localAudioPath,
-           !localPath.isEmpty,
-           await VoiceAudioPlayerController.fileExists(atPath: localPath) {
+            let localPath = note.localAudioPath,
+            !localPath.isEmpty,
+            await VoiceAudioPlayerController.fileExists(atPath: localPath)
+        {
             let fileURL = URL(fileURLWithPath: localPath)
             let transcript = try? await AppleSpeechAnalyzerTranscriber.shared.transcribeFile(
                 at: fileURL,

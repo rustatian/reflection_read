@@ -129,10 +129,12 @@ private struct EmptyQuotesCardView: View {
                     .foregroundStyle(palette.textPrimary)
             }
 
-            Text("Tap Add quote below to keep your favorite passages, optional page or chapter location, and personal note.")
-                .font(AppTypography.subheadline)
-                .foregroundStyle(palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                "Tap Add quote below to keep your favorite passages, optional page or chapter location, and personal note."
+            )
+            .font(AppTypography.subheadline)
+            .foregroundStyle(palette.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -223,7 +223,9 @@ struct BookFormValidationTests {
             expectedAuthor: String(repeating: "b", count: BookFormValidator.maxAuthorLength),
             expectedYear: 1000,
             expectedPages: 1,
-            expectedSkills: (1...14).map { "Skill \($0)" } + [String(repeating: "s", count: BookFormValidator.maxSkillLength)]
+            expectedSkills: (1...14).map { "Skill \($0)" } + [
+                String(repeating: "s", count: BookFormValidator.maxSkillLength)
+            ]
         ),
         ValidationCase(
             name: "accepts exact inclusive upper year and Int32 max page count",
@@ -275,7 +277,9 @@ struct BookFormValidationTests {
         ISBNCase(name: "accepts ISBN-10 ending in lowercase x", raw: "0-8044-2957-x", expected: "080442957X"),
         ISBNCase(name: "rejects non-book EAN-13 prefix", raw: "5012345678900", expected: nil),
         ISBNCase(name: "rejects short barcode", raw: "12345678", expected: nil),
-        ISBNCase(name: "rejects title text containing embedded 13 digits", raw: "Edition 9780143124986 revised", expected: nil),
+        ISBNCase(
+            name: "rejects title text containing embedded 13 digits", raw: "Edition 9780143124986 revised",
+            expected: nil),
     ]
 
     private struct AppendSkillCase: Sendable, CustomTestStringConvertible {

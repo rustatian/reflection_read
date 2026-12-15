@@ -140,7 +140,8 @@ enum AppErrorMapper {
             )
 
         case let .localStorageFailed(raw):
-            let isKeychainError = raw.localizedStandardContains("keychain")
+            let isKeychainError =
+                raw.localizedStandardContains("keychain")
                 || context == .vault
                 || context == .signIn
             if isKeychainError {
@@ -212,7 +213,8 @@ enum AppErrorMapper {
             )
         case let .unavailable(raw):
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            let isSpecificSignInMessage = trimmed.hasPrefix("Apple ")
+            let isSpecificSignInMessage =
+                trimmed.hasPrefix("Apple ")
                 || trimmed.hasPrefix("Sign in with Apple ")
                 || trimmed.hasPrefix("Google ")
                 || trimmed.hasPrefix("Sign in with Google ")
@@ -289,14 +291,15 @@ enum AppErrorMapper {
     }
 
     private static func quotaMessage(for context: AppErrorContext) -> String {
-        let limitName = switch context {
-        case .generateReflection: "reflection"
-        case .generateInsight: "insight"
-        case .summarizeNote: "note summary"
-        case .askBookNotes: "Ask My Notes"
-        case .transcribeVoice: "voice transcription"
-        default: "AI"
-        }
+        let limitName =
+            switch context {
+            case .generateReflection: "reflection"
+            case .generateInsight: "insight"
+            case .summarizeNote: "note summary"
+            case .askBookNotes: "Ask My Notes"
+            case .transcribeVoice: "voice transcription"
+            default: "AI"
+            }
         return "You reached your monthly \(limitName) limit. Upgrade to Pro for higher limits, or try again next month."
     }
 
@@ -330,7 +333,8 @@ enum AppErrorMapper {
 
     private static func isLikelyTransient(context: AppErrorContext) -> Bool {
         switch context {
-        case .generateReflection, .generateInsight, .summarizeNote, .askBookNotes, .transcribeVoice, .searchBooks, .updateConsent, .billing, .vault, .exportData:
+        case .generateReflection, .generateInsight, .summarizeNote, .askBookNotes, .transcribeVoice, .searchBooks,
+            .updateConsent, .billing, .vault, .exportData:
             true
         default:
             false
@@ -356,11 +360,11 @@ enum AppErrorMapper {
         let lowered = trimmed.lowercased()
         switch lowered {
         case "ai service is temporarily unavailable",
-             "consent check is temporarily unavailable",
-             "consent check is not configured",
-             "profile service is temporarily unavailable",
-             "sync service is temporarily unavailable",
-             "book catalog service is temporarily unavailable":
+            "consent check is temporarily unavailable",
+            "consent check is not configured",
+            "profile service is temporarily unavailable",
+            "sync service is temporarily unavailable",
+            "book catalog service is temporarily unavailable":
             return unavailableMessage(for: context)
         case "vault service is temporarily unavailable":
             return unavailableMessage(for: .vault)
@@ -394,7 +398,8 @@ enum AppErrorMapper {
         }
         if trimmed.contains(/\b[A-Za-z]+ErrorDomain\b/)
             || trimmed.contains(/\berror -?\d+\b/.ignoresCase())
-            || trimmed.contains(/\b[a-z]+_[a-z0-9_]+\b/) {
+            || trimmed.contains(/\b[a-z]+_[a-z0-9_]+\b/)
+        {
             return fallback
         }
 

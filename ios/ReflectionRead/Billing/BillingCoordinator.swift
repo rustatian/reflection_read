@@ -178,8 +178,10 @@ final class BillingCoordinator {
             } catch .cancelled {
                 return
             } catch {
-                Self.logger.error("Billing sync after purchase failed: \(error.localizedDescription, privacy: .private)")
-                errorMessage = "Purchase confirmed by Apple. Could not sync your Pro status right now; tap Restore purchases in a moment."
+                Self.logger.error(
+                    "Billing sync after purchase failed: \(error.localizedDescription, privacy: .private)")
+                errorMessage =
+                    "Purchase confirmed by Apple. Could not sync your Pro status right now; tap Restore purchases in a moment."
             }
         }
     }
@@ -211,7 +213,8 @@ final class BillingCoordinator {
             if synced.entitlement.isActivePro(at: Date()) {
                 completeProActivationSync(statusMessage: "Your Reflection Read Pro subscription is active.")
             } else if foundLocalEntitlement {
-                statusMessage = "Your App Store subscription is active on this device. Pro limits update once server sync completes."
+                statusMessage =
+                    "Your App Store subscription is active on this device. Pro limits update once server sync completes."
             } else {
                 statusMessage = "No active Pro subscription was found for this Apple Account."
             }
@@ -253,8 +256,10 @@ final class BillingCoordinator {
                 foundLocal = try await storeClient.syncAfterOfferCodeRedemption()
             } catch {
                 if !Task.isCancelled {
-                    Self.logger.error("Store sync after offer code failed: \(error.localizedDescription, privacy: .private)")
-                    errorMessage = "Offer code redeemed with Apple. Could not sync your Pro status right now; tap Restore purchases in a moment."
+                    Self.logger.error(
+                        "Store sync after offer code failed: \(error.localizedDescription, privacy: .private)")
+                    errorMessage =
+                        "Offer code redeemed with Apple. Could not sync your Pro status right now; tap Restore purchases in a moment."
                 }
                 return
             }
@@ -274,8 +279,10 @@ final class BillingCoordinator {
                 return
             } catch {
                 if !Task.isCancelled {
-                    Self.logger.error("Billing sync after offer code failed: \(error.localizedDescription, privacy: .private)")
-                    errorMessage = "Offer code redeemed with Apple. Could not sync your Pro status right now; tap Restore purchases in a moment."
+                    Self.logger.error(
+                        "Billing sync after offer code failed: \(error.localizedDescription, privacy: .private)")
+                    errorMessage =
+                        "Offer code redeemed with Apple. Could not sync your Pro status right now; tap Restore purchases in a moment."
                 }
             }
         }
@@ -306,56 +313,56 @@ final class BillingCoordinator {
     }
 
     #if DEBUG
-    static func makePreview(isPaywallPresented: Bool = false) -> BillingCoordinator {
-        let previewPlans = SubscriptionProductCatalog.applyAnnualSavingsBadges(to: [
-            SubscriptionPlan(
-                productID: SubscriptionProductCatalog.annualProductID,
-                period: .annual,
-                title: "Pro Annual",
-                localizedPrice: "$24.99",
-                decimalPrice: Decimal(string: "24.99") ?? 24.99,
-                introductoryOfferText: "7-day free trial"
-            ),
-            SubscriptionPlan(
-                productID: SubscriptionProductCatalog.monthlyProductID,
-                period: .monthly,
-                title: "Pro Monthly",
-                localizedPrice: "$2.99",
-                decimalPrice: Decimal(string: "2.99") ?? 2.99,
-                introductoryOfferText: "7-day free trial"
-            ),
-        ])
-        return BillingCoordinator(
-            storeClient: PreviewBillingStoreClient(plans: previewPlans),
-            syncBillingHandler: {
-                BillingSyncResult(
-                    entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true),
-                    quota: QuotaInfo(
-                        voiceMinutesUsed: 3.5,
-                        voiceMinutesLimit: 120,
-                        reflectionsUsed: 1,
-                        reflectionsLimit: 30,
-                        insightsUsed: 1,
-                        insightsLimit: 30
+        static func makePreview(isPaywallPresented: Bool = false) -> BillingCoordinator {
+            let previewPlans = SubscriptionProductCatalog.applyAnnualSavingsBadges(to: [
+                SubscriptionPlan(
+                    productID: SubscriptionProductCatalog.annualProductID,
+                    period: .annual,
+                    title: "Pro Annual",
+                    localizedPrice: "$24.99",
+                    decimalPrice: Decimal(string: "24.99") ?? 24.99,
+                    introductoryOfferText: "7-day free trial"
+                ),
+                SubscriptionPlan(
+                    productID: SubscriptionProductCatalog.monthlyProductID,
+                    period: .monthly,
+                    title: "Pro Monthly",
+                    localizedPrice: "$2.99",
+                    decimalPrice: Decimal(string: "2.99") ?? 2.99,
+                    introductoryOfferText: "7-day free trial"
+                ),
+            ])
+            return BillingCoordinator(
+                storeClient: PreviewBillingStoreClient(plans: previewPlans),
+                syncBillingHandler: {
+                    BillingSyncResult(
+                        entitlement: EntitlementInfo(tier: .pro, status: .active, willRenew: true),
+                        quota: QuotaInfo(
+                            voiceMinutesUsed: 3.5,
+                            voiceMinutesLimit: 120,
+                            reflectionsUsed: 1,
+                            reflectionsLimit: 30,
+                            insightsUsed: 1,
+                            insightsLimit: 30
+                        )
                     )
-                )
-            },
-            onBillingSynced: { _ in },
-            observeEntitlementUpdates: false,
-            initialPlans: previewPlans,
-            isPaywallPresented: isPaywallPresented
-        )
-    }
+                },
+                onBillingSynced: { _ in },
+                observeEntitlementUpdates: false,
+                initialPlans: previewPlans,
+                isPaywallPresented: isPaywallPresented
+            )
+        }
     #endif
 }
 
 #if DEBUG
-private struct PreviewBillingStoreClient: BillingStoreClientProtocol {
-    let plans: [SubscriptionPlan]
-    func identify(userID: String) async {}
-    func resetIdentity() async {}
-    func loadPlans() async throws -> [SubscriptionPlan] { plans }
-    func purchase(productID: String) async throws -> BillingPurchaseOutcome { .purchased }
-    func restorePurchases() async throws -> Bool { true }
-}
+    private struct PreviewBillingStoreClient: BillingStoreClientProtocol {
+        let plans: [SubscriptionPlan]
+        func identify(userID: String) async {}
+        func resetIdentity() async {}
+        func loadPlans() async throws -> [SubscriptionPlan] { plans }
+        func purchase(productID: String) async throws -> BillingPurchaseOutcome { .purchased }
+        func restorePurchases() async throws -> Bool { true }
+    }
 #endif

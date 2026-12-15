@@ -101,7 +101,9 @@ struct ReadingTimelineView: View {
             }
             .labelStyle(.iconOnly)
             .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(selectedYear < currentYear + 1 ? palette.textSecondary : palette.textSecondary.opacity(0.35))
+            .foregroundStyle(
+                selectedYear < currentYear + 1 ? palette.textSecondary : palette.textSecondary.opacity(0.35)
+            )
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(.rect)
             .buttonStyle(.plain)
@@ -155,8 +157,10 @@ struct ReadingTimelineView: View {
                             remoteURL: entry.coverURL,
                             encryptedBlobID: localBook?.customCoverBlobID,
                             resolveEncryptedCover: {
-                                guard let syncCoordinator, let book = localBook, let blobID = book.customCoverBlobID else { return nil }
-                                return try? await syncCoordinator.downloadCustomCover(bookID: book.id, blobID: blobID).path
+                                guard let syncCoordinator, let book = localBook, let blobID = book.customCoverBlobID
+                                else { return nil }
+                                return try? await syncCoordinator.downloadCustomCover(bookID: book.id, blobID: blobID)
+                                    .path
                             },
                             width: 48,
                             height: 70,

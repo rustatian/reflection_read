@@ -40,7 +40,9 @@ public actor SessionTokenCoordinator {
             throw .unauthenticated
         }
 
-        if let failedAccessToken, stored.accessToken != failedAccessToken, !stored.isAccessTokenExpired(at: now(), leeway: refreshLeeway) {
+        if let failedAccessToken, stored.accessToken != failedAccessToken,
+            !stored.isAccessTokenExpired(at: now(), leeway: refreshLeeway)
+        {
             return stored.accessToken
         }
 

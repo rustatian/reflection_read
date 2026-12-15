@@ -116,7 +116,8 @@ extension AppSyncCoordinator {
                     )
                 }
             } catch {
-                Self.logger.error("Failed to store note AI summary locally: \(error.localizedDescription, privacy: .private)")
+                Self.logger.error(
+                    "Failed to store note AI summary locally: \(error.localizedDescription, privacy: .private)")
             }
         }
         inFlightNoteSummaries[noteID] = task
@@ -228,9 +229,12 @@ extension AppSyncCoordinator {
             let bookActions: [LocalReflectionAction]
             let localProfile: LocalReaderProfile?
             do {
-                guard let foundBook = try context.fetch(
-                    FetchDescriptor<LocalBook>(predicate: #Predicate { $0.id == targetBookID && $0.deletedAt == nil })
-                ).first else {
+                guard
+                    let foundBook = try context.fetch(
+                        FetchDescriptor<LocalBook>(
+                            predicate: #Predicate { $0.id == targetBookID && $0.deletedAt == nil })
+                    ).first
+                else {
                     throw APIError.notFound("Book not found locally.")
                 }
                 book = foundBook
@@ -277,9 +281,10 @@ extension AppSyncCoordinator {
             for reflection in allReflections where reflection.status == .ready {
                 guard priorReflections.count < 10 else { break }
                 guard let summary = reflection.summaryShort?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !summary.isEmpty,
-                      seenPriorBookIDs.insert(reflection.userBookID).inserted,
-                      let priorBook = booksByID[reflection.userBookID] else {
+                    !summary.isEmpty,
+                    seenPriorBookIDs.insert(reflection.userBookID).inserted,
+                    let priorBook = booksByID[reflection.userBookID]
+                else {
                     continue
                 }
                 priorReflections.append(
@@ -332,9 +337,12 @@ extension AppSyncCoordinator {
             let book: LocalBook
             let notes: [LocalNote]
             do {
-                guard let foundBook = try context.fetch(
-                    FetchDescriptor<LocalBook>(predicate: #Predicate { $0.id == targetBookID && $0.deletedAt == nil })
-                ).first else {
+                guard
+                    let foundBook = try context.fetch(
+                        FetchDescriptor<LocalBook>(
+                            predicate: #Predicate { $0.id == targetBookID && $0.deletedAt == nil })
+                    ).first
+                else {
                     throw APIError.notFound("Book not found locally.")
                 }
                 book = foundBook
@@ -389,7 +397,8 @@ extension AppSyncCoordinator {
             let localProfile: LocalReaderProfile?
             do {
                 books = try context.fetch(FetchDescriptor<LocalBook>(predicate: #Predicate { $0.deletedAt == nil }))
-                actions = try context.fetch(FetchDescriptor<LocalReflectionAction>(predicate: #Predicate { $0.deletedAt == nil }))
+                actions = try context.fetch(
+                    FetchDescriptor<LocalReflectionAction>(predicate: #Predicate { $0.deletedAt == nil }))
                 reflections = try context.fetch(
                     FetchDescriptor<LocalReflection>(
                         predicate: #Predicate { $0.deletedAt == nil },
@@ -412,7 +421,8 @@ extension AppSyncCoordinator {
             )
 
             let booksByID = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
-            let recentBooks = books
+            let recentBooks =
+                books
                 .filter { $0.status == .read || $0.status == .reading }
                 .sorted { $0.updatedAt > $1.updatedAt }
                 .prefix(10)
@@ -423,19 +433,21 @@ extension AppSyncCoordinator {
             for reflection in reflections where reflection.status == .ready {
                 guard periodReflections.count < 10 else { break }
                 let reflDate = reflection.generatedAt ?? reflection.updatedAt
-                let inPeriod: Bool = switch period {
-                case .all, .unspecified:
-                    true
-                case .threeMonths:
-                    (calendar.date(byAdding: .month, value: -3, to: now)).map { reflDate >= $0 } ?? true
-                case .year:
-                    calendar.component(.year, from: reflDate) == currentYear
-                }
+                let inPeriod: Bool =
+                    switch period {
+                    case .all, .unspecified:
+                        true
+                    case .threeMonths:
+                        (calendar.date(byAdding: .month, value: -3, to: now)).map { reflDate >= $0 } ?? true
+                    case .year:
+                        calendar.component(.year, from: reflDate) == currentYear
+                    }
                 guard inPeriod,
-                      let summary = reflection.summaryShort?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !summary.isEmpty,
-                      seenBookIDs.insert(reflection.userBookID).inserted,
-                      let book = booksByID[reflection.userBookID] else {
+                    let summary = reflection.summaryShort?.trimmingCharacters(in: .whitespacesAndNewlines),
+                    !summary.isEmpty,
+                    seenBookIDs.insert(reflection.userBookID).inserted,
+                    let book = booksByID[reflection.userBookID]
+                else {
                     continue
                 }
                 periodReflections.append(

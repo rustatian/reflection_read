@@ -55,7 +55,7 @@ let package = Package(
                 .product(name: "GRPCProtobuf", package: "grpc-swift-protobuf"),
             ],
             resources: [
-                .copy("Resources/e2ee_v1_vectors.json"),
+                .copy("Resources/e2ee_v1_vectors.json")
             ]
         ),
     ]

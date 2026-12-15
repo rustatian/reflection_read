@@ -157,7 +157,8 @@ struct AddBookViewModelTests {
             author: "Author One",
             suggestedSkills: ["Stale Skill"]
         )
-        let oversizedSuggestions = ["", "  ", String(repeating: "x", count: 61)]
+        let oversizedSuggestions =
+            ["", "  ", String(repeating: "x", count: 61)]
             + (1...20).map { "Skill \($0)" }
             + ["skill 1"]
         let secondBook = BookSearchItemDTO(
@@ -218,7 +219,8 @@ struct AddBookViewModelTests {
 
     @Test
     func manualBookEntryWithCustomCoverPersistsOfflineInSwiftDataAndEnqueuesOutbox() async throws {
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "add-book-cover-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "add-book-cover-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let coverStore = BookCoverFileStore(baseDirectory: tempDir)
 
@@ -279,7 +281,8 @@ struct AddBookViewModelTests {
 
     @Test
     func updatingReadingProgressPersistsOfflineAndComputesPercentage() async throws {
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "progress-test-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "progress-test-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let container = try ModelContainerFactory.makeInMemoryContainer()
@@ -325,7 +328,8 @@ struct AddBookViewModelTests {
 
     @Test
     func saveBookSuppressesInlineErrorWhenProRequiredTriggersPaywall() async throws {
-        let tempDir = FileManager.default.temporaryDirectory.appending(path: "add-book-pro-cap-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "add-book-pro-cap-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let coverStore = BookCoverFileStore(baseDirectory: tempDir)
         let savedCoverPath = Mutex<String?>(nil)

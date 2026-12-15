@@ -118,7 +118,8 @@ struct BookQuotesTests {
 
     @Test(arguments: [
         DisplayLocationCase(name: "numeric page gets p. prefix", raw: "112", expected: "p. 112"),
-        DisplayLocationCase(name: "trims surrounding whitespace around prefixed page", raw: " p. 112 ", expected: "p. 112"),
+        DisplayLocationCase(
+            name: "trims surrounding whitespace around prefixed page", raw: " p. 112 ", expected: "p. 112"),
         DisplayLocationCase(name: "keeps non-numeric chapter label intact", raw: "Ch. 4", expected: "Ch. 4"),
         DisplayLocationCase(name: "whitespace-only returns nil", raw: "   ", expected: nil),
         DisplayLocationCase(name: "nil returns nil", raw: nil, expected: nil),
@@ -136,9 +137,12 @@ struct BookQuotesTests {
     }
 
     @Test(arguments: [
-        DisplayQuoteCase(name: "wraps plain quote text in typographic quotes", raw: "Simple line", expected: "“Simple line”"),
-        DisplayQuoteCase(name: "preserves existing typographic quotes", raw: "“Already quoted”", expected: "“Already quoted”"),
-        DisplayQuoteCase(name: "preserves existing ASCII double quotes", raw: "\"ASCII quoted\"", expected: "\"ASCII quoted\""),
+        DisplayQuoteCase(
+            name: "wraps plain quote text in typographic quotes", raw: "Simple line", expected: "“Simple line”"),
+        DisplayQuoteCase(
+            name: "preserves existing typographic quotes", raw: "“Already quoted”", expected: "“Already quoted”"),
+        DisplayQuoteCase(
+            name: "preserves existing ASCII double quotes", raw: "\"ASCII quoted\"", expected: "\"ASCII quoted\""),
         DisplayQuoteCase(name: "trims blank quote text to empty string", raw: "   ", expected: ""),
     ])
     func formatsDisplayQuoteWithoutDoubleQuoting(_ testCase: DisplayQuoteCase) {
@@ -181,23 +185,26 @@ struct BookQuotesTests {
 
         let quotes = [quoteMiddleNoLocation, quoteNewestRawPage12, quoteSameTimeTieA, quoteSameTimeTieB]
 
-        #expect(BookQuotesSort.newest.sort(quotes).map(\.id) == [
-            quoteNewestRawPage12.id,
-            quoteMiddleNoLocation.id,
-            quoteSameTimeTieB.id,
-            quoteSameTimeTieA.id,
-        ])
-        #expect(BookQuotesSort.oldest.sort(quotes).map(\.id) == [
-            quoteSameTimeTieA.id,
-            quoteSameTimeTieB.id,
-            quoteMiddleNoLocation.id,
-            quoteNewestRawPage12.id,
-        ])
-        #expect(BookQuotesSort.location.sort(quotes).map(\.id) == [
-            quoteSameTimeTieB.id,
-            quoteSameTimeTieA.id,
-            quoteNewestRawPage12.id,
-            quoteMiddleNoLocation.id,
-        ])
+        #expect(
+            BookQuotesSort.newest.sort(quotes).map(\.id) == [
+                quoteNewestRawPage12.id,
+                quoteMiddleNoLocation.id,
+                quoteSameTimeTieB.id,
+                quoteSameTimeTieA.id,
+            ])
+        #expect(
+            BookQuotesSort.oldest.sort(quotes).map(\.id) == [
+                quoteSameTimeTieA.id,
+                quoteSameTimeTieB.id,
+                quoteMiddleNoLocation.id,
+                quoteNewestRawPage12.id,
+            ])
+        #expect(
+            BookQuotesSort.location.sort(quotes).map(\.id) == [
+                quoteSameTimeTieB.id,
+                quoteSameTimeTieA.id,
+                quoteNewestRawPage12.id,
+                quoteMiddleNoLocation.id,
+            ])
     }
 }

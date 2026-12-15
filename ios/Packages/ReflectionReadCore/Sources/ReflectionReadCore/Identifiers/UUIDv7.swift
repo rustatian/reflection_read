@@ -63,11 +63,11 @@ public enum UUIDv7: Sendable {
         for index in 0..<36 {
             let byte = utf8[index]
             if hyphenPositions.contains(index) {
-                guard byte == 0x2D else { return false } // '-'
+                guard byte == 0x2D else { return false }  // '-'
                 continue
             }
-            let isDigit = byte >= 0x30 && byte <= 0x39 // '0'...'9'
-            let isLowerHex = byte >= 0x61 && byte <= 0x66 // 'a'...'f'
+            let isDigit = byte >= 0x30 && byte <= 0x39  // '0'...'9'
+            let isLowerHex = byte >= 0x61 && byte <= 0x66  // 'a'...'f'
             guard isDigit || isLowerHex else { return false }
             if byte != 0x30 {
                 allZero = false

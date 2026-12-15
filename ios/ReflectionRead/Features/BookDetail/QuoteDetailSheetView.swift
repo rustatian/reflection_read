@@ -76,8 +76,11 @@ struct QuoteDetailSheetView: View {
 
                     VStack(spacing: 10) {
                         Button(action: copyQuote) {
-                            Label(didCopyQuote ? "Copied" : "Copy quote", systemImage: didCopyQuote ? "checkmark" : "doc.on.doc")
-                                .frame(maxWidth: .infinity)
+                            Label(
+                                didCopyQuote ? "Copied" : "Copy quote",
+                                systemImage: didCopyQuote ? "checkmark" : "doc.on.doc"
+                            )
+                            .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(PrimaryButtonStyle())
 
@@ -87,7 +90,9 @@ struct QuoteDetailSheetView: View {
                                 .foregroundStyle(palette.textPrimary)
                                 .frame(maxWidth: .infinity)
                                 .frame(minHeight: 46)
-                                .background(palette.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .background(
+                                    palette.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                )
                         }
                         .buttonStyle(.plain)
 

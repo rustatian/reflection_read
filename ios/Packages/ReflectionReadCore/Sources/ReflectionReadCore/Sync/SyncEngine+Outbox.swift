@@ -258,7 +258,8 @@ extension SyncEngine {
         var blocked: Set<String> = []
         for entry in entries {
             guard let op = try? JSONDecoder().decode(OutboxOperation.self, from: entry.operationData),
-                  case .uploadEncryptedBlob = op else {
+                case .uploadEncryptedBlob = op
+            else {
                 continue
             }
             blockKeys(for: entry, operation: op, into: &blocked)
@@ -329,12 +330,14 @@ extension SyncEngine {
             }
             guard let group = coalescedByRecordID[normalizedID] else { continue }
             do {
-                guard let built = try buildPushItem(
-                    entityType: group.entityType,
-                    recordID: group.recordID,
-                    isDelete: group.latestIsDelete,
-                    credentials: credentials
-                ) else {
+                guard
+                    let built = try buildPushItem(
+                        entityType: group.entityType,
+                        recordID: group.recordID,
+                        isDelete: group.latestIsDelete,
+                        credentials: credentials
+                    )
+                else {
                     for entry in group.entries {
                         modelContext.delete(entry)
                     }
@@ -425,7 +428,8 @@ extension SyncEngine {
         let preparedMap = Dictionary(uniqueKeysWithValues: finalBatch.map { ($0.recordID.lowercased(), $0) })
 
         // Decrypt all conflict envelopes before mutating SwiftData so decryption failures leave modelContext clean.
-        var decryptedConflicts: [(prepared: PreparedRecordPush, conflict: RecordConflictDTO, envelope: EncryptedRecordEnvelope)] = []
+        var decryptedConflicts:
+            [(prepared: PreparedRecordPush, conflict: RecordConflictDTO, envelope: EncryptedRecordEnvelope)] = []
         decryptedConflicts.reserveCapacity(response.conflicts.count)
         for conflict in response.conflicts {
             let key = conflict.recordID.lowercased()
@@ -657,14 +661,16 @@ extension SyncEngine {
         }
         try ensureActiveGeneration(generation)
 
-        guard encryptedSizeBytes >= Self.minEncryptedBlobBytes && encryptedSizeBytes <= Self.maxEncryptedBlobBytes else {
+        guard encryptedSizeBytes >= Self.minEncryptedBlobBytes && encryptedSizeBytes <= Self.maxEncryptedBlobBytes
+        else {
             throw .invalidArgument("Encrypted media file exceeds the 10 MiB blob limit.")
         }
 
         let uploadInfo: SignedUploadInfo
         if let existing = payload.signedUpload,
-           existing.expiresAt > now().addingTimeInterval(15),
-           existing.maxBytes == encryptedSizeBytes {
+            existing.expiresAt > now().addingTimeInterval(15),
+            existing.maxBytes == encryptedSizeBytes
+        {
             uploadInfo = existing
         } else {
             let minted = try await apiClient.initBlobUpload(
@@ -708,7 +714,8 @@ extension SyncEngine {
             updatedAt = book.updatedAt
             deletedAt = book.deletedAt
             if isDelete || book.deletedAt != nil {
-                envelope = .tombstone(entityType: .book, deletedAt: book.deletedAt ?? book.updatedAt, updatedAt: book.updatedAt)
+                envelope = .tombstone(
+                    entityType: .book, deletedAt: book.deletedAt ?? book.updatedAt, updatedAt: book.updatedAt)
             } else {
                 envelope = EncryptedRecordEnvelope(
                     entityType: .book,
@@ -741,7 +748,8 @@ extension SyncEngine {
             updatedAt = note.updatedAt
             deletedAt = note.deletedAt
             if isDelete || note.deletedAt != nil {
-                envelope = .tombstone(entityType: .note, deletedAt: note.deletedAt ?? note.updatedAt, updatedAt: note.updatedAt)
+                envelope = .tombstone(
+                    entityType: .note, deletedAt: note.deletedAt ?? note.updatedAt, updatedAt: note.updatedAt)
             } else {
                 envelope = EncryptedRecordEnvelope(
                     entityType: .note,
@@ -772,7 +780,8 @@ extension SyncEngine {
             updatedAt = quote.updatedAt
             deletedAt = quote.deletedAt
             if isDelete || quote.deletedAt != nil {
-                envelope = .tombstone(entityType: .quote, deletedAt: quote.deletedAt ?? quote.updatedAt, updatedAt: quote.updatedAt)
+                envelope = .tombstone(
+                    entityType: .quote, deletedAt: quote.deletedAt ?? quote.updatedAt, updatedAt: quote.updatedAt)
             } else {
                 envelope = EncryptedRecordEnvelope(
                     entityType: .quote,
@@ -796,7 +805,9 @@ extension SyncEngine {
             updatedAt = reflection.updatedAt
             deletedAt = reflection.deletedAt
             if isDelete || reflection.deletedAt != nil {
-                envelope = .tombstone(entityType: .reflection, deletedAt: reflection.deletedAt ?? reflection.updatedAt, updatedAt: reflection.updatedAt)
+                envelope = .tombstone(
+                    entityType: .reflection, deletedAt: reflection.deletedAt ?? reflection.updatedAt,
+                    updatedAt: reflection.updatedAt)
             } else {
                 envelope = EncryptedRecordEnvelope(
                     entityType: .reflection,
@@ -824,7 +835,8 @@ extension SyncEngine {
             updatedAt = action.updatedAt
             deletedAt = action.deletedAt
             if isDelete || action.deletedAt != nil {
-                envelope = .tombstone(entityType: .action, deletedAt: action.deletedAt ?? action.updatedAt, updatedAt: action.updatedAt)
+                envelope = .tombstone(
+                    entityType: .action, deletedAt: action.deletedAt ?? action.updatedAt, updatedAt: action.updatedAt)
             } else {
                 envelope = EncryptedRecordEnvelope(
                     entityType: .action,
@@ -850,7 +862,9 @@ extension SyncEngine {
             updatedAt = snapshot.updatedAt
             deletedAt = snapshot.deletedAt
             if isDelete || snapshot.deletedAt != nil {
-                envelope = .tombstone(entityType: .insightSnapshot, deletedAt: snapshot.deletedAt ?? snapshot.updatedAt, updatedAt: snapshot.updatedAt)
+                envelope = .tombstone(
+                    entityType: .insightSnapshot, deletedAt: snapshot.deletedAt ?? snapshot.updatedAt,
+                    updatedAt: snapshot.updatedAt)
             } else {
                 envelope = EncryptedRecordEnvelope(
                     entityType: .insightSnapshot,
@@ -895,7 +909,8 @@ extension SyncEngine {
             updatedAt = skill.updatedAt
             deletedAt = skill.deletedAt
             if isDelete || skill.deletedAt != nil {
-                envelope = .tombstone(entityType: .skill, deletedAt: skill.deletedAt ?? skill.updatedAt, updatedAt: skill.updatedAt)
+                envelope = .tombstone(
+                    entityType: .skill, deletedAt: skill.deletedAt ?? skill.updatedAt, updatedAt: skill.updatedAt)
             } else {
                 envelope = EncryptedRecordEnvelope(
                     entityType: .skill,
@@ -993,7 +1008,8 @@ extension SyncEngine {
         var removedUpload = false
         for entry in matching where !inFlightOutboxEntryIDs.contains(entry.id) {
             if let op = try? JSONDecoder().decode(OutboxOperation.self, from: entry.operationData),
-               case .uploadEncryptedBlob = op {
+                case .uploadEncryptedBlob = op
+            {
                 modelContext.delete(entry)
                 removedUpload = true
             }

@@ -173,7 +173,8 @@ enum BookFormValidator {
     }
 
     nonisolated static func normalizedISBN(from raw: String) -> String? {
-        let stripped = raw
+        let stripped =
+            raw
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .filter { !$0.isWhitespace && $0 != "-" }
             .uppercased()
@@ -183,7 +184,9 @@ enum BookFormValidator {
             return scalar.value >= 0x30 && scalar.value <= 0x39
         }
 
-        if stripped.count == 13, (stripped.hasPrefix("978") || stripped.hasPrefix("979")), stripped.allSatisfy(isASCIIDigit) {
+        if stripped.count == 13, stripped.hasPrefix("978") || stripped.hasPrefix("979"),
+            stripped.allSatisfy(isASCIIDigit)
+        {
             return stripped
         }
         if stripped.count == 10 {

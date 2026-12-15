@@ -37,7 +37,9 @@ public enum SyncProtoMapper: Sendable {
         )
     }
 
-    public static func mapRecordConflict(_ proto: Reflectionread_V1_RecordConflict) throws(APIError) -> RecordConflictDTO {
+    public static func mapRecordConflict(_ proto: Reflectionread_V1_RecordConflict) throws(APIError)
+        -> RecordConflictDTO
+    {
         guard proto.hasServerRecord else {
             throw .unavailable("Received an incomplete record conflict from the server.")
         }
@@ -47,7 +49,9 @@ public enum SyncProtoMapper: Sendable {
         )
     }
 
-    public static func mapPushRecordsResponse(_ proto: Reflectionread_V1_PushRecordsResponse) throws(APIError) -> PushRecordsResultDTO {
+    public static func mapPushRecordsResponse(_ proto: Reflectionread_V1_PushRecordsResponse) throws(APIError)
+        -> PushRecordsResultDTO
+    {
         let conflicts = try proto.conflicts.map(mapRecordConflict)
         return PushRecordsResultDTO(
             nextCursor: proto.nextCursor,
@@ -68,7 +72,9 @@ public enum SyncProtoMapper: Sendable {
         )
     }
 
-    public static func mapBlobDownloadURL(_ proto: Reflectionread_V1_GetBlobDownloadURLResponse) throws(APIError) -> SignedBlobDownloadURL {
+    public static func mapBlobDownloadURL(_ proto: Reflectionread_V1_GetBlobDownloadURLResponse) throws(APIError)
+        -> SignedBlobDownloadURL
+    {
         guard let url = URL(string: proto.downloadURL) else {
             throw .unavailable("Received an invalid download URL from the server.")
         }

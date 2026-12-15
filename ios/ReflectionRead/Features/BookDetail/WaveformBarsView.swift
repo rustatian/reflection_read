@@ -67,9 +67,9 @@ struct WaveformBarsView: View {
     ]
 }
 
-private extension View {
+extension View {
     @ViewBuilder
-    func waveformSeekGesture(
+    fileprivate func waveformSeekGesture(
         containerWidth: CGFloat,
         onSeek: ((Double) -> Void)?
     ) -> some View {

@@ -11,7 +11,9 @@ struct AskMyNotesSheetView: View {
     let notes: [LocalNote]
     let hasAIConsent: Bool
     @Binding var messages: [AskMyNotesMessage]
-    let onAsk: @MainActor (_ question: String, _ history: [StatelessChatTurnInput]) async throws(APIError) -> AskBookNotesResult
+    let onAsk:
+        @MainActor (_ question: String, _ history: [StatelessChatTurnInput]) async throws(APIError) ->
+            AskBookNotesResult
     let onSelectNote: (String) -> Void
     let onRequestAIConsent: () -> Void
     let onUpgradeToPro: (String?) -> Void
@@ -180,10 +182,12 @@ struct AskMyNotesSheetView: View {
                     .foregroundStyle(palette.textPrimary)
             }
 
-            Text("Turn on Cloud AI to ask questions across this book's notes. Your notes stay encrypted on your device and are processed in memory without server storage.")
-                .font(AppTypography.subheadline)
-                .foregroundStyle(palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                "Turn on Cloud AI to ask questions across this book's notes. Your notes stay encrypted on your device and are processed in memory without server storage."
+            )
+            .font(AppTypography.subheadline)
+            .foregroundStyle(palette.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
 
             Button {
                 onRequestAIConsent()
@@ -547,11 +551,12 @@ struct AskMyNotesSheetView: View {
                 onRequestAIConsent()
                 return
             }
-            let requiresProUpgrade: Bool = if case .proRequired = error {
-                true
-            } else {
-                error.isMonthlyQuotaExceeded
-            }
+            let requiresProUpgrade: Bool =
+                if case .proRequired = error {
+                    true
+                } else {
+                    error.isMonthlyQuotaExceeded
+                }
             if requiresProUpgrade {
                 let upgradeMessage = AppErrorMapper.message(for: error, context: .askBookNotes)
                 removePendingUserMessageIfNeeded()
@@ -647,11 +652,13 @@ private struct AskMyNotesComposerBar: View {
                         .foregroundStyle(canSubmit ? palette.onAccent : palette.textSecondary)
                         .frame(width: 44, height: 44)
                         .background(
-                            canSubmit ? palette.accentGradient : LinearGradient(
-                                colors: [palette.surfaceSecondary, palette.surfaceSecondary],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
+                            canSubmit
+                                ? palette.accentGradient
+                                : LinearGradient(
+                                    colors: [palette.surfaceSecondary, palette.surfaceSecondary],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
                             in: Circle()
                         )
                         .contentShape(.circle)

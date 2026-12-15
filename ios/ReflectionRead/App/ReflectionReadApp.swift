@@ -29,42 +29,43 @@ struct ReflectionReadApp: App {
         let tokenCoordinator = SessionTokenCoordinator(tokenStore: tokenStore, authClient: authClient)
 
         #if DEBUG
-        if let previewMode = configuration.launchPreviewMode {
-            let previewContainer: ModelContainer
-            do {
-                previewContainer = try ModelContainerFactory.makeInMemoryContainer()
-            } catch {
-                fatalError("Could not initialize preview ModelContainer: \(error)")
+            if let previewMode = configuration.launchPreviewMode {
+                let previewContainer: ModelContainer
+                do {
+                    previewContainer = try ModelContainerFactory.makeInMemoryContainer()
+                } catch {
+                    fatalError("Could not initialize preview ModelContainer: \(error)")
+                }
+                previewMode.seedPreviewData(into: previewContainer)
+                self.modelContainer = previewContainer
+                self.syncCoordinator = nil
+                _sessionStore = State(
+                    initialValue: AuthSessionStore(
+                        authClient: authClient,
+                        tokenCoordinator: tokenCoordinator,
+                        initialState: previewMode.initialAuthState,
+                        showAIConsentSheet: previewMode.showsConsentSheet
+                    )
+                )
+                _billingCoordinator = State(
+                    initialValue: BillingCoordinator.makePreview(
+                        isPaywallPresented: previewMode.showsPaywallSheet
+                    )
+                )
+                _vaultCoordinator = State(
+                    initialValue: VaultCoordinator(apiClient: nil, initialState: .needsSetup)
+                )
+                _selectedTab = State(initialValue: previewMode.initialTab)
+                return
             }
-            previewMode.seedPreviewData(into: previewContainer)
-            self.modelContainer = previewContainer
-            self.syncCoordinator = nil
-            _sessionStore = State(
-                initialValue: AuthSessionStore(
-                    authClient: authClient,
-                    tokenCoordinator: tokenCoordinator,
-                    initialState: previewMode.initialAuthState,
-                    showAIConsentSheet: previewMode.showsConsentSheet
-                )
-            )
-            _billingCoordinator = State(
-                initialValue: BillingCoordinator.makePreview(
-                    isPaywallPresented: previewMode.showsPaywallSheet
-                )
-            )
-            _vaultCoordinator = State(
-                initialValue: VaultCoordinator(apiClient: nil, initialState: .needsSetup)
-            )
-            _selectedTab = State(initialValue: previewMode.initialTab)
-            return
-        }
         #endif
 
         let container: ModelContainer
         do {
             container = try ModelContainerFactory.makePersistentContainer()
         } catch {
-            Self.logger.fault("Persistent SwiftData store failed to open: \(error.localizedDescription, privacy: .private)")
+            Self.logger.fault(
+                "Persistent SwiftData store failed to open: \(error.localizedDescription, privacy: .private)")
             fatalError("Could not initialize persistent ModelContainer: \(error)")
         }
         self.modelContainer = container
@@ -98,14 +99,15 @@ struct ReflectionReadApp: App {
         }
 
         let usesRevenueCat = !configuration.revenueCatAppleAPIKey.isEmpty
-        let billingStoreClient: any BillingStoreClientProtocol = if usesRevenueCat {
-            RevenueCatStoreClient(
-                apiKey: configuration.revenueCatAppleAPIKey,
-                entitlementLookupKey: configuration.revenueCatEntitlementLookupKey
-            )
-        } else {
-            StoreKit2StoreClient()
-        }
+        let billingStoreClient: any BillingStoreClientProtocol =
+            if usesRevenueCat {
+                RevenueCatStoreClient(
+                    apiKey: configuration.revenueCatAppleAPIKey,
+                    entitlementLookupKey: configuration.revenueCatEntitlementLookupKey
+                )
+            } else {
+                StoreKit2StoreClient()
+            }
         let billingCoordinator = BillingCoordinator(
             storeClient: billingStoreClient,
             syncBillingHandler: { () async throws(APIError) in
@@ -156,17 +158,17 @@ struct ReflectionReadApp: App {
             themeMode: $themeMode
         )
         #if DEBUG
-        root.previewLibraryRoute = configuration.launchPreviewMode?.initialLibraryRoute
-        root.previewOpensTimeline = configuration.launchPreviewMode?.opensTimeline ?? false
+            root.previewLibraryRoute = configuration.launchPreviewMode?.initialLibraryRoute
+            root.previewOpensTimeline = configuration.launchPreviewMode?.opensTimeline ?? false
         #endif
         return root
     }
 
     private var resolvedThemeMode: AppThemeMode {
         #if DEBUG
-        if let override = configuration.launchThemeOverride {
-            return override
-        }
+            if let override = configuration.launchThemeOverride {
+                return override
+            }
         #endif
         return themeMode
     }

@@ -53,7 +53,8 @@ struct RecoveryKeyDisplayCardView: View {
             .accessibilityLabel("Recovery Key")
             .accessibilityValue(recoveryKey)
 
-            let actionLayout = dynamicTypeSize.isAccessibilitySize
+            let actionLayout =
+                dynamicTypeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(spacing: 10))
                 : AnyLayout(HStackLayout(spacing: 10))
 
@@ -70,7 +71,8 @@ struct RecoveryKeyDisplayCardView: View {
                 .buttonStyle(SecondaryButtonStyle())
 
                 ShareLink(
-                    item: "Reflection Read Recovery Key\n\(recoveryKey)\n\nStore this key in a password manager or printed copy. No one can recover your synced library without it.",
+                    item:
+                        "Reflection Read Recovery Key\n\(recoveryKey)\n\nStore this key in a password manager or printed copy. No one can recover your synced library without it.",
                     subject: Text("Reflection Read Recovery Key")
                 ) {
                     Label("Save", systemImage: "square.and.arrow.up")
