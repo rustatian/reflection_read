@@ -303,6 +303,12 @@ final class AppSyncCoordinator {
         }
     }
 
+    func clearAskBookNotesHistory(userBookID: String) async throws(APIError) {
+        try await performLocalMutation { syncEngine throws(APIError) in
+            try await syncEngine.clearAskBookNotesHistoryLocally(bookID: userBookID)
+        }
+    }
+
     func updateProfile(
         _ mutation: UpdateMeMutation,
         userID: String? = nil,

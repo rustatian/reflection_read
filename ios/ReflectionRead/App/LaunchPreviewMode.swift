@@ -326,30 +326,70 @@
                 )
             )
 
+            let earlierAskDate = baseDate.addingTimeInterval(-86_400 * 3)
+            let sampleAskMessages = [
+                LocalAskNoteMessage(
+                    id: "01950000-0000-7000-8000-000000000501",
+                    userBookID: Self.sampleGiveAndTakeBookID,
+                    role: .user,
+                    text: "What did I say about setting boundaries?",
+                    createdAt: earlierAskDate,
+                    updatedAt: earlierAskDate,
+                    syncSeq: 21
+                ),
+                LocalAskNoteMessage(
+                    id: "01950000-0000-7000-8000-000000000502",
+                    userBookID: Self.sampleGiveAndTakeBookID,
+                    role: .assistant,
+                    text:
+                        "You noted uncertainty around staying open and generous without letting people take advantage of your time.",
+                    directQuotes: [
+                        AskBookNotesQuote(
+                            noteID: "01950000-0000-7000-8000-000000000203",
+                            quote: "How do you stay open and generous without being taken advantage of?"
+                        )
+                    ],
+                    relatedNoteIDs: ["01950000-0000-7000-8000-000000000203"],
+                    insufficientNotes: false,
+                    createdAt: earlierAskDate.addingTimeInterval(60),
+                    updatedAt: earlierAskDate.addingTimeInterval(60),
+                    syncSeq: 22
+                ),
+                LocalAskNoteMessage(
+                    id: "01950000-0000-7000-8000-000000000503",
+                    userBookID: Self.sampleGiveAndTakeBookID,
+                    role: .user,
+                    text: "How can I apply this idea at work?",
+                    createdAt: baseDate.addingTimeInterval(-600),
+                    updatedAt: baseDate.addingTimeInterval(-600),
+                    syncSeq: 23
+                ),
+                LocalAskNoteMessage(
+                    id: "01950000-0000-7000-8000-000000000504",
+                    userBookID: Self.sampleGiveAndTakeBookID,
+                    role: .assistant,
+                    text:
+                        "You wanted to frame strategic giving around long-term value for your team rather than trying to say yes to every request.",
+                    directQuotes: [
+                        AskBookNotesQuote(
+                            noteID: "01950000-0000-7000-8000-000000000202",
+                            quote:
+                                "Interesting thought: givers are not \"nice people\", but often the most strategic in the long term."
+                        )
+                    ],
+                    relatedNoteIDs: ["01950000-0000-7000-8000-000000000202"],
+                    insufficientNotes: false,
+                    createdAt: baseDate.addingTimeInterval(-540),
+                    updatedAt: baseDate.addingTimeInterval(-540),
+                    syncSeq: 24
+                ),
+            ]
+            for message in sampleAskMessages {
+                context.insert(message)
+            }
+
             try? context.save()
         }
-
-        static let sampleAskMyNotesMessages: [AskMyNotesMessage] = [
-            AskMyNotesMessage(
-                id: "01950000-0000-7000-8000-000000000501",
-                role: .user,
-                text: "What did I say about boundaries when I was reading Give and Take?"
-            ),
-            AskMyNotesMessage(
-                id: "01950000-0000-7000-8000-000000000502",
-                role: .assistant,
-                text:
-                    "You noted uncertainty around staying open and generous without letting people take advantage of your time.",
-                directQuotes: [
-                    AskBookNotesQuote(
-                        noteID: "01950000-0000-7000-8000-000000000203",
-                        quote: "How do you stay open and generous without being taken advantage of?"
-                    )
-                ],
-                relatedNoteIDs: ["01950000-0000-7000-8000-000000000203"],
-                insufficientNotes: false
-            ),
-        ]
 
         private static func sampleProfile(hasConsent: Bool) -> ReaderProfile {
             ReaderProfile(

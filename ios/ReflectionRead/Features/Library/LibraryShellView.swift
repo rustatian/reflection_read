@@ -180,7 +180,7 @@ struct LibraryShellView: View {
                                 syncCoordinator: syncCoordinator,
                                 hasAIConsent: hasAIConsent,
                                 initialTab: .notes,
-                                previewAskNotesMessages: LaunchPreviewMode.sampleAskMyNotesMessages,
+                                initialShowAskMyNotes: true,
                                 onRequestAIConsent: onRequestAIConsent,
                                 onUpgradeToPro: onUpgradeToPro,
                                 onUpdateProgress: {

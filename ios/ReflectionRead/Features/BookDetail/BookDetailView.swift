@@ -46,6 +46,7 @@ struct BookDetailView: View {
 
     @Query private var bookNotes: [LocalNote]
     @Query private var bookQuotes: [LocalQuote]
+    @Query private var bookAskMessages: [LocalAskNoteMessage]
 
     let book: LocalBook
     let syncCoordinator: AppSyncCoordinator?
@@ -66,7 +67,6 @@ struct BookDetailView: View {
     @State private var selectedQuotesSort: BookQuotesSort = .newest
     @State private var quotePendingDeletion: LocalQuote?
     @State private var showDeleteQuoteDialog = false
-    @State private var askNotesMessages: [AskMyNotesMessage]
     @State private var pendingScrollRequest: NoteHighlightRequest?
     @State private var activeHighlight: NoteHighlightRequest?
     @State private var retryingNoteIDs: Set<String> = []
@@ -86,8 +86,7 @@ struct BookDetailView: View {
             syncCoordinator: syncCoordinator,
             hasAIConsent: hasAIConsent,
             initialTab: initialTab,
-            initialShowAskMyNotes: false,
-            initialAskNotesMessages: [],
+            initialSheet: nil,
             onRequestAIConsent: onRequestAIConsent,
             onUpgradeToPro: onUpgradeToPro,
             onUpdateProgress: onUpdateProgress
@@ -100,7 +99,7 @@ struct BookDetailView: View {
             syncCoordinator: AppSyncCoordinator?,
             hasAIConsent: Bool,
             initialTab: BookDetailTab = .notes,
-            previewAskNotesMessages: [AskMyNotesMessage],
+            initialShowAskMyNotes: Bool,
             onRequestAIConsent: @escaping () -> Void,
             onUpgradeToPro: @escaping (String?) -> Void = { _ in },
             onUpdateProgress: @escaping () -> Void
@@ -110,8 +109,7 @@ struct BookDetailView: View {
                 syncCoordinator: syncCoordinator,
                 hasAIConsent: hasAIConsent,
                 initialTab: initialTab,
-                initialShowAskMyNotes: true,
-                initialAskNotesMessages: previewAskNotesMessages,
+                initialSheet: initialShowAskMyNotes ? .askMyNotes : nil,
                 onRequestAIConsent: onRequestAIConsent,
                 onUpgradeToPro: onUpgradeToPro,
                 onUpdateProgress: onUpdateProgress
@@ -124,8 +122,7 @@ struct BookDetailView: View {
         syncCoordinator: AppSyncCoordinator?,
         hasAIConsent: Bool,
         initialTab: BookDetailTab,
-        initialShowAskMyNotes: Bool,
-        initialAskNotesMessages: [AskMyNotesMessage],
+        initialSheet: BookDetailSheet?,
         onRequestAIConsent: @escaping () -> Void,
         onUpgradeToPro: @escaping (String?) -> Void,
         onUpdateProgress: @escaping () -> Void
@@ -137,8 +134,7 @@ struct BookDetailView: View {
         self.onUpgradeToPro = onUpgradeToPro
         self.onUpdateProgress = onUpdateProgress
         _selectedTab = State(initialValue: initialTab)
-        _activeSheet = State(initialValue: initialShowAskMyNotes ? .askMyNotes : nil)
-        _askNotesMessages = State(initialValue: initialAskNotesMessages)
+        _activeSheet = State(initialValue: initialSheet)
 
         let targetBookID = book.id
         _bookNotes = Query(
@@ -148,6 +144,13 @@ struct BookDetailView: View {
         _bookQuotes = Query(
             filter: #Predicate<LocalQuote> { $0.userBookID == targetBookID && $0.deletedAt == nil },
             sort: [SortDescriptor(\LocalQuote.createdAt, order: .reverse)]
+        )
+        _bookAskMessages = Query(
+            filter: #Predicate<LocalAskNoteMessage> { $0.userBookID == targetBookID && $0.deletedAt == nil },
+            sort: [
+                SortDescriptor(\LocalAskNoteMessage.createdAt, order: .forward),
+                SortDescriptor(\LocalAskNoteMessage.id, order: .forward),
+            ]
         )
         _recorder = State(initialValue: VoiceRecorderController())
         _audioPlayer = State(
@@ -290,9 +293,17 @@ struct BookDetailView: View {
                 bookTitle: book.title,
                 notes: bookNotes,
                 hasAIConsent: hasAIConsent,
-                messages: $askNotesMessages,
-                onAsk: { question, history throws(APIError) in
-                    try await askBookNotes(question: question, history: history)
+                savedMessages: bookAskMessages.map(AskMyNotesMessage.init(localMessage:)),
+                onAsk: { question, questionMessageID, questionCreatedAt, history throws(APIError) in
+                    try await askBookNotes(
+                        question: question,
+                        questionMessageID: questionMessageID,
+                        questionCreatedAt: questionCreatedAt,
+                        history: history
+                    )
+                },
+                onClearHistory: { () async throws(APIError) in
+                    try await clearAskBookNotesHistory()
                 },
                 onSelectNote: { noteID in
                     pendingSheetAction = .jumpToNote(noteID)
@@ -641,7 +652,7 @@ struct BookDetailView: View {
         let notes = filteredNotes
 
         return VStack(alignment: .leading, spacing: 12) {
-            if !isReadOnly {
+            if !isReadOnly || !bookAskMessages.isEmpty {
                 askMyNotesButton(palette: palette)
             }
 
@@ -775,27 +786,49 @@ struct BookDetailView: View {
     }
 
     private var askMyNotesSubtitle: String {
+        let hasHistory = !bookAskMessages.isEmpty
+        if isReadOnly {
+            return "View saved conversation offline"
+        }
         if !hasAIConsent {
-            return "Cloud AI is off. Tap to review settings."
+            return hasHistory
+                ? "Cloud AI is off. View saved chat or review settings."
+                : "Cloud AI is off. Tap to review settings."
         }
         if !bookNotes.contains(where: \.hasContent) {
-            return "Save a note first to ask questions."
+            return hasHistory
+                ? "View saved chat. Add a note to ask more."
+                : "Save a note first to ask questions."
+        }
+        if hasHistory {
+            return "Continue saved conversation"
         }
         return "Ask questions across your saved thoughts"
     }
 
     private func askBookNotes(
         question: String,
+        questionMessageID: String,
+        questionCreatedAt: Date,
         history: [StatelessChatTurnInput]
-    ) async throws(APIError) -> AskBookNotesResult {
+    ) async throws(APIError) -> SavedAskBookNotesExchange {
         guard let syncCoordinator else {
             throw .unavailable("Ask My Notes is unavailable in preview mode.")
         }
         return try await syncCoordinator.askBookNotes(
             userBookID: book.id,
             question: question,
+            questionMessageID: questionMessageID,
+            questionCreatedAt: questionCreatedAt,
             history: history
         )
+    }
+
+    private func clearAskBookNotesHistory() async throws(APIError) {
+        guard let syncCoordinator else {
+            throw .unavailable("Ask My Notes is unavailable in preview mode.")
+        }
+        try await syncCoordinator.clearAskBookNotesHistory(userBookID: book.id)
     }
 
     private func stopOrCancelAudio() {

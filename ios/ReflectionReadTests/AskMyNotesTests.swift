@@ -276,4 +276,85 @@ struct AskMyNotesTests {
         )
         #expect(result.map(\.content) == testCase.expectedContents)
     }
+
+    struct DayDividerCase: Sendable, CustomTestStringConvertible {
+        let name: String
+        let targetComponents: DateComponents
+        let nowComponents: DateComponents
+        let expectedLabel: String
+
+        var testDescription: String { name }
+    }
+
+    @Test(arguments: [
+        DayDividerCase(
+            name: "same calendar day renders Today",
+            targetComponents: DateComponents(year: 2026, month: 12, day: 16, hour: 8, minute: 15),
+            nowComponents: DateComponents(year: 2026, month: 12, day: 16, hour: 21, minute: 45),
+            expectedLabel: "Today"
+        ),
+        DayDividerCase(
+            name: "previous calendar day renders Yesterday",
+            targetComponents: DateComponents(year: 2026, month: 12, day: 15, hour: 23, minute: 30),
+            nowComponents: DateComponents(year: 2026, month: 12, day: 16, hour: 1, minute: 5),
+            expectedLabel: "Yesterday"
+        ),
+        DayDividerCase(
+            name: "older date in same year renders abbreviated date",
+            targetComponents: DateComponents(year: 2026, month: 12, day: 12, hour: 10, minute: 0),
+            nowComponents: DateComponents(year: 2026, month: 12, day: 16, hour: 10, minute: 0),
+            expectedLabel: ""
+        ),
+        DayDividerCase(
+            name: "previous year date renders abbreviated date with year",
+            targetComponents: DateComponents(year: 2025, month: 12, day: 31, hour: 23, minute: 59),
+            nowComponents: DateComponents(year: 2026, month: 1, day: 2, hour: 9, minute: 0),
+            expectedLabel: ""
+        ),
+    ])
+    func formatsDayDividerLabels(_ testCase: DayDividerCase) throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let targetDate = try #require(calendar.date(from: testCase.targetComponents))
+        let nowDate = try #require(calendar.date(from: testCase.nowComponents))
+
+        let actual = targetDate.readerDayDividerLabel(now: nowDate, calendar: calendar)
+        if testCase.expectedLabel.isEmpty {
+            var expectedStyle = Date.FormatStyle.dateTime.month(.abbreviated).day().year()
+            expectedStyle.calendar = calendar
+            expectedStyle.timeZone = calendar.timeZone
+            let expectedFormatted = targetDate.formatted(expectedStyle)
+            #expect(actual == expectedFormatted)
+        } else {
+            #expect(actual == testCase.expectedLabel)
+        }
+    }
+
+    @Test
+    func initializesAskMyNotesMessageFromPersistedModel() {
+        let createdAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let quotes = [
+            AskBookNotesQuote(noteID: "note-1", quote: "Boundaries sustain generosity.")
+        ]
+        let localMessage = LocalAskNoteMessage(
+            id: "msg-1",
+            userBookID: "book-1",
+            role: .assistant,
+            text: "You highlighted boundaries.",
+            directQuotes: quotes,
+            relatedNoteIDs: ["note-1"],
+            insufficientNotes: true,
+            createdAt: createdAt,
+            updatedAt: createdAt
+        )
+
+        let message = AskMyNotesMessage(localMessage: localMessage)
+        #expect(message.id == "msg-1")
+        #expect(message.role == .assistant)
+        #expect(message.text == "You highlighted boundaries.")
+        #expect(message.directQuotes == quotes)
+        #expect(message.relatedNoteIDs == ["note-1"])
+        #expect(message.insufficientNotes)
+        #expect(message.createdAt == createdAt)
+    }
 }

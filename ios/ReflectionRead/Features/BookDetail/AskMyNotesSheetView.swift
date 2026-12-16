@@ -6,25 +6,37 @@ struct AskMyNotesSheetView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.libraryIsReadOnly) private var isReadOnly
 
     let bookTitle: String
     let notes: [LocalNote]
     let hasAIConsent: Bool
-    @Binding var messages: [AskMyNotesMessage]
+    let savedMessages: [AskMyNotesMessage]
     let onAsk:
-        @MainActor (_ question: String, _ history: [StatelessChatTurnInput]) async throws(APIError) ->
-            AskBookNotesResult
+        @MainActor (
+            _ question: String,
+            _ questionMessageID: String,
+            _ questionCreatedAt: Date,
+            _ history: [StatelessChatTurnInput]
+        ) async throws(APIError) -> SavedAskBookNotesExchange
+    let onClearHistory: @MainActor () async throws(APIError) -> Void
     let onSelectNote: (String) -> Void
     let onRequestAIConsent: () -> Void
     let onUpgradeToPro: (String?) -> Void
 
     @State private var isAsking = false
+    @State private var isClearing = false
+    @State private var showClearConfirmation = false
     @State private var errorMessage: String?
     @State private var canRetryLastQuestion = false
     @State private var lastAttemptedQuestion: String?
+    @State private var lastAttemptedQuestionID: String?
+    @State private var lastAttemptedQuestionCreatedAt: Date?
     @State private var lastAttemptedHistory: [StatelessChatTurnInput] = []
-    @State private var pendingUserMessageID: String?
+    @State private var pendingUserMessage: AskMyNotesMessage?
+    @State private var optimisticSavedMessages: [AskMyNotesMessage] = []
     @State private var askTask: Task<Void, Never>?
+    @State private var hasPerformedInitialScroll = false
     @FocusState private var isInputFocused: Bool
 
     private static let loadingRowID = "ask-my-notes-loading"
@@ -33,12 +45,27 @@ struct AskMyNotesSheetView: View {
         notes.count(where: \.hasContent)
     }
 
+    private var committedMessages: [AskMyNotesMessage] {
+        let savedIDs = Set(savedMessages.map(\.id))
+        let pendingCommit = optimisticSavedMessages.filter { !savedIDs.contains($0.id) }
+        return savedMessages + pendingCommit
+    }
+
+    private var displayedMessages: [AskMyNotesMessage] {
+        guard let pendingUserMessage, !committedMessages.contains(where: { $0.id == pendingUserMessage.id }) else {
+            return committedMessages
+        }
+        return committedMessages + [pendingUserMessage]
+    }
+
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
         let notesByID = Dictionary(
             notes.map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
         )
+        let messages = displayedMessages
+        let dayStartIDs = Self.dayStartMessageIDs(for: messages)
 
         NavigationStack {
             VStack(spacing: 0) {
@@ -47,17 +74,24 @@ struct AskMyNotesSheetView: View {
                         VStack(alignment: .leading, spacing: 14) {
                             scopeCard(palette: palette)
 
-                            if !hasAIConsent {
-                                cloudAIDisabledCard(palette: palette)
-                            } else if notesWithTextCount == 0 {
-                                noNotesCard(palette: palette)
-                            } else if messages.isEmpty && !isAsking {
-                                starterPromptsCard(palette: palette)
+                            if !isReadOnly {
+                                if !hasAIConsent {
+                                    cloudAIDisabledCard(palette: palette)
+                                } else if notesWithTextCount == 0 {
+                                    noNotesCard(palette: palette)
+                                } else if messages.isEmpty && !isAsking {
+                                    starterPromptsCard(palette: palette)
+                                }
                             }
 
                             ForEach(messages) { message in
-                                messageRow(message, notesByID: notesByID, palette: palette)
-                                    .id(message.id)
+                                VStack(alignment: .leading, spacing: 10) {
+                                    if dayStartIDs.contains(message.id) {
+                                        dayDivider(for: message.createdAt, palette: palette)
+                                    }
+                                    messageRow(message, notesByID: notesByID, palette: palette)
+                                }
+                                .id(message.id)
                             }
 
                             if isAsking {
@@ -71,49 +105,79 @@ struct AskMyNotesSheetView: View {
                     }
                     .scrollIndicators(.hidden)
                     .scrollDismissesKeyboard(.interactively)
+                    .task {
+                        guard !hasPerformedInitialScroll else { return }
+                        hasPerformedInitialScroll = true
+                        guard let lastID = messages.last?.id else { return }
+                        try? await Task.sleep(for: .milliseconds(50))
+                        guard !Task.isCancelled else { return }
+                        scrollProxy.scrollTo(lastID, anchor: .bottom)
+                    }
                     .onChange(of: messages.count) { _, _ in
-                        scrollToLatest(using: scrollProxy)
+                        scrollToLatest(messages: messages, using: scrollProxy)
                     }
                     .onChange(of: isAsking) { _, asking in
                         if asking {
-                            scrollToLatest(using: scrollProxy)
+                            scrollToLatest(messages: messages, using: scrollProxy)
                         }
                     }
                 }
 
-                Divider()
-                    .overlay(palette.border)
+                if !isReadOnly {
+                    Divider()
+                        .overlay(palette.border)
 
-                AskMyNotesComposerBar(
-                    palette: palette,
-                    hasAIConsent: hasAIConsent,
-                    hasNotesWithText: notesWithTextCount > 0,
-                    isAsking: isAsking,
-                    errorMessage: errorMessage,
-                    canRetryLastQuestion: canRetryLastQuestion && lastAttemptedQuestion != nil,
-                    isInputFocused: $isInputFocused,
-                    onDismissError: {
-                        errorMessage = nil
-                        canRetryLastQuestion = false
-                    },
-                    onRetry: {
-                        if let retryQuestion = lastAttemptedQuestion {
-                            submitQuestion(retryQuestion, history: lastAttemptedHistory, appendUserMessage: false)
+                    AskMyNotesComposerBar(
+                        palette: palette,
+                        hasAIConsent: hasAIConsent,
+                        hasNotesWithText: notesWithTextCount > 0,
+                        isBusy: isAsking || isClearing,
+                        errorMessage: errorMessage,
+                        canRetryLastQuestion: canRetryLastQuestion && lastAttemptedQuestion != nil,
+                        isInputFocused: $isInputFocused,
+                        onDismissError: {
+                            errorMessage = nil
+                            canRetryLastQuestion = false
+                        },
+                        onRetry: {
+                            if let retryQuestion = lastAttemptedQuestion {
+                                submitQuestion(
+                                    retryQuestion,
+                                    questionMessageID: lastAttemptedQuestionID ?? UUIDv7.generate(),
+                                    questionCreatedAt: lastAttemptedQuestionCreatedAt ?? Date(),
+                                    history: lastAttemptedHistory,
+                                    showPendingUserMessage: true
+                                )
+                            }
+                        },
+                        onSubmit: { rawQuestion in
+                            startQuestionSubmission(rawQuestion)
                         }
-                    },
-                    onSubmit: { rawQuestion in
-                        startQuestionSubmission(rawQuestion)
-                    }
-                )
+                    )
+                }
             }
             .background(palette.canvas.ignoresSafeArea())
             .navigationTitle("Ask My Notes")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if !messages.isEmpty {
+                if !isReadOnly && !committedMessages.isEmpty {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button("Clear", action: clearConversation)
-                            .disabled(isAsking)
+                        Button("Clear") {
+                            showClearConfirmation = true
+                        }
+                        .disabled(isAsking || isClearing)
+                        .confirmationDialog(
+                            "Clear Conversation?",
+                            isPresented: $showClearConfirmation,
+                            titleVisibility: .visible
+                        ) {
+                            Button("Clear History", role: .destructive) {
+                                performClearHistory()
+                            }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("This removes saved Ask My Notes messages for this book. Your notes stay unchanged.")
+                        }
                     }
                 }
 
@@ -130,10 +194,14 @@ struct AskMyNotesSheetView: View {
                     }
                 }
             }
+            .onChange(of: savedMessages) { _, latestSaved in
+                let savedIDs = Set(latestSaved.map(\.id))
+                optimisticSavedMessages.removeAll { savedIDs.contains($0.id) }
+            }
             .onDisappear {
                 askTask?.cancel()
                 askTask = nil
-                removePendingUserMessageIfNeeded()
+                pendingUserMessage = nil
             }
         }
     }
@@ -249,12 +317,43 @@ struct AskMyNotesSheetView: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .disabled(isAsking)
+                .disabled(isAsking || isClearing)
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .editorialCard(cornerRadius: 16)
+    }
+
+    private static func dayStartMessageIDs(
+        for messages: [AskMyNotesMessage],
+        calendar: Calendar = .current
+    ) -> Set<String> {
+        var result: Set<String> = []
+        var previousDate: Date?
+        for message in messages {
+            if let previousDate, calendar.isDate(message.createdAt, inSameDayAs: previousDate) {
+                continue
+            }
+            result.insert(message.id)
+            previousDate = message.createdAt
+        }
+        return result
+    }
+
+    private func dayDivider(for date: Date, palette: AppPalette) -> some View {
+        HStack {
+            Spacer(minLength: 0)
+            Text(date.readerDayDividerLabel())
+                .font(AppTypography.chip)
+                .foregroundStyle(palette.textSecondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(palette.surfaceSecondary, in: Capsule())
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 4)
     }
 
     @ViewBuilder
@@ -266,14 +365,21 @@ struct AskMyNotesSheetView: View {
         if message.role == .user {
             HStack {
                 Spacer(minLength: 36)
-                Text(message.text)
-                    .font(AppTypography.body)
-                    .foregroundStyle(palette.onAccent)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(message.text)
+                        .font(AppTypography.body)
+                        .foregroundStyle(palette.onAccent)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .background(palette.accent, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                    Text(message.createdAt.readerTime)
+                        .font(.caption2)
+                        .foregroundStyle(palette.textSecondary)
+                        .padding(.trailing, 4)
+                }
             }
         } else {
             assistantCard(message, notesByID: notesByID, palette: palette)
@@ -286,24 +392,50 @@ struct AskMyNotesSheetView: View {
         palette: AppPalette
     ) -> some View {
         let resolvedRelatedNotes = message.relatedNoteIDs.compactMap { notesByID[$0] }
+        let badge = HStack(spacing: 6) {
+            Image(systemName: message.insufficientNotes ? "info.circle" : "sparkles")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(message.insufficientNotes ? palette.reflectionAhaIcon : palette.accent)
+                .accessibilityHidden(true)
+
+            Text(message.insufficientNotes ? "Not enough info in your notes" : "Grounded in your notes")
+                .font(AppTypography.chip)
+                .foregroundStyle(message.insufficientNotes ? palette.reflectionAhaIcon : palette.accent)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            message.insufficientNotes ? palette.reflectionAha : palette.chipBackground,
+            in: Capsule()
+        )
+        let timeLabel = Text(message.createdAt.readerTime)
+            .font(.caption)
+            .foregroundStyle(palette.textSecondary)
 
         return VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 6) {
-                Image(systemName: message.insufficientNotes ? "info.circle" : "sparkles")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(message.insufficientNotes ? palette.reflectionAhaIcon : palette.accent)
-                    .accessibilityHidden(true)
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    badge
+                    timeLabel
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        badge
+                            .fixedSize()
+                        Spacer(minLength: 6)
+                        timeLabel
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
 
-                Text(message.insufficientNotes ? "Not enough info in your notes" : "Grounded in your notes")
-                    .font(AppTypography.chip)
-                    .foregroundStyle(message.insufficientNotes ? palette.reflectionAhaIcon : palette.accent)
+                    VStack(alignment: .leading, spacing: 6) {
+                        badge
+                        timeLabel
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(
-                message.insufficientNotes ? palette.reflectionAha : palette.chipBackground,
-                in: Capsule()
-            )
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("AI interpretation")
@@ -447,7 +579,7 @@ struct AskMyNotesSheetView: View {
 
     @discardableResult
     private func startQuestionSubmission(_ rawQuestion: String) -> Bool {
-        guard !isAsking else { return false }
+        guard !isAsking, !isClearing else { return false }
         guard hasAIConsent else {
             onRequestAIConsent()
             return false
@@ -466,55 +598,84 @@ struct AskMyNotesSheetView: View {
             return false
         }
 
-        let priorHistory = AskMyNotesValidation.buildHistory(
-            from: messages.filter { $0.id != pendingUserMessageID }
-        )
+        let priorHistory = AskMyNotesValidation.buildHistory(from: committedMessages)
         isInputFocused = false
-        submitQuestion(cleanQuestion, history: priorHistory, appendUserMessage: true)
+        submitQuestion(
+            cleanQuestion,
+            questionMessageID: UUIDv7.generate(),
+            questionCreatedAt: Date(),
+            history: priorHistory,
+            showPendingUserMessage: true
+        )
         return true
     }
 
-    private func clearConversation() {
+    private func performClearHistory() {
+        guard !isAsking, !isClearing else { return }
+        isClearing = true
         errorMessage = nil
         canRetryLastQuestion = false
         lastAttemptedQuestion = nil
+        lastAttemptedQuestionID = nil
+        lastAttemptedQuestionCreatedAt = nil
         lastAttemptedHistory = []
-        pendingUserMessageID = nil
-        messages.removeAll()
+        pendingUserMessage = nil
+        optimisticSavedMessages.removeAll()
+
+        Task {
+            defer { isClearing = false }
+            do {
+                try await onClearHistory()
+            } catch {
+                guard !AppErrorMapper.isCancellation(error) else { return }
+                errorMessage = AppErrorMapper.message(for: error, context: .askBookNotes)
+            }
+        }
     }
 
-    private func removePendingUserMessageIfNeeded() {
-        guard let pendingID = pendingUserMessageID else { return }
-        pendingUserMessageID = nil
-        messages.removeAll { $0.id == pendingID }
+    private func clearFailedPendingQuestion() {
+        pendingUserMessage = nil
     }
 
     private func submitQuestion(
         _ question: String,
+        questionMessageID: String,
+        questionCreatedAt: Date,
         history: [StatelessChatTurnInput],
-        appendUserMessage: Bool
+        showPendingUserMessage: Bool
     ) {
-        guard !isAsking else { return }
+        guard !isAsking, !isClearing else { return }
         errorMessage = nil
         canRetryLastQuestion = false
         lastAttemptedQuestion = question
+        lastAttemptedQuestionID = questionMessageID
+        lastAttemptedQuestionCreatedAt = questionCreatedAt
         lastAttemptedHistory = history
 
-        if appendUserMessage {
-            removePendingUserMessageIfNeeded()
-            let userMessage = AskMyNotesMessage(role: .user, text: question)
-            pendingUserMessageID = userMessage.id
-            messages.append(userMessage)
+        if showPendingUserMessage {
+            pendingUserMessage = AskMyNotesMessage(
+                id: questionMessageID,
+                role: .user,
+                text: question,
+                createdAt: questionCreatedAt
+            )
         }
 
         isAsking = true
         askTask = Task {
-            await performQuestionRequest(question, history: history)
+            await performQuestionRequest(
+                question,
+                questionMessageID: questionMessageID,
+                questionCreatedAt: questionCreatedAt,
+                history: history
+            )
         }
     }
 
     private func performQuestionRequest(
         _ question: String,
+        questionMessageID: String,
+        questionCreatedAt: Date,
         history: [StatelessChatTurnInput]
     ) async {
         defer {
@@ -523,30 +684,42 @@ struct AskMyNotesSheetView: View {
         }
 
         do {
-            let result = try await onAsk(question, history)
+            let exchange = try await onAsk(question, questionMessageID, questionCreatedAt, history)
             guard !Task.isCancelled else {
-                removePendingUserMessageIfNeeded()
+                clearFailedPendingQuestion()
                 return
             }
-            pendingUserMessageID = nil
-            messages.append(
-                AskMyNotesMessage(
-                    role: .assistant,
-                    text: result.answer,
-                    directQuotes: result.directQuotes,
-                    relatedNoteIDs: result.relatedNoteIDs,
-                    insufficientNotes: result.insufficientNotes
-                )
+            let savedQuestion = AskMyNotesMessage(
+                id: exchange.questionMessageID,
+                role: .user,
+                text: exchange.question,
+                createdAt: exchange.questionCreatedAt
             )
+            let savedAnswer = AskMyNotesMessage(
+                id: exchange.answerMessageID,
+                role: .assistant,
+                text: exchange.result.answer,
+                directQuotes: exchange.result.directQuotes,
+                relatedNoteIDs: exchange.result.relatedNoteIDs,
+                insufficientNotes: exchange.result.insufficientNotes,
+                createdAt: exchange.answerCreatedAt
+            )
+            let existingIDs = Set(savedMessages.map(\.id))
+            for message in [savedQuestion, savedAnswer] where !existingIDs.contains(message.id) {
+                optimisticSavedMessages.append(message)
+            }
+            pendingUserMessage = nil
             lastAttemptedQuestion = nil
+            lastAttemptedQuestionID = nil
+            lastAttemptedQuestionCreatedAt = nil
             lastAttemptedHistory = []
         } catch {
             guard !AppErrorMapper.isCancellation(error) else {
-                removePendingUserMessageIfNeeded()
+                clearFailedPendingQuestion()
                 return
             }
             if error == .consentRequired {
-                removePendingUserMessageIfNeeded()
+                clearFailedPendingQuestion()
                 errorMessage = "Cloud AI features are off. Turn on Cloud AI to continue."
                 onRequestAIConsent()
                 return
@@ -559,20 +732,20 @@ struct AskMyNotesSheetView: View {
                 }
             if requiresProUpgrade {
                 let upgradeMessage = AppErrorMapper.message(for: error, context: .askBookNotes)
-                removePendingUserMessageIfNeeded()
+                clearFailedPendingQuestion()
                 errorMessage = upgradeMessage
                 onUpgradeToPro(upgradeMessage)
                 return
             }
             if !error.isRetryable {
-                removePendingUserMessageIfNeeded()
+                clearFailedPendingQuestion()
             }
             errorMessage = AppErrorMapper.message(for: error, context: .askBookNotes)
             canRetryLastQuestion = error.isRetryable
         }
     }
 
-    private func scrollToLatest(using proxy: ScrollViewProxy) {
+    private func scrollToLatest(messages: [AskMyNotesMessage], using proxy: ScrollViewProxy) {
         let targetID = isAsking ? Self.loadingRowID : messages.last?.id
         guard let targetID else { return }
         let anchor: UnitPoint = (!isAsking && messages.last?.role == .assistant) ? .top : .bottom
@@ -590,7 +763,7 @@ private struct AskMyNotesComposerBar: View {
     let palette: AppPalette
     let hasAIConsent: Bool
     let hasNotesWithText: Bool
-    let isAsking: Bool
+    let isBusy: Bool
     let errorMessage: String?
     let canRetryLastQuestion: Bool
     let isInputFocused: FocusState<Bool>.Binding
@@ -601,7 +774,7 @@ private struct AskMyNotesComposerBar: View {
     @State private var draftQuestion = ""
 
     private var canSubmit: Bool {
-        hasAIConsent && hasNotesWithText && !isAsking
+        hasAIConsent && hasNotesWithText && !isBusy
     }
 
     var body: some View {
@@ -614,7 +787,7 @@ private struct AskMyNotesComposerBar: View {
                         onDismiss: onDismissError
                     )
 
-                    if canRetryLastQuestion, !isAsking {
+                    if canRetryLastQuestion, !isBusy {
                         Button("Try again", action: onRetry)
                             .font(AppTypography.footnote.weight(.semibold))
                             .foregroundStyle(palette.accent)

@@ -151,19 +151,38 @@ extension AppSyncCoordinator {
     func askBookNotes(
         userBookID: String,
         question: String,
+        questionMessageID: String = UUIDv7.generate(),
+        questionCreatedAt: Date = Date(),
         history: [StatelessChatTurnInput] = []
-    ) async throws(APIError) -> AskBookNotesResult {
+    ) async throws(APIError) -> SavedAskBookNotesExchange {
         guard let aiClient else {
             throw .unavailable("Ask My Notes service is not available.")
         }
 
+        let startSessionGeneration = sessionGeneration
         let input = try await buildAskBookNotesInput(
             userBookID: userBookID,
             question: question,
             history: history
         )
-        return try await runAPICall { () async throws(APIError) in
+        let result = try await runAPICall { () async throws(APIError) in
             try await aiClient.askBookNotes(input)
+        }
+
+        guard !Task.isCancelled, sessionGeneration == startSessionGeneration else {
+            throw .cancelled
+        }
+
+        return try await performLocalMutation { syncEngine throws(APIError) in
+            try await syncEngine.saveAskBookNotesExchangeLocally(
+                SaveAskBookNotesExchangeMutation(
+                    userBookID: userBookID,
+                    questionMessageID: questionMessageID,
+                    question: input.question,
+                    questionCreatedAt: questionCreatedAt,
+                    result: result
+                )
+            )
         }
     }
 
