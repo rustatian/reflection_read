@@ -110,6 +110,8 @@ extension AppSyncCoordinator {
         invalidateCoverCache: Bool,
         applyProtection: @escaping @Sendable (URL) -> Void
     ) async throws(APIError) {
+        await waitForPauseCleanup()
+        guard !Task.isCancelled else { throw .cancelled }
         let downloadKey = "\(blobID):\(destinationURL.path)"
         if let existingTask = inFlightBlobDownloads[downloadKey] {
             return try await awaitBlobTask(existingTask)
