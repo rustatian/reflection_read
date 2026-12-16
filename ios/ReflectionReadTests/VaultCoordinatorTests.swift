@@ -652,11 +652,12 @@ struct VaultCoordinatorTests {
     }
 
     @Test("createVault queues Pro paywall until setup sheet finishes dismissing")
-    func createVaultProRequiredQueuesPaywallUntilDismiss() async {
+    func createVaultProRequiredQueuesPaywallUntilDismiss() async throws {
         let userID = UUID().uuidString
         let api = MockVaultAPIClient()
         await api.setCreateError(.proRequired("Pro required for encrypted cloud sync."))
-        let coordinator = VaultCoordinator(apiClient: api, keyStore: InMemoryVaultKeyStore())
+        let keyStore = InMemoryVaultKeyStore()
+        let coordinator = VaultCoordinator(apiClient: api, keyStore: keyStore)
 
         var paywallReasons: [String] = []
         coordinator.onProRequired = { reason in
@@ -667,10 +668,43 @@ struct VaultCoordinatorTests {
         let created = await coordinator.createVault(userID: userID, syncToICloud: false)
         #expect(created == false)
         #expect(coordinator.activeSheet == nil)
+        #expect(coordinator.hasPendingSetup == false)
+        #expect(try keyStore.loadRecovery(for: userID) == nil)
         #expect(paywallReasons.isEmpty)
 
         coordinator.handleSheetDismissed()
         #expect(paywallReasons == ["Pro required for encrypted cloud sync."])
+    }
+
+    @Test("Overlapping refreshStatus calls do not cancel pending setup or duplicate migration")
+    func overlappingRefreshStatusRunsInitialSyncOnce() async throws {
+        let userID = UUID().uuidString
+        let api = MockVaultAPIClient()
+        let keys = InMemoryVaultKeyStore()
+        let setup = VaultCoordinator(apiClient: api, keyStore: keys)
+        try #require(await setup.createVault(userID: userID, syncToICloud: false))
+        let staged = try #require(try keys.loadRecovery(for: userID))
+        try keys.saveKey(try staged.masterKey(for: userID), for: userID, syncToICloud: true)
+
+        let gate = TestAsyncGate()
+        await api.pauseNextGet(at: gate)
+
+        let coordinator = VaultCoordinator(apiClient: api, keyStore: keys)
+        var preparedCount = 0
+        coordinator.prepareInitialSync = { _ in
+            preparedCount += 1
+            return true
+        }
+
+        async let firstRefresh: Void = coordinator.refreshStatus(userID: userID)
+        await gate.waitUntilStarted()
+        await coordinator.refreshStatus(userID: userID)
+        await gate.resume()
+        await firstRefresh
+
+        #expect(preparedCount == 1)
+        #expect(coordinator.state.isUnlocked)
+        #expect(try keys.loadRecovery(for: userID)?.isPending == false)
     }
 
     @Test

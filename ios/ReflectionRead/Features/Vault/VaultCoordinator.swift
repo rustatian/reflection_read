@@ -8,6 +8,8 @@ final class VaultCoordinator {
     private let apiClient: (any VaultAPIClientProtocol)?
     private let keyStore: any VaultSetupKeyStore
     private var generation: UInt64 = 0
+    private var refreshToken: UInt64 = 0
+    private var isRefreshing = false
     private var pendingProRequiredReason: String?
     private(set) var hasPendingSetup = false
     private(set) var hasSavedRecoveryCode = false
@@ -40,14 +42,22 @@ final class VaultCoordinator {
     }
 
     func retryUnavailableVault(userID: String) async {
-        guard case .unavailable = state, !isWorking else { return }
+        guard case .unavailable = state, !isWorking, !isRefreshing else { return }
         state = .unknown
         await refreshStatus(userID: userID, notifyUnlock: true)
     }
 
     func refreshStatus(userID: String, notifyUnlock: Bool = false) async {
-        guard !isWorking else { return }
+        guard !isWorking, !isRefreshing else { return }
         let startGeneration = generation
+        refreshToken &+= 1
+        let activeRefresh = refreshToken
+        isRefreshing = true
+        defer {
+            if refreshToken == activeRefresh {
+                isRefreshing = false
+            }
+        }
         errorMessage = nil
         let vault: UserVaultInfo?
         do {
@@ -185,6 +195,8 @@ final class VaultCoordinator {
                 )
             } catch let .proRequired(message) {
                 guard isActive(generation: startGeneration) else { return false }
+                try? keyStore.deleteRecovery(for: userID)
+                hasPendingSetup = false
                 requestProUpgrade(message: message)
                 return false
             } catch {
@@ -552,6 +564,8 @@ final class VaultCoordinator {
 
     private func resetInMemoryState() {
         generation &+= 1
+        refreshToken &+= 1
+        isRefreshing = false
         pendingProRequiredReason = nil
         hasPendingSetup = false
         hasSavedRecoveryCode = false
