@@ -22,7 +22,7 @@ public enum AskMyNotesThreadTitle: Sendable {
     }
 
     public static func validate(_ raw: String) -> Result<String, ValidationError> {
-        let normalized = collapseWhitespace(raw)
+        let normalized = normalizedWhitespace(raw)
         guard !normalized.isEmpty else {
             return .failure(.empty)
         }
@@ -33,7 +33,7 @@ public enum AskMyNotesThreadTitle: Sendable {
     }
 
     public static func defaultTitle(from question: String) -> String {
-        let normalized = collapseWhitespace(question)
+        let normalized = normalizedWhitespace(question)
         guard !normalized.isEmpty else {
             return fallbackTitle
         }
@@ -86,7 +86,7 @@ public enum AskMyNotesThreadTitle: Sendable {
         return String(decoding: out, as: UTF8.self)
     }
 
-    private static func collapseWhitespace(_ raw: String) -> String {
+    public static func normalizedWhitespace(_ raw: String) -> String {
         raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 }

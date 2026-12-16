@@ -68,26 +68,11 @@ public enum ReflectionReadSchemaV5: VersionedSchema {
             self.recordVersion = recordVersion
         }
 
-        public var role: ChatRoleValue {
-            get { ChatRoleValue(rawValue: roleRaw) ?? .assistant }
-            set { roleRaw = newValue.rawValue }
-        }
-
-        public var directQuotes: [AskBookNotesQuote] {
-            get { Self.decodeDirectQuotes(from: directQuotesData) }
-            set { directQuotesData = Self.encodeDirectQuotes(newValue) }
-        }
-
         private static func encodeDirectQuotes(_ quotes: [AskBookNotesQuote]) -> Data {
             guard !quotes.isEmpty else { return Data() }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             return (try? encoder.encode(quotes)) ?? Data()
-        }
-
-        private static func decodeDirectQuotes(from data: Data) -> [AskBookNotesQuote] {
-            guard !data.isEmpty else { return [] }
-            return (try? JSONDecoder().decode([AskBookNotesQuote].self, from: data)) ?? []
         }
     }
 }

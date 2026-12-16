@@ -1521,7 +1521,7 @@ struct AppSyncCoordinatorTests {
     }
 
     @Test
-    func `Ask Book Notes skips persistence on AI error or session switch`() async throws {
+    func `Ask Book Notes skips persistence on AI error`() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let bookID = "01950000-0000-7000-8000-0000000009a5"
         let seedContext = ModelContext(container)
@@ -1557,8 +1557,31 @@ struct AppSyncCoordinatorTests {
         await #expect(throws: APIError.unavailable("Upstream temporary outage")) {
             _ = try await failingCoordinator.askBookNotes(userBookID: bookID, question: "Transient failure?")
         }
-        try #require(container.mainContext.fetchCount(FetchDescriptor<LocalAskNoteMessage>()) == 0)
-        try #require(container.mainContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) == 0)
+        #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalAskNoteThread>()) == 0)
+        #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalAskNoteMessage>()) == 0)
+        #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) == 0)
+    }
+
+    @Test
+    func `Ask Book Notes skips persistence on session switch`() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-0000000009a6"
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Give and Take", author: "Adam Grant"))
+        seedContext.insert(
+            LocalNote(
+                id: "01950000-0000-7000-8000-0000000009b6",
+                userBookID: bookID,
+                kind: .text,
+                content: "Boundaries sustain generosity.",
+                transcriptionStatus: .ready
+            )
+        )
+        try seedContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-ask-switch-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let gate = TestAsyncGate()
         let switchingClient = RecordingSyncAndAiClient(askNotesHandler: { input throws(APIError) in
@@ -1590,7 +1613,9 @@ struct AppSyncCoordinatorTests {
         await #expect(throws: APIError.cancelled) {
             _ = try await inFlight.value
         }
+        #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalAskNoteThread>()) == 0)
         #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalAskNoteMessage>()) == 0)
+        #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) == 0)
     }
 
     @Test

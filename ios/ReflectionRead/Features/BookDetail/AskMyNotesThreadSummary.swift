@@ -72,7 +72,7 @@ enum AskMyNotesThreadListBuilder {
                 AskMyNotesThreadSummary(
                     target: .thread(id: thread.id),
                     title: thread.title,
-                    lastPreview: normalizedPreview(lastMessage?.text),
+                    lastPreview: AskMyNotesThreadTitle.normalizedWhitespace(lastMessage?.text ?? ""),
                     messageCount: threadMessages.count,
                     updatedAt: latestDate
                 )
@@ -102,7 +102,7 @@ enum AskMyNotesThreadListBuilder {
                 AskMyNotesThreadSummary(
                     target: .thread(id: threadID),
                     title: title,
-                    lastPreview: normalizedPreview(lastMessage?.text),
+                    lastPreview: AskMyNotesThreadTitle.normalizedWhitespace(lastMessage?.text ?? ""),
                     messageCount: visibleMessages.count,
                     updatedAt: latestDate
                 )
@@ -123,7 +123,7 @@ enum AskMyNotesThreadListBuilder {
                 AskMyNotesThreadSummary(
                     target: .legacy,
                     title: title,
-                    lastPreview: normalizedPreview(lastMessage?.text),
+                    lastPreview: AskMyNotesThreadTitle.normalizedWhitespace(lastMessage?.text ?? ""),
                     messageCount: legacyMessages.count,
                     updatedAt: latestDate
                 )
@@ -136,6 +136,35 @@ enum AskMyNotesThreadListBuilder {
             }
             return lhs.id > rhs.id
         }
+    }
+
+    static func messages(
+        for target: AskMyNotesThreadTarget,
+        threads: [LocalAskNoteThread],
+        messages: [LocalAskNoteMessage]
+    ) -> [AskMyNotesMessage] {
+        let activeMessages = messages.filter { $0.deletedAt == nil }
+        let filtered: [LocalAskNoteMessage]
+        switch target {
+        case let .thread(id):
+            let latestThread = threads.filter { $0.id == id }.max { $0.updatedAt < $1.updatedAt }
+            let tombstoneCutoff: Date? =
+                if let latestThread, latestThread.deletedAt != nil {
+                    latestThread.deletedAt ?? latestThread.updatedAt
+                } else {
+                    nil
+                }
+            filtered = activeMessages.filter { message in
+                guard message.threadID == id else { return false }
+                if let tombstoneCutoff {
+                    return message.updatedAt > tombstoneCutoff
+                }
+                return true
+            }
+        case .legacy:
+            filtered = activeMessages.filter { $0.threadID == nil }
+        }
+        return filtered.sorted(by: chronologicalSort).map(AskMyNotesMessage.init(localMessage:))
     }
 
     private static func chronologicalSort(_ lhs: LocalAskNoteMessage, _ rhs: LocalAskNoteMessage) -> Bool {
@@ -152,10 +181,5 @@ enum AskMyNotesThreadListBuilder {
             return AskMyNotesThreadTitle.defaultTitle(from: firstQuestion)
         }
         return emptyFallback
-    }
-
-    private static func normalizedPreview(_ text: String?) -> String {
-        guard let text else { return "" }
-        return text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 }

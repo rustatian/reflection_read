@@ -563,19 +563,10 @@ public actor SyncEngine {
             ? AskMyNotesThreadTitle.deterministicLegacyThreadID(forBookID: mutation.userBookID)
             : mutation.threadID
 
-        let legacyMessagesToAdopt: [LocalAskNoteMessage] =
-            if mutation.adoptLegacyMessages {
-                try fetchAskNoteMessages(forBookID: mutation.userBookID)
-                    .filter { $0.threadID == nil && $0.deletedAt == nil }
-                    .sorted { lhs, rhs in
-                        if lhs.createdAt != rhs.createdAt {
-                            return lhs.createdAt < rhs.createdAt
-                        }
-                        return lhs.id < rhs.id
-                    }
-            } else {
-                []
-            }
+        let legacyMessagesToAdopt =
+            mutation.adoptLegacyMessages
+            ? try fetchLegacyUnthreadedMessages(forBookID: mutation.userBookID)
+            : []
 
         let thread = try upsertThreadForExchange(
             threadID: resolvedThreadID,
@@ -592,15 +583,7 @@ public actor SyncEngine {
             timestamp: thread.updatedAt
         )
 
-        for legacyMessage in legacyMessagesToAdopt {
-            legacyMessage.threadID = resolvedThreadID
-            legacyMessage.updatedAt = max(legacyMessage.updatedAt, updatedAt)
-            try enqueueRecordUpsert(
-                entityType: .askNoteMessage,
-                recordID: legacyMessage.id,
-                timestamp: legacyMessage.updatedAt
-            )
-        }
+        try adoptLegacyMessages(legacyMessagesToAdopt, intoThreadID: resolvedThreadID, updatedAt: updatedAt)
 
         let questionMessage = LocalAskNoteMessage(
             id: mutation.questionMessageID,
@@ -671,9 +654,22 @@ public actor SyncEngine {
 
         let timestamp = now()
         if let threadID {
+            let matchingMessages = try fetchAskNoteMessages(forBookID: userBookID)
+                .filter { $0.threadID == threadID && $0.deletedAt == nil }
             if let existingThread = try fetchAskNoteThread(id: threadID) {
-                guard existingThread.userBookID == userBookID, existingThread.deletedAt == nil else {
+                let isRemotePlaceholder = existingThread.userBookID.isEmpty && existingThread.deletedAt != nil
+                guard existingThread.userBookID == userBookID || isRemotePlaceholder else {
                     throw .notFound("Chat not found locally.")
+                }
+                if let deletedAt = existingThread.deletedAt {
+                    let hasPostTombstoneMessages = matchingMessages.contains { $0.updatedAt > deletedAt }
+                    guard hasPostTombstoneMessages else {
+                        throw .notFound("Chat not found locally.")
+                    }
+                    existingThread.deletedAt = nil
+                    if isRemotePlaceholder {
+                        existingThread.userBookID = userBookID
+                    }
                 }
                 existingThread.title = cleanTitle
                 existingThread.updatedAt = max(timestamp, existingThread.updatedAt)
@@ -686,8 +682,6 @@ public actor SyncEngine {
                 return existingThread.id
             }
 
-            let matchingMessages = try fetchAskNoteMessages(forBookID: userBookID)
-                .filter { $0.threadID == threadID && $0.deletedAt == nil }
             guard !matchingMessages.isEmpty else {
                 throw .notFound("Chat not found locally.")
             }
@@ -710,25 +704,20 @@ public actor SyncEngine {
             return threadID
         }
 
-        let legacyMessages = try fetchAskNoteMessages(forBookID: userBookID)
-            .filter { $0.threadID == nil && $0.deletedAt == nil }
-            .sorted { lhs, rhs in
-                if lhs.createdAt != rhs.createdAt {
-                    return lhs.createdAt < rhs.createdAt
-                }
-                return lhs.id < rhs.id
-            }
+        let legacyMessages = try fetchLegacyUnthreadedMessages(forBookID: userBookID)
         guard !legacyMessages.isEmpty else {
             throw .notFound("Chat not found locally.")
         }
 
         let legacyThreadID = AskMyNotesThreadTitle.deterministicLegacyThreadID(forBookID: userBookID)
         let updatedAt = max(timestamp, legacyMessages.map(\.updatedAt).max() ?? timestamp)
+        let threadUpdatedAt: Date
         if let existingThread = try fetchAskNoteThread(id: legacyThreadID) {
             existingThread.userBookID = userBookID
             existingThread.title = cleanTitle
             existingThread.deletedAt = nil
             existingThread.updatedAt = max(updatedAt, existingThread.updatedAt)
+            threadUpdatedAt = existingThread.updatedAt
         } else {
             let createdThread = LocalAskNoteThread(
                 id: legacyThreadID,
@@ -738,15 +727,37 @@ public actor SyncEngine {
                 updatedAt: updatedAt
             )
             modelContext.insert(createdThread)
+            threadUpdatedAt = createdThread.updatedAt
         }
         try enqueueRecordUpsert(
             entityType: .askNoteThread,
             recordID: legacyThreadID,
-            timestamp: updatedAt
+            timestamp: threadUpdatedAt
         )
 
-        for message in legacyMessages {
-            message.threadID = legacyThreadID
+        try adoptLegacyMessages(legacyMessages, intoThreadID: legacyThreadID, updatedAt: updatedAt)
+        try saveContext()
+        return legacyThreadID
+    }
+
+    private func fetchLegacyUnthreadedMessages(forBookID userBookID: String) throws(APIError) -> [LocalAskNoteMessage] {
+        try fetchAskNoteMessages(forBookID: userBookID)
+            .filter { $0.threadID == nil && $0.deletedAt == nil }
+            .sorted { lhs, rhs in
+                if lhs.createdAt != rhs.createdAt {
+                    return lhs.createdAt < rhs.createdAt
+                }
+                return lhs.id < rhs.id
+            }
+    }
+
+    private func adoptLegacyMessages(
+        _ messages: [LocalAskNoteMessage],
+        intoThreadID threadID: String,
+        updatedAt: Date
+    ) throws(APIError) {
+        for message in messages {
+            message.threadID = threadID
             message.updatedAt = max(message.updatedAt, updatedAt)
             try enqueueRecordUpsert(
                 entityType: .askNoteMessage,
@@ -754,16 +765,20 @@ public actor SyncEngine {
                 timestamp: message.updatedAt
             )
         }
-        try saveContext()
-        return legacyThreadID
     }
 
     public func deleteAskBookNotesThreadLocally(userBookID: String, threadID: String?) throws(APIError) {
         let timestamp = now()
         if let threadID {
+            let messagesToDelete = try fetchAskNoteMessages(forBookID: userBookID)
+                .filter { $0.threadID == threadID && $0.deletedAt == nil }
             if let thread = try fetchAskNoteThread(id: threadID) {
-                guard thread.userBookID == userBookID else {
+                let isRemotePlaceholder = thread.userBookID.isEmpty && thread.deletedAt != nil
+                guard thread.userBookID == userBookID || isRemotePlaceholder else {
                     throw .notFound("Chat not found locally.")
+                }
+                if isRemotePlaceholder, !messagesToDelete.isEmpty {
+                    thread.userBookID = userBookID
                 }
                 if thread.deletedAt == nil {
                     try softDeleteAndEnqueueRecord(
@@ -774,8 +789,7 @@ public actor SyncEngine {
                     )
                 }
             }
-            for message in try fetchAskNoteMessages(forBookID: userBookID)
-            where message.threadID == threadID && message.deletedAt == nil {
+            for message in messagesToDelete {
                 try softDeleteAndEnqueueRecord(
                     message,
                     entityType: .askNoteMessage,
@@ -807,7 +821,14 @@ public actor SyncEngine {
         updatedAt: Date
     ) throws(APIError) -> LocalAskNoteThread {
         if let existing = try fetchAskNoteThread(id: threadID) {
-            existing.userBookID = userBookID
+            let isRemotePlaceholder = existing.userBookID.isEmpty && existing.deletedAt != nil
+            guard existing.userBookID == userBookID || isRemotePlaceholder else {
+                throw .notFound("Chat not found locally.")
+            }
+            if isRemotePlaceholder {
+                existing.userBookID = userBookID
+                existing.createdAt = min(existing.createdAt, questionCreatedAt)
+            }
             existing.deletedAt = nil
             existing.updatedAt = max(existing.updatedAt, updatedAt)
             if existing.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

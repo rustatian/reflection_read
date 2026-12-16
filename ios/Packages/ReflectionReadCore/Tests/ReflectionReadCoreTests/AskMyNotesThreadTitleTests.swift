@@ -7,8 +7,7 @@ struct AskMyNotesThreadTitleTests {
     struct ValidationCase: Sendable, CustomTestStringConvertible {
         let name: String
         let raw: String
-        let expectedTitle: String?
-        let expectedError: AskMyNotesThreadTitle.ValidationError?
+        let expected: Result<String, AskMyNotesThreadTitle.ValidationError>
 
         var testDescription: String { name }
     }
@@ -17,50 +16,36 @@ struct AskMyNotesThreadTitleTests {
         ValidationCase(
             name: "trims surrounding whitespace and collapses internal newlines",
             raw: "  Boundaries\n\t at   work  ",
-            expectedTitle: "Boundaries at work",
-            expectedError: nil
+            expected: .success("Boundaries at work")
         ),
         ValidationCase(
             name: "accepts exact max length boundary",
             raw: String(repeating: "a", count: AskMyNotesThreadTitle.maxLength),
-            expectedTitle: String(repeating: "a", count: AskMyNotesThreadTitle.maxLength),
-            expectedError: nil
+            expected: .success(String(repeating: "a", count: AskMyNotesThreadTitle.maxLength))
         ),
         ValidationCase(
             name: "accepts multi-scalar emoji within unicode scalar budget",
             raw: String(repeating: "👨‍👩‍👧‍👦", count: 11),
-            expectedTitle: String(repeating: "👨‍👩‍👧‍👦", count: 11),
-            expectedError: nil
+            expected: .success(String(repeating: "👨‍👩‍👧‍👦", count: 11))
         ),
         ValidationCase(
             name: "rejects multi-scalar emoji exceeding unicode scalar budget",
             raw: String(repeating: "👨‍👩‍👧‍👦", count: 12),
-            expectedTitle: nil,
-            expectedError: .tooLong(max: AskMyNotesThreadTitle.maxLength)
+            expected: .failure(.tooLong(max: AskMyNotesThreadTitle.maxLength))
         ),
         ValidationCase(
             name: "rejects empty or whitespace-only title",
             raw: " \n\t ",
-            expectedTitle: nil,
-            expectedError: .empty
+            expected: .failure(.empty)
         ),
         ValidationCase(
             name: "rejects title exceeding max length",
             raw: String(repeating: "a", count: AskMyNotesThreadTitle.maxLength + 1),
-            expectedTitle: nil,
-            expectedError: .tooLong(max: AskMyNotesThreadTitle.maxLength)
+            expected: .failure(.tooLong(max: AskMyNotesThreadTitle.maxLength))
         ),
     ])
-    func validatesThreadTitle(_ testCase: ValidationCase) {
-        let result = AskMyNotesThreadTitle.validate(testCase.raw)
-        switch (result, testCase.expectedError) {
-        case let (.success(clean), nil):
-            #expect(clean == testCase.expectedTitle)
-        case let (.failure(error), expected?):
-            #expect(error == expected)
-        default:
-            Issue.record("Unexpected validation outcome for \(testCase.name): \(result)")
-        }
+    func `Validates thread title`(_ testCase: ValidationCase) {
+        #expect(AskMyNotesThreadTitle.validate(testCase.raw) == testCase.expected)
     }
 
     struct DefaultTitleCase: Sendable, CustomTestStringConvertible {
@@ -93,25 +78,20 @@ struct AskMyNotesThreadTitleTests {
             question: String(repeating: "x", count: 95),
             expected: String(repeating: "x", count: AskMyNotesThreadTitle.maxLength - 3) + "..."
         ),
+        DefaultTitleCase(
+            name: "clips multi-scalar emoji without splitting grapheme clusters",
+            question: String(repeating: "👨‍👩‍👧‍👦", count: 15),
+            expected: String(repeating: "👨‍👩‍👧‍👦", count: 11) + "..."
+        ),
     ])
-    func derivesDefaultTitle(_ testCase: DefaultTitleCase) {
+    func `Derives default thread title`(_ testCase: DefaultTitleCase) {
         let actual = AskMyNotesThreadTitle.defaultTitle(from: testCase.question)
         #expect(actual == testCase.expected)
         #expect(actual.unicodeScalars.count <= AskMyNotesThreadTitle.maxLength)
     }
 
     @Test
-    func clipsEmojiQuestionWithoutSplittingGraphemeClustersOrExceedingBudget() {
-        let familyEmoji = "👨‍👩‍👧‍👦"
-        let question = String(repeating: familyEmoji, count: 15)
-        let actual = AskMyNotesThreadTitle.defaultTitle(from: question)
-
-        #expect(actual == String(repeating: familyEmoji, count: 11) + "...")
-        #expect(actual.unicodeScalars.count == AskMyNotesThreadTitle.maxLength)
-    }
-
-    @Test
-    func derivesDeterministicValidNonNilUUIDForLegacyBookAdoption() {
+    func `Derives deterministic valid UUIDv5 for legacy chat adoption`() {
         let bookA = "01950000-0000-7000-8000-000000000101"
         let bookB = "01950000-0000-7000-8000-000000000102"
 

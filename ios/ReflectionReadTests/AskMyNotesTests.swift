@@ -576,4 +576,96 @@ struct AskMyNotesTests {
         )
         #expect(threadBHistory == [StatelessChatTurnInput(role: .user, content: "Topic B Q")])
     }
+
+    @Test
+    func `Scopes thread messages with chronological order and tombstone cutoff`() {
+        let baseDate = Date(timeIntervalSince1970: 1_800_000_000)
+        let activeThread = LocalAskNoteThread(
+            id: "t-active",
+            userBookID: "book-1",
+            title: "Active",
+            createdAt: baseDate,
+            updatedAt: baseDate.addingTimeInterval(20)
+        )
+        let tombstonedThread = LocalAskNoteThread(
+            id: "t-deleted",
+            userBookID: "book-1",
+            title: "Deleted",
+            createdAt: baseDate,
+            updatedAt: baseDate.addingTimeInterval(60),
+            deletedAt: baseDate.addingTimeInterval(50)
+        )
+        let messages = [
+            LocalAskNoteMessage(
+                id: "m-active-2",
+                userBookID: "book-1",
+                threadID: "t-active",
+                role: .assistant,
+                text: "Second active",
+                createdAt: baseDate.addingTimeInterval(20),
+                updatedAt: baseDate.addingTimeInterval(20)
+            ),
+            LocalAskNoteMessage(
+                id: "m-active-1",
+                userBookID: "book-1",
+                threadID: "t-active",
+                role: .user,
+                text: "First active",
+                createdAt: baseDate.addingTimeInterval(10),
+                updatedAt: baseDate.addingTimeInterval(10)
+            ),
+            LocalAskNoteMessage(
+                id: "m-active-deleted",
+                userBookID: "book-1",
+                threadID: "t-active",
+                role: .user,
+                text: "Soft-deleted",
+                createdAt: baseDate.addingTimeInterval(15),
+                updatedAt: baseDate.addingTimeInterval(15),
+                deletedAt: baseDate.addingTimeInterval(25)
+            ),
+            LocalAskNoteMessage(
+                id: "m-legacy",
+                userBookID: "book-1",
+                threadID: nil,
+                role: .user,
+                text: "Legacy message",
+                createdAt: baseDate.addingTimeInterval(5),
+                updatedAt: baseDate.addingTimeInterval(5)
+            ),
+            LocalAskNoteMessage(
+                id: "m-pre-tombstone",
+                userBookID: "book-1",
+                threadID: "t-deleted",
+                role: .user,
+                text: "Before tombstone",
+                createdAt: baseDate.addingTimeInterval(30),
+                updatedAt: baseDate.addingTimeInterval(50)
+            ),
+            LocalAskNoteMessage(
+                id: "m-post-tombstone",
+                userBookID: "book-1",
+                threadID: "t-deleted",
+                role: .user,
+                text: "After tombstone",
+                createdAt: baseDate.addingTimeInterval(70),
+                updatedAt: baseDate.addingTimeInterval(70)
+            ),
+        ]
+
+        let threads = [activeThread, tombstonedThread]
+        #expect(
+            AskMyNotesThreadListBuilder.messages(for: .thread(id: "t-active"), threads: threads, messages: messages)
+                .map(\.id) == ["m-active-1", "m-active-2"]
+        )
+        #expect(
+            AskMyNotesThreadListBuilder.messages(for: .thread(id: "t-deleted"), threads: threads, messages: messages)
+                .map(\.id) == ["m-post-tombstone"]
+        )
+        #expect(
+            AskMyNotesThreadListBuilder.messages(for: .legacy, threads: threads, messages: messages).map(\.id) == [
+                "m-legacy"
+            ]
+        )
+    }
 }

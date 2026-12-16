@@ -789,7 +789,7 @@ struct BookDetailView: View {
         let savedChatCount = bookAskThreads.count + (bookLegacyAskMessages.isEmpty ? 0 : 1)
         let hasHistory = savedChatCount > 0
         if isReadOnly {
-            return savedChatCount == 1 ? "View saved chat offline" : "View \(savedChatCount) saved chats offline"
+            return "View ^[\(savedChatCount) saved chat](inflect: true) offline"
         }
         if !hasAIConsent {
             return hasHistory
@@ -802,7 +802,7 @@ struct BookDetailView: View {
                 : "Save a note first to ask questions."
         }
         if hasHistory {
-            return savedChatCount == 1 ? "1 saved chat" : "\(savedChatCount) saved chats"
+            return "^[\(savedChatCount) saved chat](inflect: true)"
         }
         return "Ask questions across your saved thoughts"
     }

@@ -627,9 +627,21 @@ extension SyncEngine {
             )
         }
         if isTombstone, existing == nil {
+            let effectiveDeletedAt = deletedAt ?? envelope.updatedAt
+            let placeholder = LocalAskNoteThread(
+                id: record.recordID,
+                userBookID: "",
+                title: "",
+                createdAt: effectiveDeletedAt,
+                updatedAt: envelope.updatedAt,
+                deletedAt: effectiveDeletedAt,
+                syncSeq: record.syncSeq,
+                recordVersion: Int64(record.version)
+            )
+            modelContext.insert(placeholder)
             try cascadeDeleteAskNoteMessages(
                 forThreadID: record.recordID,
-                deletedAt: deletedAt ?? envelope.updatedAt,
+                deletedAt: effectiveDeletedAt,
                 updatedAt: envelope.updatedAt
             )
         }
@@ -663,9 +675,11 @@ extension SyncEngine {
         deletedAt: Date?,
         updatedAt: Date
     ) throws(APIError) {
-        for message in try fetchAskNoteMessages(forThreadID: threadID) where message.deletedAt == nil {
-            message.deletedAt = deletedAt ?? updatedAt
-            message.updatedAt = updatedAt
+        let cutoff = deletedAt ?? updatedAt
+        for message in try fetchAskNoteMessages(forThreadID: threadID)
+        where message.deletedAt == nil && message.updatedAt <= cutoff {
+            message.deletedAt = cutoff
+            message.updatedAt = max(message.updatedAt, updatedAt)
             try prunePendingOutbox(entityType: .askNoteMessage, entityID: message.id)
         }
     }
@@ -713,7 +727,18 @@ extension SyncEngine {
         message.insufficientNotes = payload.insufficientNotes
         message.createdAt = payload.createdAt
         message.updatedAt = envelope.updatedAt
-        message.deletedAt = nil
+        if let threadID = payload.threadID, let parentThread = try fetchAskNoteThread(id: threadID) {
+            if parentThread.userBookID.isEmpty {
+                parentThread.userBookID = payload.userBookID
+            }
+            if let threadDeletedAt = parentThread.deletedAt, envelope.updatedAt <= threadDeletedAt {
+                message.deletedAt = threadDeletedAt
+            } else {
+                message.deletedAt = nil
+            }
+        } else {
+            message.deletedAt = nil
+        }
         message.recordVersion = max(message.recordVersion, Int64(record.version))
         message.syncSeq = max(message.syncSeq, record.syncSeq)
     }

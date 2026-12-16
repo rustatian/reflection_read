@@ -1001,4 +1001,185 @@ struct DeltaSyncMergeTests {
         let cascaded = try #require(messages.first(where: { $0.id == msgCascadedDelete }))
         #expect(cascaded.deletedAt != nil)
     }
+
+    @Test("Out-of-order thread tombstones block older messages without suppressing strictly newer messages")
+    func outOfOrderThreadTombstonePlaceholderMerge() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookA = "01950000-0000-7000-8000-000000000860"
+        let bookB = "01950000-0000-7000-8000-000000000861"
+        let threadA = "01950000-0000-7000-8000-000000000862"
+        let threadB = "01950000-0000-7000-8000-000000000863"
+        let msgOlderThanTombstone = "01950000-0000-7000-8000-000000000864"
+        let msgPostTombstone = "01950000-0000-7000-8000-000000000865"
+        let msgExistingPreTombstoneB = "01950000-0000-7000-8000-000000000866"
+        let msgExistingPostTombstoneB = "01950000-0000-7000-8000-000000000867"
+
+        let preTime = Self.baseTime.addingTimeInterval(20)
+        let tombstoneTime = Self.baseTime.addingTimeInterval(50)
+        let postTime = Self.baseTime.addingTimeInterval(90)
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookA, title: "Book A", author: "Author A", updatedAt: Self.baseTime))
+        seedContext.insert(LocalBook(id: bookB, title: "Book B", author: "Author B", updatedAt: Self.baseTime))
+        seedContext.insert(
+            LocalAskNoteThread(
+                id: threadB,
+                userBookID: bookB,
+                title: "Thread B",
+                createdAt: preTime,
+                updatedAt: preTime
+            )
+        )
+        seedContext.insert(
+            LocalAskNoteMessage(
+                id: msgExistingPreTombstoneB,
+                userBookID: bookB,
+                threadID: threadB,
+                role: .user,
+                text: "Older message on B",
+                createdAt: preTime,
+                updatedAt: preTime
+            )
+        )
+        seedContext.insert(
+            LocalAskNoteMessage(
+                id: msgExistingPostTombstoneB,
+                userBookID: bookB,
+                threadID: threadB,
+                role: .user,
+                text: "Post-tombstone message on B",
+                createdAt: postTime,
+                updatedAt: postTime
+            )
+        )
+        try seedContext.save()
+
+        let tombstoneThreadA = try Self.encrypt(
+            EncryptedRecordEnvelope.tombstone(entityType: .askNoteThread, deletedAt: tombstoneTime),
+            recordID: threadA,
+            version: 2,
+            syncSeq: 601,
+            deletedAt: tombstoneTime
+        )
+        let tombstoneThreadB = try Self.encrypt(
+            EncryptedRecordEnvelope.tombstone(entityType: .askNoteThread, deletedAt: tombstoneTime),
+            recordID: threadB,
+            version: 2,
+            syncSeq: 602,
+            deletedAt: tombstoneTime
+        )
+        let remoteOlderMsgA = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .askNoteMessage,
+                updatedAt: preTime,
+                payload: .askNoteMessage(
+                    AskNoteMessageRecordPayload(
+                        id: msgOlderThanTombstone,
+                        userBookID: bookA,
+                        threadID: threadA,
+                        roleRaw: ChatRoleValue.user.rawValue,
+                        text: "Stale question before delete",
+                        createdAt: preTime
+                    )
+                )
+            ),
+            recordID: msgOlderThanTombstone,
+            version: 1,
+            syncSeq: 603
+        )
+        let remoteNewerMsgA = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .askNoteMessage,
+                updatedAt: postTime,
+                payload: .askNoteMessage(
+                    AskNoteMessageRecordPayload(
+                        id: msgPostTombstone,
+                        userBookID: bookA,
+                        threadID: threadA,
+                        roleRaw: ChatRoleValue.user.rawValue,
+                        text: "Follow-up after remote delete",
+                        createdAt: postTime
+                    )
+                )
+            ),
+            recordID: msgPostTombstone,
+            version: 2,
+            syncSeq: 604
+        )
+
+        let apiClient = FakeAPIClient(
+            pullRecordsHandler: { cursor, _ in
+                if cursor < 602 {
+                    return PullRecordsPageDTO(
+                        nextCursor: 602,
+                        hasMore: false,
+                        serverTime: tombstoneTime,
+                        records: [tombstoneThreadA, tombstoneThreadB]
+                    )
+                }
+                return PullRecordsPageDTO(
+                    nextCursor: 604,
+                    hasMore: false,
+                    serverTime: postTime,
+                    records: [remoteOlderMsgA, remoteNewerMsgA]
+                )
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { postTime }
+        )
+
+        let firstSync = try await engine.syncNow(ignoreBackoff: true)
+        #expect(firstSync.finalCursor == 602)
+
+        let midContext = ModelContext(container)
+        let placeholderThreadA = try #require(
+            try midContext.fetch(FetchDescriptor<LocalAskNoteThread>()).first { $0.id == threadA }
+        )
+        #expect(placeholderThreadA.deletedAt == tombstoneTime)
+        #expect(placeholderThreadA.userBookID.isEmpty)
+
+        let midMessagesB = try midContext.fetch(FetchDescriptor<LocalAskNoteMessage>())
+        #expect(midMessagesB.first { $0.id == msgExistingPreTombstoneB }?.deletedAt == tombstoneTime)
+        #expect(midMessagesB.first { $0.id == msgExistingPostTombstoneB }?.deletedAt == nil)
+
+        let secondSync = try await engine.syncNow(ignoreBackoff: true)
+        #expect(secondSync.finalCursor == 604)
+
+        let finalContext = ModelContext(container)
+        let finalMessages = try finalContext.fetch(FetchDescriptor<LocalAskNoteMessage>())
+        #expect(finalMessages.first { $0.id == msgOlderThanTombstone }?.deletedAt == tombstoneTime)
+        #expect(finalMessages.first { $0.id == msgPostTombstone }?.deletedAt == nil)
+
+        let updatedThreadA = try #require(
+            try finalContext.fetch(FetchDescriptor<LocalAskNoteThread>()).first { $0.id == threadA }
+        )
+        #expect(updatedThreadA.userBookID == bookA)
+        #expect(updatedThreadA.deletedAt == tombstoneTime)
+
+        // Wrong book still fails closed while owning book can rename a post-tombstone chat.
+        await #expect(throws: APIError.notFound("Chat not found locally.")) {
+            _ = try await engine.renameAskBookNotesThreadLocally(
+                userBookID: bookB,
+                threadID: threadA,
+                title: "Cross-book steal"
+            )
+        }
+        let revivedID = try await engine.renameAskBookNotesThreadLocally(
+            userBookID: bookA,
+            threadID: threadA,
+            title: "Revived thread"
+        )
+        #expect(revivedID == threadA)
+
+        let revivedThread = try #require(
+            try ModelContext(container).fetch(FetchDescriptor<LocalAskNoteThread>()).first { $0.id == threadA }
+        )
+        #expect(revivedThread.deletedAt == nil)
+        #expect(revivedThread.title == "Revived thread")
+    }
 }
