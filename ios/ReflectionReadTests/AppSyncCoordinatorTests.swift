@@ -1278,7 +1278,7 @@ struct AppSyncCoordinatorTests {
     }
 
     @Test
-    func askBookNotesScopesToBookExcludesEmptyAndDeletedAndWritesNoOutbox() async throws {
+    func `Ask Book Notes scopes notes to book and persists exchange`() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let targetBookID = "01950000-0000-7000-8000-0000000009c1"
         let otherBookID = "01950000-0000-7000-8000-0000000009c2"
@@ -1356,15 +1356,39 @@ struct AppSyncCoordinatorTests {
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
 
-        let result = try await coordinator.askBookNotes(
+        let questionID = "01950000-0000-7000-8000-0000000009e0"
+        let questionTime = Date(timeIntervalSince1970: 1_800_000_500)
+        let exchange = try await coordinator.askBookNotes(
             userBookID: targetBookID,
             question: "  What did I say about boundaries?  ",
+            questionMessageID: questionID,
+            questionCreatedAt: questionTime,
             history: [StatelessChatTurnInput(role: .user, content: "Main theme?")]
         )
 
-        #expect(result.answer == "Your notes emphasize healthy boundaries for sustainable giving.")
-        #expect(result.relatedNoteIDs == [noteNewerID])
-        #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) == 0)
+        #expect(exchange.questionMessageID == questionID)
+        #expect(exchange.question == "What did I say about boundaries?")
+        #expect(exchange.answerCreatedAt > exchange.questionCreatedAt)
+        #expect(exchange.result.answer == "Your notes emphasize healthy boundaries for sustainable giving.")
+        #expect(exchange.result.relatedNoteIDs == [noteNewerID])
+
+        let savedMessages = try container.mainContext.fetch(
+            FetchDescriptor<LocalAskNoteMessage>(sortBy: [SortDescriptor(\.createdAt, order: .forward)])
+        )
+        try #require(savedMessages.count == 2)
+        #expect(savedMessages[0].id == questionID)
+        #expect(savedMessages[0].userBookID == targetBookID)
+        #expect(savedMessages[0].role == .user)
+        #expect(savedMessages[0].text == "What did I say about boundaries?")
+        #expect(savedMessages[1].id == exchange.answerMessageID)
+        #expect(savedMessages[1].userBookID == targetBookID)
+        #expect(savedMessages[1].role == .assistant)
+        #expect(savedMessages[1].relatedNoteIDs == [noteNewerID])
+        #expect(savedMessages[1].directQuotes == exchange.result.directQuotes)
+
+        let outboxEntries = try container.mainContext.fetch(FetchDescriptor<LocalOutboxEntry>())
+        #expect(outboxEntries.count == 2)
+        #expect(outboxEntries.allSatisfy { $0.entityType == .askNoteMessage })
 
         let sentInput = try #require(await recorder.lastAskNotesInput)
         #expect(sentInput.bookTitle == "Give and Take")
@@ -1372,6 +1396,139 @@ struct AppSyncCoordinatorTests {
         #expect(sentInput.question == "What did I say about boundaries?")
         #expect(sentInput.notes.map(\.id) == [noteOlderID, noteNewerID])
         #expect(sentInput.history == [StatelessChatTurnInput(role: .user, content: "Main theme?")])
+    }
+
+    @Test
+    func `Ask Book Notes isolates book histories and clears per book`() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookA = "01950000-0000-7000-8000-0000000009a1"
+        let bookB = "01950000-0000-7000-8000-0000000009a2"
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookA, title: "Give and Take", author: "Adam Grant"))
+        seedContext.insert(LocalBook(id: bookB, title: "Deep Work", author: "Cal Newport"))
+        seedContext.insert(
+            LocalNote(
+                id: "01950000-0000-7000-8000-0000000009b1",
+                userBookID: bookA,
+                kind: .text,
+                content: "Boundaries sustain generosity.",
+                transcriptionStatus: .ready
+            )
+        )
+        seedContext.insert(
+            LocalNote(
+                id: "01950000-0000-7000-8000-0000000009b2",
+                userBookID: bookB,
+                kind: .text,
+                content: "Deep focus blocks shallow distractions.",
+                transcriptionStatus: .ready
+            )
+        )
+        try seedContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-ask-books-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let recorder = RecordingSyncAndAiClient()
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            aiClient: recorder,
+            mediaClient: AppStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        _ = try await coordinator.askBookNotes(userBookID: bookA, question: "Question on A")
+        _ = try await coordinator.askBookNotes(userBookID: bookB, question: "Question on B")
+
+        let activeMessagesBefore = try container.mainContext.fetch(
+            FetchDescriptor<LocalAskNoteMessage>(predicate: #Predicate { $0.deletedAt == nil })
+        )
+        try #require(activeMessagesBefore.count(where: { $0.userBookID == bookA }) == 2)
+        try #require(activeMessagesBefore.count(where: { $0.userBookID == bookB }) == 2)
+
+        try await coordinator.clearAskBookNotesHistory(userBookID: bookA)
+
+        let activeMessagesAfter = try container.mainContext.fetch(
+            FetchDescriptor<LocalAskNoteMessage>(predicate: #Predicate { $0.deletedAt == nil })
+        )
+        #expect(activeMessagesAfter.count(where: { $0.userBookID == bookA }) == 0)
+        #expect(activeMessagesAfter.count(where: { $0.userBookID == bookB }) == 2)
+    }
+
+    @Test
+    func `Ask Book Notes skips persistence on AI error or session switch`() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-0000000009a5"
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Give and Take", author: "Adam Grant"))
+        seedContext.insert(
+            LocalNote(
+                id: "01950000-0000-7000-8000-0000000009b5",
+                userBookID: bookID,
+                kind: .text,
+                content: "Boundaries sustain generosity.",
+                transcriptionStatus: .ready
+            )
+        )
+        try seedContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-ask-fail-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let failingClient = RecordingSyncAndAiClient(askNotesHandler: { _ throws(APIError) in
+            throw .unavailable("Upstream temporary outage")
+        })
+        let failingCoordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: failingClient,
+            aiClient: failingClient,
+            mediaClient: AppStubMediaClient(),
+            initialUserID: Self.testUserID,
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        await #expect(throws: APIError.unavailable("Upstream temporary outage")) {
+            _ = try await failingCoordinator.askBookNotes(userBookID: bookID, question: "Transient failure?")
+        }
+        try #require(container.mainContext.fetchCount(FetchDescriptor<LocalAskNoteMessage>()) == 0)
+        try #require(container.mainContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) == 0)
+
+        let gate = TestAsyncGate()
+        let switchingClient = RecordingSyncAndAiClient(askNotesHandler: { input throws(APIError) in
+            await gate.signalStartedAndWaitToResume()
+            return AskBookNotesResult(
+                answer: "Delayed reply for \(input.question)",
+                directQuotes: [],
+                relatedNoteIDs: [],
+                insufficientNotes: false
+            )
+        })
+        let switchingCoordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: switchingClient,
+            aiClient: switchingClient,
+            mediaClient: AppStubMediaClient(),
+            initialUserID: Self.testUserID,
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        let inFlight = Task {
+            try await switchingCoordinator.askBookNotes(userBookID: bookID, question: "Session switch?")
+        }
+        await gate.waitUntilStarted()
+        switchingCoordinator.setActiveUserID("01950000-0000-7000-8000-000000000002")
+        await gate.resume()
+
+        await #expect(throws: APIError.cancelled) {
+            _ = try await inFlight.value
+        }
+        #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalAskNoteMessage>()) == 0)
     }
 
     @Test
@@ -1494,6 +1651,7 @@ struct AppSyncCoordinatorTests {
         let readContext = ModelContext(container)
         #expect(try readContext.fetchCount(FetchDescriptor<LocalBook>()) == 0)
         #expect(try readContext.fetchCount(FetchDescriptor<LocalNote>()) == 0)
+        #expect(try readContext.fetchCount(FetchDescriptor<LocalAskNoteMessage>()) == 0)
     }
 
     @Test

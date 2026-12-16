@@ -70,6 +70,25 @@ struct LocalDataExportBuilderTests {
             createdAt: fixedDate,
             updatedAt: fixedDate
         )
+        let askQuestion = LocalAskNoteMessage(
+            id: "ask-1",
+            userBookID: "book-1",
+            role: .user,
+            text: "Jak działa reguła dwóch minut?",
+            createdAt: fixedDate,
+            updatedAt: fixedDate
+        )
+        let askAnswer = LocalAskNoteMessage(
+            id: "ask-2",
+            userBookID: "book-1",
+            role: .assistant,
+            text: "Twoje notatki wskazują na codzienne małe kroki.",
+            directQuotes: [AskBookNotesQuote(noteID: "note-1", quote: "Reguła dwóch minut działa codziennie.")],
+            relatedNoteIDs: ["note-1"],
+            insufficientNotes: false,
+            createdAt: fixedDate.addingTimeInterval(1),
+            updatedAt: fixedDate.addingTimeInterval(1)
+        )
         let reflection = LocalReflection(
             id: "ref-1",
             userBookID: "book-1",
@@ -109,6 +128,8 @@ struct LocalDataExportBuilderTests {
         context.insert(book)
         context.insert(note)
         context.insert(quote)
+        context.insert(askQuestion)
+        context.insert(askAnswer)
         context.insert(reflection)
         context.insert(action)
         context.insert(insight)
@@ -147,6 +168,18 @@ struct LocalDataExportBuilderTests {
         #expect(exportedQuotes[0]["text"] as? String == "Nawyki są procentem składanym samodoskonalenia.")
         #expect(exportedQuotes[0]["location"] as? String == "p. 16")
         #expect(exportedQuotes[0]["note"] as? String == "Ulubione zdanie z rozdziału 1")
+
+        let exportedAskMessages = try #require(decoded["ask_note_messages"] as? [[String: Any]])
+        try #require(exportedAskMessages.count == 2)
+        #expect(exportedAskMessages[0]["role"] as? String == "user")
+        #expect(exportedAskMessages[0]["text"] as? String == "Jak działa reguła dwóch minut?")
+        #expect(exportedAskMessages[1]["role"] as? String == "assistant")
+        #expect(exportedAskMessages[1]["related_note_ids"] as? [String] == ["note-1"])
+        #expect(exportedAskMessages[1]["insufficient_notes"] as? Bool == false)
+        let exportedDirectQuotes = try #require(exportedAskMessages[1]["direct_quotes"] as? [[String: Any]])
+        try #require(exportedDirectQuotes.count == 1)
+        #expect(exportedDirectQuotes[0]["note_id"] as? String == "note-1")
+        #expect(exportedDirectQuotes[0]["quote"] as? String == "Reguła dwóch minut działa codziennie.")
 
         let exportedReflections = try #require(decoded["reflections"] as? [[String: Any]])
         #expect(exportedReflections.count == 1)

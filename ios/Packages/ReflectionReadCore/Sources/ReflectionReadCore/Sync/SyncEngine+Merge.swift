@@ -116,6 +116,16 @@ extension SyncEngine {
             )
             return nil
 
+        case .askNoteMessage:
+            try applyRemoteAskNoteMessageEnvelope(
+                envelope,
+                record: record,
+                isTombstone: isTombstone,
+                deletedAt: effectiveDeletedAt,
+                pendingEntityKeys: pendingEntityKeys
+            )
+            return nil
+
         case .reflection:
             try applyRemoteReflectionEnvelope(
                 envelope,
@@ -283,7 +293,7 @@ extension SyncEngine {
                 pathToDelete = profile.avatarLocalPath
                 profile.avatarLocalPath = nil
             }
-        case .quote, .reflection, .action, .insightSnapshot, .skill:
+        case .quote, .askNoteMessage, .reflection, .action, .insightSnapshot, .skill:
             break
         }
         if let pathToDelete, !pathToDelete.isEmpty {
@@ -338,6 +348,11 @@ extension SyncEngine {
                 quote.deletedAt = book.deletedAt
                 quote.updatedAt = envelope.updatedAt
                 try prunePendingOutbox(entityType: .quote, entityID: quote.id)
+            }
+            for askMessage in try fetchAskNoteMessages(forBookID: record.recordID) where askMessage.deletedAt == nil {
+                askMessage.deletedAt = book.deletedAt
+                askMessage.updatedAt = envelope.updatedAt
+                try prunePendingOutbox(entityType: .askNoteMessage, entityID: askMessage.id)
             }
         }
         guard case let .apply(existingBook) = decision, case let .book(payload) = envelope.payload else {
@@ -571,6 +586,52 @@ extension SyncEngine {
         quote.deletedAt = nil
         quote.recordVersion = max(quote.recordVersion, Int64(record.version))
         quote.syncSeq = max(quote.syncSeq, record.syncSeq)
+    }
+
+    private func applyRemoteAskNoteMessageEnvelope(
+        _ envelope: EncryptedRecordEnvelope,
+        record: EncryptedRecordDTO,
+        isTombstone: Bool,
+        deletedAt: Date?,
+        pendingEntityKeys: Set<String>
+    ) throws(APIError) {
+        let decision = try prepareRemoteMerge(
+            existing: try fetchAskNoteMessage(id: record.recordID),
+            entityType: .askNoteMessage,
+            record: record,
+            envelope: envelope,
+            isTombstone: isTombstone,
+            deletedAt: deletedAt,
+            pendingEntityKeys: pendingEntityKeys
+        )
+        guard case let .apply(existing) = decision, case let .askNoteMessage(payload) = envelope.payload else {
+            return
+        }
+
+        let message =
+            existing
+            ?? {
+                let inserted = LocalAskNoteMessage(
+                    id: payload.id,
+                    userBookID: payload.userBookID,
+                    role: ChatRoleValue(rawValue: payload.roleRaw) ?? .assistant,
+                    text: payload.text
+                )
+                modelContext.insert(inserted)
+                return inserted
+            }()
+
+        message.userBookID = payload.userBookID
+        message.roleRaw = payload.roleRaw
+        message.text = payload.text
+        message.directQuotes = payload.directQuotes
+        message.relatedNoteIDs = payload.relatedNoteIDs
+        message.insufficientNotes = payload.insufficientNotes
+        message.createdAt = payload.createdAt
+        message.updatedAt = envelope.updatedAt
+        message.deletedAt = nil
+        message.recordVersion = max(message.recordVersion, Int64(record.version))
+        message.syncSeq = max(message.syncSeq, record.syncSeq)
     }
 
     private func applyRemoteInsightSnapshotEnvelope(
@@ -893,6 +954,30 @@ extension SyncEngine {
         let descriptor = FetchDescriptor<LocalQuote>(predicate: #Predicate { $0.userBookID == targetBookID })
         do { return try modelContext.fetch(descriptor) } catch {
             throw .localStorageFailed("Could not fetch book quotes.")
+        }
+    }
+
+    func fetchAllAskNoteMessages() throws(APIError) -> [LocalAskNoteMessage] {
+        do { return try modelContext.fetch(FetchDescriptor<LocalAskNoteMessage>()) } catch {
+            throw .localStorageFailed("Could not fetch Ask My Notes history.")
+        }
+    }
+
+    func fetchAskNoteMessage(id: String) throws(APIError) -> LocalAskNoteMessage? {
+        let targetID = id
+        let descriptor = FetchDescriptor<LocalAskNoteMessage>(predicate: #Predicate { $0.id == targetID })
+        do { return try modelContext.fetch(descriptor).first } catch {
+            throw .localStorageFailed("Could not fetch Ask My Notes message.")
+        }
+    }
+
+    func fetchAskNoteMessages(forBookID bookID: String) throws(APIError) -> [LocalAskNoteMessage] {
+        let targetBookID = bookID
+        let descriptor = FetchDescriptor<LocalAskNoteMessage>(
+            predicate: #Predicate { $0.userBookID == targetBookID }
+        )
+        do { return try modelContext.fetch(descriptor) } catch {
+            throw .localStorageFailed("Could not fetch book Ask My Notes history.")
         }
     }
 

@@ -21,6 +21,9 @@ struct E2EEOpacityTests {
         let sentinelInsight = "PrivateReadingInsight_2b5e"
         let sentinelQuote = "ConfidentialQuoteText_9d3a"
         let sentinelQuoteNote = "ConfidentialQuoteNote_4c1f"
+        let sentinelAskQuestion = "ConfidentialAskQuestion_8a2d"
+        let sentinelAskAnswer = "ConfidentialAskAnswer_6f1c"
+        let sentinelAskQuote = "ConfidentialAskQuote_3e9b"
         let sentinelAudioBody = "SecretVoiceBytes_5a8e"
 
         // Realistic ISO BMFF .m4a and JPEG JFIF magic headers + sentinel bodies.
@@ -76,6 +79,8 @@ struct E2EEOpacityTests {
         let textNoteID = "01950000-0000-7000-8000-000000000902"
         let voiceNoteID = "01950000-0000-7000-8000-000000000903"
         let quoteID = "01950000-0000-7000-8000-000000000904"
+        let askQuestionID = "01950000-0000-7000-8000-000000000905"
+        let askAnswerID = "01950000-0000-7000-8000-000000000906"
 
         try await deviceAEngine.updateProfileLocally(
             UpdateMeMutation(
@@ -127,10 +132,26 @@ struct E2EEOpacityTests {
                 createdAt: Self.fixedNow
             )
         )
+        try await deviceAEngine.saveAskBookNotesExchangeLocally(
+            SaveAskBookNotesExchangeMutation(
+                userBookID: bookID,
+                questionMessageID: askQuestionID,
+                question: sentinelAskQuestion,
+                questionCreatedAt: Self.fixedNow,
+                answerMessageID: askAnswerID,
+                result: AskBookNotesResult(
+                    answer: sentinelAskAnswer,
+                    directQuotes: [AskBookNotesQuote(noteID: textNoteID, quote: sentinelAskQuote)],
+                    relatedNoteIDs: [textNoteID],
+                    insufficientNotes: false
+                ),
+                answerCreatedAt: Self.fixedNow.addingTimeInterval(1)
+            )
+        )
 
         let pushReport = try await deviceAEngine.syncNow(ignoreBackoff: true)
         #expect(pushReport.pendingOutboxCount == 0)
-        #expect(pushReport.flushedCount >= 10)
+        #expect(pushReport.flushedCount >= 12)
 
         let forbiddenPayloads: [Data] = [
             Data(sentinelTitle.utf8),
@@ -143,6 +164,9 @@ struct E2EEOpacityTests {
             Data(sentinelInsight.utf8),
             Data(sentinelQuote.utf8),
             Data(sentinelQuoteNote.utf8),
+            Data(sentinelAskQuestion.utf8),
+            Data(sentinelAskAnswer.utf8),
+            Data(sentinelAskQuote.utf8),
             Data(sentinelAudioBody.utf8),
             Data("ftypM4A".utf8),
             Data("JFIF".utf8),
@@ -245,6 +269,16 @@ struct E2EEOpacityTests {
         #expect(restoredQuote.text == sentinelQuote)
         #expect(restoredQuote.location == "p. 88")
         #expect(restoredQuote.note == sentinelQuoteNote)
+
+        let restoredAskMessages = try readContext.fetch(FetchDescriptor<LocalAskNoteMessage>())
+        let restoredAskQuestion = try #require(restoredAskMessages.first(where: { $0.id == askQuestionID }))
+        #expect(restoredAskQuestion.role == .user)
+        #expect(restoredAskQuestion.text == sentinelAskQuestion)
+        let restoredAskAnswer = try #require(restoredAskMessages.first(where: { $0.id == askAnswerID }))
+        #expect(restoredAskAnswer.role == .assistant)
+        #expect(restoredAskAnswer.text == sentinelAskAnswer)
+        #expect(restoredAskAnswer.directQuotes == [AskBookNotesQuote(noteID: textNoteID, quote: sentinelAskQuote)])
+        #expect(restoredAskAnswer.relatedNoteIDs == [textNoteID])
 
         let restoredProfile = try #require(try readContext.fetch(FetchDescriptor<LocalReaderProfile>()).first)
         #expect(restoredProfile.displayName == sentinelProfileName)

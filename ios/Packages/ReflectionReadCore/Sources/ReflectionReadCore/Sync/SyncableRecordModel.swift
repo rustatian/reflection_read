@@ -14,6 +14,7 @@ protocol SyncableRecordModel: SyncVersionedModel {
 extension LocalBook: SyncableRecordModel {}
 extension LocalNote: SyncableRecordModel {}
 extension LocalQuote: SyncableRecordModel {}
+extension LocalAskNoteMessage: SyncableRecordModel {}
 extension LocalReflection: SyncableRecordModel {}
 extension LocalReflectionAction: SyncableRecordModel {}
 extension LocalInsightSnapshot: SyncableRecordModel {}

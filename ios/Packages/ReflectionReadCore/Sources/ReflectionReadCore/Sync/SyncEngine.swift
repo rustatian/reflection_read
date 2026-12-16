@@ -251,6 +251,15 @@ public actor SyncEngine {
             try softDeleteAndEnqueueRecord(quote, entityType: .quote, recordID: quote.id, timestamp: timestamp)
         }
 
+        for askMessage in try fetchAskNoteMessages(forBookID: bookID) where askMessage.deletedAt == nil {
+            try softDeleteAndEnqueueRecord(
+                askMessage,
+                entityType: .askNoteMessage,
+                recordID: askMessage.id,
+                timestamp: timestamp
+            )
+        }
+
         try softDeleteAndEnqueueRecord(existingBook, entityType: .book, recordID: bookID, timestamp: timestamp)
         try saveContext()
 
@@ -523,6 +532,79 @@ public actor SyncEngine {
         let timestamp = now()
         let existingQuote = try fetchQuote(id: quoteID)
         try softDeleteAndEnqueueRecord(existingQuote, entityType: .quote, recordID: quoteID, timestamp: timestamp)
+        try saveContext()
+    }
+
+    @discardableResult
+    public func saveAskBookNotesExchangeLocally(
+        _ mutation: SaveAskBookNotesExchangeMutation
+    ) throws(APIError) -> SavedAskBookNotesExchange {
+        guard let book = try fetchBook(id: mutation.userBookID), book.deletedAt == nil else {
+            throw .notFound("Book not found locally.")
+        }
+
+        let nowDate = now()
+        let answerCreatedAt = max(
+            mutation.answerCreatedAt ?? nowDate,
+            mutation.questionCreatedAt.addingTimeInterval(0.001)
+        )
+        let updatedAt = max(nowDate, answerCreatedAt)
+
+        let questionMessage = LocalAskNoteMessage(
+            id: mutation.questionMessageID,
+            userBookID: mutation.userBookID,
+            role: .user,
+            text: mutation.question,
+            createdAt: mutation.questionCreatedAt,
+            updatedAt: updatedAt
+        )
+        let answerMessage = LocalAskNoteMessage(
+            id: mutation.answerMessageID,
+            userBookID: mutation.userBookID,
+            role: .assistant,
+            text: mutation.result.answer,
+            directQuotes: mutation.result.directQuotes,
+            relatedNoteIDs: mutation.result.relatedNoteIDs,
+            insufficientNotes: mutation.result.insufficientNotes,
+            createdAt: answerCreatedAt,
+            updatedAt: updatedAt
+        )
+        modelContext.insert(questionMessage)
+        modelContext.insert(answerMessage)
+
+        try enqueueRecordUpsert(
+            entityType: .askNoteMessage,
+            recordID: mutation.questionMessageID,
+            timestamp: updatedAt
+        )
+        try enqueueRecordUpsert(
+            entityType: .askNoteMessage,
+            recordID: mutation.answerMessageID,
+            timestamp: updatedAt
+        )
+        try saveContext()
+
+        return SavedAskBookNotesExchange(
+            userBookID: mutation.userBookID,
+            questionMessageID: mutation.questionMessageID,
+            question: mutation.question,
+            questionCreatedAt: mutation.questionCreatedAt,
+            answerMessageID: mutation.answerMessageID,
+            result: mutation.result,
+            answerCreatedAt: answerCreatedAt
+        )
+    }
+
+    public func clearAskBookNotesHistoryLocally(bookID: String) throws(APIError) {
+        let timestamp = now()
+        for message in try fetchAskNoteMessages(forBookID: bookID) where message.deletedAt == nil {
+            try softDeleteAndEnqueueRecord(
+                message,
+                entityType: .askNoteMessage,
+                recordID: message.id,
+                timestamp: timestamp
+            )
+        }
         try saveContext()
     }
 
@@ -883,6 +965,11 @@ public actor SyncEngine {
             try enqueueRecordUpsert(entityType: .quote, recordID: quote.id, timestamp: timestamp)
         }
 
+        for askMessage in try fetchAllAskNoteMessages()
+        where askMessage.deletedAt == nil && askMessage.recordVersion == 0 {
+            try enqueueRecordUpsert(entityType: .askNoteMessage, recordID: askMessage.id, timestamp: timestamp)
+        }
+
         for snapshot in try fetchAllInsightSnapshots() where snapshot.deletedAt == nil && snapshot.recordVersion == 0 {
             try enqueueRecordUpsert(entityType: .insightSnapshot, recordID: snapshot.id, timestamp: timestamp)
         }
@@ -1041,6 +1128,7 @@ public actor SyncEngine {
             try modelContext.delete(model: LocalSkill.self)
             try modelContext.delete(model: LocalNote.self)
             try modelContext.delete(model: LocalQuote.self)
+            try modelContext.delete(model: LocalAskNoteMessage.self)
             try modelContext.delete(model: LocalReflection.self)
             try modelContext.delete(model: LocalReflectionAction.self)
             try modelContext.delete(model: LocalInsightSnapshot.self)

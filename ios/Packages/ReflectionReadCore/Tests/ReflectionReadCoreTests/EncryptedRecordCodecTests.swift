@@ -84,6 +84,46 @@ struct EncryptedRecordCodecTests {
             )
         ),
         RoundTripCase(
+            name: "ask note message user payload",
+            envelope: EncryptedRecordEnvelope(
+                entityType: .askNoteMessage,
+                updatedAt: timestamp,
+                payload: .askNoteMessage(
+                    AskNoteMessageRecordPayload(
+                        id: recordID,
+                        userBookID: "01950000-0000-7000-8000-000000000010",
+                        roleRaw: ChatRoleValue.user.rawValue,
+                        text: "What did I say about setting boundaries?",
+                        createdAt: timestamp
+                    )
+                )
+            )
+        ),
+        RoundTripCase(
+            name: "ask note message assistant payload",
+            envelope: EncryptedRecordEnvelope(
+                entityType: .askNoteMessage,
+                updatedAt: timestamp,
+                payload: .askNoteMessage(
+                    AskNoteMessageRecordPayload(
+                        id: recordID,
+                        userBookID: "01950000-0000-7000-8000-000000000010",
+                        roleRaw: ChatRoleValue.assistant.rawValue,
+                        text: "You noted setting boundaries prevents burnout.",
+                        directQuotes: [
+                            AskBookNotesQuote(
+                                noteID: "01950000-0000-7000-8000-000000000011",
+                                quote: "Giving without boundaries can lead to burnout."
+                            )
+                        ],
+                        relatedNoteIDs: ["01950000-0000-7000-8000-000000000011"],
+                        insufficientNotes: true,
+                        createdAt: timestamp
+                    )
+                )
+            )
+        ),
+        RoundTripCase(
             name: "reflection payload",
             envelope: EncryptedRecordEnvelope(
                 entityType: .reflection,

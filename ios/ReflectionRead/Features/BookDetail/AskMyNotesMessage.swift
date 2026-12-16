@@ -27,4 +27,16 @@ struct AskMyNotesMessage: Identifiable, Sendable, Equatable {
         self.insufficientNotes = insufficientNotes
         self.createdAt = createdAt
     }
+
+    init(localMessage: LocalAskNoteMessage) {
+        self.init(
+            id: localMessage.id,
+            role: localMessage.role,
+            text: localMessage.text,
+            directQuotes: localMessage.directQuotes,
+            relatedNoteIDs: localMessage.relatedNoteIDs,
+            insufficientNotes: localMessage.insufficientNotes,
+            createdAt: localMessage.createdAt
+        )
+    }
 }
