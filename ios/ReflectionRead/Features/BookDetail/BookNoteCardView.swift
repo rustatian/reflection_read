@@ -5,7 +5,6 @@ struct BookNoteCardView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.libraryIsReadOnly) private var isReadOnly
-    @Environment(\.libraryTransfersEnabled) private var transfersEnabled
 
     let note: LocalNote
     let audioPlayer: VoiceAudioPlayerController
@@ -168,7 +167,6 @@ struct BookNoteCardView: View {
                     onSeek: onSeek,
                     onRetryTranscription: onRetryTranscription
                 )
-                .disabled(!transfersEnabled && (note.localAudioPath?.isEmpty ?? true))
 
                 if !isReadOnly && !hasAIConsent && note.transcriptionStatus != .ready {
                     Button("Enable AI transcription", systemImage: "sparkles", action: onRequestConsent)
