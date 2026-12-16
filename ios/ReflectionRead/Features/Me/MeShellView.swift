@@ -6,6 +6,7 @@ import SwiftUI
 import UIKit
 
 struct MeShellView: View {
+    @Environment(\.libraryTransfersEnabled) private var transfersEnabled
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var modelContext
     @AppStorage("preferOnDeviceSpeech") private var preferOnDeviceSpeech = false
@@ -29,12 +30,9 @@ struct MeShellView: View {
     @State private var showDeleteAccountSheet = false
     @State private var showOfferCodeRedemption = false
     @State private var showManageSubscriptions = false
-    @State private var aiConsentEnabled = false
     @State private var speechSupportStatus: SpeechLocaleSupportStatus?
     @State private var speechCheckTrigger = 0
-    @State private var vaultICloudSyncEnabled = false
-    @State private var showRevokeConsentDialog = false
-    @State private var isConfirmingConsentRevoke = false
+    @State private var confirmSignOut = false
     @State private var isExportingData = false
     @State private var exportTask: Task<Void, Never>?
     @State private var exportShareItem: ExportShareItem?
@@ -44,14 +42,14 @@ struct MeShellView: View {
 
     private nonisolated static let avatarMaxPixelSize = 288
 
-    private var localProfile: LocalReaderProfile? { storedProfiles.first }
+    private var localProfile: LocalReaderProfile? { storedProfiles.first { $0.id == profile.id } }
     private var displayName: String { localProfile?.displayName ?? "" }
     private var roleHeadline: String? { localProfile?.roleHeadline }
     private var bio: String? { localProfile?.bio }
     private var focusSkills: [String] { localProfile?.focusSkillNames ?? [] }
 
     private var avatarLoadKey: String {
-        "\(localProfile?.avatarLocalPath ?? "")|\(localProfile?.avatarBlobID ?? "")"
+        "\(transfersEnabled)|\(localProfile?.avatarLocalPath ?? "")|\(localProfile?.avatarBlobID ?? "")"
     }
 
     private var activeEntitlement: EntitlementInfo {
@@ -70,9 +68,14 @@ struct MeShellView: View {
         let isPro = activeEntitlement.isActivePro(at: Date())
 
         NavigationStack {
-            ScrollView {
+            List {
+                headerBar(palette: palette)
+                    .buttonStyle(.plain)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+
                 VStack(alignment: .leading, spacing: 20) {
-                    headerBar(palette: palette)
                     avatarAndIdentitySection(palette: palette)
                     aboutMeCard(palette: palette)
                     readingFocusSection(palette: palette)
@@ -89,32 +92,56 @@ struct MeShellView: View {
                         onManageSubscription: { showManageSubscriptions = true },
                         onRedeemOfferCode: { showOfferCodeRedemption = true }
                     )
-                    appearanceCard(palette: palette)
-                    EncryptionVaultCardView(
-                        userID: profile.id,
-                        isPro: isPro,
-                        vaultCoordinator: vaultCoordinator,
-                        billingCoordinator: billingCoordinator,
-                        vaultICloudSyncEnabled: $vaultICloudSyncEnabled
-                    )
-                    PrivacyAndDataCardView(
-                        hasAIConsent: profile.hasAIConsent,
-                        isSavingConsent: sessionStore.isSavingConsent,
-                        speechSupportStatus: speechSupportStatus,
-                        isExportingData: isExportingData,
-                        aiConsentEnabled: $aiConsentEnabled,
-                        preferOnDeviceSpeech: $preferOnDeviceSpeech,
-                        onExportData: startExportMyData,
-                        onDeleteAccount: { showDeleteAccountSheet = true }
-                    )
-                    signOutButton(palette: palette)
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 28)
+                .buttonStyle(.plain)
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+
+                EncryptionVaultCardView(
+                    userID: profile.id,
+                    isPro: isPro,
+                    vaultCoordinator: vaultCoordinator,
+                    billingCoordinator: billingCoordinator,
+                    syncCoordinator: syncCoordinator
+                )
+                .listRowBackground(palette.surface)
+
+                PrivacyAndDataCardView(
+                    hasAIConsent: profile.hasAIConsent,
+                    isSavingConsent: sessionStore.isSavingConsent,
+                    speechSupportStatus: speechSupportStatus,
+                    preferOnDeviceSpeech: $preferOnDeviceSpeech,
+                    onRequestAIConsent: sessionStore.presentAIConsent,
+                    onRevokeAIConsent: { Task { await handleRevokeAIConsent() } }
+                )
+                .listRowBackground(palette.surface)
+
+                Section {
+                    appearanceCard(palette: palette)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
+
+                DataAndAccountSectionView(
+                    isExportingData: isExportingData,
+                    onExport: startExportMyData,
+                    onDeleteAccount: { showDeleteAccountSheet = true }
+                )
+                .listRowBackground(palette.surface)
+
+                Section {
+                    signOutButton(palette: palette)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
             }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .tint(palette.accent)
             .scrollIndicators(.hidden)
             .refreshable {
-                await syncCoordinator?.syncNow(ignoreBackoff: true)
+                await syncCoordinator?.syncNow(ignoreBackoff: true, refreshAccountIfPaused: true)
             }
             .background(palette.canvas.ignoresSafeArea())
             .toolbarVisibility(.hidden, for: .navigationBar)
@@ -132,7 +159,7 @@ struct MeShellView: View {
                     return
                 }
                 guard !Task.isCancelled else { return }
-                if let blobID = localProfile?.avatarBlobID,
+                if transfersEnabled, let blobID = localProfile?.avatarBlobID,
                     !blobID.isEmpty,
                     let syncCoordinator,
                     let downloaded = try? await syncCoordinator.downloadAvatar(userID: profile.id, blobID: blobID)
@@ -186,8 +213,6 @@ struct MeShellView: View {
             }
             .manageSubscriptionsSheet(isPresented: $showManageSubscriptions)
             .onAppear {
-                aiConsentEnabled = profile.hasAIConsent
-                vaultICloudSyncEnabled = vaultCoordinator.state.isSyncedToICloud
                 speechCheckTrigger += 1
             }
             .onDisappear {
@@ -196,58 +221,6 @@ struct MeShellView: View {
                 if exportShareItem == nil {
                     cleanupExportFile()
                 }
-            }
-            .onChange(of: profile.hasAIConsent) { _, newValue in
-                aiConsentEnabled = newValue
-            }
-            .onChange(of: vaultCoordinator.state) { _, newState in
-                vaultICloudSyncEnabled = newState.isSyncedToICloud
-            }
-            .onChange(of: vaultICloudSyncEnabled) { _, newValue in
-                guard vaultCoordinator.state.isUnlocked,
-                    newValue != vaultCoordinator.state.isSyncedToICloud
-                else { return }
-                let updated = vaultCoordinator.setICloudKeychainSync(userID: profile.id, enabled: newValue)
-                if !updated {
-                    vaultICloudSyncEnabled = vaultCoordinator.state.isSyncedToICloud
-                }
-            }
-            .onChange(of: aiConsentEnabled) { _, newValue in
-                guard newValue != profile.hasAIConsent else { return }
-                if newValue {
-                    sessionStore.presentAIConsent()
-                } else {
-                    showRevokeConsentDialog = true
-                }
-            }
-            .onChange(of: showRevokeConsentDialog) { _, isPresented in
-                if !isPresented && !isConfirmingConsentRevoke && !sessionStore.isSavingConsent {
-                    aiConsentEnabled = profile.hasAIConsent
-                }
-            }
-            .onChange(of: sessionStore.showAIConsentSheet) { _, isPresented in
-                if !isPresented && !sessionStore.isSavingConsent {
-                    aiConsentEnabled = profile.hasAIConsent
-                }
-            }
-            .confirmationDialog(
-                "Withdraw AI consent?",
-                isPresented: $showRevokeConsentDialog,
-                titleVisibility: .visible
-            ) {
-                Button("Withdraw consent", role: .destructive) {
-                    isConfirmingConsentRevoke = true
-                    Task {
-                        await handleRevokeAIConsent()
-                    }
-                }
-                Button("Cancel", role: .cancel) {
-                    aiConsentEnabled = profile.hasAIConsent
-                }
-            } message: {
-                Text(
-                    "Cloud AI voice transcription, book reflections, and reading insights will stop immediately. Your local library and text notes stay available, and you can allow AI again anytime."
-                )
             }
             .sheet(item: $exportShareItem, onDismiss: cleanupExportFile) { item in
                 ShareActivitySheet(fileURL: item.fileURL)
@@ -258,7 +231,7 @@ struct MeShellView: View {
 
     private func headerBar(palette: AppPalette) -> some View {
         HStack {
-            Text("My Reader Profile")
+            Text("Me")
                 .font(AppTypography.screenTitle)
                 .foregroundStyle(palette.textPrimary)
 
@@ -432,9 +405,7 @@ struct MeShellView: View {
 
     private func signOutButton(palette: AppPalette) -> some View {
         Button {
-            Task {
-                await sessionStore.signOut()
-            }
+            confirmSignOut = true
         } label: {
             if sessionStore.isSigningOut {
                 ProgressView()
@@ -445,7 +416,17 @@ struct MeShellView: View {
             }
         }
         .buttonStyle(SecondaryButtonStyle())
-        .disabled(sessionStore.isSigningOut)
+        .disabled(sessionStore.isSigningOut || vaultCoordinator.isWorking)
+        .confirmationDialog("Sign out of Reflection Read?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive) {
+                Task { await sessionStore.signOut() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(
+                "Signing out removes saved data from this iPhone. You will lose changes that have not synced. To restore a synced library, you need iCloud Keychain or your recovery code."
+            )
+        }
     }
 
     private func handlePickedAvatar(_ item: PhotosPickerItem) async {
@@ -580,14 +561,11 @@ struct MeShellView: View {
 
     private func handleRevokeAIConsent() async {
         activeError = nil
-        defer { isConfirmingConsentRevoke = false }
 
         if let updatedProfile = await sessionStore.revokeAIConsent() {
-            aiConsentEnabled = updatedProfile.hasAIConsent
             await syncCoordinator?.applyAccountMetadata(updatedProfile)
         } else {
             guard case .signedIn = sessionStore.state else { return }
-            aiConsentEnabled = profile.hasAIConsent
             if let sessionError = sessionStore.errorMessage {
                 sessionStore.clearError()
                 activeError = AppErrorMapper.fromMessage(
@@ -652,5 +630,27 @@ struct MeShellView: View {
         let parts = name.split(separator: " ")
         let letters = parts.prefix(2).compactMap(\.first)
         return letters.isEmpty ? "R" : String(letters).uppercased()
+    }
+}
+
+private struct DataAndAccountSectionView: View {
+    let isExportingData: Bool
+    let onExport: () -> Void
+    let onDeleteAccount: () -> Void
+
+    var body: some View {
+        Section("Data and account") {
+            Button(action: onExport) {
+                if isExportingData {
+                    ProgressView("Preparing data export…")
+                } else {
+                    Label("Export my data", systemImage: "square.and.arrow.up")
+                }
+            }
+            .disabled(isExportingData)
+            Link("Privacy Policy", destination: GDPRConsentPolicy.privacyPolicyURL)
+            Link("Terms of Use", destination: GDPRConsentPolicy.termsOfUseURL)
+            Button("Delete account", role: .destructive, action: onDeleteAccount)
+        }
     }
 }

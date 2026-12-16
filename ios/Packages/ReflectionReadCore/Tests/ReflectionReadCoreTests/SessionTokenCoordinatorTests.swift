@@ -40,7 +40,8 @@ struct SessionTokenCoordinatorTests {
         let rotated = AuthTokens(
             accessToken: "rotated-jwt",
             refreshToken: "refresh-token-new-654321",
-            accessTokenExpiresAt: Self.fixedNow.addingTimeInterval(900)
+            accessTokenExpiresAt: Self.fixedNow.addingTimeInterval(900),
+            userID: Self.sampleProfile().id
         )
         let store = InMemoryTokenStore(initialTokens: expiring)
         let client = FakeAuthClient(refreshHandler: { token in
@@ -58,6 +59,26 @@ struct SessionTokenCoordinatorTests {
         #expect(accessToken == "rotated-jwt")
         #expect(try store.loadTokens() == rotated)
         #expect(await client.refreshCalls == ["refresh-token-old-123456"])
+    }
+
+    @Test
+    func rejectsARefreshForAnotherOwner() async throws {
+        let expired = AuthTokens(
+            accessToken: "expired",
+            refreshToken: "old-refresh-token",
+            accessTokenExpiresAt: Self.fixedNow,
+            userID: "different-owner"
+        )
+        let store = InMemoryTokenStore(initialTokens: expired)
+        let client = FakeAuthClient(refreshHandler: { _ in
+            AuthSessionResult(tokens: expired, profile: Self.sampleProfile())
+        })
+        let coordinator = SessionTokenCoordinator(tokenStore: store, authClient: client, now: { Self.fixedNow })
+
+        await #expect(throws: AuthError.unauthenticated) {
+            try await coordinator.validatedProfile()
+        }
+        #expect(try store.loadTokens() == nil)
     }
 
     @Test

@@ -16,6 +16,9 @@ struct AddBookView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @Bindable var viewModel: AddBookViewModel
+    let hasAIConsent: Bool
+    let onRequestAIConsent: () -> Void
+
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showISBNScanner = false
     @State private var activeError: AppErrorPresentation?
@@ -102,6 +105,9 @@ struct AddBookView: View {
                     viewModel.coverPhotoErrorMessage = "Could not load selected photo. Choose another photo."
                 }
             }
+        }
+        .onChange(of: hasAIConsent, initial: true) { _, allowed in
+            viewModel.hasAIConsent = allowed
         }
         .onChange(of: viewModel.coverPhotoErrorMessage) { _, message in
             guard let message else { return }
@@ -411,11 +417,12 @@ struct AddBookView: View {
                         .controlSize(.small)
                         .tint(palette.accent)
                 } else if viewModel.canSubmit {
-                    Button("Suggest") {
-                        viewModel.requestSuggestedSkills()
+                    Button("Suggest with AI") {
+                        viewModel.requestSuggestedSkills(onRequestAIConsent: onRequestAIConsent)
                     }
                     .font(AppTypography.footnote)
                     .foregroundStyle(palette.accent)
+                    .frame(minHeight: 44)
                 }
             }
 

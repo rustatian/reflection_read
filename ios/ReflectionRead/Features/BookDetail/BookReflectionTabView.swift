@@ -16,6 +16,7 @@ private enum ReflectionSheet: Identifiable {
 
 struct BookReflectionTabView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.libraryIsReadOnly) private var isReadOnly
     @Environment(\.modelContext) private var modelContext
 
     @Query private var reflections: [LocalReflection]
@@ -87,7 +88,11 @@ struct BookReflectionTabView: View {
         let palette = AppPalette.forColorScheme(colorScheme)
 
         VStack(alignment: .leading, spacing: 14) {
-            if isGenerating {
+            if isReadOnly && latestReflection?.status != .ready && latestReflection?.status != .unspecified {
+                Text("No reflection saved on this device.")
+                    .font(AppTypography.subheadline)
+                    .foregroundStyle(palette.textSecondary)
+            } else if isGenerating {
                 generatingCard(palette: palette)
             } else if let reflection = latestReflection {
                 switch reflection.status {
@@ -98,7 +103,7 @@ struct BookReflectionTabView: View {
                     failedCard(palette: palette)
 
                 case .ready, .unspecified:
-                    if isReflectionStale {
+                    if !isReadOnly && isReflectionStale {
                         refreshBanner(palette: palette)
                     }
                     structuredSections(reflection: reflection, palette: palette)
@@ -107,8 +112,9 @@ struct BookReflectionTabView: View {
                 emptyReflectionCard(palette: palette)
             }
 
-            if latestReflection != nil || !actions.isEmpty {
+            if !actions.isEmpty || (!isReadOnly && latestReflection != nil) {
                 actionsCard(palette: palette)
+                    .disabled(isReadOnly)
             }
         }
         .sheet(item: $activeSheet) { sheet in
@@ -233,6 +239,7 @@ struct BookReflectionTabView: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .opacity(isReadOnly ? 0.4 : 1)
                 .accessibilityLabel("Add action")
             }
 
@@ -256,6 +263,7 @@ struct BookReflectionTabView: View {
                                     .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
+                            .opacity(isReadOnly ? 0.4 : 1)
                             .accessibilityLabel(
                                 action.isCompleted ? "Mark incomplete: \(action.text)" : "Mark complete: \(action.text)"
                             )
@@ -284,6 +292,7 @@ struct BookReflectionTabView: View {
                                     .frame(minWidth: 44, minHeight: 44)
                                     .contentShape(.rect)
                             }
+                            .opacity(isReadOnly ? 0.4 : 1)
                         }
                     }
                 }

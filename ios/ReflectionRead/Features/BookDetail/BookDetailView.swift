@@ -39,6 +39,8 @@ struct BookDetailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.libraryIsReadOnly) private var isReadOnly
+    @Environment(\.libraryTransfersEnabled) private var transfersEnabled
     @Environment(\.modelContext) private var modelContext
     @AppStorage("preferOnDeviceSpeech") private var preferOnDeviceSpeech = false
 
@@ -52,6 +54,7 @@ struct BookDetailView: View {
     let onUpgradeToPro: (String?) -> Void
     let onUpdateProgress: () -> Void
 
+    @Namespace private var segmentPositions
     @State private var selectedTab: BookDetailTab
     @State private var selectedFilter: BookNotesFilter = .allTime
     @State private var recorder: VoiceRecorderController
@@ -313,37 +316,10 @@ struct BookDetailView: View {
                 bookHeader(palette: palette)
                 segmentedToggle(palette: palette)
 
-                switch selectedTab {
-                case .notes:
-                    notesSection(palette: palette)
-                case .quotes:
-                    BookQuotesTabView(
-                        quotes: bookQuotes,
-                        bookTitle: book.title,
-                        selectedSort: $selectedQuotesSort,
-                        onOpenQuote: { quote in
-                            activeSheet = .viewQuote(quote)
-                        },
-                        onEditQuote: { quote in
-                            activeSheet = .editQuote(quote)
-                        },
-                        onCopyQuote: { quote in
-                            quote.copyToPasteboard()
-                        },
-                        onDeleteQuote: { quote in
-                            quotePendingDeletion = quote
-                            showDeleteQuoteDialog = true
-                        }
-                    )
-                case .reflection:
-                    BookReflectionTabView(
-                        book: book,
-                        bookNotes: bookNotes,
-                        syncCoordinator: syncCoordinator,
-                        hasAIConsent: hasAIConsent,
-                        onRequestAIConsent: onRequestAIConsent,
-                        onUpgradeToPro: onUpgradeToPro
-                    )
+                ZStack(alignment: .topLeading) {
+                    selectedSection(palette: palette)
+                        .id(selectedTab)
+                        .transition(.opacity)
                 }
             }
             .padding(.horizontal, 20)
@@ -352,6 +328,7 @@ struct BookDetailView: View {
         }
         .scrollIndicators(.hidden)
         .refreshable {
+            guard !isReadOnly else { return }
             await syncCoordinator?.syncNow(ignoreBackoff: true)
         }
         .background(palette.canvas.ignoresSafeArea())
@@ -373,7 +350,7 @@ struct BookDetailView: View {
                         stopOrCancelAudio()
                         onUpdateProgress()
                     }
-                    if syncCoordinator != nil {
+                    if transfersEnabled, syncCoordinator != nil {
                         Button("Sync now", systemImage: "arrow.triangle.2.circlepath") {
                             Task {
                                 await syncCoordinator?.syncNow(ignoreBackoff: true)
@@ -384,10 +361,13 @@ struct BookDetailView: View {
                     Label("Book actions", systemImage: "ellipsis")
                         .labelStyle(.iconOnly)
                 }
+                .disabled(isReadOnly)
             }
         }
-        .safeAreaBar(edge: .bottom) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             switch selectedTab {
+            case _ where isReadOnly:
+                EmptyView()
             case .notes:
                 VoiceRecorderDockView(
                     recorder: recorder,
@@ -414,6 +394,9 @@ struct BookDetailView: View {
                     }
                 )
                 .padding(.top, 6)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(palette.canvas, ignoresSafeAreaEdges: .bottom)
+                .transition(.opacity)
 
             case .quotes:
                 Button {
@@ -434,6 +417,9 @@ struct BookDetailView: View {
                 .buttonStyle(.plain)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 6)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(palette.canvas, ignoresSafeAreaEdges: .bottom)
+                .transition(.opacity)
 
             case .reflection:
                 EmptyView()
@@ -489,7 +475,11 @@ struct BookDetailView: View {
     }
 
     private func bookHeader(palette: AppPalette) -> some View {
-        HStack(alignment: .top, spacing: 14) {
+        let layout =
+            dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 14))
+        return layout {
             BookCoverView(
                 title: book.title,
                 author: book.author,
@@ -504,17 +494,18 @@ struct BookDetailView: View {
                 height: 98,
                 cornerRadius: 8
             )
+            .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(book.title)
                     .font(AppTypography.sectionTitle)
                     .foregroundStyle(palette.textPrimary)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 Text(book.author)
                     .font(AppTypography.subheadline)
                     .foregroundStyle(palette.textSecondary)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 if !book.skillNames.isEmpty {
                     FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
@@ -529,27 +520,58 @@ struct BookDetailView: View {
     }
 
     @ViewBuilder
+    private func selectedSection(palette: AppPalette) -> some View {
+        switch selectedTab {
+        case .notes:
+            notesSection(palette: palette)
+        case .quotes:
+            BookQuotesTabView(
+                quotes: bookQuotes,
+                bookTitle: book.title,
+                selectedSort: $selectedQuotesSort,
+                onOpenQuote: { quote in
+                    activeSheet = .viewQuote(quote)
+                },
+                onEditQuote: { quote in
+                    activeSheet = .editQuote(quote)
+                },
+                onCopyQuote: { quote in
+                    quote.copyToPasteboard()
+                },
+                onDeleteQuote: { quote in
+                    quotePendingDeletion = quote
+                    showDeleteQuoteDialog = true
+                }
+            )
+        case .reflection:
+            BookReflectionTabView(
+                book: book,
+                bookNotes: bookNotes,
+                syncCoordinator: syncCoordinator,
+                hasAIConsent: hasAIConsent,
+                onRequestAIConsent: onRequestAIConsent,
+                onUpgradeToPro: onUpgradeToPro
+            )
+        }
+    }
+
     private func segmentedToggle(palette: AppPalette) -> some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(spacing: 4) {
-                segmentButtons(palette: palette)
-            }
-            .padding(4)
-            .background {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(palette.surfaceSecondary)
-                    .stroke(palette.border.opacity(0.8), lineWidth: 1)
-            }
-        } else {
-            HStack(spacing: 4) {
-                segmentButtons(palette: palette)
-            }
-            .padding(4)
-            .background {
-                Capsule()
-                    .fill(palette.surfaceSecondary)
-                    .stroke(palette.border.opacity(0.8), lineWidth: 1)
-            }
+        let vertical = dynamicTypeSize.isAccessibilitySize
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
+        return layout {
+            segmentButtons(palette: palette)
+        }
+        .background {
+            RoundedRectangle(cornerRadius: vertical ? 18 : 22, style: .continuous)
+                .fill(palette.accentGradient)
+                .matchedGeometryEffect(id: selectedTab, in: segmentPositions, isSource: false)
+                .allowsHitTesting(false)
+        }
+        .padding(4)
+        .background {
+            RoundedRectangle(cornerRadius: vertical ? 22 : 26, style: .continuous)
+                .fill(palette.surfaceSecondary)
+                .stroke(palette.border.opacity(0.8), lineWidth: 1)
         }
     }
 
@@ -586,9 +608,10 @@ struct BookDetailView: View {
         let isSelected = selectedTab == tab
         let isAccessibilitySize = dynamicTypeSize.isAccessibilitySize
         return Button {
-            selectedTab = tab
-            if tab != .notes {
-                stopOrCancelAudio()
+            guard !isSelected else { return }
+            if selectedTab == .notes { stopOrCancelAudio() }
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.24)) {
+                selectedTab = tab
             }
         } label: {
             HStack(spacing: 4) {
@@ -607,17 +630,7 @@ struct BookDetailView: View {
             .foregroundStyle(isSelected ? palette.onAccent : palette.textSecondary)
             .frame(maxWidth: .infinity)
             .frame(minHeight: 44)
-            .background {
-                if isSelected {
-                    if isAccessibilitySize {
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(palette.accentGradient)
-                    } else {
-                        Capsule()
-                            .fill(palette.accentGradient)
-                    }
-                }
-            }
+            .matchedGeometryEffect(id: tab, in: segmentPositions)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -628,7 +641,9 @@ struct BookDetailView: View {
         let notes = filteredNotes
 
         return VStack(alignment: .leading, spacing: 12) {
-            askMyNotesButton(palette: palette)
+            if !isReadOnly {
+                askMyNotesButton(palette: palette)
+            }
 
             HStack {
                 Text("My notes (\(notes.count))")
@@ -663,7 +678,11 @@ struct BookDetailView: View {
                 }
             }
 
-            if notes.isEmpty {
+            if isReadOnly && bookNotes.isEmpty {
+                Text("No notes saved on this device.")
+                    .font(AppTypography.subheadline)
+                    .foregroundStyle(palette.textSecondary)
+            } else if notes.isEmpty {
                 emptyNotesCard(palette: palette)
             } else {
                 LazyVStack(spacing: 12) {
@@ -673,13 +692,14 @@ struct BookDetailView: View {
                             audioPlayer: audioPlayer,
                             hasAIConsent: hasAIConsent,
                             isSummarizing: syncCoordinator?.summarizingNoteIDs.contains(note.id) ?? false,
-                            canRefreshSummary: hasAIConsent && syncCoordinator != nil && note.hasContent,
+                            canRefreshSummary: syncCoordinator != nil && note.hasContent,
                             isHighlighted: activeHighlight?.noteID == note.id,
                             onTogglePlayback: {
                                 Task {
                                     await audioPlayer.togglePlayback(
                                         noteID: note.id,
-                                        localAudioPath: note.localAudioPath
+                                        localAudioPath: note.localAudioPath,
+                                        allowDownload: transfersEnabled
                                     )
                                 }
                             },
@@ -1007,9 +1027,6 @@ struct BookDetailView: View {
                 noteID: noteID,
                 message: "Turn on Cloud AI or an offline speech language to transcribe this recording."
             )
-            if !hasAIConsent {
-                requestAIConsentOrQueue()
-            }
         case .deferredToOutbox:
             try? await syncCoordinator.markVoiceTranscriptionFailed(
                 noteID: noteID,
@@ -1022,7 +1039,9 @@ struct BookDetailView: View {
                     noteID: noteID,
                     message: "Turn on Cloud AI to transcribe this voice note."
                 )
-                requestAIConsentOrQueue()
+                if retryingNoteIDs.contains(noteID) {
+                    requestAIConsentOrQueue()
+                }
             } else {
                 let cleanMessage = AppErrorMapper.message(for: apiError, context: .transcribeVoice)
                 try? await syncCoordinator.markVoiceTranscriptionFailed(
@@ -1089,6 +1108,10 @@ struct BookDetailView: View {
 
     private func refreshSummary(for note: LocalNote) {
         guard let syncCoordinator, note.hasContent else { return }
+        guard hasAIConsent else {
+            onRequestAIConsent()
+            return
+        }
         let content = note.content
         activeError = nil
         syncCoordinator.scheduleNoteSummary(
@@ -1119,7 +1142,6 @@ struct BookDetailView: View {
         }
 
         if let syncCoordinator {
-            try? await syncCoordinator.markVoiceTranscriptionProcessing(noteID: note.id)
             let audioURL: URL
             if let localPath = note.localAudioPath,
                 !localPath.isEmpty,
@@ -1127,6 +1149,13 @@ struct BookDetailView: View {
             {
                 audioURL = URL(fileURLWithPath: localPath)
             } else {
+                guard transfersEnabled else {
+                    activeError = AppErrorMapper.fromMessage(
+                        VoiceAudioPlayerController.missingRecordingMessage,
+                        context: .transcribeVoice
+                    )
+                    return
+                }
                 do {
                     audioURL = try await syncCoordinator.downloadVoiceNoteAudio(noteID: note.id)
                 } catch {
@@ -1145,6 +1174,7 @@ struct BookDetailView: View {
                 }
             }
 
+            try? await syncCoordinator.markVoiceTranscriptionProcessing(noteID: note.id)
             await runClientVoiceTranscription(
                 noteID: note.id,
                 audioURL: audioURL,

@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Observation
 import OSLog
 import ReflectionReadCore
@@ -12,6 +13,8 @@ final class AuthSessionStore {
     )
 
     private(set) var state: AuthState
+    private(set) var isLocalOnly = false
+    private(set) var isValidating = false
     private(set) var isAuthenticating = false
     private(set) var isSavingConsent = false
     private(set) var isSigningOut = false
@@ -19,11 +22,16 @@ final class AuthSessionStore {
     var showAIConsentSheet = false
     var errorMessage: String?
 
-    private var hasDeferredConsentThisSession = false
+    private var sessionGeneration: UInt64 = 0
+    private var reconnectedDuringValidation = false
+    private var reconnectTask: Task<Void, Never>?
     private let authClient: any AuthClientProtocol
     private let tokenCoordinator: SessionTokenCoordinator
     private let onClearLocalData: (@Sendable () async -> Void)?
+    var onSessionEnded: (@MainActor (String?) -> Void)?
     var onSeedInitialProfile: (@MainActor (String, String?) async -> Void)?
+    var loadLocalProfile: (@MainActor (String) async -> ReaderProfile?)?
+    var prepareLocalStore: (@MainActor (String, Bool) async throws(AuthError) -> Void)?
 
     init(
         authClient: any AuthClientProtocol,
@@ -39,32 +47,91 @@ final class AuthSessionStore {
         self.onClearLocalData = onClearLocalData
     }
 
+    isolated deinit {
+        reconnectTask?.cancel()
+    }
+
     func restoreSession() async {
         guard state == .restoring else { return }
+        await validateSession()
+    }
 
+    func retryValidation() async {
+        guard isLocalOnly else { return }
+        await validateSession()
+    }
+
+    private func validateSession() async {
+        guard !isValidating, !isSigningOut, !isDeletingAccount, !isAuthenticating else { return }
+        let generation = sessionGeneration
+        isValidating = true
+        defer { isValidating = false }
+        repeat {
+            reconnectedDuringValidation = false
+            await validateSessionOnce(generation: generation)
+        } while reconnectedDuringValidation && isLocalOnly && generation == sessionGeneration
+    }
+
+    private func validateSessionOnce(generation: UInt64) async {
         do {
-            guard try await tokenCoordinator.currentTokens() != nil else {
-                await onClearLocalData?()
-                state = .signedOut
-                return
+            if state == .restoring, let userID = try await tokenCoordinator.currentTokens()?.userID,
+                !userID.isEmpty, let local = await loadLocalProfile?(userID), local.id == userID
+            {
+                guard generation == sessionGeneration else { return }
+                isLocalOnly = true
+                state = .signedIn(local)
+                monitorReconnection()
             }
 
-            let client = authClient
-            let profile = try await tokenCoordinator.performAuthenticated { accessToken throws(AuthError) in
-                try await client.getMe(accessToken: accessToken)
-            }
-            applySignedIn(profile)
+            guard generation == sessionGeneration else { return }
+            let profile = try await tokenCoordinator.validatedProfile()
+            guard generation == sessionGeneration else { return }
+            try await prepareLocalStore?(profile.id, true)
+            guard generation == sessionGeneration else { return }
+            endLocalMode()
+            state = .signedIn(profile)
         } catch AuthError.cancelled {
             return
         } catch AuthError.unauthenticated {
-            try? await tokenCoordinator.clearSession()
-            await onClearLocalData?()
-            state = .signedOut
+            guard generation == sessionGeneration else { return }
+            await endSession()
         } catch {
+            guard generation == sessionGeneration else { return }
             Self.logger.error("Session restore failed: \(error.localizedDescription, privacy: .private)")
+            if isLocalOnly, case AuthError.unavailable = error { return }
+            endLocalMode()
             state = .signedOut
             errorMessage = AppErrorMapper.message(for: error, context: .signIn)
         }
+    }
+
+    func connectionRestored() async {
+        guard isLocalOnly else { return }
+        if isValidating {
+            reconnectedDuringValidation = true
+        } else {
+            await retryValidation()
+        }
+    }
+
+    private func monitorReconnection() {
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self] in
+            var wasOffline = false
+            for await path in NWPathMonitor() {
+                guard !Task.isCancelled, let self else { return }
+                if wasOffline && path.status == .satisfied {
+                    await self.connectionRestored()
+                }
+                wasOffline = path.status != .satisfied
+            }
+        }
+    }
+
+    private func endLocalMode() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        isLocalOnly = false
     }
 
     func signInWithApple(_ payload: AppleSignInPayload) async {
@@ -93,7 +160,8 @@ final class AuthSessionStore {
     }
 
     func acceptAIConsent() async {
-        guard !isSavingConsent else { return }
+        guard !isLocalOnly, !isSavingConsent else { return }
+        let generation = sessionGeneration
         isSavingConsent = true
         errorMessage = nil
         defer { isSavingConsent = false }
@@ -106,13 +174,16 @@ final class AuthSessionStore {
                     consentVersion: GDPRConsentPolicy.currentVersion
                 )
             }
+            guard generation == sessionGeneration else { return }
             state = .signedIn(updatedProfile)
             showAIConsentSheet = false
         } catch AuthError.cancelled {
             return
         } catch AuthError.unauthenticated {
+            guard generation == sessionGeneration else { return }
             await handleUnauthenticatedSession()
         } catch {
+            guard generation == sessionGeneration else { return }
             Self.logger.error("Record AI consent failed: \(error.localizedDescription, privacy: .private)")
             errorMessage = AppErrorMapper.message(for: error, context: .updateConsent)
         }
@@ -120,7 +191,8 @@ final class AuthSessionStore {
 
     @discardableResult
     func revokeAIConsent() async -> ReaderProfile? {
-        guard !isSavingConsent else { return nil }
+        guard !isLocalOnly, !isSavingConsent else { return nil }
+        let generation = sessionGeneration
         isSavingConsent = true
         errorMessage = nil
         defer { isSavingConsent = false }
@@ -130,16 +202,18 @@ final class AuthSessionStore {
             let updatedProfile = try await tokenCoordinator.performAuthenticated { accessToken throws(AuthError) in
                 try await client.revokeAIConsent(accessToken: accessToken)
             }
-            hasDeferredConsentThisSession = true
+            guard generation == sessionGeneration else { return nil }
             showAIConsentSheet = false
             state = .signedIn(updatedProfile)
             return updatedProfile
         } catch AuthError.cancelled {
             return nil
         } catch AuthError.unauthenticated {
+            guard generation == sessionGeneration else { return nil }
             await handleUnauthenticatedSession()
             return nil
         } catch {
+            guard generation == sessionGeneration else { return nil }
             Self.logger.error("Revoke AI consent failed: \(error.localizedDescription, privacy: .private)")
             errorMessage = AppErrorMapper.message(for: error, context: .updateConsent)
             return nil
@@ -147,52 +221,70 @@ final class AuthSessionStore {
     }
 
     func deferAIConsent() {
-        hasDeferredConsentThisSession = true
         showAIConsentSheet = false
         errorMessage = nil
     }
 
     func handleConsentSheetDismissed() {
+        guard case .signedIn = state else { return }
         errorMessage = nil
-        if case let .signedIn(profile) = state, !profile.hasAIConsent {
-            hasDeferredConsentThisSession = true
-        }
     }
 
     func presentAIConsent() {
+        guard case .signedIn = state, !isLocalOnly, !isSavingConsent else { return }
         errorMessage = nil
         showAIConsentSheet = true
     }
 
     func signOut() async {
-        guard !isSigningOut else { return }
+        guard !isSigningOut, !isDeletingAccount else { return }
+        await endSession(logout: true)
+    }
+
+    private func endSession(logout: Bool = false, message: String? = nil) async {
+        sessionGeneration &+= 1
         isSigningOut = true
-        errorMessage = nil
-        showAIConsentSheet = false
-        hasDeferredConsentThisSession = false
-        defer { isSigningOut = false }
-
-        if let tokens = try? await tokenCoordinator.currentTokens() {
-            let client = authClient
-            _ = try? await tokenCoordinator.performAuthenticated { accessToken throws(AuthError) in
-                try await client.logout(accessToken: accessToken, refreshToken: tokens.refreshToken)
+        // Keep the local vault key and recovery code unless the user explicitly signs out.
+        let userID: String? =
+            if logout, case let .signedIn(profile) = state {
+                profile.id
+            } else {
+                nil
             }
-        }
-
-        try? await tokenCoordinator.clearSession()
-        if let onClearLocalData {
-            await onClearLocalData()
-        }
+        endLocalMode()
         state = .signedOut
+        errorMessage = message
+        showAIConsentSheet = false
+        let tokens = logout ? try? await tokenCoordinator.currentTokens() : nil
+        try? await tokenCoordinator.clearSession()
+        onSessionEnded?(userID)
+        await onClearLocalData?()
+        isSigningOut = false
+
+        // Revoke only the previous session. Never put its credentials back into Keychain.
+        guard let tokens else { return }
+        do {
+            try await authClient.logout(accessToken: tokens.accessToken, refreshToken: tokens.refreshToken)
+        } catch .unauthenticated {
+            guard let renewed = try? await authClient.refreshSession(refreshToken: tokens.refreshToken) else { return }
+            try? await authClient.logout(
+                accessToken: renewed.tokens.accessToken, refreshToken: renewed.tokens.refreshToken)
+        } catch {
+            Self.logger.error("Could not sign out on the server: \(error.localizedDescription, privacy: .private)")
+        }
     }
 
     func applyProfileUpdate(_ profile: ReaderProfile) {
-        guard case let .signedIn(current) = state, current.id == profile.id, current != profile else { return }
+        guard !isLocalOnly, case let .signedIn(current) = state, current.id == profile.id,
+            profile.updatedAt >= current.updatedAt, current != profile
+        else {
+            return
+        }
         state = .signedIn(profile)
     }
 
     func applyBillingSync(_ result: BillingSyncResult) {
-        guard case let .signedIn(current) = state else { return }
+        guard !isLocalOnly, case let .signedIn(current) = state else { return }
         state = .signedIn(
             ReaderProfile(
                 id: current.id,
@@ -207,7 +299,7 @@ final class AuthSessionStore {
     func deleteAccount(
         remoteDelete: @MainActor () async throws(APIError) -> Void
     ) async -> String? {
-        guard !isDeletingAccount else { return nil }
+        guard !isLocalOnly, !isSigningOut, !isDeletingAccount else { return nil }
         isDeletingAccount = true
         errorMessage = nil
         defer { isDeletingAccount = false }
@@ -217,33 +309,20 @@ final class AuthSessionStore {
         } catch .cancelled {
             return nil
         } catch .unauthenticated {
-            await resetUnauthenticatedSession()
+            await endSession(message: AuthError.unauthenticated.localizedDescription)
             return nil
         } catch {
             Self.logger.error("Account deletion failed: \(error.localizedDescription, privacy: .private)")
             return AppErrorMapper.message(for: error, context: .deleteAccount)
         }
 
-        showAIConsentSheet = false
-        hasDeferredConsentThisSession = false
-        try? await tokenCoordinator.clearSession()
-        await onClearLocalData?()
-        state = .signedOut
+        await endSession()
         return nil
     }
 
     func handleUnauthenticatedSession() async {
         guard !isDeletingAccount, !isSigningOut else { return }
-        await resetUnauthenticatedSession()
-    }
-
-    private func resetUnauthenticatedSession() async {
-        try? await tokenCoordinator.clearSession()
-        await onClearLocalData?()
-        showAIConsentSheet = false
-        hasDeferredConsentThisSession = false
-        state = .signedOut
-        errorMessage = AuthError.unauthenticated.localizedDescription
+        await endSession(message: AuthError.unauthenticated.localizedDescription)
     }
 
     func reportError(_ error: AuthError) {
@@ -259,29 +338,29 @@ final class AuthSessionStore {
         onAuthenticated: (@MainActor (ReaderProfile) async -> Void)? = nil,
         _ action: () async throws(AuthError) -> AuthSessionResult
     ) async {
-        guard !isAuthenticating else { return }
+        guard state == .signedOut, !isAuthenticating, !isSigningOut, !isDeletingAccount else { return }
+        sessionGeneration &+= 1
+        let generation = sessionGeneration
         isAuthenticating = true
         errorMessage = nil
         defer { isAuthenticating = false }
 
         do {
             let result = try await action()
+            guard generation == sessionGeneration else { return }
+            try await prepareLocalStore?(result.profile.id, false)
+            guard generation == sessionGeneration else { return }
             try await tokenCoordinator.storeSession(result.tokens)
+            guard generation == sessionGeneration else { return }
             await onAuthenticated?(result.profile)
-            hasDeferredConsentThisSession = false
-            applySignedIn(result.profile)
+            guard generation == sessionGeneration else { return }
+            state = .signedIn(result.profile)
         } catch AuthError.cancelled {
             return
         } catch {
+            guard generation == sessionGeneration else { return }
             Self.logger.error("Sign-in failed: \(error.localizedDescription, privacy: .private)")
             errorMessage = AppErrorMapper.message(for: error, context: .signIn)
-        }
-    }
-
-    private func applySignedIn(_ profile: ReaderProfile) {
-        state = .signedIn(profile)
-        if !profile.hasAIConsent && !hasDeferredConsentThisSession {
-            showAIConsentSheet = true
         }
     }
 }

@@ -49,10 +49,10 @@ extension SyncEngine {
                 try recomputeBookNotesCount(bookID: bookID)
             }
             if let profile = page.profile {
-                try upsertAccountMetadata(profile)
-                latestProfile = profile
-            }
-            if let entitlement = page.entitlement ?? page.profile?.entitlement {
+                if try upsertAccountMetadata(profile, entitlement: page.entitlement) {
+                    latestProfile = profile
+                }
+            } else if let entitlement = page.entitlement {
                 try upsertEntitlement(entitlement)
             }
 
@@ -276,7 +276,7 @@ extension SyncEngine {
                 note.localAudioPath = nil
             }
         case .profile:
-            if let profile = try fetchProfileOrFirst(id: payload.targetEntityID),
+            if let profile = try fetchLibraryProfile(for: payload.targetEntityID),
                 profile.avatarBlobID != payload.blobID,
                 profile.avatarLocalPath == payload.localFilePath
             {
@@ -623,7 +623,7 @@ extension SyncEngine {
     ) throws(APIError) {
         guard case let .profile(payload) = envelope.payload else { return }
 
-        let existing = try fetchProfileOrFirst(id: userID)
+        let existing = try fetchLibraryProfile(for: userID)
         if let existing,
             shouldSkipStaleRemote(localSyncSeq: existing.syncSeq, localVersion: existing.recordVersion, remote: record)
         {
@@ -653,7 +653,6 @@ extension SyncEngine {
             localPath: &profile.avatarLocalPath
         )
 
-        profile.id = userID
         profile.displayName = payload.displayName
         profile.roleHeadline = payload.roleHeadline
         profile.bio = payload.bio
@@ -702,9 +701,10 @@ extension SyncEngine {
     }
 
     // Updates only server-owned account metadata without touching E2EE reader identity fields.
-    func upsertAccountMetadata(_ remote: ReaderProfile) throws(APIError) {
+    func upsertAccountMetadata(_ remote: ReaderProfile, entitlement: EntitlementInfo? = nil) throws(APIError) -> Bool {
+        guard remote.updatedAt >= latestAccountUpdate else { return false }
         let profile: LocalReaderProfile
-        if let existing = try fetchProfileOrFirst(id: remote.id) {
+        if let existing = try fetchLibraryProfile(for: remote.id) {
             profile = existing
         } else {
             let inserted = LocalReaderProfile(id: remote.id, displayName: "")
@@ -712,7 +712,6 @@ extension SyncEngine {
             profile = inserted
         }
 
-        profile.id = remote.id
         profile.aiConsentAt = remote.aiConsentAt
         profile.voiceMinutesUsed = remote.quota.voiceMinutesUsed
         profile.voiceMinutesLimit = remote.quota.voiceMinutesLimit
@@ -721,6 +720,9 @@ extension SyncEngine {
         profile.insightsUsed = remote.quota.insightsUsed
         profile.insightsLimit = remote.quota.insightsLimit
         profile.periodResetsAt = remote.quota.periodResetsAt
+        try upsertEntitlement(entitlement ?? remote.entitlement)
+        latestAccountUpdate = remote.updatedAt
+        return true
     }
 
     func upsertEntitlement(_ remote: EntitlementInfo) throws(APIError) {
@@ -959,27 +961,6 @@ extension SyncEngine {
         do { return try modelContext.fetch(descriptor).first } catch {
             throw .localStorageFailed("Could not fetch insight snapshot.")
         }
-    }
-
-    func fetchProfile(id: String) throws(APIError) -> LocalReaderProfile? {
-        let targetID = id
-        let descriptor = FetchDescriptor<LocalReaderProfile>(predicate: #Predicate { $0.id == targetID })
-        do { return try modelContext.fetch(descriptor).first } catch {
-            throw .localStorageFailed("Could not fetch profile.")
-        }
-    }
-
-    func fetchFirstProfile() throws(APIError) -> LocalReaderProfile? {
-        do { return try modelContext.fetch(FetchDescriptor<LocalReaderProfile>()).first } catch {
-            throw .localStorageFailed("Could not fetch profile.")
-        }
-    }
-
-    func fetchProfileOrFirst(id: String) throws(APIError) -> LocalReaderProfile? {
-        if let matched = try fetchProfile(id: id) {
-            return matched
-        }
-        return try fetchFirstProfile()
     }
 
     func fetchEntitlement() throws(APIError) -> LocalEntitlement? {

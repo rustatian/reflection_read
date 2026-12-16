@@ -7,6 +7,9 @@ import ReflectionReadCore
 @MainActor
 @Observable
 final class VoiceAudioPlayerController {
+    static let missingRecordingMessage =
+        "This recording is not saved on this device. Try again when library sync is available."
+
     typealias DownloadAudioAction = @MainActor (String) async throws(APIError) -> URL
     typealias FileExistsAction = @Sendable (String) async -> Bool
 
@@ -55,7 +58,7 @@ final class VoiceAudioPlayerController {
         player?.stop()
     }
 
-    func togglePlayback(noteID: String, localAudioPath: String?) async {
+    func togglePlayback(noteID: String, localAudioPath: String?, allowDownload: Bool = true) async {
         errorPresentation = nil
 
         if loadingNoteID == noteID {
@@ -126,6 +129,10 @@ final class VoiceAudioPlayerController {
             audioURL = URL(fileURLWithPath: localAudioPath)
         } else {
             guard !Task.isCancelled, playbackGeneration == generation else { return }
+            guard allowDownload else {
+                errorPresentation = AppErrorMapper.fromMessage(Self.missingRecordingMessage, context: .playAudio)
+                return
+            }
             let action = downloadAudioAction
             let task = Task<URL, Error> {
                 try await action(noteID)

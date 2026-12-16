@@ -4,7 +4,6 @@ import Observation
 import OSLog
 import ReflectionReadCore
 import SwiftData
-import Synchronization
 
 @MainActor
 @Observable
@@ -14,10 +13,12 @@ final class AppSyncCoordinator {
         category: "AppSyncCoordinator"
     )
 
+    private(set) var isLibrarySyncPaused = false
     private(set) var isSyncPausedForPro = false
     private(set) var summarizingNoteIDs: Set<String> = []
     var onUnauthenticated: (@MainActor () async -> Void)?
     var onProfileSynced: (@MainActor (ReaderProfile) -> Void)?
+    var isVaultUnlocked: @MainActor () -> Bool = { true }
 
     let modelContainer: ModelContainer
     let apiClient: any APIClientProtocol
@@ -28,7 +29,8 @@ final class AppSyncCoordinator {
     let voiceAudioFileStore: VoiceAudioFileStore
 
     private let vaultKeyStore: (any VaultKeyStore)?
-    private let activeUserID = Mutex<String?>(nil)
+    private let syncPreferences: UserDefaults
+    private var activeUserID: String?
     private var engineTask: Task<SyncEngine, Never>?
     private var monitorTask: Task<Void, Never>?
     private var backgroundSyncTasks: [UUID: Task<Void, Never>] = [:]
@@ -45,6 +47,7 @@ final class AppSyncCoordinator {
         mediaClient: any MediaTransferClientProtocol,
         vaultKeyStore: (any VaultKeyStore)? = nil,
         initialUserID: String? = nil,
+        syncPreferences: UserDefaults = .standard,
         speechTranscriber: any OnDeviceSpeechTranscribing = AppleSpeechAnalyzerTranscriber.shared,
         coverFileStore: BookCoverFileStore = .shared,
         voiceAudioFileStore: VoiceAudioFileStore = .shared
@@ -54,58 +57,72 @@ final class AppSyncCoordinator {
         self.aiClient = aiClient ?? (apiClient as? any AiAPIClientProtocol)
         self.mediaClient = mediaClient
         self.vaultKeyStore = vaultKeyStore
+        self.syncPreferences = syncPreferences
         self.speechTranscriber = speechTranscriber
         self.coverFileStore = coverFileStore
         self.voiceAudioFileStore = voiceAudioFileStore
-        if let initialUserID {
-            self.activeUserID.withLock { $0 = initialUserID }
-        }
+        if let initialUserID { setActiveUserID(initialUserID) }
     }
 
     var hasActiveUser: Bool {
-        activeUserID.withLock { userID in
-            guard let userID else { return false }
-            return !userID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
+        guard let activeUserID else { return false }
+        return !activeUserID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     func setActiveUserID(_ userID: String?) {
-        let previous = activeUserID.withLock { current -> String? in
-            let old = current
-            current = userID
-            return old
-        }
-        if previous != userID || userID == nil {
-            sessionGeneration &+= 1
-        }
-        if userID == nil {
-            cancelAllBackgroundSyncs()
-            cancelAllNoteSummaries()
+        guard activeUserID != userID || userID == nil else { return }
+        sessionGeneration &+= 1
+        cancelAllBackgroundSyncs()
+        cancelAllNoteSummaries()
+        activeUserID = userID
+        isLibrarySyncPaused = userID.map { syncPreferences.bool(forKey: pauseKey($0)) } ?? false
+        isSyncPausedForPro = false
+    }
+
+    private func pauseKey(_ userID: String) -> String {
+        "librarySyncPaused.\(userID)"
+    }
+
+    func setLibrarySyncPaused(_ paused: Bool, userID: String) async {
+        guard activeUserID == userID, isLibrarySyncPaused != paused else { return }
+        isLibrarySyncPaused = paused
+        syncPreferences.set(paused, forKey: pauseKey(userID))
+        guard paused else { return }
+
+        isSyncPausedForPro = false
+        cancelAllBackgroundSyncs()
+        let downloads = Array(inFlightBlobDownloads.values)
+        for task in downloads { task.cancel() }
+        if let engineTask { await engineTask.value.cancelLibrarySync() }
+        for task in downloads { _ = try? await task.value }
+    }
+
+    func loadLocalProfile(_ userID: String) async -> ReaderProfile? {
+        try? await resolveEngine().localProfile(for: userID)
+    }
+
+    func prepareLocalStore(_ userID: String, allowLegacyOwnership: Bool = false) async throws(AuthError) {
+        do {
+            try await resolveEngine().prepareLocalStore(
+                for: userID,
+                allowLegacyOwnership: allowLegacyOwnership
+            )
+        } catch let error as AuthError {
+            throw error
+        } catch {
+            throw .invalidRequest("Could not open the saved library. Try again.")
         }
     }
 
     func startMonitoring() {
         guard monitorTask == nil else { return }
 
-        let (stream, continuation) = AsyncStream.makeStream(
-            of: Bool.self,
-            bufferingPolicy: .bufferingNewest(1)
-        )
-        let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { path in
-            continuation.yield(path.status == .satisfied)
-        }
-        let queue = DispatchQueue(label: "com.rustatian.reflectionread.network-monitor")
-        monitor.start(queue: queue)
-        continuation.onTermination = { _ in
-            monitor.cancel()
-        }
-
         monitorTask = Task { [weak self] in
             var hasSeenInitialPath = false
             var wasSatisfied = false
-            for await isSatisfied in stream {
+            for await path in NWPathMonitor() {
                 guard let self, !Task.isCancelled else { break }
+                let isSatisfied = path.status == .satisfied
                 if hasSeenInitialPath && isSatisfied && !wasSatisfied {
                     await self.syncNow(ignoreBackoff: true)
                 }
@@ -121,25 +138,32 @@ final class AppSyncCoordinator {
     }
 
     func seedInitialProfile(userID: String, displayName: String?) async {
-        setActiveUserID(userID)
         let syncEngine = await resolveEngine()
         try? await syncEngine.seedInitialProfileIfNeeded(userID: userID, displayName: displayName)
     }
 
-    func handleVaultCreated(userID: String) async {
-        setActiveUserID(userID)
+    func prepareInitialSync(userID: String) async -> Bool {
+        guard activeUserID == userID else { return false }
+        let session = sessionGeneration
         let syncEngine = await resolveEngine()
+        guard session == sessionGeneration, !Task.isCancelled else { return false }
         do {
             try await syncEngine.enqueueInitialEncryptedMigration(userID: userID)
+            return session == sessionGeneration
         } catch {
             Self.logger.error("Initial E2EE migration enqueue failed: \(error.localizedDescription, privacy: .private)")
+            return false
         }
-        await syncNow(ignoreBackoff: true)
     }
 
-    func handleVaultUnlocked(userID: String) async {
-        setActiveUserID(userID)
-        await syncNow(ignoreBackoff: true)
+    func handleVaultCreated(userID: String) async {
+        await setLibrarySyncPaused(false, userID: userID)
+        handleVaultUnlocked(userID: userID)
+    }
+
+    func handleVaultUnlocked(userID: String) {
+        guard activeUserID == userID else { return }
+        triggerBackgroundSync()
     }
 
     @discardableResult
@@ -253,7 +277,7 @@ final class AppSyncCoordinator {
         userID: String? = nil,
         fallbackProfile: ReaderProfile? = nil
     ) async throws(APIError) {
-        let resolvedUserID = userID ?? fallbackProfile?.id ?? activeUserID.withLock { $0 }
+        let resolvedUserID = userID ?? fallbackProfile?.id ?? activeUserID
         try await performLocalMutation { syncEngine throws(APIError) in
             try await syncEngine.updateProfileLocally(
                 mutation,
@@ -303,6 +327,7 @@ final class AppSyncCoordinator {
         stopMonitoring()
         do {
             try await apiClient.deleteMe()
+            if let activeUserID { syncPreferences.removeObject(forKey: pauseKey(activeUserID)) }
         } catch {
             startMonitoring()
             throw error
@@ -311,29 +336,51 @@ final class AppSyncCoordinator {
 
     func applyAccountMetadata(_ profile: ReaderProfile) async {
         let syncEngine = await resolveEngine()
-        try? await syncEngine.applyAccountMetadata(profile)
+        _ = try? await syncEngine.applyAccountMetadata(profile)
     }
 
-    func syncNow(ignoreBackoff: Bool = false) async {
+    func syncNow(
+        ignoreBackoff: Bool = false,
+        freshProfile: ReaderProfile? = nil,
+        refreshAccountIfPaused: Bool = false,
+        checkVault: @MainActor () async -> Void = {}
+    ) async {
         guard hasActiveUser else { return }
         let startSessionGeneration = sessionGeneration
+        func isCurrentSession() -> Bool {
+            sessionGeneration == startSessionGeneration && !Task.isCancelled
+        }
         let syncEngine = await resolveEngine()
-        guard hasActiveUser, sessionGeneration == startSessionGeneration, !Task.isCancelled else { return }
+        guard isCurrentSession() else { return }
 
         do {
             let generation = await syncEngine.currentGeneration()
-            let report = try await syncEngine.syncNow(ignoreBackoff: ignoreBackoff)
-            guard hasActiveUser, sessionGeneration == startSessionGeneration, !Task.isCancelled else { return }
-
-            isSyncPausedForPro = report.pausedBecauseProRequired
-            if let syncedProfile = report.syncedProfile {
-                onProfileSynced?(syncedProfile)
-            } else if report.skippedBecauseVaultLocked {
-                let profile = try await apiClient.getMe()
-                guard hasActiveUser, sessionGeneration == startSessionGeneration, !Task.isCancelled else { return }
-                try await syncEngine.applyAccountMetadata(profile, expectedGeneration: generation)
-                onProfileSynced?(profile)
+            if let freshProfile {
+                guard activeUserID == freshProfile.id else { return }
+                try await syncEngine.applyAccountMetadata(freshProfile, expectedGeneration: generation)
+                guard isCurrentSession() else { return }
+                // Show the current subscription while waiting for the vault and any new Keychain item.
+                await checkVault()
             }
+            guard isCurrentSession() else { return }
+            if isLibrarySyncPaused {
+                guard refreshAccountIfPaused else { return }
+            } else {
+                let report = try await syncEngine.syncNow(ignoreBackoff: ignoreBackoff)
+                guard !isLibrarySyncPaused, isCurrentSession() else { return }
+                isSyncPausedForPro = report.pausedBecauseProRequired
+                if let syncedProfile = report.syncedProfile {
+                    onProfileSynced?(syncedProfile)
+                    return
+                }
+                guard report.skippedBecauseVaultLocked else { return }
+            }
+            guard freshProfile == nil else { return }
+            let profile = try await apiClient.getMe()
+            guard activeUserID == profile.id, isCurrentSession() else { return }
+            guard try await syncEngine.applyAccountMetadata(profile, expectedGeneration: generation) else { return }
+            guard isCurrentSession() else { return }
+            onProfileSynced?(profile)
         } catch .cancelled {
             return
         } catch .unauthenticated {
@@ -392,14 +439,24 @@ final class AppSyncCoordinator {
         }
     }
 
-    nonisolated func resolveVaultCredentials() -> VaultSyncCredentials? {
-        guard let userID = activeUserID.withLock({ $0 }),
-            !userID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            let stored = try? vaultKeyStore?.loadKey(for: userID)
+    func resolveVaultCredentials() async -> VaultSyncCredentials? {
+        guard !isLibrarySyncPaused, hasActiveUser, isVaultUnlocked(), let userID = activeUserID, let vaultKeyStore
+        else {
+            return nil
+        }
+        let generation = sessionGeneration
+        let key = await Self.readStoredKey(from: vaultKeyStore, userID: userID)
+        guard let stored = key, generation == sessionGeneration, !isLibrarySyncPaused, isVaultUnlocked(),
+            !Task.isCancelled
         else {
             return nil
         }
         return VaultSyncCredentials(userID: userID, masterKey: stored.masterKeyData)
+    }
+
+    @concurrent
+    private static func readStoredKey(from store: any VaultKeyStore, userID: String) async -> VaultStoredKey? {
+        try? store.loadKey(for: userID)
     }
 
     func handleUnauthenticatedError() async {
@@ -411,7 +468,7 @@ final class AppSyncCoordinator {
     }
 
     func triggerBackgroundSync() {
-        guard hasActiveUser else { return }
+        guard hasActiveUser, !isLibrarySyncPaused else { return }
         let taskID = UUID()
         let task = Task { [weak self] in
             guard let self else { return }
@@ -429,7 +486,7 @@ final class AppSyncCoordinator {
         let api = apiClient
         let media = mediaClient
         let credentialsProvider: @Sendable () async -> VaultSyncCredentials? = { [weak self] in
-            self?.resolveVaultCredentials()
+            await self?.resolveVaultCredentials()
         }
         let task = Task<SyncEngine, Never> {
             await SyncEngine.create(

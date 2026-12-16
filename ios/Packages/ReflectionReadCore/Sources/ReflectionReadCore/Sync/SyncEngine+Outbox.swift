@@ -882,10 +882,7 @@ extension SyncEngine {
             }
 
         case .profile:
-            guard let profile = try fetchProfileOrFirst(id: recordID) else { return nil }
-            if profile.id != credentials.userID {
-                profile.id = credentials.userID
-            }
+            guard let profile = try fetchLibraryProfile(for: recordID) else { return nil }
             currentVersion = profile.recordVersion
             updatedAt = profile.updatedAt
             deletedAt = nil
@@ -954,7 +951,7 @@ extension SyncEngine {
         case .reflection: try fetchReflection(id: recordID)
         case .action: try fetchAction(id: recordID)
         case .insightSnapshot: try fetchInsightSnapshot(id: recordID)
-        case .profile: try fetchProfileOrFirst(id: recordID)
+        case .profile: try fetchLibraryProfile(for: recordID)
         case .skill: try fetchSkill(id: recordID)
         }
     }

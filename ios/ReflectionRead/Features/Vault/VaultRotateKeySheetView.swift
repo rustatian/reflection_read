@@ -29,7 +29,7 @@ struct VaultRotateKeySheetView: View {
             }
             .scrollIndicators(.hidden)
             .background(palette.canvas.ignoresSafeArea())
-            .navigationTitle(hasNewKey ? "New Recovery Key" : "Rotate Recovery Key")
+            .navigationTitle(hasNewKey ? "New recovery code" : "Replace recovery code")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if !hasNewKey {
@@ -53,14 +53,14 @@ struct VaultRotateKeySheetView: View {
                     .foregroundStyle(palette.accent)
                     .accessibilityHidden(true)
 
-                Text("Replace your Recovery Key?")
+                Text("Replace your recovery code?")
                     .font(AppTypography.sectionTitle)
                     .foregroundStyle(palette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             Text(
-                "This creates a new 256-bit Recovery Key and invalidates your previous Recovery Key right away. Your existing encrypted books and recordings stay unlocked on this device without re-uploading."
+                "The old code will stop working immediately. Your books and recordings will stay available on this iPhone."
             )
             .font(AppTypography.subheadline)
             .foregroundStyle(palette.textSecondary)
@@ -82,10 +82,10 @@ struct VaultRotateKeySheetView: View {
                 if coordinator.isWorking {
                     ProgressView()
                         .tint(palette.onAccent)
-                        .accessibilityLabel("Generating new Recovery Key")
+                        .accessibilityLabel("Generating new recovery code")
                         .frame(maxWidth: .infinity)
                 } else {
-                    Text("Generate new Recovery Key")
+                    Text("Generate new recovery code")
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -99,11 +99,11 @@ struct VaultRotateKeySheetView: View {
             RecoveryKeyDisplayCardView(recoveryKey: recoveryKey)
 
             VStack(alignment: .leading, spacing: 8) {
-                Label("Previous key invalidated", systemImage: "exclamationmark.triangle.fill")
+                Label("The old code has expired", systemImage: "exclamationmark.triangle.fill")
                     .font(AppTypography.cardTitle)
                     .foregroundStyle(palette.textPrimary)
 
-                Text("Your old Recovery Key no longer works. Save this new key before closing this screen.")
+                Text("Your old recovery code no longer works. Save the new code before you close this screen.")
                     .font(AppTypography.footnote)
                     .foregroundStyle(palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -113,7 +113,7 @@ struct VaultRotateKeySheetView: View {
             .editorialCard(cornerRadius: 16, background: palette.reflectionStuck)
 
             Toggle(isOn: $hasConfirmedBackup) {
-                Text("I saved my new Recovery Key in a safe place.")
+                Text("I saved my new recovery code in a safe place.")
                     .font(AppTypography.subheadline)
                     .foregroundStyle(palette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)

@@ -88,6 +88,8 @@ struct ReflectionReadApp: App {
                 await coordinator.wipeLocalData()
             }
         )
+        sessionStore.loadLocalProfile = coordinator.loadLocalProfile
+        sessionStore.prepareLocalStore = coordinator.prepareLocalStore
         sessionStore.onSeedInitialProfile = { userID, displayName in
             await coordinator.seedInitialProfile(userID: userID, displayName: displayName)
         }
@@ -123,11 +125,16 @@ struct ReflectionReadApp: App {
             apiClient: apiClient,
             keyStore: vaultKeyStore
         )
+        sessionStore.onSessionEnded = vaultCoordinator.handleSignOut
+        coordinator.isVaultUnlocked = { [weak vaultCoordinator] in
+            vaultCoordinator?.state.isUnlocked == true
+        }
+        vaultCoordinator.prepareInitialSync = coordinator.prepareInitialSync
         vaultCoordinator.onVaultCreated = { userID in
             await coordinator.handleVaultCreated(userID: userID)
         }
         vaultCoordinator.onVaultUnlocked = { userID in
-            await coordinator.handleVaultUnlocked(userID: userID)
+            coordinator.handleVaultUnlocked(userID: userID)
         }
         vaultCoordinator.onProRequired = { [weak billingCoordinator] message in
             billingCoordinator?.presentPaywall(reason: message)

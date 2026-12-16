@@ -265,6 +265,33 @@ struct BookCoverFileStoreTests {
     }
 
     @Test
+    func localReadingUsesDiskAndDefersMissingCatalogCoversUntilValidation() async throws {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let url = try #require(URL(string: "https://example.com/\(UUID().uuidString).jpg"))
+        let jpeg = try TestImageHelpers.makeSolidJPEGData(width: 300, height: 450, color: .blue)
+        let requests = Mutex(0)
+        StubCoverURLProtocol.handlers.withLock {
+            $0[url.absoluteString] = { _ in
+                requests.withLock { $0 += 1 }
+                return (200, jpeg)
+            }
+        }
+        defer { StubCoverURLProtocol.handlers.withLock { _ = $0.removeValue(forKey: url.absoluteString) } }
+
+        let store = BookCoverFileStore(baseDirectory: tempDir, urlSession: makeStubSession())
+        #expect(await store.loadOrFetchCoverImage(localPath: nil, remoteURL: url, allowDownload: false) == nil)
+        #expect(requests.withLock { $0 } == 0)
+        #expect(await store.loadOrFetchCoverImage(localPath: nil, remoteURL: url) != nil)
+        #expect(requests.withLock { $0 } == 1)
+
+        let reopened = BookCoverFileStore(baseDirectory: tempDir, urlSession: makeStubSession())
+        #expect(await reopened.loadOrFetchCoverImage(localPath: nil, remoteURL: url, allowDownload: false) != nil)
+        #expect(requests.withLock { $0 } == 1)
+    }
+
+    @Test
     func synchronousLookupDoesNotShortCircuitLocalPathWhenRemoteURLIsCached() async throws {
         let tempDir = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: tempDir) }

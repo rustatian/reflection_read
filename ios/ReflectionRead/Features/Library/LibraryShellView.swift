@@ -12,6 +12,8 @@ enum LibraryRoute: Hashable {
 
 struct LibraryShellView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.libraryIsReadOnly) private var isReadOnly
     @Environment(\.modelContext) private var modelContext
 
     @Query(
@@ -27,6 +29,7 @@ struct LibraryShellView: View {
     let onRequestAIConsent: () -> Void
     let onUpgradeToPro: (String?) -> Void
     let onSelectProfile: () -> Void
+    var showsLatestNote = false
     #if DEBUG
         let previewInitialRoute: LibraryRoute?
     #endif
@@ -88,10 +91,6 @@ struct LibraryShellView: View {
         activeBooks.count { $0.status == .read }
     }
 
-    private var filteredBooks: [LocalBook] {
-        activeBooks.filter { selectedFilter.matches($0.status) }
-    }
-
     private func count(for filter: LibraryFilter) -> Int {
         switch filter {
         case .reading: readingCount
@@ -102,44 +101,33 @@ struct LibraryShellView: View {
 
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
+        let filteredBooks = activeBooks.filter { selectedFilter.matches($0.status) }
 
         NavigationStack(path: $navigationPath) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    topBar(palette: palette)
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        topBar(palette: palette)
+                    }
                     headerRow(palette: palette)
                     filterBar(palette: palette)
 
-                    if filteredBooks.isEmpty {
+                    if filteredBooks.isEmpty && isReadOnly {
+                        Text(activeBooks.isEmpty ? "No books saved on this device." : "No books match this filter.")
+                            .font(AppTypography.subheadline)
+                            .foregroundStyle(palette.textSecondary)
+                    } else if filteredBooks.isEmpty {
                         emptyStateCard(palette: palette)
                     } else {
                         LazyVStack(spacing: 14) {
-                            ForEach(filteredBooks, id: \.id) { book in
-                                BookLibraryCardView(
-                                    book: book,
-                                    resolveEncryptedCover: {
-                                        guard let syncCoordinator, let blobID = book.customCoverBlobID else {
-                                            return nil
-                                        }
-                                        return try? await syncCoordinator.downloadCustomCover(
-                                            bookID: book.id, blobID: blobID
-                                        ).path
-                                    },
-                                    onOpenBook: {
-                                        navigationPath.append(.bookDetail(book.id))
-                                    },
-                                    onUpdateProgress: {
-                                        progressSheetBook = book
-                                    },
-                                    onToggleStatus: {
-                                        Task {
-                                            await toggleBookStatus(book)
-                                        }
-                                    },
-                                    onDelete: {
-                                        bookPendingDeletion = book
-                                    }
-                                )
+                            if let firstBook = filteredBooks.first {
+                                bookCard(for: firstBook)
+                                if showsLatestNote {
+                                    LatestSavedNoteView(bookID: firstBook.id)
+                                }
+                            }
+                            ForEach(filteredBooks.dropFirst(), id: \.id) { book in
+                                bookCard(for: book)
                             }
                         }
                     }
@@ -150,6 +138,7 @@ struct LibraryShellView: View {
             }
             .scrollIndicators(.hidden)
             .refreshable {
+                guard !isReadOnly else { return }
                 await syncCoordinator?.syncNow(ignoreBackoff: true)
             }
             .background(palette.canvas.ignoresSafeArea())
@@ -158,7 +147,11 @@ struct LibraryShellView: View {
                 switch route {
                 case .addBook:
                     if let viewModel = activeAddBookViewModel {
-                        AddBookView(viewModel: viewModel)
+                        AddBookView(
+                            viewModel: viewModel,
+                            hasAIConsent: hasAIConsent,
+                            onRequestAIConsent: onRequestAIConsent
+                        )
                     } else {
                         Color.clear
                             .task {
@@ -260,13 +253,16 @@ struct LibraryShellView: View {
     private func headerRow(palette: AppPalette) -> some View {
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("My Library")
+                Text(dynamicTypeSize.isAccessibilitySize ? "Library" : "My Library")
                     .font(AppTypography.screenTitle)
                     .foregroundStyle(palette.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
 
-                Text("Books, notes and reflections that help me grow.")
-                    .font(AppTypography.subheadline)
-                    .foregroundStyle(palette.textSecondary)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Text("Books, notes and reflections that help me grow.")
+                        .font(AppTypography.subheadline)
+                        .foregroundStyle(palette.textSecondary)
+                }
             }
 
             Spacer()
@@ -282,6 +278,8 @@ struct LibraryShellView: View {
                 Circle()
                     .fill(palette.accentGradient)
             }
+            .disabled(isReadOnly)
+            .opacity(isReadOnly ? 0.4 : 1)
         }
     }
 
@@ -312,6 +310,34 @@ struct LibraryShellView: View {
             }
         }
         .scrollIndicators(.hidden)
+    }
+
+    private func bookCard(for book: LocalBook) -> some View {
+        BookLibraryCardView(
+            book: book,
+            resolveEncryptedCover: {
+                guard let syncCoordinator, let blobID = book.customCoverBlobID else {
+                    return nil
+                }
+                return try? await syncCoordinator.downloadCustomCover(
+                    bookID: book.id, blobID: blobID
+                ).path
+            },
+            onOpenBook: {
+                navigationPath.append(.bookDetail(book.id))
+            },
+            onUpdateProgress: {
+                progressSheetBook = book
+            },
+            onToggleStatus: {
+                Task {
+                    await toggleBookStatus(book)
+                }
+            },
+            onDelete: {
+                bookPendingDeletion = book
+            }
+        )
     }
 
     private func emptyStateCard(palette: AppPalette) -> some View {
@@ -510,6 +536,36 @@ struct LibraryShellView: View {
         } else {
             book.deletedAt = Date()
             try? modelContext.save()
+        }
+    }
+}
+
+private struct LatestSavedNoteView: View {
+    @Query private var notes: [LocalNote]
+
+    init(bookID: String) {
+        var query = FetchDescriptor<LocalNote>(
+            predicate: #Predicate { $0.userBookID == bookID && $0.deletedAt == nil && $0.content != "" },
+            sortBy: [SortDescriptor(\LocalNote.createdAt, order: .reverse)]
+        )
+        query.fetchLimit = 1
+        _notes = Query(query)
+    }
+
+    var body: some View {
+        if let note = notes.first {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Latest note")
+                    .font(AppTypography.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(note.content)
+                    .font(AppTypography.body)
+                    .lineLimit(4)
+                    .privacySensitive()
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .editorialCard(cornerRadius: 20)
         }
     }
 }

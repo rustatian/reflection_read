@@ -132,7 +132,8 @@ struct BookCoverFileStore: Sendable {
     nonisolated func loadOrFetchCoverImage(
         localPath: String?,
         remoteURL: URL?,
-        maxPixelSize: Int = 420
+        maxPixelSize: Int = 420,
+        allowDownload: Bool = true
     ) async -> UIImage? {
         let boundedPixelSize = max(1, maxPixelSize)
 
@@ -162,7 +163,7 @@ struct BookCoverFileStore: Sendable {
             return image
         }
 
-        guard !Task.isCancelled else { return nil }
+        guard allowDownload, !Task.isCancelled else { return nil }
         guard
             let data = await remoteDownloadCoordinator.download(
                 remoteURL: remoteURL,

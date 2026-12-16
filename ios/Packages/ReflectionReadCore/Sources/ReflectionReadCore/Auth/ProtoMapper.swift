@@ -7,7 +7,7 @@ public enum ProtoMapper: Sendable {
         _ proto: Reflectionread_V1_AuthSession,
         receivedAt: Date = Date()
     ) throws(AuthError) -> AuthSessionResult {
-        guard !proto.accessToken.isEmpty, !proto.refreshToken.isEmpty, proto.hasUser else {
+        guard !proto.accessToken.isEmpty, !proto.refreshToken.isEmpty, !proto.user.id.isEmpty else {
             throw .unavailable("Received an incomplete session from the server.")
         }
 

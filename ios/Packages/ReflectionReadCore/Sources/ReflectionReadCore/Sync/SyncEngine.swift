@@ -29,6 +29,9 @@ public actor SyncEngine {
     var vaultCredentialsProvider: @Sendable () async -> VaultSyncCredentials? = { nil }
     var now: @Sendable () -> Date = { Date() }
     var dataGeneration: UInt64 = 0
+    var cancelGeneration: UInt64 = 0
+    // Track the server revision separately because LocalReaderProfile.updatedAt tracks encrypted edits.
+    var latestAccountUpdate = Date.distantPast
     var mutationVersion: UInt64 = 0
     var inFlightOutboxEntryIDs: Set<String> = []
     var inFlightOutboxEntityKeys: Set<String> = []
@@ -683,20 +686,12 @@ public actor SyncEngine {
         let trimmedName = displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let timestamp = now()
 
-        let existing = try fetchProfileOrFirst(id: trimmedUserID)
+        let existing = try fetchLibraryProfile(for: trimmedUserID)
         if let existing {
-            var changed = false
-            if existing.id != trimmedUserID {
-                existing.id = trimmedUserID
-                changed = true
-            }
             if !trimmedName.isEmpty && existing.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 existing.displayName = trimmedName
                 existing.updatedAt = existing.recordVersion == 0 && existing.syncSeq == 0 ? .distantPast : timestamp
                 try enqueueRecordUpsert(entityType: .profile, recordID: trimmedUserID, timestamp: timestamp)
-                changed = true
-            }
-            if changed {
                 try saveContext()
             }
             return
@@ -721,7 +716,7 @@ public actor SyncEngine {
         fallbackProfile: ReaderProfile? = nil
     ) throws(APIError) {
         let timestamp = now()
-        let existingProfileID = try fetchFirstProfile()?.id
+        let existingProfileID = try fetchLibraryProfile()?.id
         let resolvedUserID = userID ?? fallbackProfile?.id ?? existingProfileID ?? "me"
         let profile = try resolveOrInsertProfile(userID: resolvedUserID, fallbackProfile: fallbackProfile)
 
@@ -778,29 +773,35 @@ public actor SyncEngine {
     }
 
     public func setProfileAvatarLocalPath(userID: String, localPath: String) throws(APIError) {
-        guard let profile = try fetchProfileOrFirst(id: userID) else {
+        guard let profile = try fetchLibraryProfile(for: userID) else {
             throw .notFound("Reader profile not found locally.")
         }
         profile.avatarLocalPath = localPath
         try saveContext()
     }
 
+    @discardableResult
     public func applyAccountMetadata(
         _ profile: ReaderProfile,
         expectedGeneration: UInt64? = nil
-    ) throws(APIError) {
+    ) throws(APIError) -> Bool {
         if let expectedGeneration {
             try ensureActiveGeneration(expectedGeneration)
         }
-        try upsertAccountMetadata(profile)
-        try upsertEntitlement(profile.entitlement)
+        guard try upsertAccountMetadata(profile) else { return false }
         try saveContext()
+        return true
     }
 
     public func enqueueInitialEncryptedMigration(userID: String) throws(APIError) {
         let trimmedUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedUserID.isEmpty else { return }
 
+        let profile = try fetchLibraryProfile()
+        // Only the explicit pre-encryption migration can replace the legacy placeholder.
+        if let profile, profile.id != trimmedUserID && profile.id != "me" {
+            throw .failedPrecondition("The saved library belongs to another account.")
+        }
         let timestamp = now()
         let syncState = try fetchOrCreateSyncState()
         syncState.cursor = 0
@@ -890,7 +891,7 @@ public actor SyncEngine {
             try enqueueRecordUpsert(entityType: .skill, recordID: skill.id, timestamp: timestamp)
         }
 
-        if let profile = try fetchProfileOrFirst(id: trimmedUserID) {
+        if let profile {
             if profile.id != trimmedUserID {
                 profile.id = trimmedUserID
             }
@@ -944,7 +945,7 @@ public actor SyncEngine {
             try ensureActiveGeneration(expectedGeneration)
         }
         try upsertEntitlement(result.entitlement)
-        if let profile = try fetchFirstProfile() {
+        if let profile = try fetchLibraryProfile() {
             profile.voiceMinutesUsed = result.quota.voiceMinutesUsed
             profile.voiceMinutesLimit = result.quota.voiceMinutesLimit
             profile.reflectionsUsed = result.quota.reflectionsUsed
@@ -957,6 +958,8 @@ public actor SyncEngine {
     }
 
     public func syncNow(ignoreBackoff: Bool = false) async throws(APIError) -> SyncReport {
+        let initialDataGeneration = dataGeneration
+        let initialCancelGeneration = cancelGeneration
         while let existing = inFlightSync {
             do {
                 let report = try await awaitSyncTask(existing.task)
@@ -967,7 +970,12 @@ public actor SyncEngine {
                     return report
                 }
             } catch .cancelled {
-                throw .cancelled
+                if Task.isCancelled
+                    || dataGeneration != initialDataGeneration
+                    || cancelGeneration != initialCancelGeneration
+                {
+                    throw .cancelled
+                }
             } catch {
                 if !ignoreBackoff || existing.ignoreBackoff {
                     throw error
@@ -1012,9 +1020,15 @@ public actor SyncEngine {
         }
     }
 
+    public func cancelLibrarySync() {
+        cancelGeneration &+= 1
+        inFlightSync?.task.cancel()
+    }
+
     public func wipeAllLocalData() throws(APIError) {
         dataGeneration &+= 1
-        inFlightSync?.task.cancel()
+        latestAccountUpdate = .distantPast
+        cancelLibrarySync()
         inFlightSync = nil
 
         do {
@@ -1066,6 +1080,7 @@ public actor SyncEngine {
         }
         try ensureActiveGeneration(generation)
 
+        _ = try fetchLibraryProfile(for: credentials.userID)
         let localEntitlement = try fetchEntitlement()
         let knownNonPro = localEntitlement.map { !$0.isActivePro(at: now()) } ?? false
 
@@ -1116,7 +1131,7 @@ public actor SyncEngine {
             pulledPages: pulledPages,
             finalCursor: finalCursor,
             pendingOutboxCount: try pendingOutboxCount(),
-            syncedProfile: syncedProfile,
+            syncedProfile: syncedProfile.flatMap { $0.updatedAt >= latestAccountUpdate ? $0 : nil },
             skippedBecauseVaultLocked: false,
             pausedBecauseProRequired: pausedForPro
         )
@@ -1126,10 +1141,7 @@ public actor SyncEngine {
         userID: String,
         fallbackProfile: ReaderProfile?
     ) throws(APIError) -> LocalReaderProfile {
-        if let existing = try fetchProfileOrFirst(id: userID) {
-            if existing.id != userID, !userID.isEmpty, userID != "me" {
-                existing.id = userID
-            }
+        if let existing = try fetchLibraryProfile(for: userID) {
             return existing
         }
 

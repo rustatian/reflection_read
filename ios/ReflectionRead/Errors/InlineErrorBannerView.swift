@@ -43,7 +43,7 @@ struct InlineErrorBannerView: View {
                         .foregroundStyle(palette.textSecondary)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(.rect)
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
                         .padding(.top, -12)
                         .padding(.trailing, -10)
                         .padding(.bottom, -12)

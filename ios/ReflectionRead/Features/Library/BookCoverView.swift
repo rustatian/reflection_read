@@ -3,6 +3,8 @@ import UIKit
 
 struct BookCoverView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.libraryIsReadOnly) private var isReadOnly
+    @Environment(\.libraryTransfersEnabled) private var transfersEnabled
     let title: String
     let author: String
     let localPath: String?
@@ -18,6 +20,8 @@ struct BookCoverView: View {
         let localPath: String?
         let encryptedBlobID: String?
         let remoteURL: URL?
+        let allowCatalogDownload: Bool
+        let allowEncryptedDownload: Bool
         let maxPixelSize: Int
         let inlineImageData: Data?
     }
@@ -59,6 +63,8 @@ struct BookCoverView: View {
             localPath: localPath,
             encryptedBlobID: encryptedBlobID,
             remoteURL: remoteURL,
+            allowCatalogDownload: remoteURL != nil && !isReadOnly,
+            allowEncryptedDownload: encryptedBlobID != nil && transfersEnabled,
             maxPixelSize: targetMaxPixelSize,
             inlineImageData: inlineImageData
         )
@@ -164,7 +170,8 @@ struct BookCoverView: View {
             guard !Task.isCancelled else { return }
 
             var resolvedLocalPath: String?
-            if let encryptedBlobID,
+            if currentTaskKey.allowEncryptedDownload,
+                let encryptedBlobID,
                 !encryptedBlobID.isEmpty,
                 let resolveEncryptedCover,
                 let decryptedPath = await resolveEncryptedCover()
@@ -176,7 +183,8 @@ struct BookCoverView: View {
             let image = await BookCoverFileStore.shared.loadOrFetchCoverImage(
                 localPath: resolvedLocalPath,
                 remoteURL: remoteURL,
-                maxPixelSize: pixelSize
+                maxPixelSize: pixelSize,
+                allowDownload: currentTaskKey.allowCatalogDownload
             )
             guard !Task.isCancelled else { return }
             loadedImage = image

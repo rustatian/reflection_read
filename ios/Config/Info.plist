@@ -48,6 +48,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Use Face ID to view your library recovery code.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Reflection Read uses the camera to scan book ISBN barcodes.</string>
 	<key>NSMicrophoneUsageDescription</key>

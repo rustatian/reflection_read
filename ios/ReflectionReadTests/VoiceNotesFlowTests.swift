@@ -214,6 +214,24 @@ struct VoiceNotesFlowTests {
     }
 
     @Test
+    func missingRecordingWaitsForLibraryTransfersBeforeDownloading() async {
+        let requests = Mutex(0)
+        let player = VoiceAudioPlayerController { _ throws(APIError) in
+            requests.withLock { $0 += 1 }
+            throw .unavailable("No recording")
+        }
+
+        await player.togglePlayback(noteID: "missing", localAudioPath: "/missing.m4a", allowDownload: false)
+        #expect(requests.withLock { $0 } == 0)
+        #expect(player.loadingNoteID == nil)
+        #expect(player.playingNoteID == nil)
+        #expect(player.errorPresentation != nil)
+
+        await player.togglePlayback(noteID: "missing", localAudioPath: nil, allowDownload: true)
+        #expect(requests.withLock { $0 } == 1)
+    }
+
+    @Test
     func audioPlayerPlaysPausesSeeksAndStopsLocalRecording() async throws {
         let tempWAV = FileManager.default.temporaryDirectory.appending(path: "local-tone-\(UUID().uuidString).wav")
         try Self.writeSilentWAVFile(to: tempWAV, durationSeconds: 2.0)
@@ -223,7 +241,7 @@ struct VoiceNotesFlowTests {
             throw .unavailable("should play locally without downloading")
         }
 
-        await player.togglePlayback(noteID: "local-1", localAudioPath: tempWAV.path)
+        await player.togglePlayback(noteID: "local-1", localAudioPath: tempWAV.path, allowDownload: false)
         #expect(player.playingNoteID == "local-1")
         #expect(player.isPlaying == true)
         #expect(player.duration >= 1.5)

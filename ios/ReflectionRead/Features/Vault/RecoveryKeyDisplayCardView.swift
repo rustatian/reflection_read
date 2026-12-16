@@ -32,7 +32,7 @@ struct RecoveryKeyDisplayCardView: View {
                     .foregroundStyle(palette.accent)
                     .accessibilityHidden(true)
 
-                Text("Your 256-bit Recovery Key")
+                Text("Your recovery code")
                     .font(AppTypography.cardTitle)
                     .foregroundStyle(palette.textPrimary)
             }
@@ -48,9 +48,9 @@ struct RecoveryKeyDisplayCardView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
             .background(palette.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .textSelection(.enabled)
+            .privacySensitive()
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Recovery Key")
+            .accessibilityLabel("Recovery code")
             .accessibilityValue(recoveryKey)
 
             let actionLayout =
@@ -63,7 +63,7 @@ struct RecoveryKeyDisplayCardView: View {
                     copyToLocalPasteboard()
                 } label: {
                     Label(
-                        copiedRecently ? "Copied (clears in 2 min)" : "Copy key",
+                        copiedRecently ? "Copied (clears in 2 min)" : "Copy code",
                         systemImage: copiedRecently ? "checkmark" : "doc.on.doc"
                     )
                     .frame(maxWidth: .infinity)
@@ -72,8 +72,8 @@ struct RecoveryKeyDisplayCardView: View {
 
                 ShareLink(
                     item:
-                        "Reflection Read Recovery Key\n\(recoveryKey)\n\nStore this key in a password manager or printed copy. No one can recover your synced library without it.",
-                    subject: Text("Reflection Read Recovery Key")
+                        "Reflection Read recovery code\n\(recoveryKey)\n\nSave this code in a password manager or print it. You can use this code if you lose access to your devices.",
+                    subject: Text("Reflection Read recovery code")
                 ) {
                     Label("Save", systemImage: "square.and.arrow.up")
                         .frame(maxWidth: .infinity)

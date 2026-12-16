@@ -525,7 +525,7 @@ public struct EncryptedRecordEnvelope: Codable, Sendable, Equatable {
                 version: version
             )
         } catch {
-            throw .failedPrecondition("Could not decrypt synced record. Check your Recovery Key.")
+            throw .failedPrecondition("Could not decrypt synced record. Check your recovery code.")
         }
 
         do {

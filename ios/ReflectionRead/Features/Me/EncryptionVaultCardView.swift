@@ -1,185 +1,153 @@
-import ReflectionReadCore
 import SwiftUI
 
 struct EncryptionVaultCardView: View {
-    @Environment(\.colorScheme) private var colorScheme
-
     let userID: String
     let isPro: Bool
     let vaultCoordinator: VaultCoordinator
     let billingCoordinator: BillingCoordinator
-    @Binding var vaultICloudSyncEnabled: Bool
+    let syncCoordinator: AppSyncCoordinator?
 
-    private var isVaultUnavailable: Bool {
-        if case .unavailable = vaultCoordinator.state {
-            return true
+    @State private var changingSync = false
+    @State private var syncToggle = false
+
+    private var syncIsOn: Bool {
+        guard syncCoordinator?.isLibrarySyncPaused != true else { return false }
+        switch vaultCoordinator.state {
+        case .unlocked, .needsUnlock: return true
+        default: return false
         }
-        return false
     }
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
-
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: vaultCoordinator.state.isUnlocked ? "lock.shield.fill" : "lock.shield")
-                    .foregroundStyle(palette.accent)
-                    .accessibilityHidden(true)
-
-                Text("Encryption Vault")
-                    .font(AppTypography.cardTitle)
-                    .foregroundStyle(palette.textPrimary)
-            }
-
+        Section {
             switch vaultCoordinator.state {
             case .unknown:
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(palette.accent)
-                    Text("Checking encryption vault status...")
-                        .font(AppTypography.footnote)
-                        .foregroundStyle(palette.textSecondary)
-                }
-
+                ProgressView("Checking library sync…")
             case let .unavailable(message):
                 InlineErrorBannerView(
-                    message: message,
-                    style: .error,
-                    retryTitle: "Try Again",
-                    onRetry: {
-                        vaultCoordinator.startRefresh(userID: userID)
-                    }
+                    message: message, style: .error, retryTitle: "Try again",
+                    onRetry: { Task { await vaultCoordinator.retryUnavailableVault(userID: userID) } }
                 )
-
-            case .needsSetup:
-                if isPro {
-                    Text(
-                        "Set up a client-side encryption key so only your devices can decrypt your synced library and voice recordings."
-                    )
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                    Button("Set up encryption vault") {
-                        vaultCoordinator.presentSheet(.setup)
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
-                } else {
-                    Text(
-                        "Your library stays private on this device. Upgrade to Pro for zero-knowledge E2EE cloud sync and 5 GB encrypted backup across devices."
-                    )
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                    Button("Upgrade to Pro") {
-                        billingCoordinator.presentPaywall(
-                            reason:
-                                "Upgrade to Reflection Read Pro to enable end-to-end encrypted cloud sync and 5 GB media backup."
-                        )
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+            case .needsSetup where !isPro:
+                Button("Upgrade to Pro to sync your library") { billingCoordinator.presentPaywall(reason: nil) }
+            default:
+                Toggle("Sync library", isOn: $syncToggle)
+                if changingSync || vaultCoordinator.isWorking {
+                    ProgressView("Updating sync…")
                 }
-
-            case .needsUnlock:
-                Text("Your account has an encrypted vault. Enter your Recovery Key to unlock it on this device.")
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Button("Unlock with Recovery Key") {
-                    vaultCoordinator.presentSheet(.unlock)
-                }
-                .buttonStyle(PrimaryButtonStyle())
-
-            case let .unlocked(info, _):
-                Text(
-                    info.map { "Unlocked on this device (Recovery Key v\($0.recoveryKeyVersion))." }
-                        ?? "Unlocked on this device."
-                )
-                .font(AppTypography.footnote)
-                .foregroundStyle(palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-
                 if !isPro {
-                    Text(
-                        "Cloud sync uploads are paused until you renew Pro. Your existing encrypted backup remains readable."
-                    )
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.accent)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                    Button("Renew Pro") {
-                        billingCoordinator.presentPaywall(
-                            reason: "Renew Reflection Read Pro to resume encrypted cloud sync uploads."
-                        )
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
+                    Button("Renew Pro to upload changes") { billingCoordinator.presentPaywall(reason: nil) }
                 }
-
-                Toggle(isOn: $vaultICloudSyncEnabled) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("iCloud Keychain key sync")
-                            .font(AppTypography.subheadline)
-                            .foregroundStyle(palette.textPrimary)
-                        Text("Syncs your vault key across your Apple devices.")
-                            .font(AppTypography.footnote)
-                            .foregroundStyle(palette.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .tint(palette.accent)
-
-                Divider()
-                    .overlay(palette.border)
-
-                Button {
-                    if isPro {
-                        vaultCoordinator.presentSheet(.rotate)
-                    } else {
-                        billingCoordinator.presentPaywall(
-                            reason: "Renew Reflection Read Pro to rotate your Recovery Key."
-                        )
-                    }
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "arrow.triangle.2.circlepath")
-                            .foregroundStyle(palette.accent)
-                            .accessibilityHidden(true)
-                        Text("Rotate Recovery Key")
-                            .font(.system(.subheadline, design: .default, weight: .semibold))
-                            .foregroundStyle(palette.textPrimary)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.textSecondary)
-                            .accessibilityHidden(true)
-                    }
-                    .frame(minHeight: 44)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
+                recoveryOptions
             }
-
-            if let vaultNotice = vaultCoordinator.noticeMessage {
-                InlineErrorBannerView(
-                    message: vaultNotice,
-                    style: .notice,
-                    onDismiss: { vaultCoordinator.clearNotice() }
-                )
+            if let message = vaultCoordinator.errorMessage {
+                InlineErrorBannerView(message: message, style: .error, onDismiss: vaultCoordinator.clearError)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
             }
-
-            if !isVaultUnavailable, let vaultError = vaultCoordinator.errorMessage {
-                InlineErrorBannerView(
-                    message: vaultError,
-                    style: .error,
-                    onDismiss: { vaultCoordinator.clearError() }
-                )
+        } header: {
+            Text("Library")
+        } footer: {
+            if let explanation {
+                Text(explanation)
             }
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .editorialCard(cornerRadius: 20)
+        .disabled(changingSync || vaultCoordinator.isWorking)
+        .onChange(of: syncIsOn, initial: true) { _, enabled in
+            if !changingSync {
+                syncToggle = enabled
+            }
+        }
+        .onChange(of: syncToggle) { _, enabled in
+            guard enabled != syncIsOn else { return }
+            changeSync(enabled)
+        }
+    }
+
+    private var explanation: LocalizedStringKey? {
+        switch vaultCoordinator.state {
+        case .unknown, .unavailable:
+            nil
+        case .needsSetup where !isPro:
+            "Your library stays on this iPhone. Pro lets you sync it across devices with end-to-end encryption."
+        case .needsSetup where vaultCoordinator.hasPendingSetup:
+            "Setup is incomplete. Turn on sync to use iCloud Keychain or choose manual setup."
+        case .needsSetup:
+            "Sync is off on this iPhone. When you turn it on, the app encrypts your library and uses iCloud Keychain."
+        case .needsUnlock where syncIsOn:
+            vaultCoordinator.hasFinishedWaitingForKey
+                ? "Your library is still locked. Check iCloud Keychain or use your recovery code."
+                : "Waiting for iCloud Keychain. You can still read saved books."
+        case .unlocked where syncIsOn && !isPro:
+            "You can still restore saved content. Uploads are paused."
+        case .unlocked where syncIsOn:
+            vaultCoordinator.state.isSyncedToICloud
+                ? "Your iPhone encrypts your library before upload. Sync uses iCloud Keychain."
+                : "Your iPhone encrypts your library before upload. Keep your recovery code in a safe place."
+        default:
+            "Sync is off on this iPhone. Your saved library and cloud copy stay in place."
+        }
+    }
+
+    @ViewBuilder
+    private var recoveryOptions: some View {
+        switch vaultCoordinator.state {
+        case .needsSetup:
+            Button("Set up without iCloud Keychain") { vaultCoordinator.presentSheet(.setup) }
+        case .needsUnlock:
+            if syncIsOn {
+                Button("Try again") { changeSync(true) }
+                Button("Use recovery code") { vaultCoordinator.presentSheet(.unlock) }
+            }
+            showRecoveryCodeButton
+        case .unlocked:
+            DisclosureGroup("Recovery options") {
+                Text(
+                    "Save your recovery code outside this iPhone. If you lose the code and all your devices, Reflection Read cannot restore your library."
+                )
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                showRecoveryCodeButton
+                if isPro {
+                    Button("Replace recovery code") { vaultCoordinator.presentSheet(.rotate) }
+                }
+            }
+        case .unknown, .unavailable:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private var showRecoveryCodeButton: some View {
+        if vaultCoordinator.hasSavedRecoveryCode {
+            Button("Show recovery code") { vaultCoordinator.presentSheet(.recoveryCode) }
+        }
+    }
+
+    private func changeSync(_ enabled: Bool) {
+        guard let syncCoordinator, !changingSync, !vaultCoordinator.isWorking else {
+            syncToggle = syncIsOn
+            return
+        }
+        vaultCoordinator.clearError()
+        changingSync = true
+        Task {
+            defer {
+                changingSync = false
+                syncToggle = syncIsOn
+            }
+            if !enabled {
+                await syncCoordinator.setLibrarySyncPaused(true, userID: userID)
+            } else if vaultCoordinator.state.isUnlocked {
+                await syncCoordinator.setLibrarySyncPaused(false, userID: userID)
+                syncCoordinator.handleVaultUnlocked(userID: userID)
+            } else if case .needsUnlock = vaultCoordinator.state {
+                await syncCoordinator.setLibrarySyncPaused(false, userID: userID)
+                await vaultCoordinator.retryKeychainUnlock(userID: userID, manual: true)
+            } else if isPro {
+                await vaultCoordinator.enableAutomaticSync(userID: userID)
+            }
+        }
     }
 }

@@ -31,6 +31,11 @@ final class AddBookViewModel {
     var isAddingSkill = false
     var showSkillsInfo = false
     private(set) var isSuggestingSkills = false
+    var hasAIConsent = false {
+        didSet {
+            if !hasAIConsent { suggestSkillsTask?.cancel() }
+        }
+    }
 
     var validationErrorMessage: String?
     var saveErrorMessage: String?
@@ -208,13 +213,13 @@ final class AddBookViewModel {
         }
     }
 
-    func requestSuggestedSkills() {
+    func requestSuggestedSkills(onRequestAIConsent: @escaping () -> Void) {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedAuthor = author.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTitle.isEmpty, !trimmedAuthor.isEmpty else { return }
 
         hasUserModifiedSkills = false
-        fetchSuggestedSkills(title: trimmedTitle, author: trimmedAuthor)
+        fetchSuggestedSkills(title: trimmedTitle, author: trimmedAuthor, onRequestAIConsent: onRequestAIConsent)
     }
 
     func commitNewSkill() {
@@ -347,7 +352,11 @@ final class AddBookViewModel {
         }.value
     }
 
-    private func fetchSuggestedSkills(title: String, author: String) {
+    private func fetchSuggestedSkills(title: String, author: String, onRequestAIConsent: (() -> Void)? = nil) {
+        guard hasAIConsent else {
+            onRequestAIConsent?()
+            return
+        }
         suggestSkillsTask?.cancel()
         suggestSkillsGeneration += 1
         let generation = suggestSkillsGeneration
@@ -355,19 +364,22 @@ final class AddBookViewModel {
 
         suggestSkillsTask = Task { [weak self] in
             guard let self else { return }
-            self.isSuggestingSkills = true
             defer {
                 if self.suggestSkillsGeneration == generation {
                     self.isSuggestingSkills = false
                 }
             }
 
+            guard !Task.isCancelled else { return }
+            self.isSuggestingSkills = true
             do {
                 let suggested = try await action(title, author, [])
                 guard !Task.isCancelled, self.suggestSkillsGeneration == generation, !self.hasUserModifiedSkills else {
                     return
                 }
                 self.skills = BookFormValidator.sanitizeSuggestedSkills(suggested)
+            } catch APIError.consentRequired {
+                if !Task.isCancelled { onRequestAIConsent?() }
             } catch {
                 return
             }

@@ -12,16 +12,28 @@ enum SpeechLocaleSupportStatus: Sendable, Equatable {
         return false
     }
 
-    var caption: String {
+    var caption: LocalizedStringResource {
         switch self {
         case let .supported(localeName, true):
-            "0 MB app download via Apple SpeechAnalyzer. Ready on this iPhone for \(localeName)."
+            LocalizedStringResource(
+                "This iPhone can transcribe \(localeName) without an internet connection.",
+                comment: "Footer shown when offline speech recognition is ready for the device language."
+            )
         case let .supported(localeName, false):
-            "0 MB app download via Apple SpeechAnalyzer. Supported for \(localeName); iOS downloads speech assets on first use."
+            LocalizedStringResource(
+                "This iPhone downloads the speech files for \(localeName) the first time you use transcription.",
+                comment: "Footer shown when offline speech assets for the device language will download on first use."
+            )
         case let .unsupported(localeName):
-            "\(localeName) is not supported on-device by iOS yet. Voice notes will use ephemeral EU cloud transcription when Cloud AI is enabled."
+            LocalizedStringResource(
+                "This iPhone cannot transcribe \(localeName) offline. Cloud AI can transcribe voice notes if you turn it on.",
+                comment: "Footer shown when offline speech recognition does not support the device language."
+            )
         case .unavailable:
-            "On-device Apple SpeechAnalyzer is unavailable on this device. Voice notes will use ephemeral EU cloud transcription when Cloud AI is enabled."
+            LocalizedStringResource(
+                "This iPhone cannot transcribe voice notes offline. Cloud AI can transcribe them if you turn it on.",
+                comment: "Footer shown when offline speech recognition is unavailable on the device."
+            )
         }
     }
 }

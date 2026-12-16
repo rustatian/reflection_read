@@ -27,21 +27,21 @@ struct VaultUnlockSheetView: View {
                             .foregroundStyle(palette.accent)
                             .accessibilityHidden(true)
 
-                        Text("Unlock your encryption vault")
+                        Text("Restore your library")
                             .font(AppTypography.sectionTitle)
                             .foregroundStyle(palette.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
                     Text(
-                        "Enter your 56-character Recovery Key to restore access to your encrypted library and voice recordings on this device."
+                        "Enter your 56-character recovery code to restore access to your encrypted library and voice recordings on this device."
                     )
                     .font(AppTypography.subheadline)
                     .foregroundStyle(palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
 
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Recovery Key")
+                        Text("Recovery code")
                             .font(AppTypography.footnote)
                             .foregroundStyle(palette.textSecondary)
 
@@ -52,17 +52,17 @@ struct VaultUnlockSheetView: View {
                             .autocorrectionDisabled()
                             .lineLimit(3...5)
                             .focused($isInputFocused)
-                            .accessibilityLabel("Recovery Key")
+                            .accessibilityLabel("Recovery code")
                             .padding(14)
                             .editorialCard(cornerRadius: 14)
                     }
 
                     Toggle(isOn: $syncToICloudKeychain) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Sync key with iCloud Keychain")
+                            Text("Use iCloud Keychain")
                                 .font(AppTypography.subheadline)
                                 .foregroundStyle(palette.textPrimary)
-                            Text("Optional. Saves the unlocked key to iCloud Keychain for your other Apple devices.")
+                            Text("Unlock this library automatically on your other Apple devices.")
                                 .font(AppTypography.footnote)
                                 .foregroundStyle(palette.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -97,10 +97,10 @@ struct VaultUnlockSheetView: View {
                         if coordinator.isWorking {
                             ProgressView()
                                 .tint(palette.onAccent)
-                                .accessibilityLabel("Unlocking vault")
+                                .accessibilityLabel("Restoring library")
                                 .frame(maxWidth: .infinity)
                         } else {
-                            Text("Unlock vault")
+                            Text("Restore library")
                                 .frame(maxWidth: .infinity)
                         }
                     }
@@ -111,7 +111,7 @@ struct VaultUnlockSheetView: View {
             }
             .scrollIndicators(.hidden)
             .background(palette.canvas.ignoresSafeArea())
-            .navigationTitle("Unlock Vault")
+            .navigationTitle("Restore library")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
