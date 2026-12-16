@@ -117,25 +117,12 @@ final class AppSyncCoordinator {
     func startMonitoring() {
         guard monitorTask == nil else { return }
 
-        let (stream, continuation) = AsyncStream.makeStream(
-            of: Bool.self,
-            bufferingPolicy: .bufferingNewest(1)
-        )
-        let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { path in
-            continuation.yield(path.status == .satisfied)
-        }
-        let queue = DispatchQueue(label: "com.rustatian.reflectionread.network-monitor")
-        monitor.start(queue: queue)
-        continuation.onTermination = { _ in
-            monitor.cancel()
-        }
-
         monitorTask = Task { [weak self] in
             var hasSeenInitialPath = false
             var wasSatisfied = false
-            for await isSatisfied in stream {
+            for await path in NWPathMonitor() {
                 guard let self, !Task.isCancelled else { break }
+                let isSatisfied = path.status == .satisfied
                 if hasSeenInitialPath && isSatisfied && !wasSatisfied {
                     await self.syncNow(ignoreBackoff: true)
                 }
@@ -458,15 +445,18 @@ final class AppSyncCoordinator {
             return nil
         }
         let generation = sessionGeneration
-        let key = await Task.detached {
-            try? vaultKeyStore.loadKey(for: userID)
-        }.value
+        let key = await Self.readStoredKey(from: vaultKeyStore, userID: userID)
         guard let stored = key, generation == sessionGeneration, !isLibrarySyncPaused, isVaultUnlocked(),
             !Task.isCancelled
         else {
             return nil
         }
         return VaultSyncCredentials(userID: userID, masterKey: stored.masterKeyData)
+    }
+
+    @concurrent
+    private static func readStoredKey(from store: any VaultKeyStore, userID: String) async -> VaultStoredKey? {
+        try? store.loadKey(for: userID)
     }
 
     func handleUnauthenticatedError() async {

@@ -54,7 +54,10 @@ struct PrivacyAndDataCardView: View {
         } header: {
             Text("Voice notes")
         } footer: {
-            Text(speechSupportStatus?.caption ?? "Checking language support on this iPhone…")
+            Text(
+                speechSupportStatus?.caption
+                    ?? LocalizedStringResource("Checking language support on this iPhone…")
+            )
         }
     }
 }

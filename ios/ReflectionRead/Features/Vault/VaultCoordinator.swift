@@ -256,7 +256,6 @@ final class VaultCoordinator {
             isPending: true
         )
         try keyStore.saveRecovery(staged, for: userID)
-        guard try keyStore.loadRecovery(for: userID) == staged else { throw .invalidEnvelope }
         hasPendingSetup = true
         return staged
     }

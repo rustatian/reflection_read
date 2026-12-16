@@ -123,8 +123,12 @@ struct MeShellView: View {
                         .listRowBackground(Color.clear)
                 }
 
-                dataAndAccountSection
-                    .listRowBackground(palette.surface)
+                DataAndAccountSectionView(
+                    isExportingData: isExportingData,
+                    onExport: startExportMyData,
+                    onDeleteAccount: { showDeleteAccountSheet = true }
+                )
+                .listRowBackground(palette.surface)
 
                 Section {
                     signOutButton(palette: palette)
@@ -399,22 +403,6 @@ struct MeShellView: View {
         .editorialCard(cornerRadius: 20)
     }
 
-    private var dataAndAccountSection: some View {
-        Section("Data and account") {
-            Button(action: startExportMyData) {
-                if isExportingData {
-                    ProgressView("Preparing data export…")
-                } else {
-                    Label("Export my data", systemImage: "square.and.arrow.up")
-                }
-            }
-            .disabled(isExportingData)
-            Link("Privacy Policy", destination: GDPRConsentPolicy.privacyPolicyURL)
-            Link("Terms of Use", destination: GDPRConsentPolicy.termsOfUseURL)
-            Button("Delete account", role: .destructive) { showDeleteAccountSheet = true }
-        }
-    }
-
     private func signOutButton(palette: AppPalette) -> some View {
         Button {
             confirmSignOut = true
@@ -642,5 +630,27 @@ struct MeShellView: View {
         let parts = name.split(separator: " ")
         let letters = parts.prefix(2).compactMap(\.first)
         return letters.isEmpty ? "R" : String(letters).uppercased()
+    }
+}
+
+private struct DataAndAccountSectionView: View {
+    let isExportingData: Bool
+    let onExport: () -> Void
+    let onDeleteAccount: () -> Void
+
+    var body: some View {
+        Section("Data and account") {
+            Button(action: onExport) {
+                if isExportingData {
+                    ProgressView("Preparing data export…")
+                } else {
+                    Label("Export my data", systemImage: "square.and.arrow.up")
+                }
+            }
+            .disabled(isExportingData)
+            Link("Privacy Policy", destination: GDPRConsentPolicy.privacyPolicyURL)
+            Link("Terms of Use", destination: GDPRConsentPolicy.termsOfUseURL)
+            Button("Delete account", role: .destructive, action: onDeleteAccount)
+        }
     }
 }

@@ -13,13 +13,22 @@ struct VaultSetupSheetView: View {
         coordinator.pendingRecoveryKeyDisplay != nil
     }
 
+    private var hasExistingRemoteVault: Bool {
+        if case .needsUnlock = coordinator.state {
+            return true
+        }
+        return false
+    }
+
     var body: some View {
         let palette = AppPalette.forColorScheme(colorScheme)
 
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    if let recoveryKey = coordinator.pendingRecoveryKeyDisplay {
+                    if hasExistingRemoteVault {
+                        existingVaultContent(palette: palette)
+                    } else if let recoveryKey = coordinator.pendingRecoveryKeyDisplay {
                         backupConfirmationContent(recoveryKey: recoveryKey, palette: palette)
                     } else {
                         initialSetupContent(palette: palette)
@@ -29,25 +38,62 @@ struct VaultSetupSheetView: View {
             }
             .scrollIndicators(.hidden)
             .background(palette.canvas.ignoresSafeArea())
-            .navigationTitle(hasGeneratedKey ? "Save recovery code" : "Manual setup")
+            .navigationTitle(
+                hasExistingRemoteVault
+                    ? "Sync already enabled"
+                    : (hasGeneratedKey ? "Save recovery code" : "Manual setup")
+            )
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(hasGeneratedKey ? "Finish later" : "Not now") {
-                        dismiss()
+                if hasExistingRemoteVault {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") {
+                            dismiss()
+                        }
                     }
-                    .disabled(coordinator.isWorking)
+                } else {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(hasGeneratedKey ? "Finish later" : "Not now") {
+                            dismiss()
+                        }
+                        .disabled(coordinator.isWorking)
+                    }
                 }
             }
             .interactiveDismissDisabled(coordinator.isWorking)
             .onChange(of: coordinator.state) { _, state in
-                switch state {
-                case .unlocked, .needsUnlock:
+                if case .unlocked = state {
                     dismiss()
-                default:
-                    break
                 }
             }
+        }
+    }
+
+    private func existingVaultContent(palette: AppPalette) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 12) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.title2)
+                    .foregroundStyle(palette.accent)
+                    .accessibilityHidden(true)
+
+                Text("Sync is already set up")
+                    .font(AppTypography.sectionTitle)
+                    .foregroundStyle(palette.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Text(
+                "Another device already enabled encrypted sync for this account. Close this screen to check iCloud Keychain or restore your library with your recovery code."
+            )
+            .font(AppTypography.subheadline)
+            .foregroundStyle(palette.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Button("Done") {
+                dismiss()
+            }
+            .buttonStyle(PrimaryButtonStyle())
         }
     }
 

@@ -115,6 +115,7 @@ final class AuthSessionStore {
     }
 
     private func monitorReconnection() {
+        reconnectTask?.cancel()
         reconnectTask = Task { [weak self] in
             var wasOffline = false
             for await path in NWPathMonitor() {

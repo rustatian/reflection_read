@@ -8,7 +8,6 @@ extension EnvironmentValues {
 
 struct MainTabShellView: View {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let profile: ReaderProfile
     let sessionStore: AuthSessionStore
     let billingCoordinator: BillingCoordinator
@@ -29,15 +28,22 @@ struct MainTabShellView: View {
                 makeLibraryShell()
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         if sessionStore.isLocalOnly {
-                            readingStatus
+                            LocalReadingStatusView(
+                                isValidating: sessionStore.isValidating,
+                                onRetry: { Task { await sessionStore.retryValidation() } }
+                            )
                         }
                     }
             }
 
             Tab("Insights", systemImage: "chart.bar", value: AppTab.insights) {
                 if sessionStore.isLocalOnly {
-                    accountCheck(
-                        "Connect to the internet to open your insights. You can still read saved books in Library.")
+                    LocalAccountCheckView(
+                        explanation:
+                            "Connect to the internet to open your insights. You can still read saved books in Library.",
+                        isValidating: sessionStore.isValidating,
+                        onRetry: { Task { await sessionStore.retryValidation() } }
+                    )
                 } else {
                     makeInsightsShell()
                 }
@@ -45,8 +51,12 @@ struct MainTabShellView: View {
 
             Tab("Me", systemImage: "person", value: AppTab.me) {
                 if sessionStore.isLocalOnly {
-                    accountCheck(
-                        "Connect to the internet to open your settings. You can still read saved books in Library.")
+                    LocalAccountCheckView(
+                        explanation:
+                            "Connect to the internet to open your settings. You can still read saved books in Library.",
+                        isValidating: sessionStore.isValidating,
+                        onRetry: { Task { await sessionStore.retryValidation() } }
+                    )
                 } else {
                     MeShellView(
                         profile: profile,
@@ -61,67 +71,6 @@ struct MainTabShellView: View {
         }
         .environment(\.libraryIsReadOnly, sessionStore.isLocalOnly)
         .tint(palette.accent)
-    }
-
-    private var readingStatusText: LocalizedStringKey {
-        if dynamicTypeSize.isAccessibilitySize {
-            return sessionStore.isValidating ? "Checking account…" : "Read only"
-        }
-        return sessionStore.isValidating
-            ? "You can read while we check your account."
-            : "Reading offline. Editing needs an account check."
-    }
-
-    private var readingStatus: some View {
-        let layout =
-            dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-            : AnyLayout(HStackLayout(spacing: 12))
-
-        return layout {
-            Text(readingStatusText)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if !sessionStore.isValidating {
-                retryButton
-                    .fontWeight(.semibold)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .accessibilityHint("Check your account to enable editing.")
-            }
-        }
-        .font(AppTypography.footnote)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 6)
-        .frame(minHeight: 50)
-        .background(.regularMaterial)
-    }
-
-    private func accountCheck(_ explanation: LocalizedStringKey) -> some View {
-        ContentUnavailableView {
-            if sessionStore.isValidating {
-                ProgressView("Checking your account")
-            } else {
-                Label("Check your account", systemImage: "person.crop.circle")
-            }
-        } description: {
-            if !sessionStore.isValidating {
-                Text(explanation)
-            }
-        } actions: {
-            if !sessionStore.isValidating {
-                retryButton.buttonStyle(.borderedProminent)
-            }
-        }
-        .background(AppPalette.forColorScheme(colorScheme).canvas.ignoresSafeArea())
-    }
-
-    private var retryButton: some View {
-        Button {
-            Task { await sessionStore.retryValidation() }
-        } label: {
-            Text("Try again")
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(.rect)
-        }
     }
 
     private func makeLibraryShell() -> LibraryShellView {
@@ -166,5 +115,82 @@ struct MainTabShellView: View {
                 onUpgradeToPro: { reason in billingCoordinator.presentPaywall(reason: reason) }
             )
         #endif
+    }
+}
+
+private struct LocalReadingStatusView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let isValidating: Bool
+    let onRetry: () -> Void
+
+    private var readingStatusText: LocalizedStringKey {
+        if dynamicTypeSize.isAccessibilitySize {
+            return isValidating ? "Checking account…" : "Read only"
+        }
+        return isValidating
+            ? "You can read while we check your account."
+            : "Reading offline. Editing needs an account check."
+    }
+
+    var body: some View {
+        let layout =
+            dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 12))
+
+        layout {
+            Text(readingStatusText)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if !isValidating {
+                LocalAccountRetryButton(action: onRetry)
+                    .fontWeight(.semibold)
+                    .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: false)
+                    .accessibilityHint("Check your account to enable editing.")
+            }
+        }
+        .font(AppTypography.footnote)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 6)
+        .frame(minHeight: 50)
+        .background(.regularMaterial)
+    }
+}
+
+private struct LocalAccountCheckView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let explanation: LocalizedStringKey
+    let isValidating: Bool
+    let onRetry: () -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            if isValidating {
+                ProgressView("Checking your account")
+            } else {
+                Label("Check your account", systemImage: "person.crop.circle")
+            }
+        } description: {
+            if !isValidating {
+                Text(explanation)
+            }
+        } actions: {
+            if !isValidating {
+                LocalAccountRetryButton(action: onRetry)
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .background(AppPalette.forColorScheme(colorScheme).canvas)
+    }
+}
+
+private struct LocalAccountRetryButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text("Try again")
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
+        }
     }
 }

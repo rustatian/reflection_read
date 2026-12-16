@@ -65,7 +65,7 @@ struct EncryptionVaultCardView: View {
         }
     }
 
-    private var explanation: String? {
+    private var explanation: LocalizedStringKey? {
         switch vaultCoordinator.state {
         case .unknown, .unavailable:
             nil
