@@ -145,13 +145,11 @@ struct BookDetailView: View {
             filter: #Predicate<LocalQuote> { $0.userBookID == targetBookID && $0.deletedAt == nil },
             sort: [SortDescriptor(\LocalQuote.createdAt, order: .reverse)]
         )
-        _bookAskMessages = Query(
-            filter: #Predicate<LocalAskNoteMessage> { $0.userBookID == targetBookID && $0.deletedAt == nil },
-            sort: [
-                SortDescriptor(\LocalAskNoteMessage.createdAt, order: .forward),
-                SortDescriptor(\LocalAskNoteMessage.id, order: .forward),
-            ]
+        var askHistoryDescriptor = FetchDescriptor<LocalAskNoteMessage>(
+            predicate: #Predicate { $0.userBookID == targetBookID && $0.deletedAt == nil }
         )
+        askHistoryDescriptor.fetchLimit = 1
+        _bookAskMessages = Query(askHistoryDescriptor)
         _recorder = State(initialValue: VoiceRecorderController())
         _audioPlayer = State(
             initialValue: VoiceAudioPlayerController { noteID throws(APIError) in
@@ -290,10 +288,10 @@ struct BookDetailView: View {
 
         case .askMyNotes:
             AskMyNotesSheetView(
+                userBookID: book.id,
                 bookTitle: book.title,
                 notes: bookNotes,
                 hasAIConsent: hasAIConsent,
-                savedMessages: bookAskMessages.map(AskMyNotesMessage.init(localMessage:)),
                 onAsk: { question, questionMessageID, questionCreatedAt, history throws(APIError) in
                     try await askBookNotes(
                         question: question,
@@ -785,7 +783,7 @@ struct BookDetailView: View {
         .accessibilityHint("Opens chat to ask questions across this book's notes")
     }
 
-    private var askMyNotesSubtitle: String {
+    private var askMyNotesSubtitle: LocalizedStringKey {
         let hasHistory = !bookAskMessages.isEmpty
         if isReadOnly {
             return "View saved conversation offline"

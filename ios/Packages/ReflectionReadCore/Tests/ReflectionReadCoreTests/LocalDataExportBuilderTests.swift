@@ -170,14 +170,14 @@ struct LocalDataExportBuilderTests {
         #expect(exportedQuotes[0]["note"] as? String == "Ulubione zdanie z rozdziału 1")
 
         let exportedAskMessages = try #require(decoded["ask_note_messages"] as? [[String: Any]])
-        #expect(exportedAskMessages.count == 2)
+        try #require(exportedAskMessages.count == 2)
         #expect(exportedAskMessages[0]["role"] as? String == "user")
         #expect(exportedAskMessages[0]["text"] as? String == "Jak działa reguła dwóch minut?")
         #expect(exportedAskMessages[1]["role"] as? String == "assistant")
         #expect(exportedAskMessages[1]["related_note_ids"] as? [String] == ["note-1"])
         #expect(exportedAskMessages[1]["insufficient_notes"] as? Bool == false)
         let exportedDirectQuotes = try #require(exportedAskMessages[1]["direct_quotes"] as? [[String: Any]])
-        #expect(exportedDirectQuotes.count == 1)
+        try #require(exportedDirectQuotes.count == 1)
         #expect(exportedDirectQuotes[0]["note_id"] as? String == "note-1")
         #expect(exportedDirectQuotes[0]["quote"] as? String == "Reguła dwóch minut działa codziennie.")
 

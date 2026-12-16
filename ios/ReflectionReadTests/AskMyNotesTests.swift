@@ -278,60 +278,66 @@ struct AskMyNotesTests {
     }
 
     struct DayDividerCase: Sendable, CustomTestStringConvertible {
+        enum ExpectedDayDivider: Sendable {
+            case today
+            case yesterday
+            case targetDate
+        }
+
         let name: String
         let targetComponents: DateComponents
         let nowComponents: DateComponents
-        let expectedLabel: String
+        let expected: ExpectedDayDivider
 
         var testDescription: String { name }
     }
 
     @Test(arguments: [
         DayDividerCase(
-            name: "same calendar day renders Today",
+            name: "same calendar day resolves today",
             targetComponents: DateComponents(year: 2026, month: 12, day: 16, hour: 8, minute: 15),
             nowComponents: DateComponents(year: 2026, month: 12, day: 16, hour: 21, minute: 45),
-            expectedLabel: "Today"
+            expected: .today
         ),
         DayDividerCase(
-            name: "previous calendar day renders Yesterday",
+            name: "previous calendar day resolves yesterday",
             targetComponents: DateComponents(year: 2026, month: 12, day: 15, hour: 23, minute: 30),
             nowComponents: DateComponents(year: 2026, month: 12, day: 16, hour: 1, minute: 5),
-            expectedLabel: "Yesterday"
+            expected: .yesterday
         ),
         DayDividerCase(
-            name: "older date in same year renders abbreviated date",
+            name: "older date in same year resolves date",
             targetComponents: DateComponents(year: 2026, month: 12, day: 12, hour: 10, minute: 0),
             nowComponents: DateComponents(year: 2026, month: 12, day: 16, hour: 10, minute: 0),
-            expectedLabel: ""
+            expected: .targetDate
         ),
         DayDividerCase(
-            name: "previous year date renders abbreviated date with year",
+            name: "previous year date resolves date",
             targetComponents: DateComponents(year: 2025, month: 12, day: 31, hour: 23, minute: 59),
             nowComponents: DateComponents(year: 2026, month: 1, day: 2, hour: 9, minute: 0),
-            expectedLabel: ""
+            expected: .targetDate
         ),
     ])
-    func formatsDayDividerLabels(_ testCase: DayDividerCase) throws {
+    func `Resolves day divider cases`(_ testCase: DayDividerCase) throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
         let targetDate = try #require(calendar.date(from: testCase.targetComponents))
         let nowDate = try #require(calendar.date(from: testCase.nowComponents))
 
-        let actual = targetDate.readerDayDividerLabel(now: nowDate, calendar: calendar)
-        if testCase.expectedLabel.isEmpty {
-            var expectedStyle = Date.FormatStyle.dateTime.month(.abbreviated).day().year()
-            expectedStyle.calendar = calendar
-            expectedStyle.timeZone = calendar.timeZone
-            let expectedFormatted = targetDate.formatted(expectedStyle)
-            #expect(actual == expectedFormatted)
-        } else {
-            #expect(actual == testCase.expectedLabel)
-        }
+        let expected: ReaderDayDivider =
+            switch testCase.expected {
+            case .today:
+                .today
+            case .yesterday:
+                .yesterday
+            case .targetDate:
+                .date(targetDate)
+            }
+        #expect(targetDate.readerDayDivider(now: nowDate, calendar: calendar) == expected)
     }
 
     @Test
-    func initializesAskMyNotesMessageFromPersistedModel() {
+    func `Initializes AskMyNotesMessage from persisted model`() {
         let createdAt = Date(timeIntervalSince1970: 1_800_000_000)
         let quotes = [
             AskBookNotesQuote(noteID: "note-1", quote: "Boundaries sustain generosity.")

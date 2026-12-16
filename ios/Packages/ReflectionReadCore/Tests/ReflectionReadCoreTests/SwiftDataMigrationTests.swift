@@ -238,7 +238,7 @@ struct SwiftDataMigrationTests {
     }
 
     @Test
-    func migratesPersistedV4StoreToV5WithLocalAskNoteMessageTable() throws {
+    func `Migrates V4 store to V5 with ask note message table`() throws {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "swiftdata-v4-migration-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

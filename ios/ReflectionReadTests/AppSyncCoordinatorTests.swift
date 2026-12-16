@@ -1278,7 +1278,7 @@ struct AppSyncCoordinatorTests {
     }
 
     @Test
-    func askBookNotesScopesToBookExcludesEmptyDeletedAndPersistsExchange() async throws {
+    func `Ask Book Notes scopes notes to book and persists exchange`() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let targetBookID = "01950000-0000-7000-8000-0000000009c1"
         let otherBookID = "01950000-0000-7000-8000-0000000009c2"
@@ -1375,7 +1375,7 @@ struct AppSyncCoordinatorTests {
         let savedMessages = try container.mainContext.fetch(
             FetchDescriptor<LocalAskNoteMessage>(sortBy: [SortDescriptor(\.createdAt, order: .forward)])
         )
-        #expect(savedMessages.count == 2)
+        try #require(savedMessages.count == 2)
         #expect(savedMessages[0].id == questionID)
         #expect(savedMessages[0].userBookID == targetBookID)
         #expect(savedMessages[0].role == .user)
@@ -1399,7 +1399,7 @@ struct AppSyncCoordinatorTests {
     }
 
     @Test
-    func askBookNotesKeepsBookHistoriesIsolatedAndClearsPerBook() async throws {
+    func `Ask Book Notes isolates book histories and clears per book`() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let bookA = "01950000-0000-7000-8000-0000000009a1"
         let bookB = "01950000-0000-7000-8000-0000000009a2"
@@ -1446,8 +1446,8 @@ struct AppSyncCoordinatorTests {
         let activeMessagesBefore = try container.mainContext.fetch(
             FetchDescriptor<LocalAskNoteMessage>(predicate: #Predicate { $0.deletedAt == nil })
         )
-        #expect(activeMessagesBefore.count(where: { $0.userBookID == bookA }) == 2)
-        #expect(activeMessagesBefore.count(where: { $0.userBookID == bookB }) == 2)
+        try #require(activeMessagesBefore.count(where: { $0.userBookID == bookA }) == 2)
+        try #require(activeMessagesBefore.count(where: { $0.userBookID == bookB }) == 2)
 
         try await coordinator.clearAskBookNotesHistory(userBookID: bookA)
 
@@ -1459,7 +1459,7 @@ struct AppSyncCoordinatorTests {
     }
 
     @Test
-    func askBookNotesDoesNotPersistWhenAIRequestFailsOrSessionSwitches() async throws {
+    func `Ask Book Notes skips persistence on AI error or session switch`() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let bookID = "01950000-0000-7000-8000-0000000009a5"
         let seedContext = ModelContext(container)
@@ -1495,8 +1495,8 @@ struct AppSyncCoordinatorTests {
         await #expect(throws: APIError.unavailable("Upstream temporary outage")) {
             _ = try await failingCoordinator.askBookNotes(userBookID: bookID, question: "Transient failure?")
         }
-        #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalAskNoteMessage>()) == 0)
-        #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) == 0)
+        try #require(container.mainContext.fetchCount(FetchDescriptor<LocalAskNoteMessage>()) == 0)
+        try #require(container.mainContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) == 0)
 
         let gate = TestAsyncGate()
         let switchingClient = RecordingSyncAndAiClient(askNotesHandler: { input throws(APIError) in

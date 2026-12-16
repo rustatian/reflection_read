@@ -1,17 +1,20 @@
 import ReflectionReadCore
+import SwiftData
 import SwiftUI
 
 struct AskMyNotesSheetView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.calendar) private var calendar
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.libraryIsReadOnly) private var isReadOnly
 
+    @Query private var persistedMessages: [LocalAskNoteMessage]
+
+    let userBookID: String
     let bookTitle: String
     let notes: [LocalNote]
     let hasAIConsent: Bool
-    let savedMessages: [AskMyNotesMessage]
     let onAsk:
         @MainActor (
             _ question: String,
@@ -24,6 +27,7 @@ struct AskMyNotesSheetView: View {
     let onRequestAIConsent: () -> Void
     let onUpgradeToPro: (String?) -> Void
 
+    @State private var savedMessages: [AskMyNotesMessage] = []
     @State private var isAsking = false
     @State private var isClearing = false
     @State private var showClearConfirmation = false
@@ -40,6 +44,51 @@ struct AskMyNotesSheetView: View {
     @FocusState private var isInputFocused: Bool
 
     private static let loadingRowID = "ask-my-notes-loading"
+
+    private struct PersistedMessageKey: Equatable {
+        let id: String
+        let updatedAt: Date
+    }
+
+    init(
+        userBookID: String,
+        bookTitle: String,
+        notes: [LocalNote],
+        hasAIConsent: Bool,
+        onAsk:
+            @escaping @MainActor (
+                _ question: String,
+                _ questionMessageID: String,
+                _ questionCreatedAt: Date,
+                _ history: [StatelessChatTurnInput]
+            ) async throws(APIError) -> SavedAskBookNotesExchange,
+        onClearHistory: @escaping @MainActor () async throws(APIError) -> Void,
+        onSelectNote: @escaping (String) -> Void,
+        onRequestAIConsent: @escaping () -> Void,
+        onUpgradeToPro: @escaping (String?) -> Void
+    ) {
+        self.userBookID = userBookID
+        self.bookTitle = bookTitle
+        self.notes = notes
+        self.hasAIConsent = hasAIConsent
+        self.onAsk = onAsk
+        self.onClearHistory = onClearHistory
+        self.onSelectNote = onSelectNote
+        self.onRequestAIConsent = onRequestAIConsent
+        self.onUpgradeToPro = onUpgradeToPro
+        let targetBookID = userBookID
+        _persistedMessages = Query(
+            filter: #Predicate<LocalAskNoteMessage> { $0.userBookID == targetBookID && $0.deletedAt == nil },
+            sort: [
+                SortDescriptor(\LocalAskNoteMessage.createdAt, order: .forward),
+                SortDescriptor(\LocalAskNoteMessage.id, order: .forward),
+            ]
+        )
+    }
+
+    private var persistedMessageKeys: [PersistedMessageKey] {
+        persistedMessages.map { PersistedMessageKey(id: $0.id, updatedAt: $0.updatedAt) }
+    }
 
     private var notesWithTextCount: Int {
         notes.count(where: \.hasContent)
@@ -65,7 +114,7 @@ struct AskMyNotesSheetView: View {
             uniquingKeysWith: { first, _ in first }
         )
         let messages = displayedMessages
-        let dayStartIDs = Self.dayStartMessageIDs(for: messages)
+        let dayStartIDs = Self.dayStartMessageIDs(for: messages, calendar: calendar)
 
         NavigationStack {
             VStack(spacing: 0) {
@@ -87,9 +136,25 @@ struct AskMyNotesSheetView: View {
                             ForEach(messages) { message in
                                 VStack(alignment: .leading, spacing: 10) {
                                     if dayStartIDs.contains(message.id) {
-                                        dayDivider(for: message.createdAt, palette: palette)
+                                        AskMyNotesDayDividerView(date: message.createdAt, palette: palette)
                                     }
-                                    messageRow(message, notesByID: notesByID, palette: palette)
+                                    if message.role == .user {
+                                        AskMyNotesUserMessageView(
+                                            text: message.text,
+                                            createdAt: message.createdAt,
+                                            palette: palette
+                                        )
+                                    } else {
+                                        AskMyNotesAssistantCardView(
+                                            message: message,
+                                            notesByID: notesByID,
+                                            palette: palette,
+                                            onSelectNote: { noteID in
+                                                onSelectNote(noteID)
+                                                dismiss()
+                                            }
+                                        )
+                                    }
                                 }
                                 .id(message.id)
                             }
@@ -105,10 +170,9 @@ struct AskMyNotesSheetView: View {
                     }
                     .scrollIndicators(.hidden)
                     .scrollDismissesKeyboard(.interactively)
-                    .task {
-                        guard !hasPerformedInitialScroll else { return }
+                    .task(id: savedMessages.isEmpty) {
+                        guard !hasPerformedInitialScroll, let lastID = displayedMessages.last?.id else { return }
                         hasPerformedInitialScroll = true
-                        guard let lastID = messages.last?.id else { return }
                         try? await Task.sleep(for: .milliseconds(50))
                         guard !Task.isCancelled else { return }
                         scrollProxy.scrollTo(lastID, anchor: .bottom)
@@ -194,8 +258,10 @@ struct AskMyNotesSheetView: View {
                     }
                 }
             }
-            .onChange(of: savedMessages) { _, latestSaved in
-                let savedIDs = Set(latestSaved.map(\.id))
+            .onChange(of: persistedMessageKeys, initial: true) { _, _ in
+                let mapped = persistedMessages.map(AskMyNotesMessage.init(localMessage:))
+                savedMessages = mapped
+                let savedIDs = Set(mapped.map(\.id))
                 optimisticSavedMessages.removeAll { savedIDs.contains($0.id) }
             }
             .onDisappear {
@@ -341,229 +407,6 @@ struct AskMyNotesSheetView: View {
         return result
     }
 
-    private func dayDivider(for date: Date, palette: AppPalette) -> some View {
-        HStack {
-            Spacer(minLength: 0)
-            Text(date.readerDayDividerLabel())
-                .font(AppTypography.chip)
-                .foregroundStyle(palette.textSecondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background(palette.surfaceSecondary, in: Capsule())
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-        }
-        .padding(.top, 4)
-    }
-
-    @ViewBuilder
-    private func messageRow(
-        _ message: AskMyNotesMessage,
-        notesByID: [String: LocalNote],
-        palette: AppPalette
-    ) -> some View {
-        if message.role == .user {
-            HStack {
-                Spacer(minLength: 36)
-                VStack(alignment: .trailing, spacing: 4) {
-                    Text(message.text)
-                        .font(AppTypography.body)
-                        .foregroundStyle(palette.onAccent)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
-                        .background(palette.accent, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-                    Text(message.createdAt.readerTime)
-                        .font(.caption2)
-                        .foregroundStyle(palette.textSecondary)
-                        .padding(.trailing, 4)
-                }
-            }
-        } else {
-            assistantCard(message, notesByID: notesByID, palette: palette)
-        }
-    }
-
-    private func assistantCard(
-        _ message: AskMyNotesMessage,
-        notesByID: [String: LocalNote],
-        palette: AppPalette
-    ) -> some View {
-        let resolvedRelatedNotes = message.relatedNoteIDs.compactMap { notesByID[$0] }
-        let badge = HStack(spacing: 6) {
-            Image(systemName: message.insufficientNotes ? "info.circle" : "sparkles")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(message.insufficientNotes ? palette.reflectionAhaIcon : palette.accent)
-                .accessibilityHidden(true)
-
-            Text(message.insufficientNotes ? "Not enough info in your notes" : "Grounded in your notes")
-                .font(AppTypography.chip)
-                .foregroundStyle(message.insufficientNotes ? palette.reflectionAhaIcon : palette.accent)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(
-            message.insufficientNotes ? palette.reflectionAha : palette.chipBackground,
-            in: Capsule()
-        )
-        let timeLabel = Text(message.createdAt.readerTime)
-            .font(.caption)
-            .foregroundStyle(palette.textSecondary)
-
-        return VStack(alignment: .leading, spacing: 14) {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 6) {
-                    badge
-                    timeLabel
-                }
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        badge
-                            .fixedSize()
-                        Spacer(minLength: 6)
-                        timeLabel
-                            .lineLimit(1)
-                            .fixedSize()
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        badge
-                        timeLabel
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("AI interpretation")
-                    .font(AppTypography.footnote.weight(.semibold))
-                    .foregroundStyle(palette.textSecondary)
-
-                Text(message.text)
-                    .font(AppTypography.body)
-                    .foregroundStyle(palette.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-            }
-
-            if !message.directQuotes.isEmpty {
-                Divider()
-                    .overlay(palette.border)
-
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("From your notes")
-                        .font(AppTypography.footnote.weight(.semibold))
-                        .foregroundStyle(palette.textSecondary)
-
-                    ForEach(message.directQuotes.enumerated(), id: \.offset) { _, quote in
-                        quoteExcerptRow(quote, notesByID: notesByID, palette: palette)
-                    }
-                }
-            }
-
-            if !resolvedRelatedNotes.isEmpty {
-                Divider()
-                    .overlay(palette.border)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Related notes")
-                        .font(AppTypography.footnote.weight(.semibold))
-                        .foregroundStyle(palette.textSecondary)
-
-                    ForEach(resolvedRelatedNotes, id: \.id) { note in
-                        relatedNoteRow(note, palette: palette)
-                    }
-                }
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .editorialCard(cornerRadius: 18)
-    }
-
-    private func quoteExcerptRow(
-        _ quote: AskBookNotesQuote,
-        notesByID: [String: LocalNote],
-        palette: AppPalette
-    ) -> some View {
-        let sourceNote = notesByID[quote.noteID]
-
-        return HStack(alignment: .top, spacing: 10) {
-            RoundedRectangle(cornerRadius: 2, style: .continuous)
-                .fill(palette.accent)
-                .frame(width: 3)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(QuoteFormValidator.formatDisplayQuote(quote.quote))
-                    .font(.system(.subheadline, design: .serif).italic())
-                    .foregroundStyle(palette.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-
-                if let sourceNote {
-                    Text(sourceNote.createdAt.readerTimestamp)
-                        .font(.caption)
-                        .foregroundStyle(palette.textSecondary)
-                }
-            }
-        }
-        .padding(.vertical, 2)
-    }
-
-    private func relatedNoteRow(_ note: LocalNote, palette: AppPalette) -> some View {
-        let timestamp = note.createdAt.readerTimestamp
-        let previewText = notePreviewText(note)
-
-        return Button {
-            onSelectNote(note.id)
-            dismiss()
-        } label: {
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: note.kind == .voice ? "waveform.badge.mic" : "doc.text")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.accent)
-                    .frame(width: 28, height: 28)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(timestamp)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-
-                    if !previewText.isEmpty {
-                        Text(previewText)
-                            .font(AppTypography.footnote)
-                            .foregroundStyle(palette.textSecondary)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.textSecondary)
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .frame(minHeight: 44)
-            .background(palette.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("Closes chat and jumps to this note")
-    }
-
-    private func notePreviewText(_ note: LocalNote) -> String {
-        note.trimmedSummary ?? note.trimmedContent
-    }
-
     private func loadingCard(palette: AppPalette) -> some View {
         HStack(spacing: 10) {
             ProgressView()
@@ -599,6 +442,7 @@ struct AskMyNotesSheetView: View {
         }
 
         let priorHistory = AskMyNotesValidation.buildHistory(from: committedMessages)
+        hasPerformedInitialScroll = true
         isInputFocused = false
         submitQuestion(
             cleanQuestion,
@@ -756,6 +600,241 @@ struct AskMyNotesSheetView: View {
                 proxy.scrollTo(targetID, anchor: anchor)
             }
         }
+    }
+}
+
+private struct AskMyNotesDayDividerView: View {
+    @Environment(\.calendar) private var calendar
+
+    let date: Date
+    let palette: AppPalette
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 0)
+            labelView
+                .font(AppTypography.chip)
+                .foregroundStyle(palette.textSecondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(palette.surfaceSecondary, in: Capsule())
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 4)
+    }
+
+    @ViewBuilder
+    private var labelView: some View {
+        switch date.readerDayDivider(calendar: calendar) {
+        case .today:
+            Text("Today", comment: "Day divider label for messages sent today.")
+        case .yesterday:
+            Text("Yesterday", comment: "Day divider label for messages sent yesterday.")
+        case let .date(value):
+            Text(value, format: .dateTime.month(.abbreviated).day().year())
+        }
+    }
+}
+
+private struct AskMyNotesUserMessageView: View {
+    let text: String
+    let createdAt: Date
+    let palette: AppPalette
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 36)
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(text)
+                    .font(AppTypography.body)
+                    .foregroundStyle(palette.onAccent)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                Text(createdAt, format: .dateTime.hour().minute())
+                    .font(.caption2)
+                    .foregroundStyle(palette.textSecondary)
+                    .padding(.trailing, 4)
+            }
+        }
+    }
+}
+
+private struct AskMyNotesAssistantCardView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    let message: AskMyNotesMessage
+    let notesByID: [String: LocalNote]
+    let palette: AppPalette
+    let onSelectNote: (String) -> Void
+
+    var body: some View {
+        let resolvedRelatedNotes = message.relatedNoteIDs.compactMap { notesByID[$0] }
+        let badge = HStack(spacing: 6) {
+            Image(systemName: message.insufficientNotes ? "info.circle" : "sparkles")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(message.insufficientNotes ? palette.reflectionAhaIcon : palette.accent)
+                .accessibilityHidden(true)
+
+            Text(message.insufficientNotes ? "Not enough info in your notes" : "Grounded in your notes")
+                .font(AppTypography.chip)
+                .foregroundStyle(message.insufficientNotes ? palette.reflectionAhaIcon : palette.accent)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            message.insufficientNotes ? palette.reflectionAha : palette.chipBackground,
+            in: Capsule()
+        )
+        let timeLabel = Text(message.createdAt, format: .dateTime.hour().minute())
+            .font(.caption)
+            .foregroundStyle(palette.textSecondary)
+
+        VStack(alignment: .leading, spacing: 14) {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    badge
+                    timeLabel
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        badge
+                            .fixedSize()
+                        Spacer(minLength: 6)
+                        timeLabel
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        badge
+                        timeLabel
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("AI interpretation")
+                    .font(AppTypography.footnote.weight(.semibold))
+                    .foregroundStyle(palette.textSecondary)
+
+                Text(message.text)
+                    .font(AppTypography.body)
+                    .foregroundStyle(palette.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+
+            if !message.directQuotes.isEmpty {
+                Divider()
+                    .overlay(palette.border)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("From your notes")
+                        .font(AppTypography.footnote.weight(.semibold))
+                        .foregroundStyle(palette.textSecondary)
+
+                    ForEach(message.directQuotes.enumerated(), id: \.offset) { _, quote in
+                        quoteExcerptRow(quote)
+                    }
+                }
+            }
+
+            if !resolvedRelatedNotes.isEmpty {
+                Divider()
+                    .overlay(palette.border)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Related notes")
+                        .font(AppTypography.footnote.weight(.semibold))
+                        .foregroundStyle(palette.textSecondary)
+
+                    ForEach(resolvedRelatedNotes, id: \.id) { note in
+                        relatedNoteRow(note)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .editorialCard(cornerRadius: 18)
+    }
+
+    private func quoteExcerptRow(_ quote: AskBookNotesQuote) -> some View {
+        let sourceNote = notesByID[quote.noteID]
+
+        return HStack(alignment: .top, spacing: 10) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(palette.accent)
+                .frame(width: 3)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(QuoteFormValidator.formatDisplayQuote(quote.quote))
+                    .font(.system(.subheadline, design: .serif).italic())
+                    .foregroundStyle(palette.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+
+                if let sourceNote {
+                    Text(sourceNote.createdAt.readerTimestamp)
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func relatedNoteRow(_ note: LocalNote) -> some View {
+        let timestamp = note.createdAt.readerTimestamp
+        let previewText = note.trimmedSummary ?? note.trimmedContent
+
+        return Button {
+            onSelectNote(note.id)
+        } label: {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: note.kind == .voice ? "waveform.badge.mic" : "doc.text")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                    .frame(width: 28, height: 28)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(timestamp)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+
+                    if !previewText.isEmpty {
+                        Text(previewText)
+                            .font(AppTypography.footnote)
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.textSecondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(minHeight: 44)
+            .background(palette.surfaceSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Closes chat and jumps to this note")
     }
 }
 
