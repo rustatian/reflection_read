@@ -10,11 +10,11 @@ public struct KeychainVaultKeyStore: VaultSetupKeyStore {
 
     public func loadKey(for userID: String) throws(VaultError) -> VaultStoredKey? {
         let account = normalizedAccount(for: userID)
-        if let local = try queryKey(account: account, synchronizable: false) {
-            return VaultStoredKey(masterKeyData: local, isSyncedToICloud: false)
-        }
         if let synced = try queryKey(account: account, synchronizable: true) {
             return VaultStoredKey(masterKeyData: synced, isSyncedToICloud: true)
+        }
+        if let local = try queryKey(account: account, synchronizable: false) {
+            return VaultStoredKey(masterKeyData: local, isSyncedToICloud: false)
         }
         return nil
     }
@@ -28,6 +28,9 @@ public struct KeychainVaultKeyStore: VaultSetupKeyStore {
         let accessibility =
             syncToICloud ? kSecAttrAccessibleAfterFirstUnlock : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         try upsert(masterKeyData, account: account, synchronizable: syncToICloud, accessible: accessibility)
+        if syncToICloud {
+            try deleteSingleScope(account: account, synchronizable: false, ignoreMissingEntitlement: false)
+        }
     }
 
     public func loadRecovery(for userID: String) throws(VaultError) -> VaultRecoveryRecord? {

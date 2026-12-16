@@ -6,7 +6,8 @@ import Testing
 
 private final class InMemoryVaultKeyStore: VaultSetupKeyStore, Sendable {
     private struct Storage {
-        var keys: [String: VaultStoredKey] = [:]
+        var localKeys: [String: Data] = [:]
+        var iCloudKeys: [String: Data] = [:]
         var recovery: [String: VaultRecoveryRecord] = [:]
         var failICloudSave = false
         var failLocalSave = false
@@ -22,22 +23,31 @@ private final class InMemoryVaultKeyStore: VaultSetupKeyStore, Sendable {
     }
 
     func loadRecovery(for userID: String) throws(VaultError) -> VaultRecoveryRecord? {
-        storage.withLock { $0.recovery[userID] }
+        storage.withLock { $0.recovery[userID.lowercased()] }
     }
 
     func saveRecovery(_ record: VaultRecoveryRecord, for userID: String) throws(VaultError) {
         try storage.withLock { state throws(VaultError) in
             guard !state.failLocalSave else { throw .keychainFailure(-25308) }
-            state.recovery[userID] = record
+            state.recovery[userID.lowercased()] = record
         }
     }
 
     func deleteRecovery(for userID: String) throws(VaultError) {
-        storage.withLock { $0.recovery[userID] = nil }
+        storage.withLock { $0.recovery[userID.lowercased()] = nil }
     }
 
     func loadKey(for userID: String) throws(VaultError) -> VaultStoredKey? {
-        storage.withLock { $0.keys[userID.lowercased()] }
+        storage.withLock { state in
+            let key = userID.lowercased()
+            if let synced = state.iCloudKeys[key] {
+                return VaultStoredKey(masterKeyData: synced, isSyncedToICloud: true)
+            }
+            if let local = state.localKeys[key] {
+                return VaultStoredKey(masterKeyData: local, isSyncedToICloud: false)
+            }
+            return nil
+        }
     }
 
     func saveKey(_ masterKeyData: Data, for userID: String, syncToICloud: Bool) throws(VaultError) {
@@ -48,19 +58,22 @@ private final class InMemoryVaultKeyStore: VaultSetupKeyStore, Sendable {
             if !syncToICloud && state.failLocalSave {
                 throw .keychainFailure(-25308)
             }
-            state.keys[userID.lowercased()] = VaultStoredKey(
-                masterKeyData: masterKeyData,
-                isSyncedToICloud: syncToICloud
-            )
+            let key = userID.lowercased()
+            if syncToICloud {
+                state.iCloudKeys[key] = masterKeyData
+                state.localKeys.removeValue(forKey: key)
+            } else {
+                state.localKeys[key] = masterKeyData
+            }
         }
     }
 
     func deleteKey(for userID: String, includeICloud: Bool) throws(VaultError) {
         storage.withLock { state in
             let key = userID.lowercased()
-            guard let existing = state.keys[key] else { return }
-            if includeICloud || !existing.isSyncedToICloud {
-                state.keys.removeValue(forKey: key)
+            state.localKeys.removeValue(forKey: key)
+            if includeICloud {
+                state.iCloudKeys.removeValue(forKey: key)
             }
         }
     }
@@ -707,5 +720,26 @@ struct VaultCoordinatorTests {
 
         try store.deleteKey(for: userID, includeICloud: false)
         #expect(try store.loadKey(for: userID) == nil)
+    }
+
+    @Test("Synced iCloud key takes precedence over a prior local unlock copy")
+    func syncedICloudKeyTakesPrecedenceOverLocalCopy() async throws {
+        let userID = UUID().uuidString
+        let api = MockVaultAPIClient()
+        let deviceAKeys = InMemoryVaultKeyStore()
+        let deviceA = VaultCoordinator(apiClient: api, keyStore: deviceAKeys)
+        try #require(await deviceA.enableAutomaticSync(userID: userID))
+        let recoveryCode = try #require(await deviceA.recoveryCode(userID: userID))
+        let syncedKey = try #require(try deviceAKeys.loadKey(for: userID)?.masterKeyData)
+
+        let deviceBKeys = InMemoryVaultKeyStore()
+        let deviceB = VaultCoordinator(apiClient: api, keyStore: deviceBKeys)
+        await deviceB.refreshStatus(userID: userID)
+        #expect(await deviceB.unlockVault(userID: userID, recoveryKeyInput: recoveryCode, syncToICloud: false))
+        #expect(deviceB.state.isSyncedToICloud == false)
+
+        try deviceBKeys.saveKey(syncedKey, for: userID, syncToICloud: true)
+        await deviceB.refreshStatus(userID: userID)
+        #expect(deviceB.state.isSyncedToICloud)
     }
 }
