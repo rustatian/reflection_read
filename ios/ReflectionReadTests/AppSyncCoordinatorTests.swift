@@ -201,6 +201,38 @@ struct AppSyncCoordinatorTests {
     }
 
     @Test
+    func verifiedExistingSessionClaimsLegacyPlaceholderAndUnownedBooks() async throws {
+        let placeholderContainer = try ModelContainerFactory.makeInMemoryContainer()
+        let placeholderContext = ModelContext(placeholderContainer)
+        placeholderContext.insert(LocalReaderProfile(id: "me", displayName: "Reader"))
+        try placeholderContext.save()
+        let placeholderCoordinator = AppSyncCoordinator(
+            modelContainer: placeholderContainer, apiClient: AppStubAPIClient(), mediaClient: AppStubMediaClient()
+        )
+        await #expect(throws: AuthError.self) {
+            try await placeholderCoordinator.prepareLocalStore(Self.testUserID, allowLegacyOwnership: false)
+        }
+        try await placeholderCoordinator.prepareLocalStore(Self.testUserID, allowLegacyOwnership: true)
+        #expect(await placeholderCoordinator.loadLocalProfile(Self.testUserID)?.id == Self.testUserID)
+        let migratedProfiles = try ModelContext(placeholderContainer).fetch(FetchDescriptor<LocalReaderProfile>())
+        #expect(migratedProfiles.map(\.id) == [Self.testUserID])
+        #expect(migratedProfiles.first?.displayName == "Reader")
+
+        let unownedContainer = try ModelContainerFactory.makeInMemoryContainer()
+        let unownedContext = ModelContext(unownedContainer)
+        unownedContext.insert(LocalBook(id: UUIDv7.generate(), title: "Upgraded book", author: "Author"))
+        try unownedContext.save()
+        let unownedCoordinator = AppSyncCoordinator(
+            modelContainer: unownedContainer, apiClient: AppStubAPIClient(), mediaClient: AppStubMediaClient()
+        )
+        try await unownedCoordinator.prepareLocalStore(Self.testUserID, allowLegacyOwnership: true)
+        #expect(await unownedCoordinator.loadLocalProfile(Self.testUserID)?.id == Self.testUserID)
+        await #expect(throws: AuthError.self) {
+            try await unownedCoordinator.prepareLocalStore("other-account", allowLegacyOwnership: true)
+        }
+    }
+
+    @Test
     func initialLibrarySyncQueuesSavedBooksBeforeUnlock() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let context = ModelContext(container)

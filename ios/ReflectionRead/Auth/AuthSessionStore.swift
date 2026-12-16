@@ -31,7 +31,7 @@ final class AuthSessionStore {
     var onSessionEnded: (@MainActor (String?) -> Void)?
     var onSeedInitialProfile: (@MainActor (String, String?) async -> Void)?
     var loadLocalProfile: (@MainActor (String) async -> ReaderProfile?)?
-    var prepareLocalStore: (@MainActor (String) async throws(AuthError) -> Void)?
+    var prepareLocalStore: (@MainActor (String, Bool) async throws(AuthError) -> Void)?
 
     init(
         authClient: any AuthClientProtocol,
@@ -86,7 +86,7 @@ final class AuthSessionStore {
             guard generation == sessionGeneration else { return }
             let profile = try await tokenCoordinator.validatedProfile()
             guard generation == sessionGeneration else { return }
-            try await prepareLocalStore?(profile.id)
+            try await prepareLocalStore?(profile.id, true)
             guard generation == sessionGeneration else { return }
             endLocalMode()
             state = .signedIn(profile)
@@ -347,7 +347,7 @@ final class AuthSessionStore {
         do {
             let result = try await action()
             guard generation == sessionGeneration else { return }
-            try await prepareLocalStore?(result.profile.id)
+            try await prepareLocalStore?(result.profile.id, false)
             guard generation == sessionGeneration else { return }
             try await tokenCoordinator.storeSession(result.tokens)
             guard generation == sessionGeneration else { return }

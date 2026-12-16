@@ -7,15 +7,23 @@ extension SyncEngine {
         return ReaderProfile(id: userID)
     }
 
-    public func prepareLocalStore(for userID: String) throws {
-        if let owner = try fetchLibraryProfile()?.id {
-            guard owner == userID else {
-                throw AuthError.invalidRequest("Sign in to the account that owns this library first.")
+    public func prepareLocalStore(for userID: String, allowLegacyOwnership: Bool = false) throws {
+        guard !userID.isEmpty else {
+            throw AuthError.invalidRequest("The app cannot verify who owns the saved library.")
+        }
+        if let profile = try fetchLibraryProfile() {
+            if profile.id == userID {
+                return
             }
-            return
+            if allowLegacyOwnership && profile.id == "me" {
+                profile.id = userID
+                try saveContext()
+                return
+            }
+            throw AuthError.invalidRequest("Sign in to the account that owns this library first.")
         }
 
-        guard !userID.isEmpty, try !hasUnownedContent() else {
+        guard try allowLegacyOwnership || !hasUnownedContent() else {
             throw AuthError.invalidRequest("The app cannot verify who owns the saved library.")
         }
         try seedInitialProfileIfNeeded(userID: userID, displayName: nil)

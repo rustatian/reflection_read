@@ -101,9 +101,12 @@ final class AppSyncCoordinator {
         try? await resolveEngine().localProfile(for: userID)
     }
 
-    func prepareLocalStore(_ userID: String) async throws(AuthError) {
+    func prepareLocalStore(_ userID: String, allowLegacyOwnership: Bool = false) async throws(AuthError) {
         do {
-            try await resolveEngine().prepareLocalStore(for: userID)
+            try await resolveEngine().prepareLocalStore(
+                for: userID,
+                allowLegacyOwnership: allowLegacyOwnership
+            )
         } catch let error as AuthError {
             throw error
         } catch {

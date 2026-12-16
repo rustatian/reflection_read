@@ -64,11 +64,17 @@ struct AuthSessionStoreTests {
             now: { Self.fixedNow }
         )
         let store = AuthSessionStore(authClient: client, tokenCoordinator: coordinator)
+        var legacyOwnershipAllowed: Bool?
+        store.prepareLocalStore = { id, allowLegacy throws(AuthError) in
+            #expect(id == profile.id)
+            legacyOwnershipAllowed = allowLegacy
+        }
 
         await store.restoreSession()
 
         #expect(store.state == .signedIn(profile))
-        #expect(!store.showAIConsentSheet)
+        #expect(store.showAIConsentSheet == false)
+        #expect(legacyOwnershipAllowed == true)
         #expect(try tokenStore.loadTokens()?.userID == profile.id)
     }
 
@@ -206,8 +212,9 @@ struct AuthSessionStoreTests {
         let client = AppMockAuthClient(googleHandler: { _, _ in AuthSessionResult(tokens: tokens, profile: profile) })
         let coordinator = SessionTokenCoordinator(tokenStore: tokenStore, authClient: client)
         let store = AuthSessionStore(authClient: client, tokenCoordinator: coordinator, initialState: .signedOut)
-        store.prepareLocalStore = { id throws(AuthError) in
+        store.prepareLocalStore = { id, allowLegacy throws(AuthError) in
             #expect(id == profile.id)
+            #expect(allowLegacy == false)
             throw .unavailable("Cannot open the local store.")
         }
 
