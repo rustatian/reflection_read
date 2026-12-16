@@ -243,9 +243,9 @@ final class AuthSessionStore {
     private func endSession(logout: Bool = false, message: String? = nil) async {
         sessionGeneration &+= 1
         isSigningOut = true
-        // A rejected launch check must not remove the account's only device recovery key.
+        // Keep the local vault key and recovery code unless the user explicitly signs out.
         let userID: String? =
-            if case let .signedIn(profile) = state, logout || !isLocalOnly {
+            if logout, case let .signedIn(profile) = state {
                 profile.id
             } else {
                 nil

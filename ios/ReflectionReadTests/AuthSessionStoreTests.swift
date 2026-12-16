@@ -449,6 +449,38 @@ struct AuthSessionStoreTests {
     }
 
     @Test
+    func unauthenticatedSessionExpiryPreservesLocalRecoveryKeys() async throws {
+        let profile = Self.makeProfile(consented: true)
+        let tokenStore = AppTestTokenStore(initialTokens: Self.makeTokens(userID: profile.id))
+        let client = AppMockAuthClient()
+        let coordinator = SessionTokenCoordinator(
+            tokenStore: tokenStore,
+            authClient: client,
+            now: { Self.fixedNow }
+        )
+        let wiped = Mutex(false)
+        let store = AuthSessionStore(
+            authClient: client,
+            tokenCoordinator: coordinator,
+            initialState: .signedIn(profile),
+            onClearLocalData: {
+                wiped.withLock { $0 = true }
+            }
+        )
+        var endedUserIDs: [String?] = []
+        store.onSessionEnded = { userID in
+            endedUserIDs.append(userID)
+        }
+
+        await store.handleUnauthenticatedSession()
+
+        #expect(store.state == .signedOut)
+        #expect(endedUserIDs == [nil])
+        #expect(try tokenStore.loadTokens() == nil)
+        #expect(wiped.withLock { $0 } == true)
+    }
+
+    @Test
     func signsOutRevokesRefreshTokenAndClearsKeychain() async throws {
         let tokens = Self.makeTokens()
         let profile = Self.makeProfile(consented: true)
