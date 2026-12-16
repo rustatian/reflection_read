@@ -116,6 +116,9 @@ extension SyncEngine {
             )
             return nil
 
+        case .askNoteThread:
+            return nil
+
         case .askNoteMessage:
             try applyRemoteAskNoteMessageEnvelope(
                 envelope,
@@ -293,7 +296,7 @@ extension SyncEngine {
                 pathToDelete = profile.avatarLocalPath
                 profile.avatarLocalPath = nil
             }
-        case .quote, .askNoteMessage, .reflection, .action, .insightSnapshot, .skill:
+        case .quote, .askNoteThread, .askNoteMessage, .reflection, .action, .insightSnapshot, .skill:
             break
         }
         if let pathToDelete, !pathToDelete.isEmpty {

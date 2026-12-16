@@ -4,10 +4,11 @@ import SwiftData
 @Model
 public final class LocalAskNoteMessage {
     #Unique<LocalAskNoteMessage>([\.id])
-    #Index<LocalAskNoteMessage>([\.userBookID, \.createdAt], [\.deletedAt])
+    #Index<LocalAskNoteMessage>([\.userBookID, \.createdAt], [\.threadID, \.createdAt], [\.deletedAt])
 
     public var id: String
     public var userBookID: String
+    public var threadID: String? = nil
     public var roleRaw: String
     public var text: String
     public var directQuotesData: Data
@@ -22,6 +23,7 @@ public final class LocalAskNoteMessage {
     public init(
         id: String,
         userBookID: String,
+        threadID: String? = nil,
         role: ChatRoleValue,
         text: String,
         directQuotes: [AskBookNotesQuote] = [],
@@ -35,6 +37,7 @@ public final class LocalAskNoteMessage {
     ) {
         self.id = id
         self.userBookID = userBookID
+        self.threadID = threadID
         self.roleRaw = role.rawValue
         self.text = text
         self.directQuotesData = Self.encodeDirectQuotes(directQuotes)

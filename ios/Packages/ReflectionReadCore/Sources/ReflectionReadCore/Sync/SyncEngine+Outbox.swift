@@ -799,6 +799,9 @@ extension SyncEngine {
                 )
             }
 
+        case .askNoteThread:
+            return nil
+
         case .askNoteMessage:
             guard let message = try fetchAskNoteMessage(id: recordID) else { return nil }
             currentVersion = message.recordVersion
@@ -978,6 +981,7 @@ extension SyncEngine {
         case .book: try fetchBook(id: recordID)
         case .note: try fetchNote(id: recordID)
         case .quote: try fetchQuote(id: recordID)
+        case .askNoteThread: nil
         case .askNoteMessage: try fetchAskNoteMessage(id: recordID)
         case .reflection: try fetchReflection(id: recordID)
         case .action: try fetchAction(id: recordID)

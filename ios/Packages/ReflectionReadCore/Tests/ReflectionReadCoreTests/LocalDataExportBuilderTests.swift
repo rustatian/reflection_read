@@ -70,9 +70,17 @@ struct LocalDataExportBuilderTests {
             createdAt: fixedDate,
             updatedAt: fixedDate
         )
+        let askThread = LocalAskNoteThread(
+            id: "thread-1",
+            userBookID: "book-1",
+            title: "Reguła dwóch minut",
+            createdAt: fixedDate,
+            updatedAt: fixedDate.addingTimeInterval(1)
+        )
         let askQuestion = LocalAskNoteMessage(
             id: "ask-1",
             userBookID: "book-1",
+            threadID: "thread-1",
             role: .user,
             text: "Jak działa reguła dwóch minut?",
             createdAt: fixedDate,
@@ -81,6 +89,7 @@ struct LocalDataExportBuilderTests {
         let askAnswer = LocalAskNoteMessage(
             id: "ask-2",
             userBookID: "book-1",
+            threadID: "thread-1",
             role: .assistant,
             text: "Twoje notatki wskazują na codzienne małe kroki.",
             directQuotes: [AskBookNotesQuote(noteID: "note-1", quote: "Reguła dwóch minut działa codziennie.")],
@@ -128,6 +137,7 @@ struct LocalDataExportBuilderTests {
         context.insert(book)
         context.insert(note)
         context.insert(quote)
+        context.insert(askThread)
         context.insert(askQuestion)
         context.insert(askAnswer)
         context.insert(reflection)
@@ -169,10 +179,18 @@ struct LocalDataExportBuilderTests {
         #expect(exportedQuotes[0]["location"] as? String == "p. 16")
         #expect(exportedQuotes[0]["note"] as? String == "Ulubione zdanie z rozdziału 1")
 
+        let exportedAskThreads = try #require(decoded["ask_note_threads"] as? [[String: Any]])
+        try #require(exportedAskThreads.count == 1)
+        #expect(exportedAskThreads[0]["id"] as? String == "thread-1")
+        #expect(exportedAskThreads[0]["book_id"] as? String == "book-1")
+        #expect(exportedAskThreads[0]["title"] as? String == "Reguła dwóch minut")
+
         let exportedAskMessages = try #require(decoded["ask_note_messages"] as? [[String: Any]])
         try #require(exportedAskMessages.count == 2)
+        #expect(exportedAskMessages[0]["thread_id"] as? String == "thread-1")
         #expect(exportedAskMessages[0]["role"] as? String == "user")
         #expect(exportedAskMessages[0]["text"] as? String == "Jak działa reguła dwóch minut?")
+        #expect(exportedAskMessages[1]["thread_id"] as? String == "thread-1")
         #expect(exportedAskMessages[1]["role"] as? String == "assistant")
         #expect(exportedAskMessages[1]["related_note_ids"] as? [String] == ["note-1"])
         #expect(exportedAskMessages[1]["insufficient_notes"] as? Bool == false)

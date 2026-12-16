@@ -8,11 +8,12 @@ public enum ReflectionReadMigrationPlan: SchemaMigrationPlan {
             ReflectionReadSchemaV3.self,
             ReflectionReadSchemaV4.self,
             ReflectionReadSchemaV5.self,
+            ReflectionReadSchemaV6.self,
         ]
     }
 
     public static var stages: [MigrationStage] {
-        [migrateV1toV2, migrateV2toV3, migrateV3toV4, migrateV4toV5]
+        [migrateV1toV2, migrateV2toV3, migrateV3toV4, migrateV4toV5, migrateV5toV6]
     }
 
     public static let migrateV1toV2 = MigrationStage.lightweight(
@@ -33,5 +34,10 @@ public enum ReflectionReadMigrationPlan: SchemaMigrationPlan {
     public static let migrateV4toV5 = MigrationStage.lightweight(
         fromVersion: ReflectionReadSchemaV4.self,
         toVersion: ReflectionReadSchemaV5.self
+    )
+
+    public static let migrateV5toV6 = MigrationStage.lightweight(
+        fromVersion: ReflectionReadSchemaV5.self,
+        toVersion: ReflectionReadSchemaV6.self
     )
 }
