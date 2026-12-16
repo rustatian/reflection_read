@@ -120,35 +120,14 @@ struct LibraryShellView: View {
                         emptyStateCard(palette: palette)
                     } else {
                         LazyVStack(spacing: 14) {
-                            ForEach(filteredBooks, id: \.id) { book in
-                                BookLibraryCardView(
-                                    book: book,
-                                    resolveEncryptedCover: {
-                                        guard let syncCoordinator, let blobID = book.customCoverBlobID else {
-                                            return nil
-                                        }
-                                        return try? await syncCoordinator.downloadCustomCover(
-                                            bookID: book.id, blobID: blobID
-                                        ).path
-                                    },
-                                    onOpenBook: {
-                                        navigationPath.append(.bookDetail(book.id))
-                                    },
-                                    onUpdateProgress: {
-                                        progressSheetBook = book
-                                    },
-                                    onToggleStatus: {
-                                        Task {
-                                            await toggleBookStatus(book)
-                                        }
-                                    },
-                                    onDelete: {
-                                        bookPendingDeletion = book
-                                    }
-                                )
-                                if showsLatestNote, book.id == filteredBooks.first?.id {
-                                    LatestSavedNoteView(bookID: book.id)
+                            if let firstBook = filteredBooks.first {
+                                bookCard(for: firstBook)
+                                if showsLatestNote {
+                                    LatestSavedNoteView(bookID: firstBook.id)
                                 }
+                            }
+                            ForEach(filteredBooks.dropFirst(), id: \.id) { book in
+                                bookCard(for: book)
                             }
                         }
                     }
@@ -331,6 +310,34 @@ struct LibraryShellView: View {
             }
         }
         .scrollIndicators(.hidden)
+    }
+
+    private func bookCard(for book: LocalBook) -> some View {
+        BookLibraryCardView(
+            book: book,
+            resolveEncryptedCover: {
+                guard let syncCoordinator, let blobID = book.customCoverBlobID else {
+                    return nil
+                }
+                return try? await syncCoordinator.downloadCustomCover(
+                    bookID: book.id, blobID: blobID
+                ).path
+            },
+            onOpenBook: {
+                navigationPath.append(.bookDetail(book.id))
+            },
+            onUpdateProgress: {
+                progressSheetBook = book
+            },
+            onToggleStatus: {
+                Task {
+                    await toggleBookStatus(book)
+                }
+            },
+            onDelete: {
+                bookPendingDeletion = book
+            }
+        )
     }
 
     private func emptyStateCard(palette: AppPalette) -> some View {
