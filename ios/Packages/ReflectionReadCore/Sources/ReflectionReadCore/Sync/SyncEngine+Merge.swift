@@ -116,6 +116,16 @@ extension SyncEngine {
             )
             return nil
 
+        case .askNoteThread:
+            try applyRemoteAskNoteThreadEnvelope(
+                envelope,
+                record: record,
+                isTombstone: isTombstone,
+                deletedAt: effectiveDeletedAt,
+                pendingEntityKeys: pendingEntityKeys
+            )
+            return nil
+
         case .askNoteMessage:
             try applyRemoteAskNoteMessageEnvelope(
                 envelope,
@@ -293,7 +303,7 @@ extension SyncEngine {
                 pathToDelete = profile.avatarLocalPath
                 profile.avatarLocalPath = nil
             }
-        case .quote, .askNoteMessage, .reflection, .action, .insightSnapshot, .skill:
+        case .quote, .askNoteThread, .askNoteMessage, .reflection, .action, .insightSnapshot, .skill:
             break
         }
         if let pathToDelete, !pathToDelete.isEmpty {
@@ -348,6 +358,11 @@ extension SyncEngine {
                 quote.deletedAt = book.deletedAt
                 quote.updatedAt = envelope.updatedAt
                 try prunePendingOutbox(entityType: .quote, entityID: quote.id)
+            }
+            for askThread in try fetchAskNoteThreads(forBookID: record.recordID) where askThread.deletedAt == nil {
+                askThread.deletedAt = book.deletedAt
+                askThread.updatedAt = envelope.updatedAt
+                try prunePendingOutbox(entityType: .askNoteThread, entityID: askThread.id)
             }
             for askMessage in try fetchAskNoteMessages(forBookID: record.recordID) where askMessage.deletedAt == nil {
                 askMessage.deletedAt = book.deletedAt
@@ -588,6 +603,87 @@ extension SyncEngine {
         quote.syncSeq = max(quote.syncSeq, record.syncSeq)
     }
 
+    private func applyRemoteAskNoteThreadEnvelope(
+        _ envelope: EncryptedRecordEnvelope,
+        record: EncryptedRecordDTO,
+        isTombstone: Bool,
+        deletedAt: Date?,
+        pendingEntityKeys: Set<String>
+    ) throws(APIError) {
+        let existing = try fetchAskNoteThread(id: record.recordID)
+        let decision = try prepareRemoteMerge(
+            existing: existing,
+            entityType: .askNoteThread,
+            record: record,
+            envelope: envelope,
+            isTombstone: isTombstone,
+            deletedAt: deletedAt,
+            pendingEntityKeys: pendingEntityKeys
+        ) { thread throws(APIError) in
+            try cascadeDeleteAskNoteMessages(
+                forThreadID: thread.id,
+                deletedAt: thread.deletedAt,
+                updatedAt: envelope.updatedAt
+            )
+        }
+        if isTombstone, existing == nil {
+            let effectiveDeletedAt = deletedAt ?? envelope.updatedAt
+            let placeholder = LocalAskNoteThread(
+                id: record.recordID,
+                userBookID: "",
+                title: "",
+                createdAt: effectiveDeletedAt,
+                updatedAt: envelope.updatedAt,
+                deletedAt: effectiveDeletedAt,
+                syncSeq: record.syncSeq,
+                recordVersion: Int64(record.version)
+            )
+            modelContext.insert(placeholder)
+            try cascadeDeleteAskNoteMessages(
+                forThreadID: record.recordID,
+                deletedAt: effectiveDeletedAt,
+                updatedAt: envelope.updatedAt
+            )
+        }
+        guard case let .apply(existingThread) = decision, case let .askNoteThread(payload) = envelope.payload else {
+            return
+        }
+
+        let thread =
+            existingThread
+            ?? {
+                let inserted = LocalAskNoteThread(
+                    id: payload.id,
+                    userBookID: payload.userBookID,
+                    title: payload.title
+                )
+                modelContext.insert(inserted)
+                return inserted
+            }()
+
+        thread.userBookID = payload.userBookID
+        thread.title = payload.title
+        thread.createdAt = payload.createdAt
+        thread.updatedAt = envelope.updatedAt
+        thread.deletedAt = nil
+        thread.recordVersion = max(thread.recordVersion, Int64(record.version))
+        thread.syncSeq = max(thread.syncSeq, record.syncSeq)
+    }
+
+    private func cascadeDeleteAskNoteMessages(
+        forThreadID threadID: String,
+        deletedAt: Date?,
+        updatedAt: Date
+    ) throws(APIError) {
+        let cutoff = deletedAt ?? updatedAt
+        for message in try fetchAskNoteMessages(forThreadID: threadID)
+        where message.deletedAt == nil && message.updatedAt <= cutoff {
+            message.deletedAt = cutoff
+            message.updatedAt = max(message.updatedAt, updatedAt)
+            try prunePendingOutbox(entityType: .askNoteMessage, entityID: message.id)
+        }
+    }
+
     private func applyRemoteAskNoteMessageEnvelope(
         _ envelope: EncryptedRecordEnvelope,
         record: EncryptedRecordDTO,
@@ -614,6 +710,7 @@ extension SyncEngine {
                 let inserted = LocalAskNoteMessage(
                     id: payload.id,
                     userBookID: payload.userBookID,
+                    threadID: payload.threadID,
                     role: ChatRoleValue(rawValue: payload.roleRaw) ?? .assistant,
                     text: payload.text
                 )
@@ -622,6 +719,7 @@ extension SyncEngine {
             }()
 
         message.userBookID = payload.userBookID
+        message.threadID = payload.threadID
         message.roleRaw = payload.roleRaw
         message.text = payload.text
         message.directQuotes = payload.directQuotes
@@ -629,7 +727,18 @@ extension SyncEngine {
         message.insufficientNotes = payload.insufficientNotes
         message.createdAt = payload.createdAt
         message.updatedAt = envelope.updatedAt
-        message.deletedAt = nil
+        if let threadID = payload.threadID, let parentThread = try fetchAskNoteThread(id: threadID) {
+            if parentThread.userBookID.isEmpty {
+                parentThread.userBookID = payload.userBookID
+            }
+            if let threadDeletedAt = parentThread.deletedAt, envelope.updatedAt <= threadDeletedAt {
+                message.deletedAt = threadDeletedAt
+            } else {
+                message.deletedAt = nil
+            }
+        } else {
+            message.deletedAt = nil
+        }
         message.recordVersion = max(message.recordVersion, Int64(record.version))
         message.syncSeq = max(message.syncSeq, record.syncSeq)
     }
@@ -957,6 +1066,30 @@ extension SyncEngine {
         }
     }
 
+    func fetchAllAskNoteThreads() throws(APIError) -> [LocalAskNoteThread] {
+        do { return try modelContext.fetch(FetchDescriptor<LocalAskNoteThread>()) } catch {
+            throw .localStorageFailed("Could not fetch Ask My Notes chats.")
+        }
+    }
+
+    func fetchAskNoteThread(id: String) throws(APIError) -> LocalAskNoteThread? {
+        let targetID = id
+        let descriptor = FetchDescriptor<LocalAskNoteThread>(predicate: #Predicate { $0.id == targetID })
+        do { return try modelContext.fetch(descriptor).first } catch {
+            throw .localStorageFailed("Could not fetch Ask My Notes chat.")
+        }
+    }
+
+    func fetchAskNoteThreads(forBookID bookID: String) throws(APIError) -> [LocalAskNoteThread] {
+        let targetBookID = bookID
+        let descriptor = FetchDescriptor<LocalAskNoteThread>(
+            predicate: #Predicate { $0.userBookID == targetBookID }
+        )
+        do { return try modelContext.fetch(descriptor) } catch {
+            throw .localStorageFailed("Could not fetch book Ask My Notes chats.")
+        }
+    }
+
     func fetchAllAskNoteMessages() throws(APIError) -> [LocalAskNoteMessage] {
         do { return try modelContext.fetch(FetchDescriptor<LocalAskNoteMessage>()) } catch {
             throw .localStorageFailed("Could not fetch Ask My Notes history.")
@@ -978,6 +1111,16 @@ extension SyncEngine {
         )
         do { return try modelContext.fetch(descriptor) } catch {
             throw .localStorageFailed("Could not fetch book Ask My Notes history.")
+        }
+    }
+
+    func fetchAskNoteMessages(forThreadID threadID: String) throws(APIError) -> [LocalAskNoteMessage] {
+        let targetThreadID = threadID
+        let descriptor = FetchDescriptor<LocalAskNoteMessage>(
+            predicate: #Predicate { $0.threadID == targetThreadID }
+        )
+        do { return try modelContext.fetch(descriptor) } catch {
+            throw .localStorageFailed("Could not fetch chat messages.")
         }
     }
 

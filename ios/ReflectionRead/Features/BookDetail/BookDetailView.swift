@@ -46,7 +46,8 @@ struct BookDetailView: View {
 
     @Query private var bookNotes: [LocalNote]
     @Query private var bookQuotes: [LocalQuote]
-    @Query private var bookAskMessages: [LocalAskNoteMessage]
+    @Query private var bookAskThreads: [LocalAskNoteThread]
+    @Query private var bookLegacyAskMessages: [LocalAskNoteMessage]
 
     let book: LocalBook
     let syncCoordinator: AppSyncCoordinator?
@@ -145,11 +146,20 @@ struct BookDetailView: View {
             filter: #Predicate<LocalQuote> { $0.userBookID == targetBookID && $0.deletedAt == nil },
             sort: [SortDescriptor(\LocalQuote.createdAt, order: .reverse)]
         )
-        var askHistoryDescriptor = FetchDescriptor<LocalAskNoteMessage>(
-            predicate: #Predicate { $0.userBookID == targetBookID && $0.deletedAt == nil }
+        _bookAskThreads = Query(
+            filter: #Predicate<LocalAskNoteThread> { $0.userBookID == targetBookID && $0.deletedAt == nil },
+            sort: [
+                SortDescriptor(\LocalAskNoteThread.updatedAt, order: .reverse),
+                SortDescriptor(\LocalAskNoteThread.id, order: .reverse),
+            ]
         )
-        askHistoryDescriptor.fetchLimit = 1
-        _bookAskMessages = Query(askHistoryDescriptor)
+        var legacyAskDescriptor = FetchDescriptor<LocalAskNoteMessage>(
+            predicate: #Predicate {
+                $0.userBookID == targetBookID && $0.threadID == nil && $0.deletedAt == nil
+            }
+        )
+        legacyAskDescriptor.fetchLimit = 1
+        _bookLegacyAskMessages = Query(legacyAskDescriptor)
         _recorder = State(initialValue: VoiceRecorderController())
         _audioPlayer = State(
             initialValue: VoiceAudioPlayerController { noteID throws(APIError) in
@@ -292,17 +302,9 @@ struct BookDetailView: View {
                 bookTitle: book.title,
                 notes: bookNotes,
                 hasAIConsent: hasAIConsent,
-                onAsk: { question, questionMessageID, questionCreatedAt, history throws(APIError) in
-                    try await askBookNotes(
-                        question: question,
-                        questionMessageID: questionMessageID,
-                        questionCreatedAt: questionCreatedAt,
-                        history: history
-                    )
-                },
-                onClearHistory: { () async throws(APIError) in
-                    try await clearAskBookNotesHistory()
-                },
+                onAsk: askBookNotes,
+                onRenameThread: renameAskBookNotesThread,
+                onDeleteThread: deleteAskBookNotesThread,
                 onSelectNote: { noteID in
                     pendingSheetAction = .jumpToNote(noteID)
                 },
@@ -650,7 +652,7 @@ struct BookDetailView: View {
         let notes = filteredNotes
 
         return VStack(alignment: .leading, spacing: 12) {
-            if !isReadOnly || !bookAskMessages.isEmpty {
+            if !isReadOnly || !bookAskThreads.isEmpty || !bookLegacyAskMessages.isEmpty {
                 askMyNotesButton(palette: palette)
             }
 
@@ -784,27 +786,30 @@ struct BookDetailView: View {
     }
 
     private var askMyNotesSubtitle: LocalizedStringKey {
-        let hasHistory = !bookAskMessages.isEmpty
+        let savedChatCount = bookAskThreads.count + (bookLegacyAskMessages.isEmpty ? 0 : 1)
+        let hasHistory = savedChatCount > 0
         if isReadOnly {
-            return "View saved conversation offline"
+            return "View ^[\(savedChatCount) saved chat](inflect: true) offline"
         }
         if !hasAIConsent {
             return hasHistory
-                ? "Cloud AI is off. View saved chat or review settings."
+                ? "Cloud AI is off. View saved chats or review settings."
                 : "Cloud AI is off. Tap to review settings."
         }
         if !bookNotes.contains(where: \.hasContent) {
             return hasHistory
-                ? "View saved chat. Add a note to ask more."
+                ? "View saved chats. Add a note to ask more."
                 : "Save a note first to ask questions."
         }
         if hasHistory {
-            return "Continue saved conversation"
+            return "^[\(savedChatCount) saved chat](inflect: true)"
         }
         return "Ask questions across your saved thoughts"
     }
 
     private func askBookNotes(
+        threadID: String,
+        adoptLegacyMessages: Bool,
         question: String,
         questionMessageID: String,
         questionCreatedAt: Date,
@@ -815,6 +820,8 @@ struct BookDetailView: View {
         }
         return try await syncCoordinator.askBookNotes(
             userBookID: book.id,
+            threadID: threadID,
+            adoptLegacyMessages: adoptLegacyMessages,
             question: question,
             questionMessageID: questionMessageID,
             questionCreatedAt: questionCreatedAt,
@@ -822,11 +829,22 @@ struct BookDetailView: View {
         )
     }
 
-    private func clearAskBookNotesHistory() async throws(APIError) {
+    private func renameAskBookNotesThread(threadID: String?, title: String) async throws(APIError) -> String {
         guard let syncCoordinator else {
             throw .unavailable("Ask My Notes is unavailable in preview mode.")
         }
-        try await syncCoordinator.clearAskBookNotesHistory(userBookID: book.id)
+        return try await syncCoordinator.renameAskBookNotesThread(
+            userBookID: book.id,
+            threadID: threadID,
+            title: title
+        )
+    }
+
+    private func deleteAskBookNotesThread(threadID: String?) async throws(APIError) {
+        guard let syncCoordinator else {
+            throw .unavailable("Ask My Notes is unavailable in preview mode.")
+        }
+        try await syncCoordinator.deleteAskBookNotesThread(userBookID: book.id, threadID: threadID)
     }
 
     private func stopOrCancelAudio() {

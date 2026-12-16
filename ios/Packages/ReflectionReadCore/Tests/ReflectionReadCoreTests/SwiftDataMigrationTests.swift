@@ -65,7 +65,7 @@ struct SwiftDataMigrationTests {
             try v1Context.save()
         }
 
-        // Re-open the same SQLite file using the latest V4 container and migration plan.
+        // Re-open the same SQLite file using the latest V6 container and migration plan.
         let migratedContainer = try ModelContainerFactory.makePersistentContainer(storeURL: storeURL)
         let migratedContext = ModelContext(migratedContainer)
 
@@ -238,7 +238,7 @@ struct SwiftDataMigrationTests {
     }
 
     @Test
-    func `Migrates V4 store to V5 with ask note message table`() throws {
+    func `Migrates V4 store to V6 with ask note message and thread tables`() throws {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "swiftdata-v4-migration-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -294,14 +294,14 @@ struct SwiftDataMigrationTests {
             try v4Context.save()
         }
 
-        let v5Container = try ModelContainerFactory.makePersistentContainer(storeURL: storeURL)
-        let v5Context = ModelContext(v5Container)
+        let v6Container = try ModelContainerFactory.makePersistentContainer(storeURL: storeURL)
+        let v6Context = ModelContext(v6Container)
 
-        #expect(try v5Context.fetch(FetchDescriptor<LocalBook>()).count == 1)
-        #expect(try v5Context.fetch(FetchDescriptor<LocalNote>()).count == 1)
-        #expect(try v5Context.fetch(FetchDescriptor<LocalQuote>()).count == 1)
+        #expect(try v6Context.fetchCount(FetchDescriptor<LocalBook>()) == 1)
+        #expect(try v6Context.fetchCount(FetchDescriptor<LocalNote>()) == 1)
+        #expect(try v6Context.fetchCount(FetchDescriptor<LocalQuote>()) == 1)
 
-        v5Context.insert(
+        v6Context.insert(
             LocalAskNoteMessage(
                 id: "01950000-0000-7000-8000-000000000404",
                 userBookID: "01950000-0000-7000-8000-000000000401",
@@ -319,9 +319,9 @@ struct SwiftDataMigrationTests {
                 updatedAt: fixedDate
             )
         )
-        try v5Context.save()
+        try v6Context.save()
 
-        let messages = try v5Context.fetch(FetchDescriptor<LocalAskNoteMessage>())
+        let messages = try v6Context.fetch(FetchDescriptor<LocalAskNoteMessage>())
         #expect(messages.count == 1)
         let message = try #require(messages.first)
         #expect(message.role == .assistant)
@@ -333,5 +333,94 @@ struct SwiftDataMigrationTests {
         ]
         #expect(message.directQuotes == expectedQuotes)
         #expect(message.relatedNoteIDs == ["01950000-0000-7000-8000-000000000402"])
+    }
+
+    @Test
+    func `Migrates V5 store to V6 preserving legacy unthreaded messages and adding thread table`() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "swiftdata-v5-migration-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let storeURL = dir.appending(path: "reflection_read.store", directoryHint: .notDirectory)
+        let fixedDate = Date(timeIntervalSince1970: 1_799_000_000)
+        let bookID = "01950000-0000-7000-8000-000000000501"
+        let legacyMessageID = "01950000-0000-7000-8000-000000000502"
+
+        do {
+            let v5Schema = Schema(versionedSchema: ReflectionReadSchemaV5.self)
+            let v5Config = ModelConfiguration(schema: v5Schema, url: storeURL, cloudKitDatabase: .none)
+            let v5Container = try ModelContainer(for: v5Schema, configurations: [v5Config])
+            let v5Context = ModelContext(v5Container)
+
+            v5Context.insert(
+                LocalBook(
+                    id: bookID,
+                    title: "Give and Take",
+                    author: "Adam Grant",
+                    status: .reading,
+                    notesCount: 1,
+                    createdAt: fixedDate,
+                    updatedAt: fixedDate,
+                    syncSeq: 40,
+                    recordVersion: 2
+                )
+            )
+            v5Context.insert(
+                ReflectionReadSchemaV5.LocalAskNoteMessage(
+                    id: legacyMessageID,
+                    userBookID: bookID,
+                    role: .user,
+                    text: "What did I say about boundaries?",
+                    createdAt: fixedDate,
+                    updatedAt: fixedDate,
+                    syncSeq: 41,
+                    recordVersion: 1
+                )
+            )
+            try v5Context.save()
+        }
+
+        let v6Container = try ModelContainerFactory.makePersistentContainer(storeURL: storeURL)
+        let v6Context = ModelContext(v6Container)
+
+        let migratedMessages = try v6Context.fetch(FetchDescriptor<LocalAskNoteMessage>())
+        #expect(migratedMessages.count == 1)
+        let legacyMessage = try #require(migratedMessages.first)
+        #expect(legacyMessage.id == legacyMessageID)
+        #expect(legacyMessage.threadID == nil)
+        #expect(legacyMessage.text == "What did I say about boundaries?")
+        #expect(legacyMessage.syncSeq == 41)
+        #expect(legacyMessage.recordVersion == 1)
+
+        let threadID = "01950000-0000-7000-8000-000000000503"
+        v6Context.insert(
+            LocalAskNoteThread(
+                id: threadID,
+                userBookID: bookID,
+                title: "Work examples",
+                createdAt: fixedDate,
+                updatedAt: fixedDate
+            )
+        )
+        v6Context.insert(
+            LocalAskNoteMessage(
+                id: "01950000-0000-7000-8000-000000000504",
+                userBookID: bookID,
+                threadID: threadID,
+                role: .user,
+                text: "How can I apply this at work?",
+                createdAt: fixedDate.addingTimeInterval(60),
+                updatedAt: fixedDate.addingTimeInterval(60)
+            )
+        )
+        try v6Context.save()
+
+        let threads = try v6Context.fetch(FetchDescriptor<LocalAskNoteThread>())
+        #expect(threads.count == 1)
+        #expect(threads.first?.title == "Work examples")
+        let allMessages = try v6Context.fetch(FetchDescriptor<LocalAskNoteMessage>())
+        #expect(allMessages.count == 2)
+        #expect(allMessages.first(where: { $0.threadID == threadID })?.text == "How can I apply this at work?")
     }
 }

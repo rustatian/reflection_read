@@ -1357,20 +1357,30 @@ struct AppSyncCoordinatorTests {
         )
 
         let questionID = "01950000-0000-7000-8000-0000000009e0"
+        let threadID = "01950000-0000-7000-8000-0000000009df"
         let questionTime = Date(timeIntervalSince1970: 1_800_000_500)
         let exchange = try await coordinator.askBookNotes(
             userBookID: targetBookID,
+            threadID: threadID,
             question: "  What did I say about boundaries?  ",
             questionMessageID: questionID,
             questionCreatedAt: questionTime,
             history: [StatelessChatTurnInput(role: .user, content: "Main theme?")]
         )
 
+        #expect(exchange.threadID == threadID)
+        #expect(exchange.threadTitle == "What did I say about boundaries?")
         #expect(exchange.questionMessageID == questionID)
         #expect(exchange.question == "What did I say about boundaries?")
         #expect(exchange.answerCreatedAt > exchange.questionCreatedAt)
         #expect(exchange.result.answer == "Your notes emphasize healthy boundaries for sustainable giving.")
         #expect(exchange.result.relatedNoteIDs == [noteNewerID])
+
+        let savedThreads = try container.mainContext.fetch(FetchDescriptor<LocalAskNoteThread>())
+        try #require(savedThreads.count == 1)
+        #expect(savedThreads[0].id == threadID)
+        #expect(savedThreads[0].userBookID == targetBookID)
+        #expect(savedThreads[0].title == "What did I say about boundaries?")
 
         let savedMessages = try container.mainContext.fetch(
             FetchDescriptor<LocalAskNoteMessage>(sortBy: [SortDescriptor(\.createdAt, order: .forward)])
@@ -1378,17 +1388,24 @@ struct AppSyncCoordinatorTests {
         try #require(savedMessages.count == 2)
         #expect(savedMessages[0].id == questionID)
         #expect(savedMessages[0].userBookID == targetBookID)
+        #expect(savedMessages[0].threadID == threadID)
         #expect(savedMessages[0].role == .user)
         #expect(savedMessages[0].text == "What did I say about boundaries?")
         #expect(savedMessages[1].id == exchange.answerMessageID)
         #expect(savedMessages[1].userBookID == targetBookID)
+        #expect(savedMessages[1].threadID == threadID)
         #expect(savedMessages[1].role == .assistant)
         #expect(savedMessages[1].relatedNoteIDs == [noteNewerID])
         #expect(savedMessages[1].directQuotes == exchange.result.directQuotes)
 
-        let outboxEntries = try container.mainContext.fetch(FetchDescriptor<LocalOutboxEntry>())
-        #expect(outboxEntries.count == 2)
-        #expect(outboxEntries.allSatisfy { $0.entityType == .askNoteMessage })
+        let outboxEntries = try container.mainContext.fetch(
+            FetchDescriptor<LocalOutboxEntry>(sortBy: [SortDescriptor(\.sequenceOrder, order: .forward)])
+        )
+        try #require(outboxEntries.count == 3)
+        #expect(outboxEntries[0].entityType == .askNoteThread)
+        #expect(outboxEntries[0].entityID == threadID)
+        #expect(outboxEntries[1].entityType == .askNoteMessage)
+        #expect(outboxEntries[2].entityType == .askNoteMessage)
 
         let sentInput = try #require(await recorder.lastAskNotesInput)
         #expect(sentInput.bookTitle == "Give and Take")
@@ -1399,10 +1416,12 @@ struct AppSyncCoordinatorTests {
     }
 
     @Test
-    func `Ask Book Notes isolates book histories and clears per book`() async throws {
+    func `Ask Book Notes isolates threads, renames, adopts legacy chats, and deletes per thread`() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let bookA = "01950000-0000-7000-8000-0000000009a1"
         let bookB = "01950000-0000-7000-8000-0000000009a2"
+        let legacyMsgBookA = "01950000-0000-7000-8000-0000000009c1"
+        let legacyMsgBookB = "01950000-0000-7000-8000-0000000009c2"
         let seedContext = ModelContext(container)
         seedContext.insert(LocalBook(id: bookA, title: "Give and Take", author: "Adam Grant"))
         seedContext.insert(LocalBook(id: bookB, title: "Deep Work", author: "Cal Newport"))
@@ -1424,6 +1443,24 @@ struct AppSyncCoordinatorTests {
                 transcriptionStatus: .ready
             )
         )
+        seedContext.insert(
+            LocalAskNoteMessage(
+                id: legacyMsgBookA,
+                userBookID: bookA,
+                threadID: nil,
+                role: .user,
+                text: "Legacy question on A"
+            )
+        )
+        seedContext.insert(
+            LocalAskNoteMessage(
+                id: legacyMsgBookB,
+                userBookID: bookB,
+                threadID: nil,
+                role: .user,
+                text: "Legacy question on B"
+            )
+        )
         try seedContext.save()
 
         let tempDir = FileManager.default.temporaryDirectory.appending(
@@ -1440,26 +1477,51 @@ struct AppSyncCoordinatorTests {
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
 
-        _ = try await coordinator.askBookNotes(userBookID: bookA, question: "Question on A")
-        _ = try await coordinator.askBookNotes(userBookID: bookB, question: "Question on B")
+        let threadA1 = "01950000-0000-7000-8000-0000000009d1"
+        let threadB1 = "01950000-0000-7000-8000-0000000009d2"
+        _ = try await coordinator.askBookNotes(userBookID: bookA, threadID: threadA1, question: "Question on A")
+        _ = try await coordinator.askBookNotes(userBookID: bookB, threadID: threadB1, question: "Question on B")
 
-        let activeMessagesBefore = try container.mainContext.fetch(
-            FetchDescriptor<LocalAskNoteMessage>(predicate: #Predicate { $0.deletedAt == nil })
+        let adoptedFollowUp = try await coordinator.askBookNotes(
+            userBookID: bookA,
+            adoptLegacyMessages: true,
+            question: "Follow-up on legacy A"
         )
-        try #require(activeMessagesBefore.count(where: { $0.userBookID == bookA }) == 2)
-        try #require(activeMessagesBefore.count(where: { $0.userBookID == bookB }) == 2)
+        #expect(adoptedFollowUp.threadID == AskMyNotesThreadTitle.deterministicLegacyThreadID(forBookID: bookA))
+        #expect(adoptedFollowUp.threadTitle == "Legacy question on A")
 
-        try await coordinator.clearAskBookNotesHistory(userBookID: bookA)
+        let renamedLegacyB = try await coordinator.renameAskBookNotesThread(
+            userBookID: bookB,
+            threadID: nil,
+            title: "Named legacy chat on B"
+        )
+        #expect(renamedLegacyB == AskMyNotesThreadTitle.deterministicLegacyThreadID(forBookID: bookB))
+
+        try await coordinator.deleteAskBookNotesThread(userBookID: bookA, threadID: threadA1)
+
+        let activeThreadsAfter = try container.mainContext.fetch(
+            FetchDescriptor<LocalAskNoteThread>(predicate: #Predicate { $0.deletedAt == nil })
+        )
+        #expect(
+            Set(activeThreadsAfter.map(\.id)) == [
+                adoptedFollowUp.threadID,
+                threadB1,
+                renamedLegacyB,
+            ]
+        )
+        #expect(activeThreadsAfter.first(where: { $0.id == renamedLegacyB })?.title == "Named legacy chat on B")
 
         let activeMessagesAfter = try container.mainContext.fetch(
             FetchDescriptor<LocalAskNoteMessage>(predicate: #Predicate { $0.deletedAt == nil })
         )
-        #expect(activeMessagesAfter.count(where: { $0.userBookID == bookA }) == 0)
-        #expect(activeMessagesAfter.count(where: { $0.userBookID == bookB }) == 2)
+        #expect(activeMessagesAfter.count(where: { $0.threadID == threadA1 }) == 0)
+        #expect(activeMessagesAfter.count(where: { $0.threadID == adoptedFollowUp.threadID }) == 3)
+        #expect(activeMessagesAfter.count(where: { $0.threadID == threadB1 }) == 2)
+        #expect(activeMessagesAfter.count(where: { $0.threadID == renamedLegacyB }) == 1)
     }
 
     @Test
-    func `Ask Book Notes skips persistence on AI error or session switch`() async throws {
+    func `Ask Book Notes skips persistence on AI error`() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let bookID = "01950000-0000-7000-8000-0000000009a5"
         let seedContext = ModelContext(container)
@@ -1495,8 +1557,31 @@ struct AppSyncCoordinatorTests {
         await #expect(throws: APIError.unavailable("Upstream temporary outage")) {
             _ = try await failingCoordinator.askBookNotes(userBookID: bookID, question: "Transient failure?")
         }
-        try #require(container.mainContext.fetchCount(FetchDescriptor<LocalAskNoteMessage>()) == 0)
-        try #require(container.mainContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) == 0)
+        #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalAskNoteThread>()) == 0)
+        #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalAskNoteMessage>()) == 0)
+        #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) == 0)
+    }
+
+    @Test
+    func `Ask Book Notes skips persistence on session switch`() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-0000000009a6"
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Give and Take", author: "Adam Grant"))
+        seedContext.insert(
+            LocalNote(
+                id: "01950000-0000-7000-8000-0000000009b6",
+                userBookID: bookID,
+                kind: .text,
+                content: "Boundaries sustain generosity.",
+                transcriptionStatus: .ready
+            )
+        )
+        try seedContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-ask-switch-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let gate = TestAsyncGate()
         let switchingClient = RecordingSyncAndAiClient(askNotesHandler: { input throws(APIError) in
@@ -1528,7 +1613,9 @@ struct AppSyncCoordinatorTests {
         await #expect(throws: APIError.cancelled) {
             _ = try await inFlight.value
         }
+        #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalAskNoteThread>()) == 0)
         #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalAskNoteMessage>()) == 0)
+        #expect(try container.mainContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) == 0)
     }
 
     @Test
@@ -1651,6 +1738,7 @@ struct AppSyncCoordinatorTests {
         let readContext = ModelContext(container)
         #expect(try readContext.fetchCount(FetchDescriptor<LocalBook>()) == 0)
         #expect(try readContext.fetchCount(FetchDescriptor<LocalNote>()) == 0)
+        #expect(try readContext.fetchCount(FetchDescriptor<LocalAskNoteThread>()) == 0)
         #expect(try readContext.fetchCount(FetchDescriptor<LocalAskNoteMessage>()) == 0)
     }
 

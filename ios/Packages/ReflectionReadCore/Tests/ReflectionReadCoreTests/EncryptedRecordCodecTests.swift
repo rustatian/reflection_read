@@ -84,6 +84,21 @@ struct EncryptedRecordCodecTests {
             )
         ),
         RoundTripCase(
+            name: "ask note thread payload",
+            envelope: EncryptedRecordEnvelope(
+                entityType: .askNoteThread,
+                updatedAt: timestamp,
+                payload: .askNoteThread(
+                    AskNoteThreadRecordPayload(
+                        id: recordID,
+                        userBookID: "01950000-0000-7000-8000-000000000010",
+                        title: "Boundaries in Give and Take",
+                        createdAt: timestamp
+                    )
+                )
+            )
+        ),
+        RoundTripCase(
             name: "ask note message user payload",
             envelope: EncryptedRecordEnvelope(
                 entityType: .askNoteMessage,
@@ -92,6 +107,7 @@ struct EncryptedRecordCodecTests {
                     AskNoteMessageRecordPayload(
                         id: recordID,
                         userBookID: "01950000-0000-7000-8000-000000000010",
+                        threadID: "01950000-0000-7000-8000-000000000090",
                         roleRaw: ChatRoleValue.user.rawValue,
                         text: "What did I say about setting boundaries?",
                         createdAt: timestamp
@@ -108,6 +124,7 @@ struct EncryptedRecordCodecTests {
                     AskNoteMessageRecordPayload(
                         id: recordID,
                         userBookID: "01950000-0000-7000-8000-000000000010",
+                        threadID: "01950000-0000-7000-8000-000000000090",
                         roleRaw: ChatRoleValue.assistant.rawValue,
                         text: "You noted setting boundaries prevents burnout.",
                         directQuotes: [
@@ -348,5 +365,33 @@ struct EncryptedRecordCodecTests {
         }
         #expect(payload.content == "Legacy note text")
         #expect(payload.aiSummary == nil)
+    }
+
+    @Test("Decodes legacy ask_note_message payload lacking thread_id as nil")
+    func decodesLegacyAskNoteMessagePayloadWithoutThreadID() throws {
+        let legacyJSON = Data(
+            #"{"schema_version":1,"entity_type":"ask_note_message","updated_at":"2026-12-16T10:00:00.000Z","payload":{"id":"01950000-0000-7000-8000-000000000004","user_book_id":"01950000-0000-7000-8000-000000000010","role":"user","text":"Legacy question","direct_quotes":[],"related_note_ids":[],"insufficient_notes":false,"created_at":"2026-12-16T10:00:00.000Z"}}"#
+                .utf8)
+        let ciphertext = try VaultCrypto.encryptRecord(
+            legacyJSON,
+            masterKey: Self.masterKey,
+            userID: Self.userID,
+            recordID: Self.recordID,
+            version: 1
+        )
+
+        let decoded = try EncryptedRecordEnvelope.decrypt(
+            ciphertext,
+            masterKey: Self.masterKey,
+            userID: Self.userID,
+            recordID: Self.recordID,
+            version: 1
+        )
+        guard case let .askNoteMessage(payload) = decoded.payload else {
+            Issue.record("Expected ask_note_message payload")
+            return
+        }
+        #expect(payload.text == "Legacy question")
+        #expect(payload.threadID == nil)
     }
 }

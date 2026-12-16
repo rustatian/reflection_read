@@ -264,6 +264,7 @@ struct OutboxSyncTests {
         let bookID = "01950000-0000-7000-8000-000000000301"
         let noteID = "01950000-0000-7000-8000-000000000302"
         let quoteID = "01950000-0000-7000-8000-000000000303"
+        let askThreadID = "01950000-0000-7000-8000-000000000306"
         let askQuestionID = "01950000-0000-7000-8000-000000000304"
         let askAnswerID = "01950000-0000-7000-8000-000000000305"
         let coverURL = FileManager.default.temporaryDirectory.appending(path: "test-cover-\(UUID().uuidString).jpg")
@@ -285,6 +286,7 @@ struct OutboxSyncTests {
         try await engine.saveAskBookNotesExchangeLocally(
             SaveAskBookNotesExchangeMutation(
                 userBookID: bookID,
+                threadID: askThreadID,
                 questionMessageID: askQuestionID,
                 question: "Why protect attention?",
                 questionCreatedAt: Self.fixedNow,
@@ -309,7 +311,7 @@ struct OutboxSyncTests {
 
         let lastBatch = try #require(await apiClient.pushedBatches.last)
         let deletedIDs = Set(lastBatch.filter(\.deleted).map(\.recordID))
-        #expect(deletedIDs == [bookID, noteID, quoteID, askQuestionID, askAnswerID])
+        #expect(deletedIDs == [bookID, noteID, quoteID, askThreadID, askQuestionID, askAnswerID])
     }
 
     @Test("saveGeneratedReflectionLocally preserves completed and user-edited actions while replacing stale AI actions")
@@ -379,6 +381,7 @@ struct OutboxSyncTests {
         let setupContext = ModelContext(container)
         let bookID = "01950000-0000-7000-8000-000000000501"
         let quoteID = "01950000-0000-7000-8000-000000000502"
+        let askThreadID = "01950000-0000-7000-8000-000000000504"
         let askMessageID = "01950000-0000-7000-8000-000000000503"
         setupContext.insert(LocalBook(id: bookID, title: "Legacy Book", author: "Author", updatedAt: Self.fixedNow))
         setupContext.insert(
@@ -386,9 +389,19 @@ struct OutboxSyncTests {
                 id: quoteID, userBookID: bookID, text: "Legacy quote", createdAt: Self.fixedNow,
                 updatedAt: Self.fixedNow))
         setupContext.insert(
+            LocalAskNoteThread(
+                id: askThreadID,
+                userBookID: bookID,
+                title: "Legacy thread",
+                createdAt: Self.fixedNow,
+                updatedAt: Self.fixedNow
+            )
+        )
+        setupContext.insert(
             LocalAskNoteMessage(
                 id: askMessageID,
                 userBookID: bookID,
+                threadID: askThreadID,
                 role: .user,
                 text: "Legacy question",
                 createdAt: Self.fixedNow,
@@ -420,14 +433,18 @@ struct OutboxSyncTests {
 
         try await engine.enqueueInitialEncryptedMigration(userID: Self.userID)
         #expect(try await engine.currentCursor() == 0)
-        #expect(try await engine.pendingOutboxCount() == 4)
+        #expect(try await engine.pendingOutboxCount() == 5)
 
         let report = try await engine.syncNow(ignoreBackoff: true)
-        #expect(report.flushedCount == 4)
+        #expect(report.flushedCount == 5)
         #expect(report.pendingOutboxCount == 0)
 
-        let pushedIDs = Set((await apiClient.pushedBatches.first ?? []).map(\.recordID))
-        #expect(pushedIDs == [bookID, quoteID, askMessageID, Self.userID])
+        let firstBatch = await apiClient.pushedBatches.first ?? []
+        let pushedIDs = Set(firstBatch.map(\.recordID))
+        #expect(pushedIDs == [bookID, quoteID, askThreadID, askMessageID, Self.userID])
+        let threadPushIndex = try #require(firstBatch.firstIndex(where: { $0.recordID == askThreadID }))
+        let messagePushIndex = try #require(firstBatch.firstIndex(where: { $0.recordID == askMessageID }))
+        #expect(threadPushIndex < messagePushIndex)
     }
 
     @Test("wipeAllLocalData removes SwiftData rows and cached audio, cover, and avatar files")
@@ -498,6 +515,7 @@ struct OutboxSyncTests {
         #expect(try readContext.fetch(FetchDescriptor<LocalBook>()).isEmpty)
         #expect(try readContext.fetch(FetchDescriptor<LocalNote>()).isEmpty)
         #expect(try readContext.fetch(FetchDescriptor<LocalQuote>()).isEmpty)
+        #expect(try readContext.fetch(FetchDescriptor<LocalAskNoteThread>()).isEmpty)
         #expect(try readContext.fetch(FetchDescriptor<LocalAskNoteMessage>()).isEmpty)
         #expect(try readContext.fetch(FetchDescriptor<LocalReaderProfile>()).isEmpty)
         #expect(try readContext.fetch(FetchDescriptor<LocalOutboxEntry>()).isEmpty)
@@ -960,8 +978,8 @@ struct OutboxSyncTests {
         #expect(tracker.withLock { $0.calls } == 2)
     }
 
-    @Test("saveAskBookNotesExchangeLocally enforces chronological order, book isolation, and scoped clear")
-    func askBookNotesExchangeOrderingAndScopedClear() async throws {
+    @Test("Saves book note threads with ordered timestamps, title derivation, and cross-book isolation")
+    func savesAskBookNotesThreadsWithOrderingAndBookIsolation() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let apiClient = FakeAPIClient()
         let engine = await SyncEngine.create(
@@ -980,7 +998,7 @@ struct OutboxSyncTests {
         try await engine.addBookLocally(AddBookMutation(id: deletedBook, title: "Deleted", author: "Author"))
         try await engine.deleteBookLocally(bookID: deletedBook)
 
-        // Missing and deleted books fail closed without inserting messages.
+        // Missing and deleted books fail closed without inserting messages or threads.
         await #expect(throws: APIError.notFound("Book not found locally.")) {
             _ = try await engine.saveAskBookNotesExchangeLocally(
                 SaveAskBookNotesExchangeMutation(
@@ -996,32 +1014,215 @@ struct OutboxSyncTests {
             )
         }
 
-        // Question timestamp later than engine.now() still guarantees answerCreatedAt > questionCreatedAt.
+        // Question timestamp later than engine.now() still guarantees answerCreatedAt > questionCreatedAt
+        // and derives thread title from the first question.
+        let threadA1 = "01950000-0000-7000-8000-000000000910"
         let futureQuestionTime = Self.fixedNow.addingTimeInterval(10)
-        let exchangeA = try await engine.saveAskBookNotesExchangeLocally(
+        let exchangeA1 = try await engine.saveAskBookNotesExchangeLocally(
             SaveAskBookNotesExchangeMutation(
                 userBookID: bookA,
+                threadID: threadA1,
                 questionMessageID: "01950000-0000-7000-8000-000000000911",
-                question: "Book A question",
+                question: "  Book A first question \n",
                 questionCreatedAt: futureQuestionTime,
                 answerMessageID: "01950000-0000-7000-8000-000000000912",
                 result: AskBookNotesResult(
-                    answer: "Book A answer",
+                    answer: "Book A first answer",
                     directQuotes: [AskBookNotesQuote(noteID: "note-a1", quote: "Verbatim quote")],
                     relatedNoteIDs: ["note-a1"],
                     insufficientNotes: false
                 )
             )
         )
-        #expect(exchangeA.answerCreatedAt > exchangeA.questionCreatedAt)
+        #expect(exchangeA1.answerCreatedAt > exchangeA1.questionCreatedAt)
+        #expect(exchangeA1.threadID == threadA1)
+        #expect(exchangeA1.threadTitle == "Book A first question")
 
+        // Reusing another book's threadID fails closed without reassigning the thread.
+        await #expect(throws: APIError.notFound("Chat not found locally.")) {
+            _ = try await engine.saveAskBookNotesExchangeLocally(
+                SaveAskBookNotesExchangeMutation(
+                    userBookID: bookB,
+                    threadID: threadA1,
+                    question: "Cross-book thread hijack?",
+                    result: AskBookNotesResult(
+                        answer: "No",
+                        directQuotes: [],
+                        relatedNoteIDs: [],
+                        insufficientNotes: false
+                    )
+                )
+            )
+        }
+
+        _ = try await engine.syncNow(ignoreBackoff: true)
+        let pushedBatch = try #require(await apiClient.pushedBatches.last)
+        let threadA1Idx = try #require(pushedBatch.firstIndex(where: { $0.recordID == threadA1 }))
+        let msgA1Idx = try #require(pushedBatch.firstIndex(where: { $0.recordID == exchangeA1.questionMessageID }))
+        #expect(threadA1Idx < msgA1Idx)
+
+        let threadA1Record = try #require(
+            try ModelContext(container).fetch(FetchDescriptor<LocalAskNoteThread>()).first { $0.id == threadA1 }
+        )
+        #expect(threadA1Record.userBookID == bookA)
+    }
+
+    @Test("Adopts legacy unthreaded chat messages on follow-up exchange or direct rename")
+    func adoptsLegacyAskNoteMessagesDeterministically() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let apiClient = FakeAPIClient()
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { Self.fixedNow }
+        )
+
+        let bookA = "01950000-0000-7000-8000-000000000931"
+        let bookB = "01950000-0000-7000-8000-000000000932"
+        let bookEmpty = "01950000-0000-7000-8000-000000000933"
+        try await engine.addBookLocally(AddBookMutation(id: bookA, title: "Book A", author: "Author A"))
+        try await engine.addBookLocally(AddBookMutation(id: bookB, title: "Book B", author: "Author B"))
+        try await engine.addBookLocally(AddBookMutation(id: bookEmpty, title: "Empty", author: "Author"))
+
+        let seedContext = ModelContext(container)
+        let legacyMsgA = "01950000-0000-7000-8000-000000000941"
+        let legacyMsgB = "01950000-0000-7000-8000-000000000942"
+        let legacyTime = Self.fixedNow.addingTimeInterval(-3600)
+        seedContext.insert(
+            LocalAskNoteMessage(
+                id: legacyMsgA,
+                userBookID: bookA,
+                threadID: nil,
+                role: .user,
+                text: "Legacy question before V6",
+                createdAt: legacyTime,
+                updatedAt: legacyTime
+            )
+        )
+        seedContext.insert(
+            LocalAskNoteMessage(
+                id: legacyMsgB,
+                userBookID: bookB,
+                threadID: nil,
+                role: .user,
+                text: "Legacy Book B question",
+                createdAt: legacyTime,
+                updatedAt: legacyTime
+            )
+        )
+        try seedContext.save()
+
+        let adoptedExchange = try await engine.saveAskBookNotesExchangeLocally(
+            SaveAskBookNotesExchangeMutation(
+                userBookID: bookA,
+                adoptLegacyMessages: true,
+                questionMessageID: "01950000-0000-7000-8000-000000000943",
+                question: "Follow up on legacy chat",
+                questionCreatedAt: Self.fixedNow,
+                answerMessageID: "01950000-0000-7000-8000-000000000944",
+                result: AskBookNotesResult(
+                    answer: "Legacy follow-up answer",
+                    directQuotes: [],
+                    relatedNoteIDs: [],
+                    insufficientNotes: false
+                )
+            )
+        )
+        let expectedLegacyIDBookA = AskMyNotesThreadTitle.deterministicLegacyThreadID(forBookID: bookA)
+        #expect(adoptedExchange.threadID == expectedLegacyIDBookA)
+        #expect(adoptedExchange.threadTitle == "Legacy question before V6")
+
+        let renamedLegacyIDBookB = try await engine.renameAskBookNotesThreadLocally(
+            userBookID: bookB,
+            threadID: nil,
+            title: "  Legacy Book B\nNotes  "
+        )
+        let expectedLegacyIDBookB = AskMyNotesThreadTitle.deterministicLegacyThreadID(forBookID: bookB)
+        #expect(renamedLegacyIDBookB == expectedLegacyIDBookB)
+
+        await #expect(throws: APIError.notFound("Chat not found locally.")) {
+            _ = try await engine.renameAskBookNotesThreadLocally(
+                userBookID: bookEmpty,
+                threadID: nil,
+                title: "No legacy messages"
+            )
+        }
+
+        let checkContext = ModelContext(container)
+        let allMessages = try checkContext.fetch(FetchDescriptor<LocalAskNoteMessage>())
+        #expect(allMessages.first { $0.id == legacyMsgA }?.threadID == expectedLegacyIDBookA)
+        #expect(allMessages.first { $0.id == legacyMsgB }?.threadID == expectedLegacyIDBookB)
+
+        let threadB = try #require(
+            try checkContext.fetch(FetchDescriptor<LocalAskNoteThread>()).first { $0.id == expectedLegacyIDBookB }
+        )
+        #expect(threadB.title == "Legacy Book B Notes")
+        #expect(threadB.userBookID == bookB)
+        #expect(threadB.createdAt == legacyTime)
+    }
+
+    @Test("Renames and deletes Ask My Notes threads without affecting sibling chats")
+    func renamesAndDeletesAskNoteThreadsPerThread() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let apiClient = FakeAPIClient()
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { Self.fixedNow }
+        )
+
+        let bookA = "01950000-0000-7000-8000-000000000951"
+        let bookB = "01950000-0000-7000-8000-000000000952"
+        let threadA1 = "01950000-0000-7000-8000-000000000960"
+        let threadA2 = "01950000-0000-7000-8000-000000000961"
+        let threadB1 = "01950000-0000-7000-8000-000000000962"
+        try await engine.addBookLocally(AddBookMutation(id: bookA, title: "Book A", author: "Author A"))
+        try await engine.addBookLocally(AddBookMutation(id: bookB, title: "Book B", author: "Author B"))
+
+        let exchangeA1 = try await engine.saveAskBookNotesExchangeLocally(
+            SaveAskBookNotesExchangeMutation(
+                userBookID: bookA,
+                threadID: threadA1,
+                questionMessageID: "01950000-0000-7000-8000-000000000963",
+                question: "Book A topic one",
+                questionCreatedAt: Self.fixedNow,
+                answerMessageID: "01950000-0000-7000-8000-000000000964",
+                result: AskBookNotesResult(
+                    answer: "Book A answer one",
+                    directQuotes: [],
+                    relatedNoteIDs: [],
+                    insufficientNotes: false
+                )
+            )
+        )
+        let exchangeA2 = try await engine.saveAskBookNotesExchangeLocally(
+            SaveAskBookNotesExchangeMutation(
+                userBookID: bookA,
+                threadID: threadA2,
+                questionMessageID: "01950000-0000-7000-8000-000000000965",
+                question: "Book A topic two",
+                questionCreatedAt: Self.fixedNow,
+                answerMessageID: "01950000-0000-7000-8000-000000000966",
+                result: AskBookNotesResult(
+                    answer: "Book A answer two",
+                    directQuotes: [],
+                    relatedNoteIDs: [],
+                    insufficientNotes: false
+                )
+            )
+        )
         let exchangeB = try await engine.saveAskBookNotesExchangeLocally(
             SaveAskBookNotesExchangeMutation(
                 userBookID: bookB,
-                questionMessageID: "01950000-0000-7000-8000-000000000921",
-                question: "Book B question",
+                threadID: threadB1,
+                questionMessageID: "01950000-0000-7000-8000-000000000967",
+                question: "Book B topic",
                 questionCreatedAt: Self.fixedNow,
-                answerMessageID: "01950000-0000-7000-8000-000000000922",
+                answerMessageID: "01950000-0000-7000-8000-000000000968",
                 result: AskBookNotesResult(
                     answer: "Book B answer",
                     directQuotes: [],
@@ -1031,26 +1232,115 @@ struct OutboxSyncTests {
             )
         )
 
+        await #expect(
+            throws: APIError.invalidArgument(AskMyNotesThreadTitle.ValidationError.empty.localizedDescription)
+        ) {
+            try await engine.renameAskBookNotesThreadLocally(userBookID: bookA, threadID: threadA2, title: "   ")
+        }
+        await #expect(throws: APIError.notFound("Chat not found locally.")) {
+            try await engine.renameAskBookNotesThreadLocally(userBookID: bookB, threadID: threadA2, title: "Wrong book")
+        }
+
+        let renamedID = try await engine.renameAskBookNotesThreadLocally(
+            userBookID: bookA,
+            threadID: threadA2,
+            title: "  Leadership habits\nnotes  "
+        )
+        #expect(renamedID == threadA2)
+
+        let renameContext = ModelContext(container)
+        let renamedThread = try #require(
+            try renameContext.fetch(FetchDescriptor<LocalAskNoteThread>()).first { $0.id == threadA2 }
+        )
+        let threadA2Outbox = try #require(
+            try renameContext.fetch(FetchDescriptor<LocalOutboxEntry>()).first { $0.entityID == threadA2 }
+        )
+        #expect(threadA2Outbox.updatedAt == renamedThread.updatedAt)
+
         _ = try await engine.syncNow(ignoreBackoff: true)
 
-        // Clearing Book A soft-deletes and pushes tombstones only for Book A messages.
-        try await engine.clearAskBookNotesHistoryLocally(bookID: bookA)
-        let clearReport = try await engine.syncNow(ignoreBackoff: true)
-        #expect(clearReport.pendingOutboxCount == 0)
+        try await engine.deleteAskBookNotesThreadLocally(userBookID: bookA, threadID: threadA1)
+        await #expect(throws: APIError.notFound("Chat not found locally.")) {
+            _ = try await engine.renameAskBookNotesThreadLocally(
+                userBookID: bookA,
+                threadID: threadA1,
+                title: "Cannot rename deleted chat"
+            )
+        }
 
-        let lastBatch = try #require(await apiClient.pushedBatches.last)
-        let deletedIDs = Set(lastBatch.filter(\.deleted).map(\.recordID))
-        #expect(deletedIDs == [exchangeA.questionMessageID, exchangeA.answerMessageID])
+        let deleteReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(deleteReport.pendingOutboxCount == 0)
+
+        let deleteBatch = try #require(await apiClient.pushedBatches.last)
+        let deletedIDs = Set(deleteBatch.filter(\.deleted).map(\.recordID))
+        #expect(deletedIDs == [threadA1, exchangeA1.questionMessageID, exchangeA1.answerMessageID])
 
         let readContext = ModelContext(container)
-        let allMessages = try readContext.fetch(FetchDescriptor<LocalAskNoteMessage>())
-        let activeMessages = allMessages.filter { $0.deletedAt == nil }
-        #expect(Set(activeMessages.map(\.id)) == [exchangeB.questionMessageID, exchangeB.answerMessageID])
+        let activeThreads = try readContext.fetch(
+            FetchDescriptor<LocalAskNoteThread>(predicate: #Predicate { $0.deletedAt == nil })
+        )
+        #expect(Set(activeThreads.map(\.id)) == [threadA2, threadB1])
+        #expect(activeThreads.first(where: { $0.id == threadA2 })?.title == "Leadership habits notes")
 
-        // prepareLocalStore must treat unowned LocalAskNoteMessage rows as owned library content.
-        let unownedContainer = try ModelContainerFactory.makeInMemoryContainer()
-        let unownedContext = ModelContext(unownedContainer)
-        unownedContext.insert(
+        let activeMessages = try readContext.fetch(
+            FetchDescriptor<LocalAskNoteMessage>(predicate: #Predicate { $0.deletedAt == nil })
+        )
+        #expect(
+            Set(activeMessages.map(\.id)) == [
+                exchangeA2.questionMessageID,
+                exchangeA2.answerMessageID,
+                exchangeB.questionMessageID,
+                exchangeB.answerMessageID,
+            ]
+        )
+
+        // Deleting unthreaded legacy messages (threadID: nil) leaves threaded chats intact.
+        let unthreadedB = "01950000-0000-7000-8000-000000000969"
+        readContext.insert(
+            LocalAskNoteMessage(
+                id: unthreadedB,
+                userBookID: bookB,
+                threadID: nil,
+                role: .user,
+                text: "Unthreaded on B",
+                createdAt: Self.fixedNow,
+                updatedAt: Self.fixedNow
+            )
+        )
+        try readContext.save()
+        try await engine.deleteAskBookNotesThreadLocally(userBookID: bookB, threadID: nil)
+
+        let postLegacyDeleteMessages = try ModelContext(container).fetch(
+            FetchDescriptor<LocalAskNoteMessage>(predicate: #Predicate { $0.deletedAt == nil })
+        )
+        #expect(postLegacyDeleteMessages.contains(where: { $0.id == unthreadedB }) == false)
+        #expect(postLegacyDeleteMessages.contains(where: { $0.id == exchangeB.questionMessageID }))
+    }
+
+    @Test("Treats unowned Ask My Notes threads and messages as existing library content")
+    func prepareLocalStoreDetectsUnownedAskNoteThreadsAndMessages() async throws {
+        let bookA = "01950000-0000-7000-8000-000000000991"
+
+        let unownedThreadContainer = try ModelContainerFactory.makeInMemoryContainer()
+        let unownedThreadContext = ModelContext(unownedThreadContainer)
+        unownedThreadContext.insert(
+            LocalAskNoteThread(
+                id: "01950000-0000-7000-8000-000000000998",
+                userBookID: bookA,
+                title: "Unowned chat",
+                createdAt: Self.fixedNow,
+                updatedAt: Self.fixedNow
+            )
+        )
+        try unownedThreadContext.save()
+        let unownedThreadEngine = SyncEngine(modelContainer: unownedThreadContainer)
+        await #expect(throws: AuthError.invalidRequest("The app cannot verify who owns the saved library.")) {
+            try await unownedThreadEngine.prepareLocalStore(for: Self.userID, allowLegacyOwnership: false)
+        }
+
+        let unownedMessageContainer = try ModelContainerFactory.makeInMemoryContainer()
+        let unownedMessageContext = ModelContext(unownedMessageContainer)
+        unownedMessageContext.insert(
             LocalAskNoteMessage(
                 id: "01950000-0000-7000-8000-000000000999",
                 userBookID: bookA,
@@ -1060,10 +1350,10 @@ struct OutboxSyncTests {
                 updatedAt: Self.fixedNow
             )
         )
-        try unownedContext.save()
-        let unownedEngine = SyncEngine(modelContainer: unownedContainer)
+        try unownedMessageContext.save()
+        let unownedMessageEngine = SyncEngine(modelContainer: unownedMessageContainer)
         await #expect(throws: AuthError.invalidRequest("The app cannot verify who owns the saved library.")) {
-            try await unownedEngine.prepareLocalStore(for: Self.userID, allowLegacyOwnership: false)
+            try await unownedMessageEngine.prepareLocalStore(for: Self.userID, allowLegacyOwnership: false)
         }
     }
 }

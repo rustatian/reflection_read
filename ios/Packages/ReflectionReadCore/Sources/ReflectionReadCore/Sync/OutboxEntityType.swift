@@ -2,6 +2,7 @@ public enum OutboxEntityType: String, Codable, Sendable, Equatable {
     case book
     case note
     case quote
+    case askNoteThread = "ask_note_thread"
     case askNoteMessage = "ask_note_message"
     case reflection
     case action
