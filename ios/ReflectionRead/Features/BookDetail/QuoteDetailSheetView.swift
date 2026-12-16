@@ -97,6 +97,7 @@ struct QuoteDetailSheetView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(isReadOnly)
+                        .opacity(isReadOnly ? 0.4 : 1)
 
                         Button(role: .destructive, action: triggerDelete) {
                             Label("Delete quote", systemImage: "trash")
@@ -108,6 +109,7 @@ struct QuoteDetailSheetView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(isReadOnly)
+                        .opacity(isReadOnly ? 0.4 : 1)
                     }
                 }
                 .padding(20)

@@ -239,6 +239,7 @@ struct BookReflectionTabView: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .opacity(isReadOnly ? 0.4 : 1)
                 .accessibilityLabel("Add action")
             }
 
@@ -262,6 +263,7 @@ struct BookReflectionTabView: View {
                                     .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
+                            .opacity(isReadOnly ? 0.4 : 1)
                             .accessibilityLabel(
                                 action.isCompleted ? "Mark incomplete: \(action.text)" : "Mark complete: \(action.text)"
                             )
@@ -290,6 +292,7 @@ struct BookReflectionTabView: View {
                                     .frame(minWidth: 44, minHeight: 44)
                                     .contentShape(.rect)
                             }
+                            .opacity(isReadOnly ? 0.4 : 1)
                         }
                     }
                 }

@@ -10,21 +10,24 @@ struct PrivacyAndDataCardView: View {
     let onRevokeAIConsent: () -> Void
 
     @State private var confirmRevoke = false
-
-    private var cloudAI: Binding<Bool> {
-        Binding(get: { hasAIConsent }) { enabled in
-            if enabled {
-                onRequestAIConsent()
-            } else {
-                confirmRevoke = true
-            }
-        }
-    }
+    @State private var cloudAIToggle = false
 
     var body: some View {
         Section {
-            Toggle("Cloud AI", isOn: cloudAI)
+            Toggle("Cloud AI", isOn: $cloudAIToggle)
                 .disabled(isSavingConsent)
+                .onChange(of: hasAIConsent, initial: true) { _, enabled in
+                    cloudAIToggle = enabled
+                }
+                .onChange(of: cloudAIToggle) { _, enabled in
+                    guard enabled != hasAIConsent else { return }
+                    cloudAIToggle = hasAIConsent
+                    if enabled {
+                        onRequestAIConsent()
+                    } else {
+                        confirmRevoke = true
+                    }
+                }
                 .confirmationDialog("Turn off Cloud AI?", isPresented: $confirmRevoke, titleVisibility: .visible) {
                     Button("Turn off Cloud AI", role: .destructive, action: onRevokeAIConsent)
                     Button("Cancel", role: .cancel) {}

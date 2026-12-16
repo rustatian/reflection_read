@@ -8,6 +8,7 @@ struct EncryptionVaultCardView: View {
     let syncCoordinator: AppSyncCoordinator?
 
     @State private var changingSync = false
+    @State private var syncToggle = false
 
     private var syncIsOn: Bool {
         guard syncCoordinator?.isLibrarySyncPaused != true else { return false }
@@ -15,10 +16,6 @@ struct EncryptionVaultCardView: View {
         case .unlocked, .needsUnlock: return true
         default: return false
         }
-    }
-
-    private var syncSelection: Binding<Bool> {
-        Binding(get: { syncIsOn }, set: changeSync)
     }
 
     var body: some View {
@@ -31,10 +28,12 @@ struct EncryptionVaultCardView: View {
                     message: message, style: .error, retryTitle: "Try again",
                     onRetry: { Task { await vaultCoordinator.retryUnavailableVault(userID: userID) } }
                 )
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
             case .needsSetup where !isPro:
                 Button("Upgrade to Pro to sync your library") { billingCoordinator.presentPaywall(reason: nil) }
             default:
-                Toggle("Sync library", isOn: syncSelection)
+                Toggle("Sync library", isOn: $syncToggle)
                 if changingSync || vaultCoordinator.isWorking {
                     ProgressView("Updating sync…")
                 }
@@ -45,6 +44,7 @@ struct EncryptionVaultCardView: View {
             }
             if let message = vaultCoordinator.errorMessage {
                 InlineErrorBannerView(message: message, style: .error, onDismiss: vaultCoordinator.clearError)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
             }
         } header: {
             Text("Library")
@@ -54,6 +54,15 @@ struct EncryptionVaultCardView: View {
             }
         }
         .disabled(changingSync || vaultCoordinator.isWorking)
+        .onChange(of: syncIsOn, initial: true) { _, enabled in
+            if !changingSync {
+                syncToggle = enabled
+            }
+        }
+        .onChange(of: syncToggle) { _, enabled in
+            guard enabled != syncIsOn else { return }
+            changeSync(enabled)
+        }
     }
 
     private var explanation: String? {
@@ -117,11 +126,17 @@ struct EncryptionVaultCardView: View {
     }
 
     private func changeSync(_ enabled: Bool) {
-        guard let syncCoordinator, !changingSync, !vaultCoordinator.isWorking else { return }
+        guard let syncCoordinator, !changingSync, !vaultCoordinator.isWorking else {
+            syncToggle = syncIsOn
+            return
+        }
         vaultCoordinator.clearError()
         changingSync = true
         Task {
-            defer { changingSync = false }
+            defer {
+                changingSync = false
+                syncToggle = syncIsOn
+            }
             if !enabled {
                 await syncCoordinator.setLibrarySyncPaused(true, userID: userID)
             } else if vaultCoordinator.state.isUnlocked {
