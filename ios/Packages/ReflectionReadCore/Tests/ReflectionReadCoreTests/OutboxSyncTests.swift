@@ -264,6 +264,8 @@ struct OutboxSyncTests {
         let bookID = "01950000-0000-7000-8000-000000000301"
         let noteID = "01950000-0000-7000-8000-000000000302"
         let quoteID = "01950000-0000-7000-8000-000000000303"
+        let askQuestionID = "01950000-0000-7000-8000-000000000304"
+        let askAnswerID = "01950000-0000-7000-8000-000000000305"
         let coverURL = FileManager.default.temporaryDirectory.appending(path: "test-cover-\(UUID().uuidString).jpg")
         try Data("fake-jpeg".utf8).write(to: coverURL)
         defer { try? FileManager.default.removeItem(at: coverURL) }
@@ -280,6 +282,21 @@ struct OutboxSyncTests {
                 id: quoteID, userBookID: bookID, text: "Attention is scarce.", location: "p. 19",
                 createdAt: Self.fixedNow)
         )
+        try await engine.saveAskBookNotesExchangeLocally(
+            SaveAskBookNotesExchangeMutation(
+                userBookID: bookID,
+                questionMessageID: askQuestionID,
+                question: "Why protect attention?",
+                questionCreatedAt: Self.fixedNow,
+                answerMessageID: askAnswerID,
+                result: AskBookNotesResult(
+                    answer: "Attention is scarce.",
+                    directQuotes: [AskBookNotesQuote(noteID: noteID, quote: "Focus blocks")],
+                    relatedNoteIDs: [noteID],
+                    insufficientNotes: false
+                )
+            )
+        )
         _ = try await engine.syncNow(ignoreBackoff: true)
 
         let readContext = ModelContext(container)
@@ -292,7 +309,7 @@ struct OutboxSyncTests {
 
         let lastBatch = try #require(await apiClient.pushedBatches.last)
         let deletedIDs = Set(lastBatch.filter(\.deleted).map(\.recordID))
-        #expect(deletedIDs == [bookID, noteID, quoteID])
+        #expect(deletedIDs == [bookID, noteID, quoteID, askQuestionID, askAnswerID])
     }
 
     @Test("saveGeneratedReflectionLocally preserves completed and user-edited actions while replacing stale AI actions")
@@ -362,11 +379,22 @@ struct OutboxSyncTests {
         let setupContext = ModelContext(container)
         let bookID = "01950000-0000-7000-8000-000000000501"
         let quoteID = "01950000-0000-7000-8000-000000000502"
+        let askMessageID = "01950000-0000-7000-8000-000000000503"
         setupContext.insert(LocalBook(id: bookID, title: "Legacy Book", author: "Author", updatedAt: Self.fixedNow))
         setupContext.insert(
             LocalQuote(
                 id: quoteID, userBookID: bookID, text: "Legacy quote", createdAt: Self.fixedNow,
                 updatedAt: Self.fixedNow))
+        setupContext.insert(
+            LocalAskNoteMessage(
+                id: askMessageID,
+                userBookID: bookID,
+                role: .user,
+                text: "Legacy question",
+                createdAt: Self.fixedNow,
+                updatedAt: Self.fixedNow
+            )
+        )
         setupContext.insert(LocalReaderProfile(id: "me", displayName: "Valery", updatedAt: Self.fixedNow))
         setupContext.insert(LocalSyncState(cursor: 999))
         setupContext.insert(
@@ -392,14 +420,14 @@ struct OutboxSyncTests {
 
         try await engine.enqueueInitialEncryptedMigration(userID: Self.userID)
         #expect(try await engine.currentCursor() == 0)
-        #expect(try await engine.pendingOutboxCount() == 3)
+        #expect(try await engine.pendingOutboxCount() == 4)
 
         let report = try await engine.syncNow(ignoreBackoff: true)
-        #expect(report.flushedCount == 3)
+        #expect(report.flushedCount == 4)
         #expect(report.pendingOutboxCount == 0)
 
         let pushedIDs = Set((await apiClient.pushedBatches.first ?? []).map(\.recordID))
-        #expect(pushedIDs == [bookID, quoteID, Self.userID])
+        #expect(pushedIDs == [bookID, quoteID, askMessageID, Self.userID])
     }
 
     @Test("wipeAllLocalData removes SwiftData rows and cached audio, cover, and avatar files")
@@ -447,6 +475,18 @@ struct OutboxSyncTests {
                 createdAt: Self.fixedNow
             )
         )
+        try await engine.saveAskBookNotesExchangeLocally(
+            SaveAskBookNotesExchangeMutation(
+                userBookID: bookID,
+                question: "Wiped question?",
+                result: AskBookNotesResult(
+                    answer: "Wiped answer.",
+                    directQuotes: [],
+                    relatedNoteIDs: [],
+                    insufficientNotes: false
+                )
+            )
+        )
 
         try await engine.wipeAllLocalData()
 
@@ -458,6 +498,7 @@ struct OutboxSyncTests {
         #expect(try readContext.fetch(FetchDescriptor<LocalBook>()).isEmpty)
         #expect(try readContext.fetch(FetchDescriptor<LocalNote>()).isEmpty)
         #expect(try readContext.fetch(FetchDescriptor<LocalQuote>()).isEmpty)
+        #expect(try readContext.fetch(FetchDescriptor<LocalAskNoteMessage>()).isEmpty)
         #expect(try readContext.fetch(FetchDescriptor<LocalReaderProfile>()).isEmpty)
         #expect(try readContext.fetch(FetchDescriptor<LocalOutboxEntry>()).isEmpty)
     }
@@ -917,5 +958,112 @@ struct OutboxSyncTests {
         #expect(resumedReport.pendingOutboxCount == 0)
         #expect(tracker.withLock { $0.maxConcurrent } == 1)
         #expect(tracker.withLock { $0.calls } == 2)
+    }
+
+    @Test("saveAskBookNotesExchangeLocally enforces chronological order, book isolation, and scoped clear")
+    func askBookNotesExchangeOrderingAndScopedClear() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let apiClient = FakeAPIClient()
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { Self.fixedNow }
+        )
+
+        let bookA = "01950000-0000-7000-8000-000000000901"
+        let bookB = "01950000-0000-7000-8000-000000000902"
+        let deletedBook = "01950000-0000-7000-8000-000000000903"
+        try await engine.addBookLocally(AddBookMutation(id: bookA, title: "Book A", author: "Author A"))
+        try await engine.addBookLocally(AddBookMutation(id: bookB, title: "Book B", author: "Author B"))
+        try await engine.addBookLocally(AddBookMutation(id: deletedBook, title: "Deleted", author: "Author"))
+        try await engine.deleteBookLocally(bookID: deletedBook)
+
+        // Missing and deleted books fail closed without inserting messages.
+        await #expect(throws: APIError.notFound("Book not found locally.")) {
+            _ = try await engine.saveAskBookNotesExchangeLocally(
+                SaveAskBookNotesExchangeMutation(
+                    userBookID: deletedBook,
+                    question: "Should fail?",
+                    result: AskBookNotesResult(
+                        answer: "No",
+                        directQuotes: [],
+                        relatedNoteIDs: [],
+                        insufficientNotes: false
+                    )
+                )
+            )
+        }
+
+        // Question timestamp later than engine.now() still guarantees answerCreatedAt > questionCreatedAt.
+        let futureQuestionTime = Self.fixedNow.addingTimeInterval(10)
+        let exchangeA = try await engine.saveAskBookNotesExchangeLocally(
+            SaveAskBookNotesExchangeMutation(
+                userBookID: bookA,
+                questionMessageID: "01950000-0000-7000-8000-000000000911",
+                question: "Book A question",
+                questionCreatedAt: futureQuestionTime,
+                answerMessageID: "01950000-0000-7000-8000-000000000912",
+                result: AskBookNotesResult(
+                    answer: "Book A answer",
+                    directQuotes: [AskBookNotesQuote(noteID: "note-a1", quote: "Verbatim quote")],
+                    relatedNoteIDs: ["note-a1"],
+                    insufficientNotes: false
+                )
+            )
+        )
+        #expect(exchangeA.answerCreatedAt > exchangeA.questionCreatedAt)
+
+        let exchangeB = try await engine.saveAskBookNotesExchangeLocally(
+            SaveAskBookNotesExchangeMutation(
+                userBookID: bookB,
+                questionMessageID: "01950000-0000-7000-8000-000000000921",
+                question: "Book B question",
+                questionCreatedAt: Self.fixedNow,
+                answerMessageID: "01950000-0000-7000-8000-000000000922",
+                result: AskBookNotesResult(
+                    answer: "Book B answer",
+                    directQuotes: [],
+                    relatedNoteIDs: [],
+                    insufficientNotes: false
+                )
+            )
+        )
+
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        // Clearing Book A soft-deletes and pushes tombstones only for Book A messages.
+        try await engine.clearAskBookNotesHistoryLocally(bookID: bookA)
+        let clearReport = try await engine.syncNow(ignoreBackoff: true)
+        #expect(clearReport.pendingOutboxCount == 0)
+
+        let lastBatch = try #require(await apiClient.pushedBatches.last)
+        let deletedIDs = Set(lastBatch.filter(\.deleted).map(\.recordID))
+        #expect(deletedIDs == [exchangeA.questionMessageID, exchangeA.answerMessageID])
+
+        let readContext = ModelContext(container)
+        let allMessages = try readContext.fetch(FetchDescriptor<LocalAskNoteMessage>())
+        let activeMessages = allMessages.filter { $0.deletedAt == nil }
+        #expect(Set(activeMessages.map(\.id)) == [exchangeB.questionMessageID, exchangeB.answerMessageID])
+
+        // prepareLocalStore must treat unowned LocalAskNoteMessage rows as owned library content.
+        let unownedContainer = try ModelContainerFactory.makeInMemoryContainer()
+        let unownedContext = ModelContext(unownedContainer)
+        unownedContext.insert(
+            LocalAskNoteMessage(
+                id: "01950000-0000-7000-8000-000000000999",
+                userBookID: bookA,
+                role: .user,
+                text: "Unowned question",
+                createdAt: Self.fixedNow,
+                updatedAt: Self.fixedNow
+            )
+        )
+        try unownedContext.save()
+        let unownedEngine = SyncEngine(modelContainer: unownedContainer)
+        await #expect(throws: AuthError.invalidRequest("The app cannot verify who owns the saved library.")) {
+            try await unownedEngine.prepareLocalStore(for: Self.userID, allowLegacyOwnership: false)
+        }
     }
 }

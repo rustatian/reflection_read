@@ -236,4 +236,102 @@ struct SwiftDataMigrationTests {
         #expect(quotes.first?.location == "p. 14")
         #expect(quotes.first?.note == "Key anchor line")
     }
+
+    @Test
+    func migratesPersistedV4StoreToV5WithLocalAskNoteMessageTable() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "swiftdata-v4-migration-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let storeURL = dir.appending(path: "reflection_read.store", directoryHint: .notDirectory)
+        let fixedDate = Date(timeIntervalSince1970: 1_798_000_000)
+
+        do {
+            let v4Schema = Schema(versionedSchema: ReflectionReadSchemaV4.self)
+            let v4Config = ModelConfiguration(schema: v4Schema, url: storeURL, cloudKitDatabase: .none)
+            let v4Container = try ModelContainer(for: v4Schema, configurations: [v4Config])
+            let v4Context = ModelContext(v4Container)
+
+            v4Context.insert(
+                LocalBook(
+                    id: "01950000-0000-7000-8000-000000000401",
+                    title: "Give and Take",
+                    author: "Adam Grant",
+                    status: .reading,
+                    notesCount: 1,
+                    createdAt: fixedDate,
+                    updatedAt: fixedDate,
+                    syncSeq: 30,
+                    recordVersion: 2
+                )
+            )
+            v4Context.insert(
+                LocalNote(
+                    id: "01950000-0000-7000-8000-000000000402",
+                    userBookID: "01950000-0000-7000-8000-000000000401",
+                    kind: .text,
+                    content: "Giving without boundaries leads to burnout.",
+                    transcriptionStatus: .ready,
+                    createdAt: fixedDate,
+                    updatedAt: fixedDate,
+                    syncSeq: 31,
+                    recordVersion: 3
+                )
+            )
+            v4Context.insert(
+                LocalQuote(
+                    id: "01950000-0000-7000-8000-000000000403",
+                    userBookID: "01950000-0000-7000-8000-000000000401",
+                    text: "Generosity creates value.",
+                    location: "p. 112",
+                    createdAt: fixedDate,
+                    updatedAt: fixedDate,
+                    syncSeq: 32,
+                    recordVersion: 1
+                )
+            )
+            try v4Context.save()
+        }
+
+        let v5Container = try ModelContainerFactory.makePersistentContainer(storeURL: storeURL)
+        let v5Context = ModelContext(v5Container)
+
+        #expect(try v5Context.fetch(FetchDescriptor<LocalBook>()).count == 1)
+        #expect(try v5Context.fetch(FetchDescriptor<LocalNote>()).count == 1)
+        #expect(try v5Context.fetch(FetchDescriptor<LocalQuote>()).count == 1)
+
+        v5Context.insert(
+            LocalAskNoteMessage(
+                id: "01950000-0000-7000-8000-000000000404",
+                userBookID: "01950000-0000-7000-8000-000000000401",
+                role: .assistant,
+                text: "You noted the risk of burnout when giving without boundaries.",
+                directQuotes: [
+                    AskBookNotesQuote(
+                        noteID: "01950000-0000-7000-8000-000000000402",
+                        quote: "Giving without boundaries leads to burnout."
+                    )
+                ],
+                relatedNoteIDs: ["01950000-0000-7000-8000-000000000402"],
+                insufficientNotes: false,
+                createdAt: fixedDate,
+                updatedAt: fixedDate
+            )
+        )
+        try v5Context.save()
+
+        let messages = try v5Context.fetch(FetchDescriptor<LocalAskNoteMessage>())
+        #expect(messages.count == 1)
+        let message = try #require(messages.first)
+        #expect(message.role == .assistant)
+        let expectedQuotes = [
+            AskBookNotesQuote(
+                noteID: "01950000-0000-7000-8000-000000000402",
+                quote: "Giving without boundaries leads to burnout."
+            )
+        ]
+        #expect(message.directQuotes == expectedQuotes)
+        #expect(message.relatedNoteIDs == ["01950000-0000-7000-8000-000000000402"])
+    }
 }

@@ -4,6 +4,7 @@ public enum EncryptedRecordType: String, Codable, Sendable, Equatable, CaseItera
     case book
     case note
     case quote
+    case askNoteMessage = "ask_note_message"
     case reflection
     case action
     case insightSnapshot = "insight_snapshot"
@@ -15,6 +16,7 @@ public enum EncryptedRecordType: String, Codable, Sendable, Equatable, CaseItera
         case .book: .book
         case .note: .note
         case .quote: .quote
+        case .askNoteMessage: .askNoteMessage
         case .reflection: .reflection
         case .action: .action
         case .insightSnapshot: .insightSnapshot
@@ -190,6 +192,48 @@ public struct QuoteRecordPayload: Codable, Sendable, Equatable {
     }
 }
 
+public struct AskNoteMessageRecordPayload: Codable, Sendable, Equatable {
+    public let id: String
+    public let userBookID: String
+    public let roleRaw: String
+    public let text: String
+    public let directQuotes: [AskBookNotesQuote]
+    public let relatedNoteIDs: [String]
+    public let insufficientNotes: Bool
+    public let createdAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case userBookID = "user_book_id"
+        case roleRaw = "role"
+        case text
+        case directQuotes = "direct_quotes"
+        case relatedNoteIDs = "related_note_ids"
+        case insufficientNotes = "insufficient_notes"
+        case createdAt = "created_at"
+    }
+
+    public init(
+        id: String,
+        userBookID: String,
+        roleRaw: String,
+        text: String,
+        directQuotes: [AskBookNotesQuote] = [],
+        relatedNoteIDs: [String] = [],
+        insufficientNotes: Bool = false,
+        createdAt: Date
+    ) {
+        self.id = id
+        self.userBookID = userBookID
+        self.roleRaw = roleRaw
+        self.text = text
+        self.directQuotes = directQuotes
+        self.relatedNoteIDs = relatedNoteIDs
+        self.insufficientNotes = insufficientNotes
+        self.createdAt = createdAt
+    }
+}
+
 public struct ReflectionRecordPayload: Codable, Sendable, Equatable {
     public let id: String
     public let userBookID: String
@@ -356,6 +400,7 @@ public enum EncryptedRecordPayload: Sendable, Equatable {
     case book(BookRecordPayload)
     case note(NoteRecordPayload)
     case quote(QuoteRecordPayload)
+    case askNoteMessage(AskNoteMessageRecordPayload)
     case reflection(ReflectionRecordPayload)
     case action(ActionRecordPayload)
     case insightSnapshot(InsightSnapshotRecordPayload)
@@ -432,6 +477,8 @@ public struct EncryptedRecordEnvelope: Codable, Sendable, Equatable {
             self.payload = .note(try container.decode(NoteRecordPayload.self, forKey: .payload))
         case .quote:
             self.payload = .quote(try container.decode(QuoteRecordPayload.self, forKey: .payload))
+        case .askNoteMessage:
+            self.payload = .askNoteMessage(try container.decode(AskNoteMessageRecordPayload.self, forKey: .payload))
         case .reflection:
             self.payload = .reflection(try container.decode(ReflectionRecordPayload.self, forKey: .payload))
         case .action:
@@ -460,6 +507,8 @@ public struct EncryptedRecordEnvelope: Codable, Sendable, Equatable {
         case let .note(value):
             try container.encode(value, forKey: .payload)
         case let .quote(value):
+            try container.encode(value, forKey: .payload)
+        case let .askNoteMessage(value):
             try container.encode(value, forKey: .payload)
         case let .reflection(value):
             try container.encode(value, forKey: .payload)

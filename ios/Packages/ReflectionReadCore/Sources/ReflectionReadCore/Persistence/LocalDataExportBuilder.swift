@@ -15,6 +15,7 @@ public enum LocalDataExportBuilder {
         let books: [BookPayload]
         let notes: [NotePayload]
         let quotes: [QuotePayload]
+        let askNoteMessages: [AskNoteMessagePayload]
         let reflections: [ReflectionPayload]
         let reflectionActions: [ActionPayload]
         let insights: [InsightPayload]
@@ -30,6 +31,7 @@ public enum LocalDataExportBuilder {
             case books
             case notes
             case quotes
+            case askNoteMessages = "ask_note_messages"
             case reflections
             case reflectionActions = "reflection_actions"
             case insights
@@ -194,6 +196,32 @@ public enum LocalDataExportBuilder {
         }
     }
 
+    private struct AskNoteMessagePayload: Encodable {
+        let id: String
+        let bookID: String
+        let role: String
+        let text: String
+        let directQuotes: [AskBookNotesQuote]
+        let relatedNoteIDs: [String]
+        let insufficientNotes: Bool
+        let createdAt: Date
+        let updatedAt: Date
+        let deletedAt: Date?
+
+        enum CodingKeys: String, CodingKey {
+            case id
+            case bookID = "book_id"
+            case role
+            case text
+            case directQuotes = "direct_quotes"
+            case relatedNoteIDs = "related_note_ids"
+            case insufficientNotes = "insufficient_notes"
+            case createdAt = "created_at"
+            case updatedAt = "updated_at"
+            case deletedAt = "deleted_at"
+        }
+    }
+
     private struct ReflectionPayload: Encodable {
         let id: String
         let bookID: String
@@ -285,6 +313,10 @@ public enum LocalDataExportBuilder {
                 FetchDescriptor<LocalNote>(sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]))
             let quotes = try context.fetch(
                 FetchDescriptor<LocalQuote>(sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]))
+            let askNoteMessages = try context.fetch(
+                FetchDescriptor<LocalAskNoteMessage>(sortBy: [
+                    SortDescriptor(\.userBookID), SortDescriptor(\.createdAt), SortDescriptor(\.id),
+                ]))
             let reflections = try context.fetch(
                 FetchDescriptor<LocalReflection>(sortBy: [
                     SortDescriptor(\.userBookID), SortDescriptor(\.version), SortDescriptor(\.id),
@@ -390,6 +422,20 @@ public enum LocalDataExportBuilder {
                         text: $0.text,
                         location: $0.location,
                         note: $0.note,
+                        createdAt: $0.createdAt,
+                        updatedAt: $0.updatedAt,
+                        deletedAt: $0.deletedAt
+                    )
+                },
+                askNoteMessages: askNoteMessages.map {
+                    AskNoteMessagePayload(
+                        id: $0.id,
+                        bookID: $0.userBookID,
+                        role: $0.roleRaw,
+                        text: $0.text,
+                        directQuotes: $0.directQuotes,
+                        relatedNoteIDs: $0.relatedNoteIDs,
+                        insufficientNotes: $0.insufficientNotes,
                         createdAt: $0.createdAt,
                         updatedAt: $0.updatedAt,
                         deletedAt: $0.deletedAt

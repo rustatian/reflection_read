@@ -52,6 +52,7 @@ extension SyncEngine {
         try modelContext.fetchCount(FetchDescriptor<LocalBook>()) > 0
             || modelContext.fetchCount(FetchDescriptor<LocalNote>()) > 0
             || modelContext.fetchCount(FetchDescriptor<LocalQuote>()) > 0
+            || modelContext.fetchCount(FetchDescriptor<LocalAskNoteMessage>()) > 0
             || modelContext.fetchCount(FetchDescriptor<LocalReflection>()) > 0
             || modelContext.fetchCount(FetchDescriptor<LocalReflectionAction>()) > 0
             || modelContext.fetchCount(FetchDescriptor<LocalSkill>()) > 0

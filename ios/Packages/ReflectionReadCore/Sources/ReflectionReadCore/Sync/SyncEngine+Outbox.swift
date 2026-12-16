@@ -799,6 +799,36 @@ extension SyncEngine {
                 )
             }
 
+        case .askNoteMessage:
+            guard let message = try fetchAskNoteMessage(id: recordID) else { return nil }
+            currentVersion = message.recordVersion
+            updatedAt = message.updatedAt
+            deletedAt = message.deletedAt
+            if isDelete || message.deletedAt != nil {
+                envelope = .tombstone(
+                    entityType: .askNoteMessage,
+                    deletedAt: message.deletedAt ?? message.updatedAt,
+                    updatedAt: message.updatedAt
+                )
+            } else {
+                envelope = EncryptedRecordEnvelope(
+                    entityType: .askNoteMessage,
+                    updatedAt: message.updatedAt,
+                    payload: .askNoteMessage(
+                        AskNoteMessageRecordPayload(
+                            id: message.id,
+                            userBookID: message.userBookID,
+                            roleRaw: message.roleRaw,
+                            text: message.text,
+                            directQuotes: message.directQuotes,
+                            relatedNoteIDs: message.relatedNoteIDs,
+                            insufficientNotes: message.insufficientNotes,
+                            createdAt: message.createdAt
+                        )
+                    )
+                )
+            }
+
         case .reflection:
             guard let reflection = try fetchReflection(id: recordID) else { return nil }
             currentVersion = reflection.recordVersion
@@ -948,6 +978,7 @@ extension SyncEngine {
         case .book: try fetchBook(id: recordID)
         case .note: try fetchNote(id: recordID)
         case .quote: try fetchQuote(id: recordID)
+        case .askNoteMessage: try fetchAskNoteMessage(id: recordID)
         case .reflection: try fetchReflection(id: recordID)
         case .action: try fetchAction(id: recordID)
         case .insightSnapshot: try fetchInsightSnapshot(id: recordID)

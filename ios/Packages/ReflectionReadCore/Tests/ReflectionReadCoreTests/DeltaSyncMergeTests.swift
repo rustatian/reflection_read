@@ -754,4 +754,154 @@ struct DeltaSyncMergeTests {
         #expect(book.customCoverBlobID == remoteBlobID)
         #expect(book.customCoverLocalPath == nil)
     }
+
+    @Test("Remote Ask My Notes message pull resolves LWW conflicts, tombstones, and book tombstone cascades")
+    func remoteAskNoteMessagePullLWWAndBookTombstoneCascade() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookA = "01950000-0000-7000-8000-000000000840"
+        let bookB = "01950000-0000-7000-8000-000000000841"
+        let msgKeepLocal = "01950000-0000-7000-8000-000000000842"
+        let msgRemoteWins = "01950000-0000-7000-8000-000000000843"
+        let msgRemoteTombstone = "01950000-0000-7000-8000-000000000844"
+        let msgCascadedDelete = "01950000-0000-7000-8000-000000000845"
+
+        let localTime = Self.baseTime.addingTimeInterval(30)
+        let olderRemoteTime = Self.baseTime.addingTimeInterval(10)
+        let newerRemoteTime = Self.baseTime.addingTimeInterval(90)
+
+        let recRemoteOlder = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .askNoteMessage,
+                updatedAt: olderRemoteTime,
+                payload: .askNoteMessage(
+                    AskNoteMessageRecordPayload(
+                        id: msgKeepLocal,
+                        userBookID: bookA,
+                        roleRaw: ChatRoleValue.assistant.rawValue,
+                        text: "Stale remote answer",
+                        createdAt: Self.baseTime
+                    )
+                )
+            ),
+            recordID: msgKeepLocal,
+            version: 2,
+            syncSeq: 501
+        )
+        let recRemoteNewer = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .askNoteMessage,
+                updatedAt: newerRemoteTime,
+                payload: .askNoteMessage(
+                    AskNoteMessageRecordPayload(
+                        id: msgRemoteWins,
+                        userBookID: bookA,
+                        roleRaw: ChatRoleValue.assistant.rawValue,
+                        text: "Authoritative remote answer",
+                        directQuotes: [AskBookNotesQuote(noteID: "note-1", quote: "Remote verbatim quote")],
+                        relatedNoteIDs: ["note-1", "note-2"],
+                        insufficientNotes: true,
+                        createdAt: Self.baseTime.addingTimeInterval(5)
+                    )
+                )
+            ),
+            recordID: msgRemoteWins,
+            version: 2,
+            syncSeq: 502
+        )
+        let recRemoteTombstone = try Self.encrypt(
+            EncryptedRecordEnvelope.tombstone(entityType: .askNoteMessage, deletedAt: newerRemoteTime),
+            recordID: msgRemoteTombstone,
+            version: 2,
+            syncSeq: 503,
+            deletedAt: newerRemoteTime
+        )
+        let recBookBTombstone = try Self.encrypt(
+            EncryptedRecordEnvelope.tombstone(entityType: .book, deletedAt: newerRemoteTime),
+            recordID: bookB,
+            version: 2,
+            syncSeq: 504,
+            deletedAt: newerRemoteTime
+        )
+
+        let apiClient = FakeAPIClient(
+            pushRecordsHandler: { _ throws(APIError) in
+                throw .unavailable("offline during push")
+            },
+            pullRecordsHandler: { _, _ in
+                PullRecordsPageDTO(
+                    nextCursor: 504,
+                    hasMore: false,
+                    serverTime: newerRemoteTime,
+                    records: [recRemoteOlder, recRemoteNewer, recRemoteTombstone, recBookBTombstone]
+                )
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { localTime }
+        )
+
+        try await engine.addBookLocally(AddBookMutation(id: bookA, title: "Book A", author: "Author A"))
+        try await engine.addBookLocally(AddBookMutation(id: bookB, title: "Book B", author: "Author B"))
+        _ = try await engine.saveAskBookNotesExchangeLocally(
+            SaveAskBookNotesExchangeMutation(
+                userBookID: bookA,
+                questionMessageID: msgKeepLocal,
+                question: "Newer local question",
+                questionCreatedAt: localTime,
+                answerMessageID: msgRemoteTombstone,
+                result: AskBookNotesResult(
+                    answer: "Answer to be tombstoned",
+                    directQuotes: [],
+                    relatedNoteIDs: [],
+                    insufficientNotes: false
+                ),
+                answerCreatedAt: localTime.addingTimeInterval(1)
+            )
+        )
+        _ = try await engine.saveAskBookNotesExchangeLocally(
+            SaveAskBookNotesExchangeMutation(
+                userBookID: bookB,
+                questionMessageID: "01950000-0000-7000-8000-000000000846",
+                question: "Book B question",
+                questionCreatedAt: Self.baseTime,
+                answerMessageID: msgCascadedDelete,
+                result: AskBookNotesResult(
+                    answer: "Child answer on book B",
+                    directQuotes: [],
+                    relatedNoteIDs: [],
+                    insufficientNotes: false
+                ),
+                answerCreatedAt: Self.baseTime.addingTimeInterval(1)
+            )
+        )
+
+        let report = try await engine.syncNow(ignoreBackoff: true)
+        #expect(report.finalCursor == 504)
+
+        let readContext = ModelContext(container)
+        let messages = try readContext.fetch(FetchDescriptor<LocalAskNoteMessage>())
+
+        let kept = try #require(messages.first(where: { $0.id == msgKeepLocal }))
+        #expect(kept.text == "Newer local question")
+        #expect(kept.deletedAt == nil)
+
+        let remoteApplied = try #require(messages.first(where: { $0.id == msgRemoteWins }))
+        #expect(remoteApplied.role == .assistant)
+        #expect(remoteApplied.text == "Authoritative remote answer")
+        #expect(remoteApplied.directQuotes == [AskBookNotesQuote(noteID: "note-1", quote: "Remote verbatim quote")])
+        #expect(remoteApplied.relatedNoteIDs == ["note-1", "note-2"])
+        #expect(remoteApplied.insufficientNotes)
+        #expect(remoteApplied.createdAt == Self.baseTime.addingTimeInterval(5))
+        #expect(remoteApplied.recordVersion == 2)
+
+        let tombstoned = try #require(messages.first(where: { $0.id == msgRemoteTombstone }))
+        #expect(tombstoned.deletedAt != nil)
+
+        let cascaded = try #require(messages.first(where: { $0.id == msgCascadedDelete }))
+        #expect(cascaded.deletedAt != nil)
+    }
 }
