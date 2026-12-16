@@ -3,6 +3,7 @@ import ReflectionReadCore
 
 struct AskMyNotesMessage: Identifiable, Sendable, Equatable {
     let id: String
+    let threadID: String?
     let role: ChatRoleValue
     let text: String
     let directQuotes: [AskBookNotesQuote]
@@ -12,6 +13,7 @@ struct AskMyNotesMessage: Identifiable, Sendable, Equatable {
 
     init(
         id: String = UUID().uuidString,
+        threadID: String? = nil,
         role: ChatRoleValue,
         text: String,
         directQuotes: [AskBookNotesQuote] = [],
@@ -20,6 +22,7 @@ struct AskMyNotesMessage: Identifiable, Sendable, Equatable {
         createdAt: Date = Date()
     ) {
         self.id = id
+        self.threadID = threadID
         self.role = role
         self.text = text
         self.directQuotes = directQuotes
@@ -31,6 +34,7 @@ struct AskMyNotesMessage: Identifiable, Sendable, Equatable {
     init(localMessage: LocalAskNoteMessage) {
         self.init(
             id: localMessage.id,
+            threadID: localMessage.threadID,
             role: localMessage.role,
             text: localMessage.text,
             directQuotes: localMessage.directQuotes,

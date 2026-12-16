@@ -327,10 +327,35 @@
             )
 
             let earlierAskDate = baseDate.addingTimeInterval(-86_400 * 3)
+            let boundariesThreadID = "01950000-0000-7000-8000-000000000491"
+            let workThreadID = "01950000-0000-7000-8000-000000000492"
+            let sampleAskThreads = [
+                LocalAskNoteThread(
+                    id: boundariesThreadID,
+                    userBookID: Self.sampleGiveAndTakeBookID,
+                    title: "What did I say about setting boundaries?",
+                    createdAt: earlierAskDate,
+                    updatedAt: earlierAskDate.addingTimeInterval(60),
+                    syncSeq: 19
+                ),
+                LocalAskNoteThread(
+                    id: workThreadID,
+                    userBookID: Self.sampleGiveAndTakeBookID,
+                    title: "How can I apply this idea at work?",
+                    createdAt: baseDate.addingTimeInterval(-600),
+                    updatedAt: baseDate.addingTimeInterval(-540),
+                    syncSeq: 20
+                ),
+            ]
+            for thread in sampleAskThreads {
+                context.insert(thread)
+            }
+
             let sampleAskMessages = [
                 LocalAskNoteMessage(
                     id: "01950000-0000-7000-8000-000000000501",
                     userBookID: Self.sampleGiveAndTakeBookID,
+                    threadID: boundariesThreadID,
                     role: .user,
                     text: "What did I say about setting boundaries?",
                     createdAt: earlierAskDate,
@@ -340,6 +365,7 @@
                 LocalAskNoteMessage(
                     id: "01950000-0000-7000-8000-000000000502",
                     userBookID: Self.sampleGiveAndTakeBookID,
+                    threadID: boundariesThreadID,
                     role: .assistant,
                     text:
                         "You noted uncertainty around staying open and generous without letting people take advantage of your time.",
@@ -358,6 +384,7 @@
                 LocalAskNoteMessage(
                     id: "01950000-0000-7000-8000-000000000503",
                     userBookID: Self.sampleGiveAndTakeBookID,
+                    threadID: workThreadID,
                     role: .user,
                     text: "How can I apply this idea at work?",
                     createdAt: baseDate.addingTimeInterval(-600),
@@ -367,6 +394,7 @@
                 LocalAskNoteMessage(
                     id: "01950000-0000-7000-8000-000000000504",
                     userBookID: Self.sampleGiveAndTakeBookID,
+                    threadID: workThreadID,
                     role: .assistant,
                     text:
                         "You wanted to frame strategic giving around long-term value for your team rather than trying to say yes to every request.",

@@ -345,6 +345,7 @@ struct AskMyNotesTests {
         let localMessage = LocalAskNoteMessage(
             id: "msg-1",
             userBookID: "book-1",
+            threadID: "thread-1",
             role: .assistant,
             text: "You highlighted boundaries.",
             directQuotes: quotes,
@@ -356,11 +357,223 @@ struct AskMyNotesTests {
 
         let message = AskMyNotesMessage(localMessage: localMessage)
         #expect(message.id == "msg-1")
+        #expect(message.threadID == "thread-1")
         #expect(message.role == .assistant)
         #expect(message.text == "You highlighted boundaries.")
         #expect(message.directQuotes == quotes)
         #expect(message.relatedNoteIDs == ["note-1"])
         #expect(message.insufficientNotes)
         #expect(message.createdAt == createdAt)
+    }
+
+    struct ThreadListBuilderCase: Sendable, CustomTestStringConvertible {
+        struct SeedThread: Sendable {
+            let id: String
+            let title: String
+            let updatedOffset: TimeInterval
+            let deletedOffset: TimeInterval?
+        }
+
+        struct SeedMessage: Sendable {
+            let id: String
+            let threadID: String?
+            let role: ChatRoleValue
+            let text: String
+            let createdOffset: TimeInterval
+            let updatedOffset: TimeInterval
+            let deletedOffset: TimeInterval?
+        }
+
+        struct ExpectedSummary: Equatable, Sendable {
+            let target: AskMyNotesThreadTarget
+            let title: String
+            let lastPreview: String
+            let messageCount: Int
+        }
+
+        let name: String
+        let threads: [SeedThread]
+        let messages: [SeedMessage]
+        let expected: [ExpectedSummary]
+
+        var testDescription: String { name }
+    }
+
+    @Test(arguments: [
+        ThreadListBuilderCase(
+            name: "returns empty array when no threads or messages exist",
+            threads: [],
+            messages: [],
+            expected: []
+        ),
+        ThreadListBuilderCase(
+            name: "orders multiple threads by latest activity descending and normalizes previews",
+            threads: [
+                .init(id: "t-old", title: "Older topic", updatedOffset: 100, deletedOffset: nil),
+                .init(id: "t-new", title: "Active topic", updatedOffset: 50, deletedOffset: nil),
+            ],
+            messages: [
+                .init(
+                    id: "m1",
+                    threadID: "t-old",
+                    role: .user,
+                    text: "Old question",
+                    createdOffset: 100,
+                    updatedOffset: 100,
+                    deletedOffset: nil
+                ),
+                .init(
+                    id: "m2",
+                    threadID: "t-new",
+                    role: .assistant,
+                    text: "Latest\n  answer   preview",
+                    createdOffset: 250,
+                    updatedOffset: 250,
+                    deletedOffset: nil
+                ),
+            ],
+            expected: [
+                .init(
+                    target: .thread(id: "t-new"),
+                    title: "Active topic",
+                    lastPreview: "Latest answer preview",
+                    messageCount: 1
+                ),
+                .init(
+                    target: .thread(id: "t-old"),
+                    title: "Older topic",
+                    lastPreview: "Old question",
+                    messageCount: 1
+                ),
+            ]
+        ),
+        ThreadListBuilderCase(
+            name: "groups active unthreaded messages into one legacy chat",
+            threads: [],
+            messages: [
+                .init(
+                    id: "m1",
+                    threadID: nil,
+                    role: .user,
+                    text: "  What did I say about boundaries? ",
+                    createdOffset: 10,
+                    updatedOffset: 10,
+                    deletedOffset: nil
+                ),
+                .init(
+                    id: "m2",
+                    threadID: nil,
+                    role: .assistant,
+                    text: "Protect your time.",
+                    createdOffset: 20,
+                    updatedOffset: 20,
+                    deletedOffset: nil
+                ),
+            ],
+            expected: [
+                .init(
+                    target: .legacy,
+                    title: "What did I say about boundaries?",
+                    lastPreview: "Protect your time.",
+                    messageCount: 2
+                )
+            ]
+        ),
+        ThreadListBuilderCase(
+            name: "hides orphan messages from tombstoned threads while projecting mid-sync orphan threads",
+            threads: [
+                .init(id: "t-deleted", title: "Deleted chat", updatedOffset: 200, deletedOffset: 200)
+            ],
+            messages: [
+                .init(
+                    id: "m-stale",
+                    threadID: "t-deleted",
+                    role: .user,
+                    text: "Should stay hidden",
+                    createdOffset: 100,
+                    updatedOffset: 200,
+                    deletedOffset: nil
+                ),
+                .init(
+                    id: "m-orphan",
+                    threadID: "t-midsync",
+                    role: .user,
+                    text: "Unsynced thread header",
+                    createdOffset: 300,
+                    updatedOffset: 300,
+                    deletedOffset: nil
+                ),
+            ],
+            expected: [
+                .init(
+                    target: .thread(id: "t-midsync"),
+                    title: "Unsynced thread header",
+                    lastPreview: "Unsynced thread header",
+                    messageCount: 1
+                )
+            ]
+        ),
+    ])
+    func `Builds sorted per-book chat list summaries`(_ testCase: ThreadListBuilderCase) {
+        let baseDate = Date(timeIntervalSince1970: 1_800_000_000)
+        let threads = testCase.threads.map {
+            LocalAskNoteThread(
+                id: $0.id,
+                userBookID: "book-1",
+                title: $0.title,
+                createdAt: baseDate,
+                updatedAt: baseDate.addingTimeInterval($0.updatedOffset),
+                deletedAt: $0.deletedOffset.map { baseDate.addingTimeInterval($0) }
+            )
+        }
+        let messages = testCase.messages.map {
+            LocalAskNoteMessage(
+                id: $0.id,
+                userBookID: "book-1",
+                threadID: $0.threadID,
+                role: $0.role,
+                text: $0.text,
+                createdAt: baseDate.addingTimeInterval($0.createdOffset),
+                updatedAt: baseDate.addingTimeInterval($0.updatedOffset),
+                deletedAt: $0.deletedOffset.map { baseDate.addingTimeInterval($0) }
+            )
+        }
+
+        let actual = AskMyNotesThreadListBuilder.build(threads: threads, messages: messages).map {
+            ThreadListBuilderCase.ExpectedSummary(
+                target: $0.target,
+                title: $0.title,
+                lastPreview: $0.lastPreview,
+                messageCount: $0.messageCount
+            )
+        }
+        #expect(actual == testCase.expected)
+    }
+
+    @Test
+    func `Builds history strictly scoped to one thread`() {
+        let baseDate = Date(timeIntervalSince1970: 1_800_000_000)
+        let allMessages = [
+            AskMyNotesMessage(id: "a1", threadID: "thread-a", role: .user, text: "Topic A Q", createdAt: baseDate),
+            AskMyNotesMessage(
+                id: "a2",
+                threadID: "thread-a",
+                role: .assistant,
+                text: "Topic A A",
+                createdAt: baseDate.addingTimeInterval(1)
+            ),
+            AskMyNotesMessage(
+                id: "b1",
+                threadID: "thread-b",
+                role: .user,
+                text: "Topic B Q",
+                createdAt: baseDate.addingTimeInterval(2)
+            ),
+        ]
+
+        let threadBHistory = AskMyNotesValidation.buildHistory(
+            from: allMessages.filter { $0.threadID == "thread-b" }
+        )
+        #expect(threadBHistory == [StatelessChatTurnInput(role: .user, content: "Topic B Q")])
     }
 }
