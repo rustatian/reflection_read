@@ -33,6 +33,8 @@ final class AppSyncCoordinator {
     private var activeUserID: String?
     private var engineTask: Task<SyncEngine, Never>?
     private var monitorTask: Task<Void, Never>?
+    private var pendingPauseCleanup: Task<Void, Never>?
+    private var pauseCleanupToken: UInt64 = 0
     private var backgroundSyncTasks: [UUID: Task<Void, Never>] = [:]
     var inFlightBlobDownloads: [String: Task<URL, Error>] = [:]
     var inFlightNoteSummaries: [String: Task<Void, Never>] = [:]
@@ -84,17 +86,46 @@ final class AppSyncCoordinator {
     }
 
     func setLibrarySyncPaused(_ paused: Bool, userID: String) async {
+        guard activeUserID == userID else { return }
+        updateLibrarySyncPaused(paused, userID: userID)
+        await waitForPauseCleanup()
+    }
+
+    func updateLibrarySyncPaused(_ paused: Bool, userID: String) {
         guard activeUserID == userID, isLibrarySyncPaused != paused else { return }
         isLibrarySyncPaused = paused
         syncPreferences.set(paused, forKey: pauseKey(userID))
         guard paused else { return }
 
-        isSyncPausedForPro = false
+        if isSyncPausedForPro { isSyncPausedForPro = false }
         cancelAllBackgroundSyncs()
         let downloads = Array(inFlightBlobDownloads.values)
         for task in downloads { task.cancel() }
-        if let engineTask { await engineTask.value.cancelLibrarySync() }
-        for task in downloads { _ = try? await task.value }
+        let previousCleanup = pendingPauseCleanup
+        pauseCleanupToken &+= 1
+        let token = pauseCleanupToken
+        pendingPauseCleanup = Task { [weak self] in
+            if let previousCleanup {
+                await previousCleanup.value
+            }
+            guard let self else { return }
+            if let engineTask = self.engineTask {
+                await engineTask.value.cancelLibrarySync()
+            }
+            for task in downloads {
+                _ = try? await task.value
+            }
+            if self.pauseCleanupToken == token {
+                self.pendingPauseCleanup = nil
+            }
+        }
+    }
+
+    func waitForPauseCleanup() async {
+        while let cleanup = pendingPauseCleanup {
+            await cleanup.value
+            guard !Task.isCancelled else { return }
+        }
     }
 
     func loadLocalProfile(_ userID: String) async -> ReaderProfile? {
@@ -363,12 +394,18 @@ final class AppSyncCoordinator {
                 await checkVault()
             }
             guard isCurrentSession() else { return }
+            if !isLibrarySyncPaused {
+                await waitForPauseCleanup()
+                guard isCurrentSession() else { return }
+            }
             if isLibrarySyncPaused {
                 guard refreshAccountIfPaused else { return }
             } else {
                 let report = try await syncEngine.syncNow(ignoreBackoff: ignoreBackoff)
                 guard !isLibrarySyncPaused, isCurrentSession() else { return }
-                isSyncPausedForPro = report.pausedBecauseProRequired
+                if isSyncPausedForPro != report.pausedBecauseProRequired {
+                    isSyncPausedForPro = report.pausedBecauseProRequired
+                }
                 if let syncedProfile = report.syncedProfile {
                     onProfileSynced?(syncedProfile)
                     return

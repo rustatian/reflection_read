@@ -23,6 +23,7 @@ struct MeShellView: View {
 
     @State private var selectedAvatarPhoto: PhotosPickerItem?
     @State private var avatarImage: UIImage?
+    @State private var avatarLocalFileMissing = false
     @State private var isUploadingAvatar = false
     @State private var showEditProfileSheet = false
     @State private var showAddFocusSkill = false
@@ -48,8 +49,29 @@ struct MeShellView: View {
     private var bio: String? { localProfile?.bio }
     private var focusSkills: [String] { localProfile?.focusSkillNames ?? [] }
 
-    private var avatarLoadKey: String {
-        "\(transfersEnabled)|\(localProfile?.avatarLocalPath ?? "")|\(localProfile?.avatarBlobID ?? "")"
+    struct AvatarLoadKey: Equatable {
+        let localPath: String
+        let remoteBlobID: String?
+
+        init(localPath: String?, blobID: String?, transfersEnabled: Bool, localFileMissing: Bool = false) {
+            let normalizedLocalPath = localPath ?? ""
+            let normalizedBlobID = blobID ?? ""
+            self.localPath = normalizedLocalPath
+            if (normalizedLocalPath.isEmpty || localFileMissing) && transfersEnabled && !normalizedBlobID.isEmpty {
+                self.remoteBlobID = normalizedBlobID
+            } else {
+                self.remoteBlobID = nil
+            }
+        }
+    }
+
+    private var avatarLoadKey: AvatarLoadKey {
+        AvatarLoadKey(
+            localPath: localProfile?.avatarLocalPath,
+            blobID: localProfile?.avatarBlobID,
+            transfersEnabled: transfersEnabled,
+            localFileMissing: avatarLocalFileMissing
+        )
     }
 
     private var activeEntitlement: EntitlementInfo {
@@ -146,21 +168,30 @@ struct MeShellView: View {
             .background(palette.canvas.ignoresSafeArea())
             .toolbarVisibility(.hidden, for: .navigationBar)
             .task(id: avatarLoadKey) {
-                if let localPath = localProfile?.avatarLocalPath,
-                    !localPath.isEmpty,
-                    let loaded = await BookCoverFileStore.shared.loadOrFetchCoverImage(
+                let localPath = avatarLoadKey.localPath
+                if !localPath.isEmpty {
+                    if let loaded = await BookCoverFileStore.shared.loadOrFetchCoverImage(
                         localPath: localPath,
                         remoteURL: nil,
                         maxPixelSize: Self.avatarMaxPixelSize
-                    )
-                {
+                    ) {
+                        guard !Task.isCancelled else { return }
+                        avatarLocalFileMissing = false
+                        avatarImage = loaded
+                        return
+                    }
                     guard !Task.isCancelled else { return }
-                    avatarImage = loaded
-                    return
+                    if !avatarLocalFileMissing {
+                        avatarLocalFileMissing = true
+                        if transfersEnabled && !(localProfile?.avatarBlobID?.isEmpty ?? true) {
+                            return
+                        }
+                    }
+                } else if avatarLocalFileMissing {
+                    avatarLocalFileMissing = false
                 }
                 guard !Task.isCancelled else { return }
-                if transfersEnabled, let blobID = localProfile?.avatarBlobID,
-                    !blobID.isEmpty,
+                if let blobID = avatarLoadKey.remoteBlobID,
                     let syncCoordinator,
                     let downloaded = try? await syncCoordinator.downloadAvatar(userID: profile.id, blobID: blobID)
                 {
@@ -170,11 +201,14 @@ struct MeShellView: View {
                         maxPixelSize: Self.avatarMaxPixelSize
                     )
                     guard !Task.isCancelled else { return }
+                    avatarLocalFileMissing = false
                     avatarImage = loaded
                     return
                 }
                 guard !Task.isCancelled else { return }
-                avatarImage = nil
+                if localProfile?.avatarBlobID?.isEmpty ?? true {
+                    avatarImage = nil
+                }
             }
             .task(id: selectedAvatarPhoto) {
                 guard let selectedAvatarPhoto else { return }

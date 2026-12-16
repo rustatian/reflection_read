@@ -542,6 +542,7 @@ final class VaultCoordinator {
     }
 
     func clearError() {
+        guard errorMessage != nil else { return }
         errorMessage = nil
     }
 

@@ -729,4 +729,113 @@ struct InsightsAndProfileTests {
         #expect(localWiped.withLock { $0 } == false)
         #expect(store.state == .signedIn(profile))
     }
+
+    private struct AvatarLoadKeyCase: Sendable, CustomTestStringConvertible {
+        let name: String
+        let localPath: String?
+        let blobID: String?
+        let transfersEnabled: Bool
+        let localFileMissing: Bool
+        let expectedLocalPath: String
+        let expectedRemoteBlobID: String?
+
+        var testDescription: String { name }
+    }
+
+    private static let avatarLoadKeyCases: [AvatarLoadKeyCase] = [
+        AvatarLoadKeyCase(
+            name: "cached local avatar ignores transfers enabled",
+            localPath: "/tmp/avatar.jpg",
+            blobID: "blob-1",
+            transfersEnabled: true,
+            localFileMissing: false,
+            expectedLocalPath: "/tmp/avatar.jpg",
+            expectedRemoteBlobID: nil
+        ),
+        AvatarLoadKeyCase(
+            name: "cached local avatar ignores transfers disabled",
+            localPath: "/tmp/avatar.jpg",
+            blobID: "blob-1",
+            transfersEnabled: false,
+            localFileMissing: false,
+            expectedLocalPath: "/tmp/avatar.jpg",
+            expectedRemoteBlobID: nil
+        ),
+        AvatarLoadKeyCase(
+            name: "missing local file skips remote download while transfers are off",
+            localPath: "/tmp/avatar.jpg",
+            blobID: "blob-1",
+            transfersEnabled: false,
+            localFileMissing: true,
+            expectedLocalPath: "/tmp/avatar.jpg",
+            expectedRemoteBlobID: nil
+        ),
+        AvatarLoadKeyCase(
+            name: "missing local file requests remote download when transfers turn on",
+            localPath: "/tmp/avatar.jpg",
+            blobID: "blob-1",
+            transfersEnabled: true,
+            localFileMissing: true,
+            expectedLocalPath: "/tmp/avatar.jpg",
+            expectedRemoteBlobID: "blob-1"
+        ),
+        AvatarLoadKeyCase(
+            name: "missing local and remote avatar ignores transfers enabled",
+            localPath: nil,
+            blobID: nil,
+            transfersEnabled: true,
+            localFileMissing: false,
+            expectedLocalPath: "",
+            expectedRemoteBlobID: nil
+        ),
+        AvatarLoadKeyCase(
+            name: "missing local and remote avatar ignores transfers disabled",
+            localPath: nil,
+            blobID: nil,
+            transfersEnabled: false,
+            localFileMissing: false,
+            expectedLocalPath: "",
+            expectedRemoteBlobID: nil
+        ),
+        AvatarLoadKeyCase(
+            name: "remote-only avatar skips download while transfers are off",
+            localPath: nil,
+            blobID: "blob-1",
+            transfersEnabled: false,
+            localFileMissing: false,
+            expectedLocalPath: "",
+            expectedRemoteBlobID: nil
+        ),
+        AvatarLoadKeyCase(
+            name: "remote-only avatar requests download when transfers turn on",
+            localPath: nil,
+            blobID: "blob-1",
+            transfersEnabled: true,
+            localFileMissing: false,
+            expectedLocalPath: "",
+            expectedRemoteBlobID: "blob-1"
+        ),
+        AvatarLoadKeyCase(
+            name: "empty strings normalize to no remote download",
+            localPath: "",
+            blobID: "",
+            transfersEnabled: true,
+            localFileMissing: false,
+            expectedLocalPath: "",
+            expectedRemoteBlobID: nil
+        ),
+    ]
+
+    @Test(arguments: avatarLoadKeyCases)
+    @MainActor
+    private func avatarLoadKeyOnlyTracksTransfersForUndownloadedRemoteAvatar(testCase: AvatarLoadKeyCase) {
+        let key = MeShellView.AvatarLoadKey(
+            localPath: testCase.localPath,
+            blobID: testCase.blobID,
+            transfersEnabled: testCase.transfersEnabled,
+            localFileMissing: testCase.localFileMissing
+        )
+        #expect(key.localPath == testCase.expectedLocalPath)
+        #expect(key.remoteBlobID == testCase.expectedRemoteBlobID)
+    }
 }

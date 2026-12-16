@@ -346,6 +346,171 @@ struct AppSyncCoordinatorTests {
     }
 
     @Test
+    func rapidPauseAndResumeSerializesCancellationBeforeNextSync() async throws {
+        let suite = UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let gate = TestAsyncGate()
+        let client = RecordingSyncAndAiClient(pullGate: gate)
+        let coordinator = AppSyncCoordinator(
+            modelContainer: try ModelContainerFactory.makeInMemoryContainer(),
+            apiClient: client, mediaClient: AppStubMediaClient(),
+            vaultKeyStore: AppTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey),
+            initialUserID: Self.testUserID, syncPreferences: preferences
+        )
+        let engine = await coordinator.resolveEngine()
+        async let firstSync: Void = coordinator.syncNow()
+        await gate.waitUntilStarted()
+
+        coordinator.updateLibrarySyncPaused(true, userID: Self.testUserID)
+        #expect(coordinator.isLibrarySyncPaused)
+        coordinator.updateLibrarySyncPaused(false, userID: Self.testUserID)
+        #expect(coordinator.isLibrarySyncPaused == false)
+
+        async let resumedSync: Void = coordinator.syncNow(ignoreBackoff: true)
+        await coordinator.waitForPauseCleanup()
+        await gate.resume()
+        await firstSync
+        await resumedSync
+
+        #expect(try await engine.currentCursor() == 1)
+        #expect(await client.calls == ["PullRecords", "PullRecords"])
+    }
+
+    @Test
+    func rapidPauseResumePausePreventsStartingNewSync() async throws {
+        let suite = UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "sync-coord-rapid-pause-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let downloadGate = TestAsyncGate()
+        let apiClient = RecordingSyncAndAiClient(blobDownloadURLHandler: { blobID in
+            SignedBlobDownloadURL(
+                downloadURL: URL(string: "https://storage.example.invalid/\(blobID)")!,
+                expiresAt: Date().addingTimeInterval(300)
+            )
+        })
+        let mediaClient = AppStubMediaClient(downloadHandler: { _, _ throws(APIError) in
+            await downloadGate.signalStartedAndWaitToResume()
+            throw .cancelled
+        })
+        let coordinator = AppSyncCoordinator(
+            modelContainer: try ModelContainerFactory.makeInMemoryContainer(),
+            apiClient: apiClient, mediaClient: mediaClient,
+            vaultKeyStore: AppTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey),
+            initialUserID: Self.testUserID, syncPreferences: preferences,
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+        let engine = await coordinator.resolveEngine()
+        async let initialDownload: Void = {
+            _ = try? await coordinator.downloadAvatar(userID: Self.testUserID, blobID: "blob-1")
+        }()
+        await downloadGate.waitUntilStarted()
+
+        coordinator.updateLibrarySyncPaused(true, userID: Self.testUserID)
+        coordinator.updateLibrarySyncPaused(false, userID: Self.testUserID)
+        async let resumedSync: Void = coordinator.syncNow(ignoreBackoff: true)
+        await Task.yield()
+        coordinator.updateLibrarySyncPaused(true, userID: Self.testUserID)
+
+        await downloadGate.resume()
+        await initialDownload
+        await resumedSync
+        await coordinator.waitForPauseCleanup()
+
+        #expect(coordinator.isLibrarySyncPaused)
+        #expect(try await engine.currentCursor() == 0)
+        #expect(await apiClient.calls == ["GetBlobDownloadURL"])
+    }
+
+    @Test
+    func rapidPauseAndResumeDuringDownloadWaitsForCancelledDownloadCleanup() async throws {
+        let suite = UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalReaderProfile(id: Self.testUserID, displayName: "Ada"))
+        try seedContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "sync-coord-download-resume-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let blobID = "01950000-0000-7000-8000-000000000bb1"
+        let plainURL = tempDir.appending(path: "avatar-plain.jpg")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        try TestImageHelpers.makeSolidJPEGData(width: 64, height: 64, color: .blue).write(to: plainURL)
+        let encryptedURL = tempDir.appending(path: "avatar.enc")
+        try VaultCrypto.encryptBlobFile(
+            from: plainURL,
+            to: encryptedURL,
+            masterKey: Self.testMasterKey,
+            userID: Self.testUserID,
+            blobID: blobID
+        )
+
+        let downloadGate = TestAsyncGate()
+        let downloadAttempts = Mutex(0)
+        let apiClient = AppStubAPIClient(blobDownloadURLHandler: { requestedBlobID in
+            SignedBlobDownloadURL(
+                downloadURL: URL(string: "https://storage.example.invalid/\(requestedBlobID)")!,
+                expiresAt: Date().addingTimeInterval(300)
+            )
+        })
+        let mediaClient = AppStubMediaClient(downloadHandler: { _, destinationURL throws(APIError) in
+            let attempt = downloadAttempts.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if attempt == 1 {
+                await downloadGate.signalStartedAndWaitToResume()
+                throw .cancelled
+            }
+            do {
+                let data = try Data(contentsOf: encryptedURL)
+                try data.write(to: destinationURL, options: .atomic)
+            } catch {
+                throw .mediaTransferFailed(500)
+            }
+        })
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: mediaClient,
+            vaultKeyStore: AppTestVaultKeyStore(userID: Self.testUserID, masterKey: Self.testMasterKey),
+            initialUserID: Self.testUserID,
+            syncPreferences: preferences,
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        let firstDownload = Task {
+            try await coordinator.downloadAvatar(userID: Self.testUserID, blobID: blobID)
+        }
+        await downloadGate.waitUntilStarted()
+
+        coordinator.updateLibrarySyncPaused(true, userID: Self.testUserID)
+        coordinator.updateLibrarySyncPaused(false, userID: Self.testUserID)
+        let resumedDownload = Task {
+            try await coordinator.downloadAvatar(userID: Self.testUserID, blobID: blobID)
+        }
+        await Task.yield()
+        await downloadGate.resume()
+
+        await #expect(throws: APIError.cancelled) {
+            _ = try await firstDownload.value
+        }
+        let downloadedURL = try await resumedDownload.value
+        #expect(FileManager.default.fileExists(atPath: downloadedURL.path))
+        #expect(downloadAttempts.withLock { $0 } == 2)
+    }
+
+    @Test
     func syncNowWipesLocalStoreWhenUnauthenticated() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let seedContext = ModelContext(container)
@@ -1468,6 +1633,7 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
     private(set) var lastAskNotesInput: AskBookNotesInput?
     private let pullGate: TestAsyncGate?
     private let pulledProfile: ReaderProfile?
+    private let blobDownloadURLHandler: (@Sendable (String) async throws(APIError) -> SignedBlobDownloadURL)?
     private let summarizeHandler: (@Sendable (SummarizeNoteInput) async throws(APIError) -> String)?
     private let askNotesHandler: (@Sendable (AskBookNotesInput) async throws(APIError) -> AskBookNotesResult)?
 
@@ -1475,12 +1641,14 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
         pullGate: TestAsyncGate? = nil,
         pulledProfile: ReaderProfile? = nil,
         summarizeHandler: (@Sendable (SummarizeNoteInput) async throws(APIError) -> String)? = nil,
-        askNotesHandler: (@Sendable (AskBookNotesInput) async throws(APIError) -> AskBookNotesResult)? = nil
+        askNotesHandler: (@Sendable (AskBookNotesInput) async throws(APIError) -> AskBookNotesResult)? = nil,
+        blobDownloadURLHandler: (@Sendable (String) async throws(APIError) -> SignedBlobDownloadURL)? = nil
     ) {
         self.pullGate = pullGate
         self.pulledProfile = pulledProfile
         self.summarizeHandler = summarizeHandler
         self.askNotesHandler = askNotesHandler
+        self.blobDownloadURLHandler = blobDownloadURLHandler
     }
 
     func pushRecords(_ records: [PushRecordItemDTO]) async throws(APIError) -> PushRecordsResultDTO {
@@ -1517,6 +1685,9 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
     }
     func getBlobDownloadURL(blobID: String) async throws(APIError) -> SignedBlobDownloadURL {
         calls.append("GetBlobDownloadURL")
+        if let blobDownloadURLHandler {
+            return try await blobDownloadURLHandler(blobID)
+        }
         throw .unavailable("unused")
     }
     func deleteBlob(blobID: String) async throws(APIError) {}
