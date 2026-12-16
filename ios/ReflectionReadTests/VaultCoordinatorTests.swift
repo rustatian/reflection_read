@@ -386,7 +386,7 @@ struct VaultCoordinatorTests {
         let setup = VaultCoordinator(apiClient: api, keyStore: keys)
         setup.prepareInitialSync = { _ in false }
         #expect(await setup.enableAutomaticSync(userID: userID) == false)
-        #expect(!setup.state.isUnlocked)
+        #expect(setup.state.isUnlocked == false)
         #expect(try keys.loadRecovery(for: userID)?.isPending == true)
 
         let resumed = VaultCoordinator(apiClient: api, keyStore: keys)

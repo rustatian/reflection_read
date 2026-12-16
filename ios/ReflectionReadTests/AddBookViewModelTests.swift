@@ -134,7 +134,7 @@ struct AddBookViewModelTests {
         await viewModel.suggestSkillsTask?.value
 
         #expect(consentRequests == (withdrawDuringRequest ? 0 : 1))
-        #expect(!viewModel.isSuggestingSkills)
+        #expect(viewModel.isSuggestingSkills == false)
     }
 
     @Test

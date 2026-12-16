@@ -108,7 +108,7 @@ struct AuthSessionStoreTests {
         #expect(store.isLocalOnly)
         #expect(store.isValidating)
         store.presentAIConsent()
-        #expect(!store.showAIConsentSheet)
+        #expect(store.showAIConsentSheet == false)
         await store.retryValidation()
         #expect(calls.withLock { $0 } == 1)
         await gate.resume()
@@ -116,12 +116,12 @@ struct AuthSessionStoreTests {
 
         #expect(store.state == .signedIn(profile))
         #expect(store.isLocalOnly)
-        #expect(!store.isValidating)
-        #expect(!store.showAIConsentSheet)
+        #expect(store.isValidating == false)
+        #expect(store.showAIConsentSheet == false)
         #expect(store.errorMessage == nil)
         await store.retryValidation()
-        #expect(!store.isLocalOnly)
-        #expect(!store.showAIConsentSheet)
+        #expect(store.isLocalOnly == false)
+        #expect(store.showAIConsentSheet == false)
         #expect(calls.withLock { $0 } == 2)
     }
 
@@ -136,7 +136,7 @@ struct AuthSessionStoreTests {
         await store.restoreSession()
 
         #expect(store.state == .signedOut)
-        #expect(!store.isLocalOnly)
+        #expect(store.isLocalOnly == false)
         #expect(store.errorMessage != nil)
     }
 
@@ -167,8 +167,8 @@ struct AuthSessionStoreTests {
         await store.connectionRestored()
         await gate.resume()
         await restore
-        #expect(!store.isLocalOnly)
-        #expect(!store.isValidating)
+        #expect(store.isLocalOnly == false)
+        #expect(store.isValidating == false)
         #expect(calls.withLock { $0 } == 2)
     }
 
@@ -199,8 +199,8 @@ struct AuthSessionStoreTests {
         await restoration
 
         #expect(store.state == .signedIn(next))
-        #expect(!store.isLocalOnly)
-        #expect(!store.showAIConsentSheet)
+        #expect(store.isLocalOnly == false)
+        #expect(store.showAIConsentSheet == false)
         #expect(try tokenStore.loadTokens() == nextTokens)
     }
 
@@ -271,13 +271,15 @@ struct AuthSessionStoreTests {
         )
 
         store.loadLocalProfile = { _ in profile }
+        var endedUserIDs: [String?] = []
         store.onSessionEnded = { userID in
-            #expect(userID == nil)
+            endedUserIDs.append(userID)
         }
         await store.restoreSession()
 
         #expect(store.state == .signedOut)
-        #expect(!store.isLocalOnly)
+        #expect(store.isLocalOnly == false)
+        #expect(endedUserIDs == [nil])
         #expect(store.errorMessage == nil)
         #expect(try tokenStore.loadTokens() == nil)
         #expect(wiped.withLock { $0 } == true)
@@ -343,13 +345,13 @@ struct AuthSessionStoreTests {
         #expect(try tokenStore.loadTokens() == Self.makeTokens(userID: profile.id))
         #expect(seededName.withLock { $0 } == "Olga")
         #expect(store.state == .signedIn(profile))
-        #expect(!store.showAIConsentSheet)
+        #expect(store.showAIConsentSheet == false)
 
         store.presentAIConsent()
         #expect(store.showAIConsentSheet)
         store.deferAIConsent()
 
-        #expect(!store.showAIConsentSheet)
+        #expect(store.showAIConsentSheet == false)
         #expect(store.state == .signedIn(profile))
         store.presentAIConsent()
         #expect(store.showAIConsentSheet)
@@ -501,18 +503,22 @@ struct AuthSessionStoreTests {
             }
         )
 
+        var endedUserIDs: [String?] = []
         store.onSessionEnded = { userID in
-            #expect(userID == profile.id)
+            endedUserIDs.append(userID)
         }
         let gate = TestAsyncGate()
         await client.pauseLogout(at: gate)
         async let signOut: Void = store.signOut()
         await gate.waitUntilStarted()
-        #expect(try tokenStore.loadTokens() == nil)
-        #expect(wiped.withLock { $0 })
+        let tokensDuringLogout = try? tokenStore.loadTokens()
+        let wipedDuringLogout = wiped.withLock { $0 }
         await gate.resume()
         await signOut
 
+        #expect(tokensDuringLogout == nil)
+        #expect(wipedDuringLogout)
+        #expect(endedUserIDs == [profile.id])
         #expect(await client.logoutRefreshTokens == [tokens.refreshToken])
         #expect(try tokenStore.loadTokens() == nil)
         #expect(wiped.withLock { $0 } == true)

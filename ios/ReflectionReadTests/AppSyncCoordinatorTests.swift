@@ -121,8 +121,11 @@ struct AppSyncCoordinatorTests {
         await coordinator.applyAccountMetadata(ReaderProfile(id: "other"))
         await coordinator.seedInitialProfile(userID: "other", displayName: "Other")
         let engine = await coordinator.resolveEngine()
-        await #expect(throws: APIError.self) {
+        await #expect {
             try await engine.enqueueInitialEncryptedMigration(userID: "other")
+        } throws: { error in
+            if case .failedPrecondition = error as? APIError { return true }
+            return false
         }
         let profiles = try ModelContext(container).fetch(FetchDescriptor<LocalReaderProfile>())
         #expect(profiles.map(\.id) == [Self.testUserID])
@@ -142,15 +145,21 @@ struct AppSyncCoordinatorTests {
         #expect(local.id == userID)
         #expect(local.hasAIConsent == false)
         #expect(await coordinator.loadLocalProfile("other") == nil)
-        await #expect(throws: AuthError.self) {
+        await #expect {
             try await coordinator.prepareLocalStore("other")
+        } throws: { error in
+            if case .invalidRequest = error as? AuthError { return true }
+            return false
         }
         let context = ModelContext(container)
         context.insert(LocalReaderProfile(id: "other"))
         try context.save()
         #expect(await coordinator.loadLocalProfile(userID) == nil)
-        await #expect(throws: AuthError.self) {
+        await #expect {
             try await coordinator.prepareLocalStore(userID)
+        } throws: { error in
+            if case .invalidRequest = error as? AuthError { return true }
+            return false
         }
     }
 
@@ -193,8 +202,11 @@ struct AppSyncCoordinatorTests {
         let coordinator = AppSyncCoordinator(
             modelContainer: container, apiClient: AppStubAPIClient(), mediaClient: AppStubMediaClient()
         )
-        await #expect(throws: AuthError.self) {
+        await #expect {
             try await coordinator.prepareLocalStore(Self.testUserID)
+        } throws: { error in
+            if case .invalidRequest = error as? AuthError { return true }
+            return false
         }
         #expect(try context.fetchCount(FetchDescriptor<LocalBook>()) == 1)
         #expect(await coordinator.loadLocalProfile(Self.testUserID) == nil)
@@ -209,8 +221,11 @@ struct AppSyncCoordinatorTests {
         let placeholderCoordinator = AppSyncCoordinator(
             modelContainer: placeholderContainer, apiClient: AppStubAPIClient(), mediaClient: AppStubMediaClient()
         )
-        await #expect(throws: AuthError.self) {
+        await #expect {
             try await placeholderCoordinator.prepareLocalStore(Self.testUserID, allowLegacyOwnership: false)
+        } throws: { error in
+            if case .invalidRequest = error as? AuthError { return true }
+            return false
         }
         try await placeholderCoordinator.prepareLocalStore(Self.testUserID, allowLegacyOwnership: true)
         #expect(await placeholderCoordinator.loadLocalProfile(Self.testUserID)?.id == Self.testUserID)
@@ -227,8 +242,11 @@ struct AppSyncCoordinatorTests {
         )
         try await unownedCoordinator.prepareLocalStore(Self.testUserID, allowLegacyOwnership: true)
         #expect(await unownedCoordinator.loadLocalProfile(Self.testUserID)?.id == Self.testUserID)
-        await #expect(throws: AuthError.self) {
+        await #expect {
             try await unownedCoordinator.prepareLocalStore("other-account", allowLegacyOwnership: true)
+        } throws: { error in
+            if case .invalidRequest = error as? AuthError { return true }
+            return false
         }
     }
 
@@ -281,8 +299,11 @@ struct AppSyncCoordinatorTests {
         #expect(reopened.isLibrarySyncPaused)
         await reopened.syncNow()
         #expect(await reopened.resolveVaultCredentials() == nil)
-        await #expect(throws: APIError.self) {
+        await #expect {
             _ = try await reopened.downloadCustomCover(bookID: mutation.id, blobID: UUIDv7.generate())
+        } throws: { error in
+            if case .failedPrecondition = error as? APIError { return true }
+            return false
         }
         #expect(await client.calls.isEmpty)
         let engine = await reopened.resolveEngine()
