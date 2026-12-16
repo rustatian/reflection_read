@@ -150,6 +150,8 @@ extension AppSyncCoordinator {
 
     func askBookNotes(
         userBookID: String,
+        threadID: String = UUIDv7.generate(),
+        adoptLegacyMessages: Bool = false,
         question: String,
         questionMessageID: String = UUIDv7.generate(),
         questionCreatedAt: Date = Date(),
@@ -177,6 +179,8 @@ extension AppSyncCoordinator {
             try await syncEngine.saveAskBookNotesExchangeLocally(
                 SaveAskBookNotesExchangeMutation(
                     userBookID: userBookID,
+                    threadID: threadID,
+                    adoptLegacyMessages: adoptLegacyMessages,
                     questionMessageID: questionMessageID,
                     question: input.question,
                     questionCreatedAt: questionCreatedAt,

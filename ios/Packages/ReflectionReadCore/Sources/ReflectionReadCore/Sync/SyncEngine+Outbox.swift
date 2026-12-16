@@ -800,7 +800,30 @@ extension SyncEngine {
             }
 
         case .askNoteThread:
-            return nil
+            guard let thread = try fetchAskNoteThread(id: recordID) else { return nil }
+            currentVersion = thread.recordVersion
+            updatedAt = thread.updatedAt
+            deletedAt = thread.deletedAt
+            if isDelete || thread.deletedAt != nil {
+                envelope = .tombstone(
+                    entityType: .askNoteThread,
+                    deletedAt: thread.deletedAt ?? thread.updatedAt,
+                    updatedAt: thread.updatedAt
+                )
+            } else {
+                envelope = EncryptedRecordEnvelope(
+                    entityType: .askNoteThread,
+                    updatedAt: thread.updatedAt,
+                    payload: .askNoteThread(
+                        AskNoteThreadRecordPayload(
+                            id: thread.id,
+                            userBookID: thread.userBookID,
+                            title: thread.title,
+                            createdAt: thread.createdAt
+                        )
+                    )
+                )
+            }
 
         case .askNoteMessage:
             guard let message = try fetchAskNoteMessage(id: recordID) else { return nil }
@@ -821,6 +844,7 @@ extension SyncEngine {
                         AskNoteMessageRecordPayload(
                             id: message.id,
                             userBookID: message.userBookID,
+                            threadID: message.threadID,
                             roleRaw: message.roleRaw,
                             text: message.text,
                             directQuotes: message.directQuotes,
@@ -981,7 +1005,7 @@ extension SyncEngine {
         case .book: try fetchBook(id: recordID)
         case .note: try fetchNote(id: recordID)
         case .quote: try fetchQuote(id: recordID)
-        case .askNoteThread: nil
+        case .askNoteThread: try fetchAskNoteThread(id: recordID)
         case .askNoteMessage: try fetchAskNoteMessage(id: recordID)
         case .reflection: try fetchReflection(id: recordID)
         case .action: try fetchAction(id: recordID)

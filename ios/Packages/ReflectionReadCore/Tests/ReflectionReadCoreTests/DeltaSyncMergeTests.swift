@@ -755,20 +755,66 @@ struct DeltaSyncMergeTests {
         #expect(book.customCoverLocalPath == nil)
     }
 
-    @Test("Remote Ask My Notes message pull resolves LWW conflicts, tombstones, and book tombstone cascades")
-    func remoteAskNoteMessagePullLWWAndBookTombstoneCascade() async throws {
+    @Test("Remote Ask My Notes threads and messages resolve LWW conflicts, thread tombstones, and book cascades")
+    func remoteAskNoteThreadAndMessagePullLWWAndCascade() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let bookA = "01950000-0000-7000-8000-000000000840"
         let bookB = "01950000-0000-7000-8000-000000000841"
+        let threadKeepLocal = "01950000-0000-7000-8000-000000000830"
+        let threadRemoteRenamed = "01950000-0000-7000-8000-000000000831"
+        let threadRemoteTombstoned = "01950000-0000-7000-8000-000000000832"
+        let threadBookBCascaded = "01950000-0000-7000-8000-000000000833"
         let msgKeepLocal = "01950000-0000-7000-8000-000000000842"
         let msgRemoteWins = "01950000-0000-7000-8000-000000000843"
         let msgRemoteTombstone = "01950000-0000-7000-8000-000000000844"
         let msgCascadedDelete = "01950000-0000-7000-8000-000000000845"
+        let msgThreadTombstoneCascaded = "01950000-0000-7000-8000-000000000847"
 
         let localTime = Self.baseTime.addingTimeInterval(30)
         let olderRemoteTime = Self.baseTime.addingTimeInterval(10)
         let newerRemoteTime = Self.baseTime.addingTimeInterval(90)
 
+        let recThreadKeepLocalOlder = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .askNoteThread,
+                updatedAt: olderRemoteTime,
+                payload: .askNoteThread(
+                    AskNoteThreadRecordPayload(
+                        id: threadKeepLocal,
+                        userBookID: bookA,
+                        title: "Stale remote thread title",
+                        createdAt: Self.baseTime
+                    )
+                )
+            ),
+            recordID: threadKeepLocal,
+            version: 2,
+            syncSeq: 500
+        )
+        let recThreadRemoteRenamed = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .askNoteThread,
+                updatedAt: newerRemoteTime,
+                payload: .askNoteThread(
+                    AskNoteThreadRecordPayload(
+                        id: threadRemoteRenamed,
+                        userBookID: bookA,
+                        title: "Authoritative remote thread title",
+                        createdAt: Self.baseTime
+                    )
+                )
+            ),
+            recordID: threadRemoteRenamed,
+            version: 2,
+            syncSeq: 501
+        )
+        let recThreadTombstone = try Self.encrypt(
+            EncryptedRecordEnvelope.tombstone(entityType: .askNoteThread, deletedAt: newerRemoteTime),
+            recordID: threadRemoteTombstoned,
+            version: 2,
+            syncSeq: 502,
+            deletedAt: newerRemoteTime
+        )
         let recRemoteOlder = try Self.encrypt(
             EncryptedRecordEnvelope(
                 entityType: .askNoteMessage,
@@ -777,6 +823,7 @@ struct DeltaSyncMergeTests {
                     AskNoteMessageRecordPayload(
                         id: msgKeepLocal,
                         userBookID: bookA,
+                        threadID: threadKeepLocal,
                         roleRaw: ChatRoleValue.assistant.rawValue,
                         text: "Stale remote answer",
                         createdAt: Self.baseTime
@@ -785,7 +832,7 @@ struct DeltaSyncMergeTests {
             ),
             recordID: msgKeepLocal,
             version: 2,
-            syncSeq: 501
+            syncSeq: 503
         )
         let recRemoteNewer = try Self.encrypt(
             EncryptedRecordEnvelope(
@@ -795,6 +842,7 @@ struct DeltaSyncMergeTests {
                     AskNoteMessageRecordPayload(
                         id: msgRemoteWins,
                         userBookID: bookA,
+                        threadID: threadRemoteRenamed,
                         roleRaw: ChatRoleValue.assistant.rawValue,
                         text: "Authoritative remote answer",
                         directQuotes: [AskBookNotesQuote(noteID: "note-1", quote: "Remote verbatim quote")],
@@ -806,20 +854,20 @@ struct DeltaSyncMergeTests {
             ),
             recordID: msgRemoteWins,
             version: 2,
-            syncSeq: 502
+            syncSeq: 504
         )
         let recRemoteTombstone = try Self.encrypt(
             EncryptedRecordEnvelope.tombstone(entityType: .askNoteMessage, deletedAt: newerRemoteTime),
             recordID: msgRemoteTombstone,
             version: 2,
-            syncSeq: 503,
+            syncSeq: 505,
             deletedAt: newerRemoteTime
         )
         let recBookBTombstone = try Self.encrypt(
             EncryptedRecordEnvelope.tombstone(entityType: .book, deletedAt: newerRemoteTime),
             recordID: bookB,
             version: 2,
-            syncSeq: 504,
+            syncSeq: 506,
             deletedAt: newerRemoteTime
         )
 
@@ -829,10 +877,18 @@ struct DeltaSyncMergeTests {
             },
             pullRecordsHandler: { _, _ in
                 PullRecordsPageDTO(
-                    nextCursor: 504,
+                    nextCursor: 506,
                     hasMore: false,
                     serverTime: newerRemoteTime,
-                    records: [recRemoteOlder, recRemoteNewer, recRemoteTombstone, recBookBTombstone]
+                    records: [
+                        recThreadKeepLocalOlder,
+                        recThreadRemoteRenamed,
+                        recThreadTombstone,
+                        recRemoteOlder,
+                        recRemoteNewer,
+                        recRemoteTombstone,
+                        recBookBTombstone,
+                    ]
                 )
             }
         )
@@ -849,6 +905,8 @@ struct DeltaSyncMergeTests {
         _ = try await engine.saveAskBookNotesExchangeLocally(
             SaveAskBookNotesExchangeMutation(
                 userBookID: bookA,
+                threadID: threadKeepLocal,
+                initialThreadTitle: "Newer local thread title",
                 questionMessageID: msgKeepLocal,
                 question: "Newer local question",
                 questionCreatedAt: localTime,
@@ -864,7 +922,25 @@ struct DeltaSyncMergeTests {
         )
         _ = try await engine.saveAskBookNotesExchangeLocally(
             SaveAskBookNotesExchangeMutation(
+                userBookID: bookA,
+                threadID: threadRemoteTombstoned,
+                questionMessageID: msgThreadTombstoneCascaded,
+                question: "Thread tombstone child question",
+                questionCreatedAt: Self.baseTime,
+                answerMessageID: "01950000-0000-7000-8000-000000000848",
+                result: AskBookNotesResult(
+                    answer: "Thread tombstone child answer",
+                    directQuotes: [],
+                    relatedNoteIDs: [],
+                    insufficientNotes: false
+                ),
+                answerCreatedAt: Self.baseTime.addingTimeInterval(1)
+            )
+        )
+        _ = try await engine.saveAskBookNotesExchangeLocally(
+            SaveAskBookNotesExchangeMutation(
                 userBookID: bookB,
+                threadID: threadBookBCascaded,
                 questionMessageID: "01950000-0000-7000-8000-000000000846",
                 question: "Book B question",
                 questionCreatedAt: Self.baseTime,
@@ -880,16 +956,34 @@ struct DeltaSyncMergeTests {
         )
 
         let report = try await engine.syncNow(ignoreBackoff: true)
-        #expect(report.finalCursor == 504)
+        #expect(report.finalCursor == 506)
 
         let readContext = ModelContext(container)
+        let threads = try readContext.fetch(FetchDescriptor<LocalAskNoteThread>())
+        let keptThread = try #require(threads.first(where: { $0.id == threadKeepLocal }))
+        #expect(keptThread.title == "Newer local thread title")
+        #expect(keptThread.deletedAt == nil)
+
+        let renamedThread = try #require(threads.first(where: { $0.id == threadRemoteRenamed }))
+        #expect(renamedThread.title == "Authoritative remote thread title")
+        #expect(renamedThread.deletedAt == nil)
+        #expect(renamedThread.recordVersion == 2)
+
+        let remoteTombstonedThread = try #require(threads.first(where: { $0.id == threadRemoteTombstoned }))
+        #expect(remoteTombstonedThread.deletedAt != nil)
+
+        let bookBCascadedThread = try #require(threads.first(where: { $0.id == threadBookBCascaded }))
+        #expect(bookBCascadedThread.deletedAt != nil)
+
         let messages = try readContext.fetch(FetchDescriptor<LocalAskNoteMessage>())
 
         let kept = try #require(messages.first(where: { $0.id == msgKeepLocal }))
         #expect(kept.text == "Newer local question")
+        #expect(kept.threadID == threadKeepLocal)
         #expect(kept.deletedAt == nil)
 
         let remoteApplied = try #require(messages.first(where: { $0.id == msgRemoteWins }))
+        #expect(remoteApplied.threadID == threadRemoteRenamed)
         #expect(remoteApplied.role == .assistant)
         #expect(remoteApplied.text == "Authoritative remote answer")
         #expect(remoteApplied.directQuotes == [AskBookNotesQuote(noteID: "note-1", quote: "Remote verbatim quote")])
@@ -900,6 +994,9 @@ struct DeltaSyncMergeTests {
 
         let tombstoned = try #require(messages.first(where: { $0.id == msgRemoteTombstone }))
         #expect(tombstoned.deletedAt != nil)
+
+        let threadCascadedMsg = try #require(messages.first(where: { $0.id == msgThreadTombstoneCascaded }))
+        #expect(threadCascadedMsg.deletedAt != nil)
 
         let cascaded = try #require(messages.first(where: { $0.id == msgCascadedDelete }))
         #expect(cascaded.deletedAt != nil)

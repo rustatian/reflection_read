@@ -251,6 +251,15 @@ public actor SyncEngine {
             try softDeleteAndEnqueueRecord(quote, entityType: .quote, recordID: quote.id, timestamp: timestamp)
         }
 
+        for askThread in try fetchAskNoteThreads(forBookID: bookID) where askThread.deletedAt == nil {
+            try softDeleteAndEnqueueRecord(
+                askThread,
+                entityType: .askNoteThread,
+                recordID: askThread.id,
+                timestamp: timestamp
+            )
+        }
+
         for askMessage in try fetchAskNoteMessages(forBookID: bookID) where askMessage.deletedAt == nil {
             try softDeleteAndEnqueueRecord(
                 askMessage,
@@ -549,10 +558,54 @@ public actor SyncEngine {
             mutation.questionCreatedAt.addingTimeInterval(0.001)
         )
         let updatedAt = max(nowDate, answerCreatedAt)
+        let resolvedThreadID =
+            mutation.adoptLegacyMessages
+            ? AskMyNotesThreadTitle.deterministicLegacyThreadID(forBookID: mutation.userBookID)
+            : mutation.threadID
+
+        let legacyMessagesToAdopt: [LocalAskNoteMessage] =
+            if mutation.adoptLegacyMessages {
+                try fetchAskNoteMessages(forBookID: mutation.userBookID)
+                    .filter { $0.threadID == nil && $0.deletedAt == nil }
+                    .sorted { lhs, rhs in
+                        if lhs.createdAt != rhs.createdAt {
+                            return lhs.createdAt < rhs.createdAt
+                        }
+                        return lhs.id < rhs.id
+                    }
+            } else {
+                []
+            }
+
+        let thread = try upsertThreadForExchange(
+            threadID: resolvedThreadID,
+            userBookID: mutation.userBookID,
+            initialThreadTitle: mutation.initialThreadTitle,
+            question: mutation.question,
+            questionCreatedAt: mutation.questionCreatedAt,
+            adoptedMessages: legacyMessagesToAdopt,
+            updatedAt: updatedAt
+        )
+        try enqueueRecordUpsert(
+            entityType: .askNoteThread,
+            recordID: resolvedThreadID,
+            timestamp: thread.updatedAt
+        )
+
+        for legacyMessage in legacyMessagesToAdopt {
+            legacyMessage.threadID = resolvedThreadID
+            legacyMessage.updatedAt = max(legacyMessage.updatedAt, updatedAt)
+            try enqueueRecordUpsert(
+                entityType: .askNoteMessage,
+                recordID: legacyMessage.id,
+                timestamp: legacyMessage.updatedAt
+            )
+        }
 
         let questionMessage = LocalAskNoteMessage(
             id: mutation.questionMessageID,
             userBookID: mutation.userBookID,
+            threadID: resolvedThreadID,
             role: .user,
             text: mutation.question,
             createdAt: mutation.questionCreatedAt,
@@ -561,6 +614,7 @@ public actor SyncEngine {
         let answerMessage = LocalAskNoteMessage(
             id: mutation.answerMessageID,
             userBookID: mutation.userBookID,
+            threadID: resolvedThreadID,
             role: .assistant,
             text: mutation.result.answer,
             directQuotes: mutation.result.directQuotes,
@@ -586,6 +640,8 @@ public actor SyncEngine {
 
         return SavedAskBookNotesExchange(
             userBookID: mutation.userBookID,
+            threadID: resolvedThreadID,
+            threadTitle: thread.title,
             questionMessageID: mutation.questionMessageID,
             question: mutation.question,
             questionCreatedAt: mutation.questionCreatedAt,
@@ -595,17 +651,207 @@ public actor SyncEngine {
         )
     }
 
-    public func clearAskBookNotesHistoryLocally(bookID: String) throws(APIError) {
+    @discardableResult
+    public func renameAskBookNotesThreadLocally(
+        userBookID: String,
+        threadID: String?,
+        title: String
+    ) throws(APIError) -> String {
+        let cleanTitle: String
+        switch AskMyNotesThreadTitle.validate(title) {
+        case let .success(validated):
+            cleanTitle = validated
+        case let .failure(validationError):
+            throw .invalidArgument(validationError.localizedDescription)
+        }
+
+        guard let book = try fetchBook(id: userBookID), book.deletedAt == nil else {
+            throw .notFound("Book not found locally.")
+        }
+
         let timestamp = now()
-        for message in try fetchAskNoteMessages(forBookID: bookID) where message.deletedAt == nil {
-            try softDeleteAndEnqueueRecord(
-                message,
+        if let threadID {
+            if let existingThread = try fetchAskNoteThread(id: threadID) {
+                guard existingThread.userBookID == userBookID, existingThread.deletedAt == nil else {
+                    throw .notFound("Chat not found locally.")
+                }
+                existingThread.title = cleanTitle
+                existingThread.updatedAt = max(timestamp, existingThread.updatedAt)
+                try enqueueRecordUpsert(
+                    entityType: .askNoteThread,
+                    recordID: existingThread.id,
+                    timestamp: existingThread.updatedAt
+                )
+                try saveContext()
+                return existingThread.id
+            }
+
+            let matchingMessages = try fetchAskNoteMessages(forBookID: userBookID)
+                .filter { $0.threadID == threadID && $0.deletedAt == nil }
+            guard !matchingMessages.isEmpty else {
+                throw .notFound("Chat not found locally.")
+            }
+            let createdAt = matchingMessages.map(\.createdAt).min() ?? timestamp
+            let updatedAt = max(timestamp, matchingMessages.map(\.updatedAt).max() ?? timestamp)
+            let createdThread = LocalAskNoteThread(
+                id: threadID,
+                userBookID: userBookID,
+                title: cleanTitle,
+                createdAt: createdAt,
+                updatedAt: updatedAt
+            )
+            modelContext.insert(createdThread)
+            try enqueueRecordUpsert(
+                entityType: .askNoteThread,
+                recordID: threadID,
+                timestamp: updatedAt
+            )
+            try saveContext()
+            return threadID
+        }
+
+        let legacyMessages = try fetchAskNoteMessages(forBookID: userBookID)
+            .filter { $0.threadID == nil && $0.deletedAt == nil }
+            .sorted { lhs, rhs in
+                if lhs.createdAt != rhs.createdAt {
+                    return lhs.createdAt < rhs.createdAt
+                }
+                return lhs.id < rhs.id
+            }
+        guard !legacyMessages.isEmpty else {
+            throw .notFound("Chat not found locally.")
+        }
+
+        let legacyThreadID = AskMyNotesThreadTitle.deterministicLegacyThreadID(forBookID: userBookID)
+        let updatedAt = max(timestamp, legacyMessages.map(\.updatedAt).max() ?? timestamp)
+        if let existingThread = try fetchAskNoteThread(id: legacyThreadID) {
+            existingThread.userBookID = userBookID
+            existingThread.title = cleanTitle
+            existingThread.deletedAt = nil
+            existingThread.updatedAt = max(updatedAt, existingThread.updatedAt)
+        } else {
+            let createdThread = LocalAskNoteThread(
+                id: legacyThreadID,
+                userBookID: userBookID,
+                title: cleanTitle,
+                createdAt: legacyMessages.first?.createdAt ?? timestamp,
+                updatedAt: updatedAt
+            )
+            modelContext.insert(createdThread)
+        }
+        try enqueueRecordUpsert(
+            entityType: .askNoteThread,
+            recordID: legacyThreadID,
+            timestamp: updatedAt
+        )
+
+        for message in legacyMessages {
+            message.threadID = legacyThreadID
+            message.updatedAt = max(message.updatedAt, updatedAt)
+            try enqueueRecordUpsert(
                 entityType: .askNoteMessage,
                 recordID: message.id,
-                timestamp: timestamp
+                timestamp: message.updatedAt
             )
         }
         try saveContext()
+        return legacyThreadID
+    }
+
+    public func deleteAskBookNotesThreadLocally(userBookID: String, threadID: String?) throws(APIError) {
+        let timestamp = now()
+        if let threadID {
+            if let thread = try fetchAskNoteThread(id: threadID) {
+                guard thread.userBookID == userBookID else {
+                    throw .notFound("Chat not found locally.")
+                }
+                if thread.deletedAt == nil {
+                    try softDeleteAndEnqueueRecord(
+                        thread,
+                        entityType: .askNoteThread,
+                        recordID: thread.id,
+                        timestamp: timestamp
+                    )
+                }
+            }
+            for message in try fetchAskNoteMessages(forBookID: userBookID)
+            where message.threadID == threadID && message.deletedAt == nil {
+                try softDeleteAndEnqueueRecord(
+                    message,
+                    entityType: .askNoteMessage,
+                    recordID: message.id,
+                    timestamp: timestamp
+                )
+            }
+        } else {
+            for message in try fetchAskNoteMessages(forBookID: userBookID)
+            where message.threadID == nil && message.deletedAt == nil {
+                try softDeleteAndEnqueueRecord(
+                    message,
+                    entityType: .askNoteMessage,
+                    recordID: message.id,
+                    timestamp: timestamp
+                )
+            }
+        }
+        try saveContext()
+    }
+
+    private func upsertThreadForExchange(
+        threadID: String,
+        userBookID: String,
+        initialThreadTitle: String?,
+        question: String,
+        questionCreatedAt: Date,
+        adoptedMessages: [LocalAskNoteMessage],
+        updatedAt: Date
+    ) throws(APIError) -> LocalAskNoteThread {
+        if let existing = try fetchAskNoteThread(id: threadID) {
+            existing.userBookID = userBookID
+            existing.deletedAt = nil
+            existing.updatedAt = max(existing.updatedAt, updatedAt)
+            if existing.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                existing.title = resolvedNewThreadTitle(
+                    initialThreadTitle: initialThreadTitle,
+                    adoptedMessages: adoptedMessages,
+                    question: question
+                )
+            }
+            return existing
+        }
+
+        let title = resolvedNewThreadTitle(
+            initialThreadTitle: initialThreadTitle,
+            adoptedMessages: adoptedMessages,
+            question: question
+        )
+        let createdAt = adoptedMessages.first?.createdAt ?? questionCreatedAt
+        let created = LocalAskNoteThread(
+            id: threadID,
+            userBookID: userBookID,
+            title: title,
+            createdAt: createdAt,
+            updatedAt: updatedAt
+        )
+        modelContext.insert(created)
+        return created
+    }
+
+    private func resolvedNewThreadTitle(
+        initialThreadTitle: String?,
+        adoptedMessages: [LocalAskNoteMessage],
+        question: String
+    ) -> String {
+        if let initialThreadTitle, case let .success(valid) = AskMyNotesThreadTitle.validate(initialThreadTitle) {
+            return valid
+        }
+        if let firstLegacyQuestion = adoptedMessages.first(where: { $0.role == .user })?.text {
+            let derived = AskMyNotesThreadTitle.defaultTitle(from: firstLegacyQuestion)
+            if derived != AskMyNotesThreadTitle.fallbackTitle {
+                return derived
+            }
+        }
+        return AskMyNotesThreadTitle.defaultTitle(from: question)
     }
 
     private func softDeleteAndEnqueueRecord<T: SyncableRecordModel>(
@@ -965,6 +1211,11 @@ public actor SyncEngine {
             try enqueueRecordUpsert(entityType: .quote, recordID: quote.id, timestamp: timestamp)
         }
 
+        for askThread in try fetchAllAskNoteThreads()
+        where askThread.deletedAt == nil && askThread.recordVersion == 0 {
+            try enqueueRecordUpsert(entityType: .askNoteThread, recordID: askThread.id, timestamp: timestamp)
+        }
+
         for askMessage in try fetchAllAskNoteMessages()
         where askMessage.deletedAt == nil && askMessage.recordVersion == 0 {
             try enqueueRecordUpsert(entityType: .askNoteMessage, recordID: askMessage.id, timestamp: timestamp)
@@ -1128,6 +1379,7 @@ public actor SyncEngine {
             try modelContext.delete(model: LocalSkill.self)
             try modelContext.delete(model: LocalNote.self)
             try modelContext.delete(model: LocalQuote.self)
+            try modelContext.delete(model: LocalAskNoteThread.self)
             try modelContext.delete(model: LocalAskNoteMessage.self)
             try modelContext.delete(model: LocalReflection.self)
             try modelContext.delete(model: LocalReflectionAction.self)

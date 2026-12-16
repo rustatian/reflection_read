@@ -21,6 +21,7 @@ struct E2EEOpacityTests {
         let sentinelInsight = "PrivateReadingInsight_2b5e"
         let sentinelQuote = "ConfidentialQuoteText_9d3a"
         let sentinelQuoteNote = "ConfidentialQuoteNote_4c1f"
+        let sentinelAskThreadTitle = "ConfidentialAskThread_7b2c"
         let sentinelAskQuestion = "ConfidentialAskQuestion_8a2d"
         let sentinelAskAnswer = "ConfidentialAskAnswer_6f1c"
         let sentinelAskQuote = "ConfidentialAskQuote_3e9b"
@@ -79,6 +80,7 @@ struct E2EEOpacityTests {
         let textNoteID = "01950000-0000-7000-8000-000000000902"
         let voiceNoteID = "01950000-0000-7000-8000-000000000903"
         let quoteID = "01950000-0000-7000-8000-000000000904"
+        let askThreadID = "01950000-0000-7000-8000-000000000907"
         let askQuestionID = "01950000-0000-7000-8000-000000000905"
         let askAnswerID = "01950000-0000-7000-8000-000000000906"
 
@@ -135,6 +137,8 @@ struct E2EEOpacityTests {
         try await deviceAEngine.saveAskBookNotesExchangeLocally(
             SaveAskBookNotesExchangeMutation(
                 userBookID: bookID,
+                threadID: askThreadID,
+                initialThreadTitle: sentinelAskThreadTitle,
                 questionMessageID: askQuestionID,
                 question: sentinelAskQuestion,
                 questionCreatedAt: Self.fixedNow,
@@ -164,6 +168,7 @@ struct E2EEOpacityTests {
             Data(sentinelInsight.utf8),
             Data(sentinelQuote.utf8),
             Data(sentinelQuoteNote.utf8),
+            Data(sentinelAskThreadTitle.utf8),
             Data(sentinelAskQuestion.utf8),
             Data(sentinelAskAnswer.utf8),
             Data(sentinelAskQuote.utf8),
@@ -270,11 +275,18 @@ struct E2EEOpacityTests {
         #expect(restoredQuote.location == "p. 88")
         #expect(restoredQuote.note == sentinelQuoteNote)
 
+        let restoredAskThreads = try readContext.fetch(FetchDescriptor<LocalAskNoteThread>())
+        let restoredAskThread = try #require(restoredAskThreads.first(where: { $0.id == askThreadID }))
+        #expect(restoredAskThread.userBookID == bookID)
+        #expect(restoredAskThread.title == sentinelAskThreadTitle)
+
         let restoredAskMessages = try readContext.fetch(FetchDescriptor<LocalAskNoteMessage>())
         let restoredAskQuestion = try #require(restoredAskMessages.first(where: { $0.id == askQuestionID }))
+        #expect(restoredAskQuestion.threadID == askThreadID)
         #expect(restoredAskQuestion.role == .user)
         #expect(restoredAskQuestion.text == sentinelAskQuestion)
         let restoredAskAnswer = try #require(restoredAskMessages.first(where: { $0.id == askAnswerID }))
+        #expect(restoredAskAnswer.threadID == askThreadID)
         #expect(restoredAskAnswer.role == .assistant)
         #expect(restoredAskAnswer.text == sentinelAskAnswer)
         #expect(restoredAskAnswer.directQuotes == [AskBookNotesQuote(noteID: textNoteID, quote: sentinelAskQuote)])

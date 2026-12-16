@@ -303,9 +303,27 @@ final class AppSyncCoordinator {
         }
     }
 
-    func clearAskBookNotesHistory(userBookID: String) async throws(APIError) {
+    @discardableResult
+    func renameAskBookNotesThread(
+        userBookID: String,
+        threadID: String?,
+        title: String
+    ) async throws(APIError) -> String {
         try await performLocalMutation { syncEngine throws(APIError) in
-            try await syncEngine.clearAskBookNotesHistoryLocally(bookID: userBookID)
+            try await syncEngine.renameAskBookNotesThreadLocally(
+                userBookID: userBookID,
+                threadID: threadID,
+                title: title
+            )
+        }
+    }
+
+    func deleteAskBookNotesThread(userBookID: String, threadID: String?) async throws(APIError) {
+        try await performLocalMutation { syncEngine throws(APIError) in
+            try await syncEngine.deleteAskBookNotesThreadLocally(
+                userBookID: userBookID,
+                threadID: threadID
+            )
         }
     }
 
