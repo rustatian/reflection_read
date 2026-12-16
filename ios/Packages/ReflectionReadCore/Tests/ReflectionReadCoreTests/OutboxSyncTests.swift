@@ -818,4 +818,104 @@ struct OutboxSyncTests {
         let storedA = try #require(try readContext.fetch(FetchDescriptor<LocalBook>()).first(where: { $0.id == bookA }))
         #expect(storedA.recordVersion == 0)
     }
+
+    @Test("cancelLibrarySync prevents a resumed syncNow from overlapping an unwinding pass")
+    func cancelLibrarySyncWaitsForInFlightPassToUnwindBeforeNextSync() async throws {
+        struct PushTracker: Sendable {
+            var active = 0
+            var maxConcurrent = 0
+            var calls = 0
+            var releaseContinuation: CheckedContinuation<Void, Never>?
+            var releaseRequested = false
+        }
+
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000821"
+        let tracker = Mutex(PushTracker())
+        let (firstStartedStream, firstStarted) = AsyncStream<Void>.makeStream()
+
+        let apiClient = FakeAPIClient(
+            pushRecordsHandler: { items in
+                let callNumber = tracker.withLock { state -> Int in
+                    state.calls += 1
+                    state.active += 1
+                    state.maxConcurrent = max(state.maxConcurrent, state.active)
+                    return state.calls
+                }
+                defer { tracker.withLock { $0.active -= 1 } }
+
+                if callNumber == 1 {
+                    firstStarted.yield()
+                    firstStarted.finish()
+                    await withCheckedContinuation { continuation in
+                        let shouldResume = tracker.withLock { state -> Bool in
+                            if state.releaseRequested { return true }
+                            state.releaseContinuation = continuation
+                            return false
+                        }
+                        if shouldResume {
+                            continuation.resume()
+                        }
+                    }
+                }
+                let committed = items.enumerated().map { index, item in
+                    EncryptedRecordDTO(
+                        recordID: item.recordID,
+                        version: item.version,
+                        ciphertext: item.ciphertext,
+                        updatedAt: Self.fixedNow,
+                        deletedAt: item.deleted ? Self.fixedNow : nil,
+                        syncSeq: Int64(callNumber * 10 + index + 1)
+                    )
+                }
+                return PushRecordsResultDTO(
+                    nextCursor: Int64(callNumber * 10 + committed.count),
+                    committed: committed,
+                    conflicts: [],
+                    serverTime: Self.fixedNow
+                )
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { Self.fixedNow }
+        )
+
+        try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Concurrent Sync", author: "Author"))
+
+        let firstSync = Task {
+            try await engine.syncNow(ignoreBackoff: true)
+        }
+        for await _ in firstStartedStream {
+            break
+        }
+
+        await engine.cancelLibrarySync()
+        let resumedSync = Task {
+            try await engine.syncNow(ignoreBackoff: true)
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(tracker.withLock { $0.calls } == 1)
+        #expect(tracker.withLock { $0.maxConcurrent } == 1)
+
+        let continuation = tracker.withLock { state -> CheckedContinuation<Void, Never>? in
+            state.releaseRequested = true
+            let cont = state.releaseContinuation
+            state.releaseContinuation = nil
+            return cont
+        }
+        continuation?.resume()
+
+        await #expect(throws: APIError.cancelled) {
+            _ = try await firstSync.value
+        }
+        let resumedReport = try await resumedSync.value
+        #expect(resumedReport.flushedCount == 1)
+        #expect(resumedReport.pendingOutboxCount == 0)
+        #expect(tracker.withLock { $0.maxConcurrent } == 1)
+        #expect(tracker.withLock { $0.calls } == 2)
+    }
 }

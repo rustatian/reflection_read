@@ -29,6 +29,7 @@ public actor SyncEngine {
     var vaultCredentialsProvider: @Sendable () async -> VaultSyncCredentials? = { nil }
     var now: @Sendable () -> Date = { Date() }
     var dataGeneration: UInt64 = 0
+    var cancelGeneration: UInt64 = 0
     // Track the server revision separately because LocalReaderProfile.updatedAt tracks encrypted edits.
     var latestAccountUpdate = Date.distantPast
     var mutationVersion: UInt64 = 0
@@ -957,6 +958,8 @@ public actor SyncEngine {
     }
 
     public func syncNow(ignoreBackoff: Bool = false) async throws(APIError) -> SyncReport {
+        let initialDataGeneration = dataGeneration
+        let initialCancelGeneration = cancelGeneration
         while let existing = inFlightSync {
             do {
                 let report = try await awaitSyncTask(existing.task)
@@ -967,7 +970,12 @@ public actor SyncEngine {
                     return report
                 }
             } catch .cancelled {
-                throw .cancelled
+                if Task.isCancelled
+                    || dataGeneration != initialDataGeneration
+                    || cancelGeneration != initialCancelGeneration
+                {
+                    throw .cancelled
+                }
             } catch {
                 if !ignoreBackoff || existing.ignoreBackoff {
                     throw error
@@ -1013,14 +1021,15 @@ public actor SyncEngine {
     }
 
     public func cancelLibrarySync() {
+        cancelGeneration &+= 1
         inFlightSync?.task.cancel()
-        inFlightSync = nil
     }
 
     public func wipeAllLocalData() throws(APIError) {
         dataGeneration &+= 1
         latestAccountUpdate = .distantPast
         cancelLibrarySync()
+        inFlightSync = nil
 
         do {
             let audioPaths = try modelContext.fetch(FetchDescriptor<LocalNote>()).compactMap(\.localAudioPath)
