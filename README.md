@@ -16,7 +16,7 @@ All three tabs stay visible. If the check fails because the service is unavailab
 
 In **Me**, turn on **Sync library** with Pro. The app encrypts your content on this iPhone. It uses iCloud Keychain to unlock the library on your other approved Apple devices. To use a recovery code instead, select **Set up without iCloud Keychain**.
 
-Open **Recovery options** to save a copy of your recovery code. The app asks you to authenticate on your iPhone before it shows the stored code. A new device can take time to receive the key. If the library stays locked, select **Try again** or **Use recovery code**. If you lose the recovery code and access to all copies of the key, Reflection Read cannot restore the encrypted library.
+On the iPhone where you set up or replaced the recovery code, open **Recovery options** before you sign out to save a copy. The app asks you to authenticate on your iPhone before it shows the stored code. A new device can take time to receive the key. If the library stays locked, select **Try again** or **Use recovery code**. If you lose the recovery code and access to all copies of the key, Reflection Read cannot restore the encrypted library.
 
 Turn off **Sync library** to pause transfers on this iPhone. The app keeps saved content and pending changes. Signing out removes local data, including changes that have not synced.
 
