@@ -13,6 +13,12 @@ enum LoadedCoverSource: Sendable, Equatable {
 final class BookCoverPaletteCache: Sendable {
     static let shared = BookCoverPaletteCache()
     static let maxEntries = 256
+    static let maxTrackedBookGenerations = 1024
+
+    struct GenerationToken: Sendable, Equatable {
+        let wipe: UInt64
+        let book: UInt64
+    }
 
     enum CacheEntry: Sendable, Equatable {
         case resolved(AppPalette)
@@ -28,26 +34,27 @@ final class BookCoverPaletteCache: Sendable {
     private struct State: Sendable {
         var entries: [CacheKey: CacheEntry] = [:]
         var insertionOrder: [CacheKey] = []
-        var generation: UInt64 = 0
+        var wipeGeneration: UInt64 = 0
+        var bookGenerations: [String: UInt64] = [:]
     }
 
     private let state = Mutex(State())
 
     init() {}
 
-    func coverVersionKey(for source: LoadedCoverSource) -> String {
+    static func coverVersionKey(for source: LoadedCoverSource, fileStamp: String?) -> String {
         switch source {
         case let .encryptedBlob(blobID, localPath):
             let trimmed = blobID.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
-                if let stamp = Self.localFileStamp(forPath: localPath) {
-                    return "blob:\(trimmed):\(stamp)"
+                if let fileStamp {
+                    return "blob:\(trimmed):\(fileStamp)"
                 }
                 return "blob:\(trimmed)"
             }
-            return Self.localVersionKey(forPath: localPath)
+            return Self.localVersionKey(forPath: localPath, fileStamp: fileStamp)
         case let .local(path):
-            return Self.localVersionKey(forPath: path)
+            return Self.localVersionKey(forPath: path, fileStamp: fileStamp)
         case let .remote(url):
             return "remote:\(BookCoverFileStore.normalizedRemoteCacheKey(for: url))"
         case .inline:
@@ -57,33 +64,32 @@ final class BookCoverPaletteCache: Sendable {
         }
     }
 
-    func coverVersionKey(
-        customCoverBlobID: String?,
-        localPath: String?,
-        remoteURL: URL?
-    ) -> String {
-        if let blobID = customCoverBlobID?.trimmingCharacters(in: .whitespacesAndNewlines),
-            !blobID.isEmpty
-        {
-            return "blob:\(blobID)"
+    func coverVersionKey(for source: LoadedCoverSource) -> String {
+        switch source {
+        case let .encryptedBlob(_, localPath):
+            Self.coverVersionKey(for: source, fileStamp: Self.localFileStamp(forPath: localPath))
+        case let .local(path):
+            Self.coverVersionKey(for: source, fileStamp: Self.localFileStamp(forPath: path))
+        case .remote, .inline, .none:
+            Self.coverVersionKey(for: source, fileStamp: nil)
         }
-        if let localPath, !localPath.isEmpty {
-            return Self.localVersionKey(forPath: localPath)
+    }
+
+    func generationToken(forBookID bookID: String) -> GenerationToken {
+        state.withLock { state in
+            GenerationToken(wipe: state.wipeGeneration, book: state.bookGenerations[bookID, default: 0])
         }
-        if let remoteURL {
-            return coverVersionKey(for: .remote(url: remoteURL))
-        }
-        return "none"
     }
 
     func lookup(
         bookID: String,
         coverVersionKey: String,
         colorScheme: ColorScheme
-    ) -> (entry: CacheEntry?, generation: UInt64) {
+    ) -> (entry: CacheEntry?, generation: GenerationToken) {
         let key = CacheKey(bookID: bookID, coverVersionKey: coverVersionKey, isDark: colorScheme == .dark)
         return state.withLock { state in
-            (state.entries[key], state.generation)
+            let token = GenerationToken(wipe: state.wipeGeneration, book: state.bookGenerations[bookID, default: 0])
+            return (state.entries[key], token)
         }
     }
 
@@ -101,12 +107,13 @@ final class BookCoverPaletteCache: Sendable {
         bookID: String,
         coverVersionKey: String,
         colorScheme: ColorScheme,
-        expectedGeneration: UInt64? = nil
+        expectedGeneration: GenerationToken? = nil
     ) -> Bool {
         let key = CacheKey(bookID: bookID, coverVersionKey: coverVersionKey, isDark: colorScheme == .dark)
         let entry: CacheEntry = palette.map(CacheEntry.resolved) ?? .fallbackToBrand
         return state.withLock { state in
-            if let expectedGeneration, expectedGeneration != state.generation {
+            let current = GenerationToken(wipe: state.wipeGeneration, book: state.bookGenerations[bookID, default: 0])
+            if let expectedGeneration, expectedGeneration != current {
                 return false
             }
             if state.entries[key] == nil {
@@ -123,7 +130,11 @@ final class BookCoverPaletteCache: Sendable {
 
     func invalidate(bookID: String) {
         state.withLock { state in
-            state.generation &+= 1
+            if state.bookGenerations[bookID] == nil, state.bookGenerations.count >= Self.maxTrackedBookGenerations {
+                state.wipeGeneration &+= 1
+                state.bookGenerations.removeAll()
+            }
+            state.bookGenerations[bookID, default: 0] &+= 1
             state.insertionOrder.removeAll { key in
                 guard key.bookID == bookID else { return false }
                 state.entries.removeValue(forKey: key)
@@ -134,22 +145,23 @@ final class BookCoverPaletteCache: Sendable {
 
     func removeAll() {
         state.withLock { state in
-            state.generation &+= 1
+            state.wipeGeneration &+= 1
+            state.bookGenerations.removeAll()
             state.entries.removeAll()
             state.insertionOrder.removeAll()
         }
     }
 
-    private static func localVersionKey(forPath localPath: String) -> String {
+    private static func localVersionKey(forPath localPath: String, fileStamp: String?) -> String {
         guard !localPath.isEmpty else { return "none" }
         let standardizedPath = URL(fileURLWithPath: localPath).standardized.path
-        if let stamp = localFileStamp(forPath: standardizedPath) {
-            return "local:\(standardizedPath):\(stamp)"
+        if let fileStamp {
+            return "local:\(standardizedPath):\(fileStamp)"
         }
         return "local:\(standardizedPath):missing"
     }
 
-    private static func localFileStamp(forPath path: String) -> String? {
+    static func localFileStamp(forPath path: String) -> String? {
         guard !path.isEmpty else { return nil }
         let standardizedPath = URL(fileURLWithPath: path).standardized.path
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: standardizedPath) else {

@@ -8,6 +8,7 @@ struct AppPalette: Sendable, Equatable {
     let textPrimary: Color
     let textSecondary: Color
     let accent: Color
+    let accentText: Color
     let accentSecondary: Color
     let buttonBackground: Color
     let buttonPressed: Color
@@ -83,6 +84,7 @@ struct AppPalette: Sendable, Equatable {
             textPrimary: textPrimary,
             textSecondary: textSecondary,
             accent: accent.accent.color,
+            accentText: accent.accentText.color,
             accentSecondary: accent.accent.color,
             buttonBackground: accent.buttonBackground.color,
             buttonPressed: accent.buttonPressed.color,
@@ -115,6 +117,7 @@ struct AppPalette: Sendable, Equatable {
         textPrimary: Color(red: 0.110, green: 0.149, blue: 0.122),
         textSecondary: Color(red: 0.353, green: 0.392, blue: 0.361),
         accent: lightBrandAccentRGB.color,
+        accentText: lightBrandAccentRGB.color,
         accentSecondary: lightBrandPressedRGB.color,
         buttonBackground: lightBrandAccentRGB.color,
         buttonPressed: lightBrandPressedRGB.color,
@@ -146,6 +149,7 @@ struct AppPalette: Sendable, Equatable {
         textPrimary: Color(red: 0.957, green: 0.937, blue: 0.894),
         textSecondary: Color(red: 0.659, green: 0.698, blue: 0.675),
         accent: darkBrandAccentRGB.color,
+        accentText: darkBrandAccentRGB.color,
         accentSecondary: darkBrandPressedRGB.color,
         buttonBackground: darkBrandAccentRGB.color,
         buttonPressed: darkBrandPressedRGB.color,

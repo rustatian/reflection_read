@@ -1,7 +1,9 @@
 import CoreGraphics
 import Foundation
 import SwiftUI
+import Synchronization
 import Testing
+import UIKit
 
 @testable import ReflectionRead
 
@@ -123,6 +125,7 @@ struct BookCoverPaletteExtractorTests {
     @Test func brandLightTokensMatchSpecification() throws {
         let light = AppPalette.light
         #expect(rgb(from: light.accent).hexString == "#205037")
+        #expect(rgb(from: light.accentText).hexString == "#205037")
         #expect(rgb(from: light.buttonBackground).hexString == "#205037")
         #expect(rgb(from: light.buttonPressed).hexString == "#103123")
         #expect(rgb(from: light.onAccent).hexString == "#FFFFFF")
@@ -133,18 +136,21 @@ struct BookCoverPaletteExtractorTests {
         #expect(rgb(from: light.aiBadgeForeground).hexString == "#205037")
         try expectRoundedContrast(
             accent: rgb(from: light.accent),
+            accentText: rgb(from: light.accentText),
             buttonBackground: rgb(from: light.buttonBackground),
             buttonPressed: rgb(from: light.buttonPressed),
             onAccent: rgb(from: light.onAccent),
             badgeBackground: rgb(from: light.aiBadgeBackground),
             badgeForeground: rgb(from: light.aiBadgeForeground),
-            canvas: AppPalette.lightCanvasRGB
+            canvas: AppPalette.lightCanvasRGB,
+            surface: AppPalette.lightSurfaceRGB
         )
     }
 
     @Test func brandDarkTokensMatchSpecification() throws {
         let dark = AppPalette.dark
         #expect(rgb(from: dark.accent).hexString == "#FFD089")
+        #expect(rgb(from: dark.accentText).hexString == "#FFD089")
         #expect(rgb(from: dark.accentSecondary).hexString == "#E9B46B")
         #expect(rgb(from: dark.buttonBackground).hexString == "#FFD089")
         #expect(rgb(from: dark.buttonPressed).hexString == "#E9B46B")
@@ -157,12 +163,14 @@ struct BookCoverPaletteExtractorTests {
         #expect(rgb(from: dark.aiBadgeForeground).hexString == "#FFD089")
         try expectRoundedContrast(
             accent: rgb(from: dark.accent),
+            accentText: rgb(from: dark.accentText),
             buttonBackground: rgb(from: dark.buttonBackground),
             buttonPressed: rgb(from: dark.buttonPressed),
             onAccent: rgb(from: dark.onAccent),
             badgeBackground: rgb(from: dark.aiBadgeBackground),
             badgeForeground: rgb(from: dark.aiBadgeForeground),
-            canvas: AppPalette.darkCanvasRGB
+            canvas: AppPalette.darkCanvasRGB,
+            surface: AppPalette.darkSurfaceRGB
         )
     }
 
@@ -231,12 +239,13 @@ struct BookCoverPaletteExtractorTests {
     }
 
     @Test func extractBaseRGBHandlesNonSRGBAndAlternativePixelLayouts() throws {
+        // Display P3 (200, 50, 50) converts to about sRGB (0.855, 0.093, 0.157); raw bytes are (0.784, 0.196, 0.196).
         let p3Space = try #require(CGColorSpace(name: CGColorSpace.displayP3))
-        let p3Image = try makeTestImage(colorSpace: p3Space) { _ in (255, 0, 0, 255) }
+        let p3Image = try makeTestImage(colorSpace: p3Space) { _ in (200, 50, 50, 255) }
         let p3Extracted = try #require(BookCoverPaletteExtractor.extractBaseRGB(from: p3Image))
-        #expect(p3Extracted.r > 0.9)
-        #expect(p3Extracted.g < 0.2)
-        #expect(p3Extracted.b < 0.2)
+        #expect(p3Extracted.r > 0.83 && p3Extracted.r < 0.88)
+        #expect(p3Extracted.g > 0.06 && p3Extracted.g < 0.13)
+        #expect(p3Extracted.b > 0.12 && p3Extracted.b < 0.18)
 
         let grayImage = try makeGrayscaleImage(level: 128)
         #expect(BookCoverPaletteExtractor.extractBaseRGB(from: grayImage) == nil)
@@ -273,7 +282,7 @@ struct BookCoverPaletteExtractorTests {
             toward: white,
             minimumContrast: 4.5
         )
-        #expect(!result.r.isNaN && !result.g.isNaN && !result.b.isNaN)
+        #expect(result.r.isFinite && result.g.isFinite && result.b.isFinite)
         #expect(result.hexString == "#FFFFFF")
     }
 
@@ -329,12 +338,14 @@ struct BookCoverPaletteExtractorTests {
 
         try expectRoundedContrast(
             accent: derived.accent,
+            accentText: derived.accentText,
             buttonBackground: derived.buttonBackground,
             buttonPressed: derived.buttonPressed,
             onAccent: derived.onAccent,
             badgeBackground: derived.aiBadgeBackground,
             badgeForeground: derived.aiBadgeForeground,
-            canvas: canvas
+            canvas: canvas,
+            surface: surface
         )
     }
 
@@ -342,18 +353,21 @@ struct BookCoverPaletteExtractorTests {
         let image = try makeTestImage { _ in (255, 230, 0, 255) }
         let palette = try #require(BookCoverPaletteExtractor.extractPalette(from: image, colorScheme: .light))
         let accent = rgb(from: palette.accent)
+        let accentText = rgb(from: palette.accentText)
         let onAccent = rgb(from: palette.onAccent)
 
         #expect(onAccent.hexString == "#FFFFFF")
         #expect(accent.hexString == "#A09000")
         try expectRoundedContrast(
             accent: accent,
+            accentText: accentText,
             buttonBackground: rgb(from: palette.buttonBackground),
             buttonPressed: rgb(from: palette.buttonPressed),
             onAccent: onAccent,
             badgeBackground: rgb(from: palette.aiBadgeBackground),
             badgeForeground: rgb(from: palette.aiBadgeForeground),
-            canvas: AppPalette.lightCanvasRGB
+            canvas: AppPalette.lightCanvasRGB,
+            surface: AppPalette.lightSurfaceRGB
         )
     }
 
@@ -371,12 +385,14 @@ struct BookCoverPaletteExtractorTests {
         #expect(derived.onAccent.hexString == "#111C17")
         try expectRoundedContrast(
             accent: derived.accent,
+            accentText: derived.accentText,
             buttonBackground: derived.buttonBackground,
             buttonPressed: derived.buttonPressed,
             onAccent: derived.onAccent,
             badgeBackground: derived.aiBadgeBackground,
             badgeForeground: derived.aiBadgeForeground,
-            canvas: AppPalette.darkCanvasRGB
+            canvas: AppPalette.darkCanvasRGB,
+            surface: AppPalette.darkSurfaceRGB
         )
         #expect(
             BookCoverPaletteExtractor.contrastRatio(derived.buttonBackground, black)
@@ -392,12 +408,14 @@ struct BookCoverPaletteExtractorTests {
         #expect(rgb(from: palette.aiBadgeForeground).hexString == "#66A7A7")
         try expectRoundedContrast(
             accent: rgb(from: palette.accent),
+            accentText: rgb(from: palette.accentText),
             buttonBackground: rgb(from: palette.buttonBackground),
             buttonPressed: rgb(from: palette.buttonPressed),
             onAccent: rgb(from: palette.onAccent),
             badgeBackground: rgb(from: palette.aiBadgeBackground),
             badgeForeground: rgb(from: palette.aiBadgeForeground),
-            canvas: AppPalette.darkCanvasRGB
+            canvas: AppPalette.darkCanvasRGB,
+            surface: AppPalette.darkSurfaceRGB
         )
     }
 
@@ -434,6 +452,7 @@ struct BookCoverPaletteExtractorTests {
 
         // Replaced tokens
         #expect(updated.accent == accent.accent.color)
+        #expect(updated.accentText == accent.accentText.color)
         #expect(updated.accentSecondary == accent.accent.color)
         #expect(updated.buttonBackground == accent.buttonBackground.color)
         #expect(updated.buttonPressed == accent.buttonPressed.color)
@@ -465,12 +484,15 @@ struct BookCoverPaletteExtractorTests {
         #expect(updated.onDestructive == base.onDestructive)
     }
 
-    @Test func resolvedReturnsOverrideOrBrandPaletteAndLogicScopesByScheme() {
+    @Test func resolvedReturnsOverrideOrBrandPaletteAndLogicScopesBySchemeAndRequest() throws {
         #expect(EnvironmentValues().bookPaletteOverride == nil)
         #expect(AppPalette.resolved(for: .light, override: nil) == .light)
         #expect(AppPalette.resolved(for: .dark, override: nil) == .dark)
 
-        let source = LoadedCoverSource.remote(url: URL(string: "https://covers.example.com/book.jpg")!)
+        let remoteURL = try #require(URL(string: "https://covers.example.com/book.jpg"))
+        let otherRemoteURL = try #require(URL(string: "https://covers.example.com/other.jpg"))
+        let source = LoadedCoverSource.remote(url: remoteURL)
+        let localSource = LoadedCoverSource.local(path: "/tmp/book.jpg")
         let overrideAccent = BookCoverPaletteExtractor.deriveAccentPalette(
             from: RGBColor(hex: 0x2952C1),
             colorScheme: .light,
@@ -484,6 +506,13 @@ struct BookCoverPaletteExtractorTests {
             coverVersionKey: "remote:https://covers.example.com/book.jpg",
             colorScheme: .light,
             entry: .resolved(customLight)
+        )
+        let fallbackState = ResolvedCoverPaletteState(
+            bookID: "book-1",
+            source: source,
+            coverVersionKey: "remote:https://covers.example.com/book.jpg",
+            colorScheme: .light,
+            entry: .fallbackToBrand
         )
 
         #expect(AppPalette.resolved(for: .light, override: customLight) == customLight)
@@ -511,12 +540,72 @@ struct BookCoverPaletteExtractorTests {
                 colorScheme: .light
             ) == nil
         )
+        #expect(
+            BookCoverPaletteLogic.paletteOverride(
+                from: resolvedLight,
+                bookID: "book-1",
+                source: localSource,
+                colorScheme: .light
+            ) == nil
+        )
+        #expect(
+            BookCoverPaletteLogic.paletteOverride(
+                from: resolvedLight,
+                bookID: "book-1",
+                source: nil,
+                colorScheme: .light
+            ) == nil
+        )
+        #expect(
+            BookCoverPaletteLogic.paletteOverride(
+                from: fallbackState,
+                bookID: "book-1",
+                source: source,
+                colorScheme: .light
+            ) == nil
+        )
+
+        let request = BookCoverRequest(localPath: "", encryptedBlobID: "   ", remoteURL: remoteURL)
+        let equivalentRequest = BookCoverRequest(localPath: nil, encryptedBlobID: nil, remoteURL: remoteURL)
+        #expect(request == equivalentRequest)
+        let loaded = LoadedBookCover(
+            bookID: "book-1",
+            request: request,
+            source: source,
+            image: UIImage(),
+            loadedVersionKey: "remote:https://covers.example.com/book.jpg",
+            loadedGeneration: nil
+        )
+        #expect(BookCoverPaletteLogic.activeCover(loaded, bookID: "book-1", request: equivalentRequest) != nil)
+        #expect(
+            BookCoverPaletteLogic.activeCover(
+                loaded,
+                bookID: "book-1",
+                request: BookCoverRequest(localPath: nil, encryptedBlobID: nil, remoteURL: otherRemoteURL)
+            ) == nil
+        )
+        #expect(
+            BookCoverPaletteLogic.activeCover(
+                loaded,
+                bookID: "book-1",
+                request: BookCoverRequest(localPath: "/tmp/new.jpg", encryptedBlobID: nil, remoteURL: remoteURL)
+            ) == nil
+        )
+        #expect(
+            BookCoverPaletteLogic.activeCover(
+                loaded,
+                bookID: "book-1",
+                request: BookCoverRequest(localPath: nil, encryptedBlobID: "blob-new", remoteURL: remoteURL)
+            ) == nil
+        )
+        #expect(BookCoverPaletteLogic.activeCover(loaded, bookID: "book-2", request: request) == nil)
     }
 
-    @Test func paletteLogicHandlesFallbackUncacheableSourcesAndGenerationDrop() async throws {
+    @Test func paletteLogicHandlesCacheHitsMissingFilesStaleInputsAndGenerationDrop() async throws {
         let cache = BookCoverPaletteCache()
         let image = try makeTestImage { _ in (21, 122, 121, 255) }
         let remoteURL = try #require(URL(string: "https://covers.example.com/cover.jpg"))
+        let missingLocalPath = "/tmp/definitely-missing-cover-\(UUID().uuidString).jpg"
 
         #expect(
             await BookCoverPaletteLogic.resolvePalette(
@@ -525,7 +614,7 @@ struct BookCoverPaletteExtractorTests {
                 cgImage: image,
                 colorScheme: .light,
                 cache: cache
-            ) == nil
+            ) == .unavailable
         )
         #expect(
             await BookCoverPaletteLogic.resolvePalette(
@@ -534,22 +623,91 @@ struct BookCoverPaletteExtractorTests {
                 cgImage: image,
                 colorScheme: .light,
                 cache: cache
-            ) == nil
+            ) == .unavailable
         )
         #expect(cache.entry(bookID: "b1", coverVersionKey: "inline", colorScheme: .light) == nil)
         #expect(cache.entry(bookID: "b1", coverVersionKey: "none", colorScheme: .light) == nil)
 
-        // Fallback to brand entry returns nil override.
-        let fallbackState = try #require(
+        // Missing local and blank-blob encrypted sources return .unavailable without calling extract.
+        let missingExtractCalls = Mutex(0)
+        #expect(
             await BookCoverPaletteLogic.resolvePalette(
-                bookID: "mono",
-                source: .remote(url: remoteURL),
+                bookID: "missing",
+                source: .local(path: missingLocalPath),
                 cgImage: image,
                 colorScheme: .light,
                 cache: cache,
-                extract: { _, _ in nil }
-            )
+                extract: { _, _ in
+                    missingExtractCalls.withLock { $0 += 1 }
+                    return AppPalette.light
+                }
+            ) == .unavailable
         )
+        #expect(
+            await BookCoverPaletteLogic.resolvePalette(
+                bookID: "missing-blob",
+                source: .encryptedBlob(blobID: "   ", localPath: missingLocalPath),
+                cgImage: image,
+                colorScheme: .light,
+                cache: cache,
+                extract: { _, _ in
+                    missingExtractCalls.withLock { $0 += 1 }
+                    return AppPalette.light
+                }
+            ) == .unavailable
+        )
+        #expect(missingExtractCalls.withLock { $0 } == 0)
+
+        // Cache miss stores .resolved(palette) and subsequent cache hit reuses it with cgImage == nil.
+        let resolvedOutcome = await BookCoverPaletteLogic.resolvePalette(
+            bookID: "cached",
+            source: .remote(url: remoteURL),
+            cgImage: image,
+            colorScheme: .light,
+            cache: cache,
+            extract: { _, _ in AppPalette.light }
+        )
+        guard case let .resolved(resolvedState) = resolvedOutcome else {
+            Issue.record("Expected resolved palette outcome, got \(resolvedOutcome)")
+            return
+        }
+        #expect(resolvedState.entry == .resolved(AppPalette.light))
+        #expect(
+            cache.entry(
+                bookID: "cached",
+                coverVersionKey: "remote:https://covers.example.com/cover.jpg",
+                colorScheme: .light
+            ) == .resolved(AppPalette.light)
+        )
+
+        let cacheHitExtractCalls = Mutex(0)
+        let cacheHitOutcome = await BookCoverPaletteLogic.resolvePalette(
+            bookID: "cached",
+            source: .remote(url: remoteURL),
+            cgImage: nil,
+            colorScheme: .light,
+            cache: cache,
+            extract: { _, _ in
+                cacheHitExtractCalls.withLock { $0 += 1 }
+                return AppPalette.dark
+            }
+        )
+        #expect(cacheHitOutcome == .resolved(resolvedState))
+        #expect(cacheHitExtractCalls.withLock { $0 } == 0)
+
+        // Fallback to brand entry returns nil override.
+        let fallbackOutcome = await BookCoverPaletteLogic.resolvePalette(
+            bookID: "mono",
+            source: .remote(url: remoteURL),
+            cgImage: image,
+            colorScheme: .light,
+            cache: cache,
+            extract: { _, _ in nil }
+        )
+        guard case let .resolved(fallbackState) = fallbackOutcome else {
+            Issue.record("Expected fallback resolved outcome, got \(fallbackOutcome)")
+            return
+        }
         #expect(fallbackState.entry == .fallbackToBrand)
         #expect(
             BookCoverPaletteLogic.paletteOverride(
@@ -560,8 +718,33 @@ struct BookCoverPaletteExtractorTests {
             ) == nil
         )
 
-        // Generation change during extraction drops the stale write and returns nil.
-        let staleResult = await BookCoverPaletteLogic.resolvePalette(
+        // Mismatched loadedVersionKey or expectedGeneration returns .staleCoverNeedsReload without caching.
+        let staleVersionOutcome = await BookCoverPaletteLogic.resolvePalette(
+            bookID: "stale-ver",
+            source: .remote(url: remoteURL),
+            cgImage: image,
+            colorScheme: .light,
+            cache: cache,
+            loadedVersionKey: "remote:https://covers.example.com/different.jpg",
+            extract: { _, _ in AppPalette.light }
+        )
+        #expect(staleVersionOutcome == .staleCoverNeedsReload)
+
+        let preToken = cache.generationToken(forBookID: "stale-gen")
+        cache.invalidate(bookID: "stale-gen")
+        let staleGenOutcome = await BookCoverPaletteLogic.resolvePalette(
+            bookID: "stale-gen",
+            source: .remote(url: remoteURL),
+            cgImage: image,
+            colorScheme: .light,
+            cache: cache,
+            expectedGeneration: preToken,
+            extract: { _, _ in AppPalette.light }
+        )
+        #expect(staleGenOutcome == .staleCoverNeedsReload)
+
+        // Generation change during extraction drops the stale write and returns .staleCoverNeedsReload.
+        let staleOutcome = await BookCoverPaletteLogic.resolvePalette(
             bookID: "stale",
             source: .remote(url: remoteURL),
             cgImage: image,
@@ -572,7 +755,7 @@ struct BookCoverPaletteExtractorTests {
                 return AppPalette.dark
             }
         )
-        #expect(staleResult == nil)
+        #expect(staleOutcome == .staleCoverNeedsReload)
         #expect(
             cache.entry(
                 bookID: "stale",
@@ -584,25 +767,50 @@ struct BookCoverPaletteExtractorTests {
 
     private func expectRoundedContrast(
         accent: RGBColor,
+        accentText: RGBColor,
         buttonBackground: RGBColor,
         buttonPressed: RGBColor,
         onAccent: RGBColor,
         badgeBackground: RGBColor,
         badgeForeground: RGBColor,
-        canvas: RGBColor
+        canvas: RGBColor,
+        surface: RGBColor,
+        sourceLocation: SourceLocation = #_sourceLocation
     ) throws {
-        let roundedCanvas = try rgbFromHex(canvas.roundedTo8Bit.hexString)
-        let roundedAccent = try rgbFromHex(accent.hexString)
-        let roundedButton = try rgbFromHex(buttonBackground.hexString)
-        let roundedPressed = try rgbFromHex(buttonPressed.hexString)
-        let roundedOnAccent = try rgbFromHex(onAccent.hexString)
-        let roundedBadgeBg = try rgbFromHex(badgeBackground.hexString)
-        let roundedBadgeFg = try rgbFromHex(badgeForeground.hexString)
+        let roundedCanvas = try rgbFromHex(canvas.roundedTo8Bit.hexString, sourceLocation: sourceLocation)
+        let roundedSurface = try rgbFromHex(surface.roundedTo8Bit.hexString, sourceLocation: sourceLocation)
+        let roundedAccent = try rgbFromHex(accent.hexString, sourceLocation: sourceLocation)
+        let roundedAccentText = try rgbFromHex(accentText.hexString, sourceLocation: sourceLocation)
+        let roundedButton = try rgbFromHex(buttonBackground.hexString, sourceLocation: sourceLocation)
+        let roundedPressed = try rgbFromHex(buttonPressed.hexString, sourceLocation: sourceLocation)
+        let roundedOnAccent = try rgbFromHex(onAccent.hexString, sourceLocation: sourceLocation)
+        let roundedBadgeBg = try rgbFromHex(badgeBackground.hexString, sourceLocation: sourceLocation)
+        let roundedBadgeFg = try rgbFromHex(badgeForeground.hexString, sourceLocation: sourceLocation)
 
-        #expect(BookCoverPaletteExtractor.contrastRatio(roundedAccent, roundedCanvas) >= 3.0)
-        #expect(BookCoverPaletteExtractor.contrastRatio(roundedButton, roundedOnAccent) >= 4.7)
-        #expect(BookCoverPaletteExtractor.contrastRatio(roundedPressed, roundedOnAccent) >= 4.7)
-        #expect(BookCoverPaletteExtractor.contrastRatio(roundedBadgeFg, roundedBadgeBg) >= 4.5)
+        #expect(
+            BookCoverPaletteExtractor.contrastRatio(roundedAccent, roundedCanvas) >= 3.0,
+            sourceLocation: sourceLocation
+        )
+        #expect(
+            BookCoverPaletteExtractor.contrastRatio(roundedAccentText, roundedCanvas) >= 4.5,
+            sourceLocation: sourceLocation
+        )
+        #expect(
+            BookCoverPaletteExtractor.contrastRatio(roundedAccentText, roundedSurface) >= 4.5,
+            sourceLocation: sourceLocation
+        )
+        #expect(
+            BookCoverPaletteExtractor.contrastRatio(roundedButton, roundedOnAccent) >= 4.7,
+            sourceLocation: sourceLocation
+        )
+        #expect(
+            BookCoverPaletteExtractor.contrastRatio(roundedPressed, roundedOnAccent) >= 4.7,
+            sourceLocation: sourceLocation
+        )
+        #expect(
+            BookCoverPaletteExtractor.contrastRatio(roundedBadgeFg, roundedBadgeBg) >= 4.5,
+            sourceLocation: sourceLocation
+        )
     }
 
     private func makeTestImage(
@@ -673,9 +881,9 @@ struct BookCoverPaletteExtractorTests {
         return RGBColor(r: Double(resolved.red), g: Double(resolved.green), b: Double(resolved.blue))
     }
 
-    private func rgbFromHex(_ hex: String) throws -> RGBColor {
+    private func rgbFromHex(_ hex: String, sourceLocation: SourceLocation = #_sourceLocation) throws -> RGBColor {
         let stripped = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
-        let value = try #require(UInt32(stripped, radix: 16))
+        let value = try #require(UInt32(stripped, radix: 16), sourceLocation: sourceLocation)
         return RGBColor(hex: value)
     }
 }

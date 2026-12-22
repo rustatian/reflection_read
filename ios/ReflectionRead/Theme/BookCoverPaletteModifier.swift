@@ -1,12 +1,27 @@
 import CoreGraphics
 import Foundation
 import SwiftUI
-import UIKit
+
+struct BookCoverRequest: Equatable, Sendable {
+    let localPath: String?
+    let encryptedBlobID: String?
+    let remoteURL: URL?
+
+    init(localPath: String?, encryptedBlobID: String?, remoteURL: URL?) {
+        self.localPath = localPath?.isEmpty == true ? nil : localPath
+        let trimmedBlobID = encryptedBlobID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.encryptedBlobID = trimmedBlobID?.isEmpty == true ? nil : trimmedBlobID
+        self.remoteURL = remoteURL
+    }
+}
 
 struct LoadedBookCover {
     let bookID: String
+    let request: BookCoverRequest
     let source: LoadedCoverSource
     let image: UIImage
+    let loadedVersionKey: String?
+    let loadedGeneration: BookCoverPaletteCache.GenerationToken?
 }
 
 struct ResolvedCoverPaletteState: Equatable {
@@ -17,6 +32,12 @@ struct ResolvedCoverPaletteState: Equatable {
     let entry: BookCoverPaletteCache.CacheEntry
 }
 
+enum PaletteResolutionOutcome: Equatable {
+    case resolved(ResolvedCoverPaletteState)
+    case staleCoverNeedsReload
+    case unavailable
+}
+
 enum BookCoverPaletteLogic {
     static func isCacheable(source: LoadedCoverSource) -> Bool {
         switch source {
@@ -25,6 +46,17 @@ enum BookCoverPaletteLogic {
         case .inline, .none:
             false
         }
+    }
+
+    static func activeCover(
+        _ cover: LoadedBookCover?,
+        bookID: String,
+        request: BookCoverRequest
+    ) -> LoadedBookCover? {
+        guard let cover, cover.bookID == bookID, cover.request == request else {
+            return nil
+        }
+        return cover
     }
 
     static func paletteOverride(
@@ -52,47 +84,76 @@ enum BookCoverPaletteLogic {
         cgImage: CGImage?,
         colorScheme: ColorScheme,
         cache: BookCoverPaletteCache,
+        loadedVersionKey: String? = nil,
+        expectedGeneration: BookCoverPaletteCache.GenerationToken? = nil,
         extract: @Sendable (CGImage, ColorScheme) -> AppPalette? = BookCoverPaletteExtractor.extractPalette(
             from:colorScheme:
         )
-    ) async -> ResolvedCoverPaletteState? {
+    ) async -> PaletteResolutionOutcome {
         guard isCacheable(source: source) else {
-            return nil
+            return .unavailable
         }
-        let versionKey = cache.coverVersionKey(for: source)
-        guard !Task.isCancelled else { return nil }
-        if case .local = source, versionKey.hasSuffix(":missing") {
-            return nil
+        let currentVersionKey = cache.coverVersionKey(for: source)
+        guard !Task.isCancelled else { return .unavailable }
+        switch source {
+        case .local, .encryptedBlob:
+            if currentVersionKey.hasSuffix(":missing") {
+                return .unavailable
+            }
+            if loadedVersionKey == nil || loadedVersionKey != currentVersionKey {
+                return .staleCoverNeedsReload
+            }
+        case .remote:
+            if let loadedVersionKey, loadedVersionKey != currentVersionKey {
+                return .staleCoverNeedsReload
+            }
+        case .inline, .none:
+            return .unavailable
         }
-        let lookup = cache.lookup(bookID: bookID, coverVersionKey: versionKey, colorScheme: colorScheme)
+        let lookup = cache.lookup(bookID: bookID, coverVersionKey: currentVersionKey, colorScheme: colorScheme)
+        if let expectedGeneration, lookup.generation != expectedGeneration {
+            return .staleCoverNeedsReload
+        }
         if let cached = lookup.entry {
-            return ResolvedCoverPaletteState(
-                bookID: bookID,
-                source: source,
-                coverVersionKey: versionKey,
-                colorScheme: colorScheme,
-                entry: cached
+            return .resolved(
+                ResolvedCoverPaletteState(
+                    bookID: bookID,
+                    source: source,
+                    coverVersionKey: currentVersionKey,
+                    colorScheme: colorScheme,
+                    entry: cached
+                )
             )
         }
-        guard !Task.isCancelled, let cgImage else { return nil }
+        guard !Task.isCancelled, let cgImage else { return .unavailable }
         let extracted = extract(cgImage, colorScheme)
-        guard !Task.isCancelled else { return nil }
+        guard !Task.isCancelled else { return .unavailable }
+        switch source {
+        case .local, .encryptedBlob:
+            if cache.coverVersionKey(for: source) != currentVersionKey {
+                return .staleCoverNeedsReload
+            }
+        case .remote, .inline, .none:
+            break
+        }
         let stored = cache.store(
             extracted,
             bookID: bookID,
-            coverVersionKey: versionKey,
+            coverVersionKey: currentVersionKey,
             colorScheme: colorScheme,
-            expectedGeneration: lookup.generation
+            expectedGeneration: expectedGeneration ?? lookup.generation
         )
-        guard stored else { return nil }
+        guard stored else { return .staleCoverNeedsReload }
         let entry: BookCoverPaletteCache.CacheEntry =
             extracted.map(BookCoverPaletteCache.CacheEntry.resolved) ?? .fallbackToBrand
-        return ResolvedCoverPaletteState(
-            bookID: bookID,
-            source: source,
-            coverVersionKey: versionKey,
-            colorScheme: colorScheme,
-            entry: entry
+        return .resolved(
+            ResolvedCoverPaletteState(
+                bookID: bookID,
+                source: source,
+                coverVersionKey: currentVersionKey,
+                colorScheme: colorScheme,
+                entry: entry
+            )
         )
     }
 }
@@ -104,6 +165,8 @@ struct BookCoverPaletteModifier: ViewModifier {
     let loadedCover: LoadedBookCover?
     @Binding var resolvedState: ResolvedCoverPaletteState?
     var cache: BookCoverPaletteCache = .shared
+    var onPaletteResolved: (() -> Void)? = nil
+    var onStaleCoverDetected: ((LoadedBookCover) -> Void)? = nil
 
     private struct TaskKey: Equatable {
         let bookID: String
@@ -132,24 +195,30 @@ struct BookCoverPaletteModifier: ViewModifier {
         content
             .environment(\.bookPaletteOverride, override)
             .task(id: taskKey) {
-                guard let taskKey,
-                    let loadedCover,
-                    loadedCover.bookID == taskKey.bookID,
-                    loadedCover.source == taskKey.source,
-                    ObjectIdentifier(loadedCover.image) == taskKey.imageID
-                else {
+                guard let taskKey, let loadedCover else {
                     resolvedState = nil
                     return
                 }
-                let resolved = await BookCoverPaletteLogic.resolvePalette(
+                let outcome = await BookCoverPaletteLogic.resolvePalette(
                     bookID: taskKey.bookID,
                     source: taskKey.source,
                     cgImage: loadedCover.image.cgImage,
                     colorScheme: taskKey.colorScheme,
-                    cache: cache
+                    cache: cache,
+                    loadedVersionKey: loadedCover.loadedVersionKey,
+                    expectedGeneration: loadedCover.loadedGeneration
                 )
                 guard !Task.isCancelled else { return }
-                resolvedState = resolved
+                switch outcome {
+                case let .resolved(state):
+                    resolvedState = state
+                    onPaletteResolved?()
+                case .staleCoverNeedsReload:
+                    resolvedState = nil
+                    onStaleCoverDetected?(loadedCover)
+                case .unavailable:
+                    resolvedState = nil
+                }
             }
     }
 }

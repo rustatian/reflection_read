@@ -36,6 +36,7 @@ struct RGBColor: Sendable, Equatable {
 
 struct BookCoverAccentPalette: Sendable, Equatable {
     let accent: RGBColor
+    let accentText: RGBColor
     let buttonBackground: RGBColor
     let buttonPressed: RGBColor
     let onAccent: RGBColor
@@ -52,6 +53,7 @@ enum BookCoverPaletteExtractor: Sendable {
     static let maximumMinChannel = 222
     static let minimumCoverageFraction = 0.008
     static let minimumAccentContrast = 3.0
+    static let minimumTextAccentContrast = 4.5
     static let minimumButtonContrast = 4.7
     static let minimumBadgeContrast = 4.5
 
@@ -227,6 +229,18 @@ enum BookCoverPaletteExtractor: Sendable {
             toward: shiftTarget,
             minimumContrast: minimumAccentContrast
         )
+        let accentTextOnCanvas = adjustedForContrast(
+            accent,
+            against: roundedCanvas,
+            toward: shiftTarget,
+            minimumContrast: minimumTextAccentContrast
+        )
+        let accentText = adjustedForContrast(
+            accentTextOnCanvas,
+            against: roundedSurface,
+            toward: shiftTarget,
+            minimumContrast: minimumTextAccentContrast
+        )
         let buttonBackground = adjustedForContrast(
             accent,
             against: onAccent,
@@ -237,6 +251,7 @@ enum BookCoverPaletteExtractor: Sendable {
         let badge = deriveBadgeColors(accent: accent, surface: roundedSurface, colorScheme: colorScheme)
         return BookCoverAccentPalette(
             accent: accent,
+            accentText: accentText,
             buttonBackground: buttonBackground,
             buttonPressed: buttonPressed,
             onAccent: onAccent,

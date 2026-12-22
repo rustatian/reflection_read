@@ -9,87 +9,8 @@ import UIKit
 struct BookCoverPaletteCacheTests {
     private struct StubProtectionError: Error {}
 
-    struct KeyCase: Sendable, CustomTestStringConvertible {
-        let name: String
-        let blobID: String?
-        let localPath: String?
-        let remoteURL: URL?
-        let expected: String
-
-        var testDescription: String { name }
-    }
-
-    private static let keyCases: [KeyCase] = [
-        KeyCase(
-            name: "blob ID takes precedence over local path and remote URL",
-            blobID: "blob-123",
-            localPath: "/tmp/some-cover.jpg",
-            remoteURL: URL(string: "https://covers.example.com/book.jpg?sig=abc#frag"),
-            expected: "blob:blob-123"
-        ),
-        KeyCase(
-            name: "blob ID is trimmed",
-            blobID: "  blob-trimmed  ",
-            localPath: nil,
-            remoteURL: nil,
-            expected: "blob:blob-trimmed"
-        ),
-        KeyCase(
-            name: "whitespace-only blob ID falls back to remote URL without query or fragment",
-            blobID: "   ",
-            localPath: "",
-            remoteURL: URL(string: "https://covers.example.com/book.jpg?sig=rotated#top"),
-            expected: "remote:https://covers.example.com/book.jpg"
-        ),
-        KeyCase(
-            name: "missing local path takes precedence over non-nil remote URL",
-            blobID: nil,
-            localPath: "/tmp/nonexistent-cover.jpg",
-            remoteURL: URL(string: "https://covers.example.com/book.jpg"),
-            expected: "local:/tmp/nonexistent-cover.jpg:missing"
-        ),
-        KeyCase(
-            name: "all nil returns none",
-            blobID: nil,
-            localPath: nil,
-            remoteURL: nil,
-            expected: "none"
-        ),
-        KeyCase(
-            name: "empty strings return none",
-            blobID: "",
-            localPath: "",
-            remoteURL: nil,
-            expected: "none"
-        ),
-    ]
-
-    @Test(arguments: keyCases)
-    func coverVersionKeyPrecedenceAndNormalization(testCase: KeyCase) {
-        let cache = BookCoverPaletteCache()
-        let key = cache.coverVersionKey(
-            customCoverBlobID: testCase.blobID,
-            localPath: testCase.localPath,
-            remoteURL: testCase.remoteURL
-        )
-        #expect(key == testCase.expected)
-    }
-
     @Test
-    func coverVersionKeyStripsRotatingQueryAndFragment() throws {
-        let cache = BookCoverPaletteCache()
-        let first = try #require(URL(string: "https://storage.example.com/covers/42.jpg?Expires=100&Signature=a#p1"))
-        let second = try #require(URL(string: "https://storage.example.com/covers/42.jpg?Expires=200&Signature=b#p2"))
-
-        let firstKey = cache.coverVersionKey(customCoverBlobID: nil, localPath: nil, remoteURL: first)
-        let secondKey = cache.coverVersionKey(customCoverBlobID: nil, localPath: nil, remoteURL: second)
-
-        #expect(firstKey == "remote:https://storage.example.com/covers/42.jpg")
-        #expect(firstKey == secondKey)
-    }
-
-    @Test
-    func coverVersionKeyUsesExactTimestampBitsAndSeparatesLoadedSources() throws {
+    func coverVersionKeyHandlesLoadedCoverSources() throws {
         let cache = BookCoverPaletteCache()
         let tempDir = FileManager.default.temporaryDirectory
             .appending(path: "palette-cache-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -98,12 +19,33 @@ struct BookCoverPaletteCacheTests {
 
         let fileURL = tempDir.appending(path: "cover.jpg")
         let nonStandardizedPath = tempDir.appending(path: "nested/../cover.jpg").path
-        let remoteURL = try #require(URL(string: "https://covers.example.com/fallback.jpg?sig=1"))
+        let remoteFirst = try #require(
+            URL(string: "https://storage.example.com/covers/42.jpg?Expires=100&Signature=a#p1")
+        )
+        let remoteSecond = try #require(
+            URL(string: "https://storage.example.com/covers/42.jpg?Expires=200&Signature=b#p2")
+        )
 
-        let missingKey = cache.coverVersionKey(for: .local(path: nonStandardizedPath))
-        #expect(missingKey == "local:\(fileURL.standardized.path):missing")
         #expect(cache.coverVersionKey(for: .inline) == "inline")
         #expect(cache.coverVersionKey(for: .none) == "none")
+        #expect(cache.coverVersionKey(for: .local(path: "")) == "none")
+        #expect(
+            cache.coverVersionKey(for: .local(path: nonStandardizedPath))
+                == "local:\(fileURL.standardized.path):missing")
+        #expect(
+            cache.coverVersionKey(for: .encryptedBlob(blobID: "  blob-trimmed  ", localPath: nonStandardizedPath))
+                == "blob:blob-trimmed"
+        )
+        #expect(
+            cache.coverVersionKey(for: .encryptedBlob(blobID: "   ", localPath: nonStandardizedPath))
+                == "local:\(fileURL.standardized.path):missing"
+        )
+        #expect(cache.coverVersionKey(for: .encryptedBlob(blobID: "   ", localPath: "")) == "none")
+
+        let remoteFirstKey = cache.coverVersionKey(for: .remote(url: remoteFirst))
+        let remoteSecondKey = cache.coverVersionKey(for: .remote(url: remoteSecond))
+        #expect(remoteFirstKey == "remote:https://storage.example.com/covers/42.jpg")
+        #expect(remoteFirstKey == remoteSecondKey)
 
         let firstData = Data(repeating: 0xAA, count: 128)
         try firstData.write(to: fileURL)
@@ -111,20 +53,16 @@ struct BookCoverPaletteCacheTests {
         try FileManager.default.setAttributes([.modificationDate: firstMtime], ofItemAtPath: fileURL.path)
         let firstBits = (firstMtime.timeIntervalSince1970 + 0).bitPattern
 
-        let firstKey = cache.coverVersionKey(
-            customCoverBlobID: nil,
-            localPath: nonStandardizedPath,
-            remoteURL: remoteURL
+        let localFirstKey = cache.coverVersionKey(for: .local(path: nonStandardizedPath))
+        let blobFirstKey = cache.coverVersionKey(for: .encryptedBlob(blobID: "  blob-1  ", localPath: fileURL.path))
+        let blankBlobExistingFileKey = cache.coverVersionKey(
+            for: .encryptedBlob(blobID: "   ", localPath: nonStandardizedPath)
         )
-        #expect(firstKey == "local:\(fileURL.standardized.path):128:\(firstBits)")
-
-        // Remote fallback source keys separately from local or blob sources.
-        let remoteKey = cache.coverVersionKey(for: .remote(url: remoteURL))
-        let blobFirstKey = cache.coverVersionKey(for: .encryptedBlob(blobID: "blob-1", localPath: fileURL.path))
-        #expect(remoteKey == "remote:https://covers.example.com/fallback.jpg")
+        #expect(localFirstKey == "local:\(fileURL.standardized.path):128:\(firstBits)")
         #expect(blobFirstKey == "blob:blob-1:128:\(firstBits)")
-        #expect(remoteKey != firstKey)
-        #expect(remoteKey != blobFirstKey)
+        #expect(blankBlobExistingFileKey == localFirstKey)
+        #expect(remoteFirstKey != localFirstKey)
+        #expect(remoteFirstKey != blobFirstKey)
 
         // Overwrite with different content size at same mtime.
         let secondData = Data(repeating: 0xBB, count: 256)
@@ -213,46 +151,64 @@ struct BookCoverPaletteCacheTests {
     }
 
     @Test
-    func storeDropsStaleWriteWhenGenerationChanged() {
+    func storeScopesGenerationTokenPerBookAndWipe() {
         let cache = BookCoverPaletteCache()
-        let initial = cache.lookup(bookID: "book-gen", coverVersionKey: "blob:g1", colorScheme: .light)
-        #expect(initial.entry == nil)
+        let bookAInitial = cache.lookup(bookID: "book-a", coverVersionKey: "blob:a1", colorScheme: .light)
+        #expect(bookAInitial.entry == nil)
 
-        cache.invalidate(bookID: "book-gen")
-        let acceptedAfterInvalidate = cache.store(
+        // Invalidating book-b must not reject an in-flight write for book-a.
+        cache.invalidate(bookID: "book-b")
+        let acceptedAfterOtherBookInvalidate = cache.store(
             AppPalette.light,
-            bookID: "book-gen",
-            coverVersionKey: "blob:g1",
+            bookID: "book-a",
+            coverVersionKey: "blob:a1",
             colorScheme: .light,
-            expectedGeneration: initial.generation
+            expectedGeneration: bookAInitial.generation
         )
-        #expect(!acceptedAfterInvalidate)
-        #expect(cache.entry(bookID: "book-gen", coverVersionKey: "blob:g1", colorScheme: .light) == nil)
+        #expect(acceptedAfterOtherBookInvalidate)
+        #expect(
+            cache.entry(bookID: "book-a", coverVersionKey: "blob:a1", colorScheme: .light)
+                == .resolved(AppPalette.light)
+        )
 
-        let fresh = cache.lookup(bookID: "book-gen", coverVersionKey: "blob:g1", colorScheme: .light)
+        // Invalidating book-a rejects a stale write carrying the pre-invalidation token.
+        let bookAInFlight = cache.lookup(bookID: "book-a", coverVersionKey: "blob:a2", colorScheme: .light)
+        cache.invalidate(bookID: "book-a")
+        let acceptedAfterSameBookInvalidate = cache.store(
+            AppPalette.dark,
+            bookID: "book-a",
+            coverVersionKey: "blob:a2",
+            colorScheme: .light,
+            expectedGeneration: bookAInFlight.generation
+        )
+        #expect(acceptedAfterSameBookInvalidate == false)
+        #expect(cache.entry(bookID: "book-a", coverVersionKey: "blob:a2", colorScheme: .light) == nil)
+
+        let fresh = cache.lookup(bookID: "book-a", coverVersionKey: "blob:a2", colorScheme: .light)
         let acceptedFresh = cache.store(
             AppPalette.light,
-            bookID: "book-gen",
-            coverVersionKey: "blob:g1",
+            bookID: "book-a",
+            coverVersionKey: "blob:a2",
             colorScheme: .light,
             expectedGeneration: fresh.generation
         )
         #expect(acceptedFresh)
         #expect(
-            cache.entry(bookID: "book-gen", coverVersionKey: "blob:g1", colorScheme: .light)
+            cache.entry(bookID: "book-a", coverVersionKey: "blob:a2", colorScheme: .light)
                 == .resolved(AppPalette.light)
         )
 
+        // removeAll invalidates every book token.
         cache.removeAll()
         let acceptedAfterRemoveAll = cache.store(
             AppPalette.dark,
-            bookID: "book-gen",
-            coverVersionKey: "blob:g1",
+            bookID: "book-a",
+            coverVersionKey: "blob:a2",
             colorScheme: .light,
             expectedGeneration: fresh.generation
         )
-        #expect(!acceptedAfterRemoveAll)
-        #expect(cache.entry(bookID: "book-gen", coverVersionKey: "blob:g1", colorScheme: .light) == nil)
+        #expect(acceptedAfterRemoveAll == false)
+        #expect(cache.entry(bookID: "book-a", coverVersionKey: "blob:a2", colorScheme: .light) == nil)
     }
 
     @Test
@@ -271,27 +227,43 @@ struct BookCoverPaletteCacheTests {
         }
         #expect(cache.entry(bookID: "book-0", coverVersionKey: "none", colorScheme: .light) == .fallbackToBrand)
 
-        // Updating an existing entry must not evict another entry or duplicate insertion order.
-        cache.store(AppPalette.dark, bookID: "book-0", coverVersionKey: "none", colorScheme: .light)
+        // Evicting a full queue removes a fallbackToBrand entry at the front while keeping the next resolved entry.
+        cache.store(AppPalette.dark, bookID: "book-evict-fallback", coverVersionKey: "none", colorScheme: .light)
+        #expect(cache.entry(bookID: "book-0", coverVersionKey: "none", colorScheme: .light) == nil)
         #expect(
-            cache.entry(bookID: "book-0", coverVersionKey: "none", colorScheme: .light) == .resolved(AppPalette.dark))
+            cache.entry(bookID: "book-1", coverVersionKey: "none", colorScheme: .light)
+                == .resolved(AppPalette.light)
+        )
         #expect(
-            cache.entry(bookID: "book-1", coverVersionKey: "none", colorScheme: .light) == .resolved(AppPalette.light))
+            cache.entry(bookID: "book-evict-fallback", coverVersionKey: "none", colorScheme: .light)
+                == .resolved(AppPalette.dark)
+        )
 
-        // Invalidating book-0 and re-inserting it moves it to the back of FIFO order.
-        cache.invalidate(bookID: "book-0")
-        cache.store(nil, bookID: "book-0", coverVersionKey: "none", colorScheme: .light)
-        cache.store(AppPalette.light, bookID: "book-\(limit)", coverVersionKey: "none", colorScheme: .light)
-        #expect(cache.entry(bookID: "book-1", coverVersionKey: "none", colorScheme: .light) == nil)
-        #expect(cache.entry(bookID: "book-0", coverVersionKey: "none", colorScheme: .light) == .fallbackToBrand)
+        // Updating an existing entry must not evict another entry or duplicate insertion order.
+        cache.store(AppPalette.dark, bookID: "book-1", coverVersionKey: "none", colorScheme: .light)
         #expect(
-            cache.entry(bookID: "book-2", coverVersionKey: "none", colorScheme: .light) == .resolved(AppPalette.light))
+            cache.entry(bookID: "book-1", coverVersionKey: "none", colorScheme: .light) == .resolved(AppPalette.dark)
+        )
+        #expect(
+            cache.entry(bookID: "book-2", coverVersionKey: "none", colorScheme: .light) == .resolved(AppPalette.light)
+        )
+
+        // Invalidating book-1 and re-inserting it moves it to the back of FIFO order.
+        cache.invalidate(bookID: "book-1")
+        cache.store(nil, bookID: "book-1", coverVersionKey: "none", colorScheme: .light)
+        cache.store(AppPalette.light, bookID: "book-\(limit)", coverVersionKey: "none", colorScheme: .light)
+        #expect(cache.entry(bookID: "book-2", coverVersionKey: "none", colorScheme: .light) == nil)
+        #expect(cache.entry(bookID: "book-1", coverVersionKey: "none", colorScheme: .light) == .fallbackToBrand)
+        #expect(
+            cache.entry(bookID: "book-3", coverVersionKey: "none", colorScheme: .light) == .resolved(AppPalette.light)
+        )
 
         // Invalidating leaves room for one entry without evicting live entries early.
-        cache.invalidate(bookID: "book-2")
+        cache.invalidate(bookID: "book-3")
         cache.store(AppPalette.light, bookID: "book-extra", coverVersionKey: "none", colorScheme: .light)
         #expect(
-            cache.entry(bookID: "book-3", coverVersionKey: "none", colorScheme: .light) == .resolved(AppPalette.light))
+            cache.entry(bookID: "book-4", coverVersionKey: "none", colorScheme: .light) == .resolved(AppPalette.light)
+        )
         #expect(
             cache.entry(bookID: "book-extra", coverVersionKey: "none", colorScheme: .light)
                 == .resolved(AppPalette.light)
@@ -342,8 +314,49 @@ struct BookCoverPaletteCacheTests {
                 }
             }
         }
+
+        for bookIndex in 0..<24 {
+            for keyIndex in 0..<4 {
+                for scheme in [ColorScheme.light, ColorScheme.dark] {
+                    let entry = cache.entry(
+                        bookID: "book-\(bookIndex)",
+                        coverVersionKey: "remote:\(keyIndex)",
+                        colorScheme: scheme
+                    )
+                    let isValidState =
+                        entry == nil || entry == .fallbackToBrand || entry == .resolved(AppPalette.light)
+                    #expect(isValidState)
+                }
+            }
+        }
+
         cache.removeAll()
-        #expect(cache.entry(bookID: "book-0", coverVersionKey: "remote:0", colorScheme: .light) == nil)
+        for bookIndex in 0..<24 {
+            for keyIndex in 0..<4 {
+                for scheme in [ColorScheme.light, ColorScheme.dark] {
+                    #expect(
+                        cache.entry(
+                            bookID: "book-\(bookIndex)",
+                            coverVersionKey: "remote:\(keyIndex)",
+                            colorScheme: scheme
+                        ) == nil
+                    )
+                }
+            }
+        }
+
+        let limit = BookCoverPaletteCache.maxEntries
+        for index in 0..<limit {
+            cache.store(AppPalette.light, bookID: "post-\(index)", coverVersionKey: "none", colorScheme: .light)
+        }
+        #expect(
+            cache.entry(bookID: "post-0", coverVersionKey: "none", colorScheme: .light)
+                == .resolved(AppPalette.light)
+        )
+        #expect(
+            cache.entry(bookID: "post-\(limit - 1)", coverVersionKey: "none", colorScheme: .light)
+                == .resolved(AppPalette.light)
+        )
     }
 
     @Test
@@ -366,15 +379,20 @@ struct BookCoverPaletteCacheTests {
                 == .resolved(AppPalette.dark)
         )
 
-        // Populate memory and palette caches, then fail file protection after write succeeds.
-        _ = try #require(await store.loadOrFetchCoverImage(localPath: savedURL.path, remoteURL: nil, maxPixelSize: 162))
-        paletteCache.store(AppPalette.light, bookID: "book-a", coverVersionKey: "blob:a", colorScheme: .light)
-
+        // Warm failingStore's own memory cache and the shared palette cache, then fail file protection after write.
         let failingStore = BookCoverFileStore(
             baseDirectory: tempDir,
             paletteCache: paletteCache,
             applyFileProtection: { _ in throw StubProtectionError() }
         )
+        _ = try #require(
+            await failingStore.loadOrFetchCoverImage(localPath: savedURL.path, remoteURL: nil, maxPixelSize: 162)
+        )
+        _ = try #require(
+            failingStore.cachedCoverImage(localPath: savedURL.path, remoteURL: nil, maxPixelSize: 162)
+        )
+        paletteCache.store(AppPalette.light, bookID: "book-a", coverVersionKey: "blob:a", colorScheme: .light)
+
         #expect(throws: StubProtectionError.self) {
             try failingStore.saveCustomCover(bookID: "book-a", jpegData: jpegData)
         }
@@ -390,6 +408,46 @@ struct BookCoverPaletteCacheTests {
     }
 
     @Test
+    func resolvePaletteRejectsOldCoverPixelsAfterSamePathOverwrite() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "palette-race-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paletteCache = BookCoverPaletteCache()
+        let store = BookCoverFileStore(baseDirectory: tempDir, paletteCache: paletteCache)
+        let redJPEG = try TestImageHelpers.makeSolidJPEGData(width: 200, height: 300, color: .red)
+        let blueJPEG = try TestImageHelpers.makeSolidJPEGData(width: 240, height: 360, color: .blue)
+
+        let fileURL = try store.saveCustomCover(bookID: "book-race", jpegData: redJPEG)
+        let loadGeneration = paletteCache.generationToken(forBookID: "book-race")
+        let loadedAsset = try #require(
+            await store.loadOrFetchCoverAsset(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 162)
+        )
+        let loadedVersionKey = BookCoverPaletteCache.coverVersionKey(
+            for: .local(path: fileURL.path),
+            fileStamp: loadedAsset.fileStamp
+        )
+
+        _ = try store.saveCustomCover(bookID: "book-race", jpegData: blueJPEG)
+        let newVersionKey = paletteCache.coverVersionKey(for: .local(path: fileURL.path))
+        #expect(newVersionKey != loadedVersionKey)
+
+        let outcome = await BookCoverPaletteLogic.resolvePalette(
+            bookID: "book-race",
+            source: .local(path: fileURL.path),
+            cgImage: loadedAsset.image.cgImage,
+            colorScheme: .light,
+            cache: paletteCache,
+            loadedVersionKey: loadedVersionKey,
+            expectedGeneration: loadGeneration
+        )
+        #expect(outcome == .staleCoverNeedsReload)
+        #expect(
+            paletteCache.entry(bookID: "book-race", coverVersionKey: newVersionKey, colorScheme: .light) == nil
+        )
+    }
+
+    @Test
     func coverImageLoadReporterDeduplicatesAndReportsKeyImageAndSourceChanges() throws {
         var reporter = CoverImageLoadReporter<String>()
         let firstImage = try #require(UIImage(systemName: "book"))
@@ -400,7 +458,7 @@ struct BookCoverPaletteCacheTests {
         let initialReport = reporter.shouldReport(image: firstImage, source: remoteA, for: "key-1")
         #expect(initialReport)
         let duplicateReport = reporter.shouldReport(image: firstImage, source: remoteA, for: "key-1")
-        #expect(!duplicateReport)
+        #expect(duplicateReport == false)
         let sourceChangeReport = reporter.shouldReport(image: firstImage, source: localA, for: "key-1")
         #expect(sourceChangeReport)
         let imageChangeReport = reporter.shouldReport(image: secondImage, source: localA, for: "key-1")
@@ -408,7 +466,7 @@ struct BookCoverPaletteCacheTests {
         let firstNilReport = reporter.shouldReport(image: nil, source: .none, for: "key-1")
         #expect(firstNilReport)
         let duplicateNilReport = reporter.shouldReport(image: nil, source: .none, for: "key-1")
-        #expect(!duplicateNilReport)
+        #expect(duplicateNilReport == false)
         let keyChangeNilReport = reporter.shouldReport(image: nil, source: .none, for: "key-2")
         #expect(keyChangeNilReport)
     }

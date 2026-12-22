@@ -39,7 +39,7 @@ struct AskMyNotesComposerBar: View {
                     if canRetryLastQuestion, !isBusy {
                         Button("Try again", action: onRetry)
                             .font(AppTypography.footnote.weight(.semibold))
-                            .foregroundStyle(palette.accent)
+                            .foregroundStyle(palette.accentText)
                             .frame(minHeight: 44)
                             .contentShape(.rect)
                             .buttonStyle(.plain)
@@ -71,8 +71,9 @@ struct AskMyNotesComposerBar: View {
                 } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 16, weight: .semibold))
+                        .frame(width: 44, height: 44)
                 }
-                .buttonStyle(AccentCircleIconButtonStyle(palette: palette))
+                .buttonStyle(AccentCapsuleButtonStyle(horizontalPadding: 0, verticalPadding: 0, minHeight: 44))
                 .disabled(!canSend)
                 .accessibilityLabel("Send question")
             }
@@ -80,26 +81,5 @@ struct AskMyNotesComposerBar: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
         .background(palette.canvas)
-    }
-}
-
-private struct AccentCircleIconButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    let palette: AppPalette
-
-    func makeBody(configuration: Configuration) -> some View {
-        let isPressed = configuration.isPressed && isEnabled
-        let colors = palette.buttonColors(isEnabled: isEnabled, isPressed: isPressed)
-
-        configuration.label
-            .foregroundStyle(colors.foreground)
-            .tint(colors.foreground)
-            .frame(width: 44, height: 44)
-            .background(colors.fill, in: Circle())
-            .contentShape(.circle)
-            .scaleEffect(isPressed && !reduceMotion ? 0.99 : 1.0)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isPressed)
     }
 }

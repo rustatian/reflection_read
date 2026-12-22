@@ -5,6 +5,11 @@ import Synchronization
 import UIKit
 import UniformTypeIdentifiers
 
+struct LoadedCoverAsset: Sendable {
+    let image: UIImage
+    let fileStamp: String?
+}
+
 struct BookCoverFileStore: Sendable {
     static let maxCoverBytes = 5 * 1024 * 1024
     static let shared = BookCoverFileStore()
@@ -80,17 +85,25 @@ struct BookCoverFileStore: Sendable {
         remoteURL: URL?,
         maxPixelSize: Int = 420
     ) -> UIImage? {
+        cachedCoverAsset(localPath: localPath, remoteURL: remoteURL, maxPixelSize: maxPixelSize)?.image
+    }
+
+    nonisolated func cachedCoverAsset(
+        localPath: String?,
+        remoteURL: URL?,
+        maxPixelSize: Int = 420
+    ) -> LoadedCoverAsset? {
         let boundedPixelSize = max(1, maxPixelSize)
         if let localPath, !localPath.isEmpty {
             let sourceKey = Self.localSourceKey(forPath: localPath)
-            if let image = memoryCache.image(forSourceKey: sourceKey, maxPixelSize: boundedPixelSize) {
-                return image
+            if let asset = memoryCache.asset(forSourceKey: sourceKey, maxPixelSize: boundedPixelSize) {
+                return asset
             }
         }
         if let remoteURL {
             let sourceKey = Self.remoteSourceKey(for: remoteURL)
-            if let image = memoryCache.image(forSourceKey: sourceKey, maxPixelSize: boundedPixelSize) {
-                return image
+            if let asset = memoryCache.asset(forSourceKey: sourceKey, maxPixelSize: boundedPixelSize) {
+                return asset
             }
         }
         return nil
@@ -145,23 +158,45 @@ struct BookCoverFileStore: Sendable {
         maxPixelSize: Int = 420,
         allowDownload: Bool = true
     ) async -> UIImage? {
+        await loadOrFetchCoverAsset(
+            localPath: localPath,
+            remoteURL: remoteURL,
+            maxPixelSize: maxPixelSize,
+            allowDownload: allowDownload
+        )?.image
+    }
+
+    nonisolated func loadOrFetchCoverAsset(
+        localPath: String?,
+        remoteURL: URL?,
+        maxPixelSize: Int = 420,
+        allowDownload: Bool = true
+    ) async -> LoadedCoverAsset? {
         let boundedPixelSize = max(1, maxPixelSize)
 
         if let localPath, !localPath.isEmpty {
             let localKey = Self.localSourceKey(forPath: localPath)
-            if let cached = memoryCache.image(forSourceKey: localKey, maxPixelSize: boundedPixelSize) {
+            if let cached = memoryCache.asset(forSourceKey: localKey, maxPixelSize: boundedPixelSize) {
                 return cached
             }
             let localURL = URL(fileURLWithPath: localPath)
-            if let image = Self.decodeThumbnail(at: localURL, maxPixelSize: boundedPixelSize) {
-                memoryCache.insert(image, forSourceKey: localKey, maxPixelSize: boundedPixelSize)
-                return image
+            for _ in 0..<2 {
+                let stampBefore = BookCoverPaletteCache.localFileStamp(forPath: localURL.path)
+                guard let image = Self.decodeThumbnail(at: localURL, maxPixelSize: boundedPixelSize) else {
+                    break
+                }
+                let stampAfter = BookCoverPaletteCache.localFileStamp(forPath: localURL.path)
+                if let stampBefore, stampBefore == stampAfter {
+                    let asset = LoadedCoverAsset(image: image, fileStamp: stampBefore)
+                    memoryCache.insert(asset, forSourceKey: localKey, maxPixelSize: boundedPixelSize)
+                    return asset
+                }
             }
         }
 
         guard !Task.isCancelled, let remoteURL else { return nil }
         let remoteKey = Self.remoteSourceKey(for: remoteURL)
-        if let cached = memoryCache.image(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize) {
+        if let cached = memoryCache.asset(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize) {
             return cached
         }
 
@@ -169,8 +204,9 @@ struct BookCoverFileStore: Sendable {
         if let cachedURL,
             let image = Self.decodeThumbnail(at: cachedURL, maxPixelSize: boundedPixelSize)
         {
-            memoryCache.insert(image, forSourceKey: remoteKey, maxPixelSize: boundedPixelSize)
-            return image
+            let asset = LoadedCoverAsset(image: image, fileStamp: nil)
+            memoryCache.insert(asset, forSourceKey: remoteKey, maxPixelSize: boundedPixelSize)
+            return asset
         }
 
         guard allowDownload, !Task.isCancelled else { return nil }
@@ -186,14 +222,15 @@ struct BookCoverFileStore: Sendable {
         }
 
         guard !Task.isCancelled else { return nil }
-        if let cached = memoryCache.image(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize) {
+        if let cached = memoryCache.asset(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize) {
             return cached
         }
         guard let image = Self.decodeThumbnail(from: data, maxPixelSize: boundedPixelSize) else {
             return nil
         }
-        memoryCache.insert(image, forSourceKey: remoteKey, maxPixelSize: boundedPixelSize)
-        return image
+        let asset = LoadedCoverAsset(image: image, fileStamp: nil)
+        memoryCache.insert(asset, forSourceKey: remoteKey, maxPixelSize: boundedPixelSize)
+        return asset
     }
 
     nonisolated static func decodeThumbnail(from data: Data, maxPixelSize: Int = 420) -> UIImage? {
@@ -314,6 +351,14 @@ struct BookCoverFileStore: Sendable {
     }
 }
 
+private final class CachedCoverEntry: @unchecked Sendable {
+    let asset: LoadedCoverAsset
+
+    init(asset: LoadedCoverAsset) {
+        self.asset = asset
+    }
+}
+
 private final class CoverImageMemoryCache: @unchecked Sendable {
     private struct State: Sendable {
         var keysBySource: [String: Set<String>] = [:]
@@ -322,26 +367,26 @@ private final class CoverImageMemoryCache: @unchecked Sendable {
 
     private static let maxTrackedSources = 512
 
-    private let cache: NSCache<NSString, UIImage>
+    private let cache: NSCache<NSString, CachedCoverEntry>
     private let state = Mutex(State())
 
     init() {
-        let cache = NSCache<NSString, UIImage>()
+        let cache = NSCache<NSString, CachedCoverEntry>()
         cache.countLimit = 256
         cache.totalCostLimit = 48 * 1024 * 1024
         self.cache = cache
     }
 
-    func image(forSourceKey sourceKey: String, maxPixelSize: Int) -> UIImage? {
+    func asset(forSourceKey sourceKey: String, maxPixelSize: Int) -> LoadedCoverAsset? {
         let key = Self.cacheKey(sourceKey: sourceKey, maxPixelSize: maxPixelSize) as NSString
         return state.withLock { _ in
-            cache.object(forKey: key)
+            cache.object(forKey: key)?.asset
         }
     }
 
-    func insert(_ image: UIImage, forSourceKey sourceKey: String, maxPixelSize: Int) {
+    func insert(_ asset: LoadedCoverAsset, forSourceKey sourceKey: String, maxPixelSize: Int) {
         let key = Self.cacheKey(sourceKey: sourceKey, maxPixelSize: maxPixelSize)
-        let cost = Self.decodedByteCost(for: image)
+        let cost = Self.decodedByteCost(for: asset.image)
         state.withLock { state in
             if state.keysBySource[sourceKey] == nil {
                 state.sourceInsertionOrder.append(sourceKey)
@@ -355,7 +400,7 @@ private final class CoverImageMemoryCache: @unchecked Sendable {
                 }
             }
             state.keysBySource[sourceKey, default: []].insert(key)
-            cache.setObject(image, forKey: key as NSString, cost: cost)
+            cache.setObject(CachedCoverEntry(asset: asset), forKey: key as NSString, cost: cost)
         }
     }
 

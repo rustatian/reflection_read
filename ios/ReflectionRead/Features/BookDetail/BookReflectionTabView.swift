@@ -231,7 +231,7 @@ struct BookReflectionTabView: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(palette.accent)
+                        .foregroundStyle(palette.reflectionActionIcon)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(.rect)
                 }
@@ -255,7 +255,9 @@ struct BookReflectionTabView: View {
                             } label: {
                                 Image(systemName: action.isCompleted ? "checkmark.square.fill" : "square")
                                     .font(.system(size: 19, weight: .medium))
-                                    .foregroundStyle(action.isCompleted ? palette.accent : palette.textSecondary)
+                                    .foregroundStyle(
+                                        action.isCompleted ? palette.reflectionActionIcon : palette.textSecondary
+                                    )
                                     .frame(minWidth: 44, minHeight: 44)
                                     .contentShape(.rect)
                             }
@@ -348,7 +350,7 @@ struct BookReflectionTabView: View {
                 systemImage: hasAIConsent ? "exclamationmark.triangle.fill" : "sparkles"
             )
             .font(AppTypography.cardTitle)
-            .foregroundStyle(hasAIConsent ? palette.destructive : palette.accent)
+            .foregroundStyle(hasAIConsent ? palette.destructive : palette.accentText)
             Text(
                 hasAIConsent
                     ? "The AI service could not generate your book reflection. Your notes stay saved on this device."
@@ -370,7 +372,7 @@ struct BookReflectionTabView: View {
             HStack(spacing: 8) {
                 Image(systemName: "sparkles")
                     .font(.headline)
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.reflectionStayIcon)
                     .accessibilityHidden(true)
 
                 Text("Structured AI Reflection")

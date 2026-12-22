@@ -172,7 +172,7 @@ struct BookNoteCardView: View {
                 if !isReadOnly && !hasAIConsent && note.transcriptionStatus != .ready {
                     Button("Enable AI transcription", systemImage: "sparkles", action: onRequestConsent)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(palette.accent)
+                        .foregroundStyle(palette.accentText)
                         .frame(minHeight: 44, alignment: .leading)
                         .contentShape(.rect)
                         .buttonStyle(.plain)
@@ -233,7 +233,7 @@ struct BookNoteCardView: View {
                         onUpgradeToPro(errorText)
                     }
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.accentText)
                     .frame(minHeight: 44, alignment: .leading)
                     .contentShape(.rect)
                     .buttonStyle(.plain)
