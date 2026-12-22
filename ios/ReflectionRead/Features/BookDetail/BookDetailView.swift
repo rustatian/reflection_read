@@ -35,9 +35,15 @@ private struct NoteHighlightRequest: Equatable {
     let token = UUID()
 }
 
-private struct LoadedCoverImage {
+private struct CoverSourceInputs: Equatable, Sendable {
     let bookID: String
-    let coverVersionKey: String
+    let customCoverBlobID: String?
+    let customCoverLocalPath: String?
+    let remoteURL: URL?
+}
+
+private struct LoadedCoverImage {
+    let sourceInputs: CoverSourceInputs
     let image: UIImage
 }
 
@@ -86,6 +92,8 @@ struct BookDetailView: View {
     @State private var retryingNoteIDs: Set<String> = []
     @State private var activeError: AppErrorPresentation?
     @State private var lastLoadedCover: LoadedCoverImage?
+    @State private var resolvedCoverSourceInputs: CoverSourceInputs
+    @State private var coverVersionKey: String
     @State private var paletteCacheRevision = 0
 
     init(
@@ -151,6 +159,20 @@ struct BookDetailView: View {
         self.onUpdateProgress = onUpdateProgress
         _selectedTab = State(initialValue: initialTab)
         _activeSheet = State(initialValue: initialSheet)
+        let initialCoverInputs = CoverSourceInputs(
+            bookID: book.id,
+            customCoverBlobID: book.customCoverBlobID,
+            customCoverLocalPath: book.customCoverLocalPath,
+            remoteURL: book.coverURL
+        )
+        _resolvedCoverSourceInputs = State(initialValue: initialCoverInputs)
+        _coverVersionKey = State(
+            initialValue: BookCoverPaletteCache.shared.coverVersionKey(
+                customCoverBlobID: initialCoverInputs.customCoverBlobID,
+                localPath: initialCoverInputs.customCoverLocalPath,
+                remoteURL: initialCoverInputs.remoteURL
+            )
+        )
 
         let targetBookID = book.id
         _bookNotes = Query(
@@ -191,10 +213,11 @@ struct BookDetailView: View {
         return bookNotes.filter { selectedFilter.matches($0, now: now) }
     }
 
-    private var currentCoverVersionKey: String {
-        BookCoverPaletteCache.shared.coverVersionKey(
+    private var coverSourceInputs: CoverSourceInputs {
+        CoverSourceInputs(
+            bookID: book.id,
             customCoverBlobID: book.customCoverBlobID,
-            localPath: book.customCoverLocalPath,
+            customCoverLocalPath: book.customCoverLocalPath,
             remoteURL: book.coverURL
         )
     }
@@ -227,54 +250,59 @@ struct BookDetailView: View {
         return palette
     }
 
-    private func paletteExtractionRequest(for versionKey: String) -> PaletteExtractionRequest? {
-        guard
+    private func paletteExtractionRequest(
+        for sourceInputs: CoverSourceInputs,
+        versionKey: String
+    ) -> PaletteExtractionRequest? {
+        guard resolvedCoverSourceInputs == sourceInputs,
             BookCoverPaletteCache.shared.entry(
-                bookID: book.id,
+                bookID: sourceInputs.bookID,
                 coverVersionKey: versionKey,
                 colorScheme: colorScheme
             ) == nil,
             let lastLoadedCover,
-            lastLoadedCover.bookID == book.id,
-            lastLoadedCover.coverVersionKey == versionKey,
+            lastLoadedCover.sourceInputs == sourceInputs,
             lastLoadedCover.image.cgImage != nil
         else {
             return nil
         }
         return PaletteExtractionRequest(
-            bookID: book.id,
+            bookID: sourceInputs.bookID,
             coverVersionKey: versionKey,
             colorScheme: colorScheme,
             imageID: ObjectIdentifier(lastLoadedCover.image)
         )
     }
 
-    private func handleCoverImageLoaded(_ image: UIImage?, bookID: String, coverVersionKey: String) {
+    private func handleCoverImageLoaded(_ image: UIImage?, sourceInputs: CoverSourceInputs) {
         if let image {
             lastLoadedCover = LoadedCoverImage(
-                bookID: bookID,
-                coverVersionKey: coverVersionKey,
+                sourceInputs: sourceInputs,
                 image: image
             )
-        } else if lastLoadedCover?.bookID == bookID && lastLoadedCover?.coverVersionKey == coverVersionKey {
+        } else if lastLoadedCover?.sourceInputs == sourceInputs {
             lastLoadedCover = nil
         }
     }
 
     var body: some View {
-        let versionKey = currentCoverVersionKey
+        let currentCoverInputs = coverSourceInputs
+        let versionKey = coverVersionKey
         let bookPaletteOverride = resolvedBookPaletteOverride(
             for: versionKey,
             cacheRevision: paletteCacheRevision
         )
         let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
-        let extractionRequest = paletteExtractionRequest(for: versionKey)
+        let extractionRequest = paletteExtractionRequest(
+            for: currentCoverInputs,
+            versionKey: versionKey
+        )
 
         ScrollViewReader { scrollProxy in
             scrollContent(
                 palette: palette,
                 bookPaletteOverride: bookPaletteOverride,
-                coverVersionKey: versionKey
+                coverSourceInputs: currentCoverInputs
             )
             .task(id: pendingScrollRequest) {
                 guard let request = pendingScrollRequest else { return }
@@ -296,11 +324,25 @@ struct BookDetailView: View {
             }
         }
         .environment(\.bookPaletteOverride, bookPaletteOverride)
+        .task(id: currentCoverInputs) {
+            guard currentCoverInputs != resolvedCoverSourceInputs else { return }
+            let refreshedKey = await Task.detached(priority: .userInitiated) {
+                BookCoverPaletteCache.shared.coverVersionKey(
+                    customCoverBlobID: currentCoverInputs.customCoverBlobID,
+                    localPath: currentCoverInputs.customCoverLocalPath,
+                    remoteURL: currentCoverInputs.remoteURL
+                )
+            }.value
+            guard !Task.isCancelled else { return }
+            resolvedCoverSourceInputs = currentCoverInputs
+            coverVersionKey = refreshedKey
+        }
         .task(id: extractionRequest) {
             guard let request = extractionRequest,
                 let loaded = lastLoadedCover,
-                loaded.bookID == request.bookID,
-                loaded.coverVersionKey == request.coverVersionKey,
+                loaded.sourceInputs == currentCoverInputs,
+                loaded.sourceInputs.bookID == request.bookID,
+                coverVersionKey == request.coverVersionKey,
                 ObjectIdentifier(loaded.image) == request.imageID,
                 let cgImage = loaded.image.cgImage
             else {
@@ -311,7 +353,8 @@ struct BookDetailView: View {
             }.value
             guard !Task.isCancelled,
                 book.id == request.bookID,
-                currentCoverVersionKey == request.coverVersionKey,
+                resolvedCoverSourceInputs == currentCoverInputs,
+                coverVersionKey == request.coverVersionKey,
                 colorScheme == request.colorScheme
             else {
                 return
@@ -449,14 +492,14 @@ struct BookDetailView: View {
     private func scrollContent(
         palette: AppPalette,
         bookPaletteOverride: AppPalette?,
-        coverVersionKey: String
+        coverSourceInputs: CoverSourceInputs
     ) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 bookHeader(
                     palette: palette,
                     bookPaletteOverride: bookPaletteOverride,
-                    coverVersionKey: coverVersionKey
+                    coverSourceInputs: coverSourceInputs
                 )
                 segmentedToggle(palette: palette)
 
@@ -610,7 +653,7 @@ struct BookDetailView: View {
     private func bookHeader(
         palette: AppPalette,
         bookPaletteOverride: AppPalette?,
-        coverVersionKey: String
+        coverSourceInputs: CoverSourceInputs
     ) -> some View {
         let layout =
             dynamicTypeSize.isAccessibilitySize
@@ -631,7 +674,7 @@ struct BookDetailView: View {
                 height: 98,
                 cornerRadius: 8,
                 onImageLoaded: { image in
-                    handleCoverImageLoaded(image, bookID: book.id, coverVersionKey: coverVersionKey)
+                    handleCoverImageLoaded(image, sourceInputs: coverSourceInputs)
                 }
             )
             .accessibilityHidden(true)
@@ -908,7 +951,7 @@ struct BookDetailView: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(palette.onAccent)
                     .frame(width: 38, height: 38)
-                    .background(palette.accentGradient, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .background(palette.buttonBackground, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {

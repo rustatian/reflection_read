@@ -67,8 +67,7 @@ struct VoiceRecorderDockView: View {
                 }
             }
             .buttonStyle(
-                DockAccentCapsuleButtonStyle(
-                    palette: palette,
+                AccentCapsuleButtonStyle(
                     horizontalPadding: 20,
                     minHeight: 46,
                     fillsWidth: true
@@ -152,30 +151,11 @@ private struct VoiceRecorderActiveControlsView: View {
                 }
             }
             .buttonStyle(
-                DockAccentCapsuleButtonStyle(
-                    palette: palette,
+                AccentCapsuleButtonStyle(
                     horizontalPadding: 16,
                     minHeight: 44
                 )
             )
         }
-    }
-}
-
-private struct DockAccentCapsuleButtonStyle: ButtonStyle {
-    let palette: AppPalette
-    let horizontalPadding: CGFloat
-    let minHeight: CGFloat
-    var fillsWidth = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(palette.onAccent)
-            .padding(.horizontal, horizontalPadding)
-            .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: minHeight)
-            .background {
-                Capsule()
-                    .fill(configuration.isPressed ? palette.buttonPressed : palette.buttonBackground)
-            }
     }
 }

@@ -323,12 +323,8 @@ struct BookReflectionTabView: View {
             Button(action: startReflectionGeneration) {
                 Text("Refresh")
                     .font(.system(.footnote, design: .default, weight: .semibold))
-                    .foregroundStyle(palette.onAccent)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 44)
             }
-            .background(palette.accentGradient, in: Capsule())
-            .buttonStyle(.plain)
+            .buttonStyle(AccentCapsuleButtonStyle(horizontalPadding: 14, minHeight: 44))
         }
         .padding(14)
         .editorialCard(cornerRadius: 16)
