@@ -51,7 +51,7 @@ struct AskMyNotesUserMessageView: View {
                     .textSelection(.enabled)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 11)
-                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .background(palette.buttonBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
                 Text(createdAt, format: .dateTime.hour().minute())
                     .font(.caption2)

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct QuoteDetailSheetView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     @Environment(\.dismiss) private var dismiss
     @Environment(\.libraryIsReadOnly) private var isReadOnly
 
@@ -16,7 +17,7 @@ struct QuoteDetailSheetView: View {
     @State private var didCopyQuote = false
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
 
         NavigationStack {
             ScrollView {

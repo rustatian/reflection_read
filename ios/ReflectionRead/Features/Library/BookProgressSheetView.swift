@@ -8,6 +8,7 @@ struct BookProgressSheetView: View {
     }
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     @Environment(\.dismiss) private var dismiss
 
     let book: LocalBook
@@ -64,7 +65,7 @@ struct BookProgressSheetView: View {
     }
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
 
         NavigationStack {
             ScrollView {

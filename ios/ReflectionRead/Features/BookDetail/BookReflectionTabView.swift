@@ -16,6 +16,7 @@ private enum ReflectionSheet: Identifiable {
 
 struct BookReflectionTabView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     @Environment(\.libraryIsReadOnly) private var isReadOnly
     @Environment(\.modelContext) private var modelContext
 
@@ -85,7 +86,7 @@ struct BookReflectionTabView: View {
     }
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
 
         VStack(alignment: .leading, spacing: 14) {
             if isReadOnly && latestReflection?.status != .ready && latestReflection?.status != .unspecified {
@@ -118,36 +119,39 @@ struct BookReflectionTabView: View {
             }
         }
         .sheet(item: $activeSheet) { sheet in
-            switch sheet {
-            case .addAction:
-                TextEditorSheetView(
-                    title: "New action",
-                    placeholder: "Turn an insight into one concrete step...",
-                    accessibilityLabel: "Action text",
-                    savingAccessibilityLabel: "Saving action",
-                    lineLimit: 3...8,
-                    saveButtonTitle: "Add action",
-                    validate: ActionFormValidator.validate(text:)
-                ) { text in
-                    await addAction(text: text)
-                }
-                .presentationDetents([.medium, .large])
+            Group {
+                switch sheet {
+                case .addAction:
+                    TextEditorSheetView(
+                        title: "New action",
+                        placeholder: "Turn an insight into one concrete step...",
+                        accessibilityLabel: "Action text",
+                        savingAccessibilityLabel: "Saving action",
+                        lineLimit: 3...8,
+                        saveButtonTitle: "Add action",
+                        validate: ActionFormValidator.validate(text:)
+                    ) { text in
+                        await addAction(text: text)
+                    }
+                    .presentationDetents([.medium, .large])
 
-            case let .editAction(action):
-                TextEditorSheetView(
-                    title: "Edit action",
-                    placeholder: "Turn an insight into one concrete step...",
-                    accessibilityLabel: "Action text",
-                    savingAccessibilityLabel: "Saving action",
-                    initialText: action.text,
-                    lineLimit: 3...8,
-                    saveButtonTitle: "Save changes",
-                    validate: ActionFormValidator.validate(text:)
-                ) { text in
-                    await editAction(action, newText: text)
+                case let .editAction(action):
+                    TextEditorSheetView(
+                        title: "Edit action",
+                        placeholder: "Turn an insight into one concrete step...",
+                        accessibilityLabel: "Action text",
+                        savingAccessibilityLabel: "Saving action",
+                        initialText: action.text,
+                        lineLimit: 3...8,
+                        saveButtonTitle: "Save changes",
+                        validate: ActionFormValidator.validate(text:)
+                    ) { text in
+                        await editAction(action, newText: text)
+                    }
+                    .presentationDetents([.medium, .large])
                 }
-                .presentationDetents([.medium, .large])
             }
+            .environment(\.bookPaletteOverride, bookPaletteOverride)
         }
         .onDisappear {
             generationTask?.cancel()
@@ -541,6 +545,7 @@ struct BookReflectionTabView: View {
 
 private struct ReflectionSectionCardView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     let title: String
     let bodyText: String
     let systemImage: String
@@ -548,7 +553,7 @@ private struct ReflectionSectionCardView: View {
     let cardBackground: Color
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
 
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: systemImage)

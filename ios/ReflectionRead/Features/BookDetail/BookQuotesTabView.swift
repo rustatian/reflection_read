@@ -3,6 +3,7 @@ import SwiftUI
 
 struct BookQuotesTabView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     @Environment(\.libraryIsReadOnly) private var isReadOnly
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -19,7 +20,7 @@ struct BookQuotesTabView: View {
     }
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
 
         VStack(alignment: .leading, spacing: 12) {
             BookQuotesHeaderRow(

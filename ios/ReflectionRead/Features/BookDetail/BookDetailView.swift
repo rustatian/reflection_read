@@ -35,6 +35,19 @@ private struct NoteHighlightRequest: Equatable {
     let token = UUID()
 }
 
+private struct LoadedCoverImage {
+    let bookID: String
+    let coverVersionKey: String
+    let image: UIImage
+}
+
+private struct PaletteExtractionRequest: Equatable {
+    let bookID: String
+    let coverVersionKey: String
+    let colorScheme: ColorScheme
+    let imageID: ObjectIdentifier
+}
+
 struct BookDetailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -54,7 +67,7 @@ struct BookDetailView: View {
     let hasAIConsent: Bool
     let onRequestAIConsent: () -> Void
     let onUpgradeToPro: (String?) -> Void
-    let onUpdateProgress: () -> Void
+    let onUpdateProgress: (AppPalette?) -> Void
 
     @Namespace private var segmentPositions
     @State private var selectedTab: BookDetailTab
@@ -72,6 +85,8 @@ struct BookDetailView: View {
     @State private var activeHighlight: NoteHighlightRequest?
     @State private var retryingNoteIDs: Set<String> = []
     @State private var activeError: AppErrorPresentation?
+    @State private var lastLoadedCover: LoadedCoverImage?
+    @State private var paletteCacheRevision = 0
 
     init(
         book: LocalBook,
@@ -80,7 +95,7 @@ struct BookDetailView: View {
         initialTab: BookDetailTab = .notes,
         onRequestAIConsent: @escaping () -> Void,
         onUpgradeToPro: @escaping (String?) -> Void = { _ in },
-        onUpdateProgress: @escaping () -> Void
+        onUpdateProgress: @escaping (AppPalette?) -> Void
     ) {
         self.init(
             book: book,
@@ -103,7 +118,7 @@ struct BookDetailView: View {
             initialShowAskMyNotes: Bool,
             onRequestAIConsent: @escaping () -> Void,
             onUpgradeToPro: @escaping (String?) -> Void = { _ in },
-            onUpdateProgress: @escaping () -> Void
+            onUpdateProgress: @escaping (AppPalette?) -> Void
         ) {
             self.init(
                 book: book,
@@ -126,7 +141,7 @@ struct BookDetailView: View {
         initialSheet: BookDetailSheet?,
         onRequestAIConsent: @escaping () -> Void,
         onUpgradeToPro: @escaping (String?) -> Void,
-        onUpdateProgress: @escaping () -> Void
+        onUpdateProgress: @escaping (AppPalette?) -> Void
     ) {
         self.book = book
         self.syncCoordinator = syncCoordinator
@@ -176,28 +191,138 @@ struct BookDetailView: View {
         return bookNotes.filter { selectedFilter.matches($0, now: now) }
     }
 
+    private var currentCoverVersionKey: String {
+        BookCoverPaletteCache.shared.coverVersionKey(
+            customCoverBlobID: book.customCoverBlobID,
+            localPath: book.customCoverLocalPath,
+            remoteURL: book.coverURL
+        )
+    }
+
+    private var progressText: String {
+        if let pageCount = book.pageCount, pageCount > 0 {
+            return "\(book.currentPage) of \(pageCount) pages · \(book.progressPercent)%"
+        }
+        return "\(book.progressPercent)%"
+    }
+
+    private var progressAccessibilityLabel: String {
+        if let pageCount = book.pageCount, pageCount > 0 {
+            return "Reading progress \(book.currentPage) of \(pageCount) pages, \(book.progressPercent) percent"
+        }
+        return "Reading progress \(book.progressPercent) percent"
+    }
+
+    private func resolvedBookPaletteOverride(for versionKey: String, cacheRevision: Int) -> AppPalette? {
+        _ = cacheRevision
+        guard
+            case let .resolved(palette) = BookCoverPaletteCache.shared.entry(
+                bookID: book.id,
+                coverVersionKey: versionKey,
+                colorScheme: colorScheme
+            )
+        else {
+            return nil
+        }
+        return palette
+    }
+
+    private func paletteExtractionRequest(for versionKey: String) -> PaletteExtractionRequest? {
+        guard
+            BookCoverPaletteCache.shared.entry(
+                bookID: book.id,
+                coverVersionKey: versionKey,
+                colorScheme: colorScheme
+            ) == nil,
+            let lastLoadedCover,
+            lastLoadedCover.bookID == book.id,
+            lastLoadedCover.coverVersionKey == versionKey,
+            lastLoadedCover.image.cgImage != nil
+        else {
+            return nil
+        }
+        return PaletteExtractionRequest(
+            bookID: book.id,
+            coverVersionKey: versionKey,
+            colorScheme: colorScheme,
+            imageID: ObjectIdentifier(lastLoadedCover.image)
+        )
+    }
+
+    private func handleCoverImageLoaded(_ image: UIImage?, bookID: String, coverVersionKey: String) {
+        if let image {
+            lastLoadedCover = LoadedCoverImage(
+                bookID: bookID,
+                coverVersionKey: coverVersionKey,
+                image: image
+            )
+        } else if lastLoadedCover?.bookID == bookID && lastLoadedCover?.coverVersionKey == coverVersionKey {
+            lastLoadedCover = nil
+        }
+    }
+
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let versionKey = currentCoverVersionKey
+        let bookPaletteOverride = resolvedBookPaletteOverride(
+            for: versionKey,
+            cacheRevision: paletteCacheRevision
+        )
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
+        let extractionRequest = paletteExtractionRequest(for: versionKey)
 
         ScrollViewReader { scrollProxy in
-            scrollContent(palette: palette)
-                .task(id: pendingScrollRequest) {
-                    guard let request = pendingScrollRequest else { return }
-                    try? await Task.sleep(for: .milliseconds(50))
-                    guard !Task.isCancelled else { return }
-                    if reduceMotion {
+            scrollContent(
+                palette: palette,
+                bookPaletteOverride: bookPaletteOverride,
+                coverVersionKey: versionKey
+            )
+            .task(id: pendingScrollRequest) {
+                guard let request = pendingScrollRequest else { return }
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled else { return }
+                if reduceMotion {
+                    scrollProxy.scrollTo(request.noteID, anchor: .center)
+                } else {
+                    withAnimation(.easeInOut(duration: 0.3)) {
                         scrollProxy.scrollTo(request.noteID, anchor: .center)
-                    } else {
-                        withAnimation(.easeInOut(duration: 0.3)) {
-                            scrollProxy.scrollTo(request.noteID, anchor: .center)
-                        }
                     }
-                    activeHighlight = request
-                    pendingScrollRequest = nil
                 }
-                .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
-                    sheetContent(sheet)
-                }
+                activeHighlight = request
+                pendingScrollRequest = nil
+            }
+            .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
+                sheetContent(sheet)
+                    .environment(\.bookPaletteOverride, bookPaletteOverride)
+            }
+        }
+        .environment(\.bookPaletteOverride, bookPaletteOverride)
+        .task(id: extractionRequest) {
+            guard let request = extractionRequest,
+                let loaded = lastLoadedCover,
+                loaded.bookID == request.bookID,
+                loaded.coverVersionKey == request.coverVersionKey,
+                ObjectIdentifier(loaded.image) == request.imageID,
+                let cgImage = loaded.image.cgImage
+            else {
+                return
+            }
+            let extracted = await Task.detached(priority: .userInitiated) {
+                BookCoverPaletteExtractor.extractPalette(from: cgImage, colorScheme: request.colorScheme)
+            }.value
+            guard !Task.isCancelled,
+                book.id == request.bookID,
+                currentCoverVersionKey == request.coverVersionKey,
+                colorScheme == request.colorScheme
+            else {
+                return
+            }
+            BookCoverPaletteCache.shared.store(
+                extracted,
+                bookID: request.bookID,
+                coverVersionKey: request.coverVersionKey,
+                colorScheme: request.colorScheme
+            )
+            paletteCacheRevision &+= 1
         }
         .task(id: activeHighlight) {
             guard let current = activeHighlight else { return }
@@ -321,10 +446,18 @@ struct BookDetailView: View {
         }
     }
 
-    private func scrollContent(palette: AppPalette) -> some View {
+    private func scrollContent(
+        palette: AppPalette,
+        bookPaletteOverride: AppPalette?,
+        coverVersionKey: String
+    ) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                bookHeader(palette: palette)
+                bookHeader(
+                    palette: palette,
+                    bookPaletteOverride: bookPaletteOverride,
+                    coverVersionKey: coverVersionKey
+                )
                 segmentedToggle(palette: palette)
 
                 ZStack(alignment: .topLeading) {
@@ -345,7 +478,6 @@ struct BookDetailView: View {
         .background(palette.canvas.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(.visible, for: .navigationBar)
-        .toolbarVisibility(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -359,7 +491,7 @@ struct BookDetailView: View {
                     }
                     Button("Update progress", systemImage: "slider.horizontal.3") {
                         stopOrCancelAudio()
-                        onUpdateProgress()
+                        onUpdateProgress(bookPaletteOverride)
                     }
                     if transfersEnabled, syncCoordinator != nil {
                         Button("Sync now", systemImage: "arrow.triangle.2.circlepath") {
@@ -414,18 +546,8 @@ struct BookDetailView: View {
                     activeSheet = .newQuote
                 } label: {
                     Label("Add quote", systemImage: "plus")
-                        .font(AppTypography.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: 50)
-                        .background {
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(palette.surface)
-                                .stroke(palette.border, lineWidth: 1)
-                        }
-                        .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PrimaryButtonStyle())
                 .padding(.horizontal, 20)
                 .padding(.vertical, 6)
                 .fixedSize(horizontal: false, vertical: true)
@@ -485,7 +607,11 @@ struct BookDetailView: View {
         }
     }
 
-    private func bookHeader(palette: AppPalette) -> some View {
+    private func bookHeader(
+        palette: AppPalette,
+        bookPaletteOverride: AppPalette?,
+        coverVersionKey: String
+    ) -> some View {
         let layout =
             dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
@@ -503,11 +629,14 @@ struct BookDetailView: View {
                 },
                 width: 68,
                 height: 98,
-                cornerRadius: 8
+                cornerRadius: 8,
+                onImageLoaded: { image in
+                    handleCoverImageLoaded(image, bookID: book.id, coverVersionKey: coverVersionKey)
+                }
             )
             .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(book.title)
                     .font(AppTypography.sectionTitle)
                     .foregroundStyle(palette.textPrimary)
@@ -518,15 +647,38 @@ struct BookDetailView: View {
                     .foregroundStyle(palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if !book.skillNames.isEmpty {
-                    FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-                        ForEach(book.skillNames, id: \.self) { skill in
-                            SkillChipView(title: skill)
-                        }
+                Button {
+                    stopOrCancelAudio()
+                    onUpdateProgress(bookPaletteOverride)
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(progressText)
+                            .font(AppTypography.footnote.monospacedDigit())
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        ProportionalFillBarView(
+                            fraction: Double(min(100, max(0, book.progressPercent))) / 100.0,
+                            height: 6
+                        )
                     }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(.rect)
                 }
+                .buttonStyle(.plain)
+                .disabled(isReadOnly)
+                .accessibilityLabel(progressAccessibilityLabel)
+                .accessibilityHint(isReadOnly ? "" : "Update reading progress")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !dynamicTypeSize.isAccessibilitySize {
+                Text("\u{201C}\u{201C}")
+                    .font(.system(size: 58, weight: .bold, design: .serif))
+                    .foregroundStyle(palette.accent)
+                    .fixedSize()
+                    .accessibilityHidden(true)
+            }
         }
     }
 
@@ -568,21 +720,15 @@ struct BookDetailView: View {
 
     private func segmentedToggle(palette: AppPalette) -> some View {
         let vertical = dynamicTypeSize.isAccessibilitySize
-        let layout = vertical ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
         return layout {
             segmentButtons(palette: palette)
         }
-        .background {
-            RoundedRectangle(cornerRadius: vertical ? 18 : 22, style: .continuous)
-                .fill(palette.accentGradient)
-                .matchedGeometryEffect(id: selectedTab, in: segmentPositions, isSource: false)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(palette.border)
+                .frame(height: 1)
                 .allowsHitTesting(false)
-        }
-        .padding(4)
-        .background {
-            RoundedRectangle(cornerRadius: vertical ? 22 : 26, style: .continuous)
-                .fill(palette.surfaceSecondary)
-                .stroke(palette.border.opacity(0.8), lineWidth: 1)
         }
     }
 
@@ -627,21 +773,28 @@ struct BookDetailView: View {
         } label: {
             HStack(spacing: 4) {
                 Text(title)
-                    .font(AppTypography.subheadline.weight(.semibold))
+                    .font(AppTypography.subheadline.weight(isSelected ? .bold : .medium))
                     .lineLimit(isAccessibilitySize ? nil : 1)
                     .minimumScaleFactor(isAccessibilitySize ? 1 : 0.8)
                     .fixedSize(horizontal: false, vertical: isAccessibilitySize)
                 if let systemImage, !isAccessibilitySize {
                     Image(systemName: systemImage)
-                        .font(.caption.weight(.semibold))
+                        .font(.caption.weight(isSelected ? .bold : .medium))
                         .accessibilityHidden(true)
                 }
             }
-            .padding(.horizontal, 10)
-            .foregroundStyle(isSelected ? palette.onAccent : palette.textSecondary)
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: 44)
-            .matchedGeometryEffect(id: tab, in: segmentPositions)
+            .padding(.horizontal, isAccessibilitySize ? 0 : 8)
+            .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: isAccessibilitySize ? .leading : .center)
+            .overlay(alignment: .bottom) {
+                if isSelected {
+                    Capsule()
+                        .fill(palette.accent)
+                        .frame(height: 2.5)
+                        .matchedGeometryEffect(id: "selected-tab-indicator", in: segmentPositions)
+                        .allowsHitTesting(false)
+                }
+            }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

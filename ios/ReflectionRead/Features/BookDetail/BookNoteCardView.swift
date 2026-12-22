@@ -3,6 +3,7 @@ import SwiftUI
 
 struct BookNoteCardView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.libraryIsReadOnly) private var isReadOnly
 
@@ -57,7 +58,7 @@ struct BookNoteCardView: View {
     }
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
 
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 6) {
@@ -420,12 +421,12 @@ private struct NoteSummaryStatusBadge: View {
         } else if hasSummary {
             Text("AI summary")
                 .font(AppTypography.chip)
-                .foregroundStyle(palette.chipForeground)
+                .foregroundStyle(palette.aiBadgeForeground)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .background {
                     Capsule()
-                        .fill(palette.reflectionStay)
+                        .fill(palette.aiBadgeBackground)
                         .stroke(palette.border.opacity(0.6), lineWidth: 1)
                 }
                 .lineLimit(lineLimit)

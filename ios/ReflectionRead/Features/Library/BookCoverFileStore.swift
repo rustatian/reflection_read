@@ -27,6 +27,7 @@ struct BookCoverFileStore: Sendable {
         try jpegData.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         try LocalMediaFileProtection.apply(to: fileURL)
         invalidateCache(forLocalPath: fileURL.path)
+        BookCoverPaletteCache.shared.invalidate(bookID: bookID)
         return fileURL
     }
 
@@ -63,6 +64,7 @@ struct BookCoverFileStore: Sendable {
             try? fileManager.removeItem(at: directory)
         }
         memoryCache.removeAll()
+        BookCoverPaletteCache.shared.removeAll()
     }
 
     nonisolated func cachedCoverImage(
@@ -238,7 +240,7 @@ struct BookCoverFileStore: Sendable {
         "remote:\(normalizedRemoteCacheKey(for: remoteURL))"
     }
 
-    private nonisolated static func normalizedRemoteCacheKey(for remoteURL: URL) -> String {
+    nonisolated static func normalizedRemoteCacheKey(for remoteURL: URL) -> String {
         // Exclude rotating signed URL query parameters so renewed signed GET URLs reuse the same cached cover.
         if var components = URLComponents(url: remoteURL, resolvingAgainstBaseURL: false) {
             components.query = nil

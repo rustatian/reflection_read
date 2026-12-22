@@ -5,6 +5,7 @@ struct AskMyNotesConversationView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.calendar) private var calendar
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     @Environment(\.libraryIsReadOnly) private var isReadOnly
 
     let userBookID: String
@@ -138,7 +139,7 @@ struct AskMyNotesConversationView: View {
     }
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
         let notesByID = Dictionary(
             notes.map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }

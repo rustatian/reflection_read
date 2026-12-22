@@ -18,6 +18,14 @@ struct AskMyNotesComposerBar: View {
         hasAIConsent && hasNotesWithText && !isBusy
     }
 
+    private var hasNonEmptyDraft: Bool {
+        !draftQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var canSend: Bool {
+        canSubmit && hasNonEmptyDraft
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let errorMessage {
@@ -63,22 +71,16 @@ struct AskMyNotesComposerBar: View {
                 } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(canSubmit ? palette.onAccent : palette.textSecondary)
+                        .foregroundStyle(canSend ? palette.onAccent : palette.textSecondary)
                         .frame(width: 44, height: 44)
                         .background(
-                            canSubmit
-                                ? palette.accentGradient
-                                : LinearGradient(
-                                    colors: [palette.surfaceSecondary, palette.surfaceSecondary],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
+                            canSend ? palette.buttonBackground : palette.surfaceSecondary,
                             in: Circle()
                         )
                         .contentShape(.circle)
                 }
                 .buttonStyle(.plain)
-                .disabled(!canSubmit)
+                .disabled(!canSend)
                 .accessibilityLabel("Send question")
             }
         }

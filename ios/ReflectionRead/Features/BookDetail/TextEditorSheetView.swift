@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TextEditorSheetView<ValidationError: LocalizedError>: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     @Environment(\.dismiss) private var dismiss
 
     let title: String
@@ -47,7 +48,7 @@ struct TextEditorSheetView<ValidationError: LocalizedError>: View {
     }
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
         let scalarCount = text.unicodeScalars.count
 
         NavigationStack {

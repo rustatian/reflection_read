@@ -34,10 +34,16 @@ struct LibraryShellView: View {
         let previewInitialRoute: LibraryRoute?
     #endif
 
+    private struct BookProgressSheetRequest: Identifiable {
+        var id: String { book.id }
+        let book: LocalBook
+        let paletteOverride: AppPalette?
+    }
+
     @State private var selectedFilter: LibraryFilter = .reading
     @State private var navigationPath: [LibraryRoute]
     @State private var activeAddBookViewModel: AddBookViewModel?
-    @State private var progressSheetBook: LocalBook?
+    @State private var progressSheetRequest: BookProgressSheetRequest?
     @State private var bookPendingDeletion: LocalBook?
     @State private var activeError: AppErrorPresentation?
 
@@ -167,8 +173,11 @@ struct LibraryShellView: View {
                             initialTab: initialTab,
                             onRequestAIConsent: onRequestAIConsent,
                             onUpgradeToPro: onUpgradeToPro,
-                            onUpdateProgress: {
-                                progressSheetBook = book
+                            onUpdateProgress: { palette in
+                                progressSheetRequest = BookProgressSheetRequest(
+                                    book: book,
+                                    paletteOverride: palette
+                                )
                             }
                         )
                     }
@@ -183,8 +192,11 @@ struct LibraryShellView: View {
                                 initialShowAskMyNotes: true,
                                 onRequestAIConsent: onRequestAIConsent,
                                 onUpgradeToPro: onUpgradeToPro,
-                                onUpdateProgress: {
-                                    progressSheetBook = book
+                                onUpdateProgress: { palette in
+                                    progressSheetRequest = BookProgressSheetRequest(
+                                        book: book,
+                                        paletteOverride: palette
+                                    )
                                 }
                             )
                         }
@@ -196,10 +208,11 @@ struct LibraryShellView: View {
                     activeAddBookViewModel = nil
                 }
             }
-            .sheet(item: $progressSheetBook) { book in
-                BookProgressSheetView(book: book) { mutation in
+            .sheet(item: $progressSheetRequest) { request in
+                BookProgressSheetView(book: request.book) { mutation in
                     await applyBookUpdate(mutation)
                 }
+                .environment(\.bookPaletteOverride, request.paletteOverride)
                 .presentationDetents([.medium, .large])
             }
             .confirmationDialog(
@@ -327,7 +340,7 @@ struct LibraryShellView: View {
                 navigationPath.append(.bookDetail(book.id))
             },
             onUpdateProgress: {
-                progressSheetBook = book
+                progressSheetRequest = BookProgressSheetRequest(book: book, paletteOverride: nil)
             },
             onToggleStatus: {
                 Task {

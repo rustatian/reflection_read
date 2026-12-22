@@ -15,6 +15,7 @@ struct BookCoverView: View {
     let width: CGFloat
     let height: CGFloat
     var cornerRadius: CGFloat = 10
+    let onImageLoaded: (@MainActor (UIImage?) -> Void)?
 
     private struct CoverLoadKey: Equatable, Sendable {
         let localPath: String?
@@ -26,8 +27,14 @@ struct BookCoverView: View {
         let inlineImageData: Data?
     }
 
+    private struct ReportedImage: Equatable {
+        let key: CoverLoadKey
+        let imageID: ObjectIdentifier?
+    }
+
     @State private var loadedImage: UIImage?
     @State private var loadedTaskKey: CoverLoadKey?
+    @State private var lastReportedImage: ReportedImage?
 
     nonisolated init(
         title: String,
@@ -39,7 +46,8 @@ struct BookCoverView: View {
         inlineImageData: Data? = nil,
         width: CGFloat = 76,
         height: CGFloat = 112,
-        cornerRadius: CGFloat = 10
+        cornerRadius: CGFloat = 10,
+        onImageLoaded: (@MainActor (UIImage?) -> Void)? = nil
     ) {
         self.title = title
         self.author = author
@@ -51,6 +59,7 @@ struct BookCoverView: View {
         self.width = width
         self.height = height
         self.cornerRadius = cornerRadius
+        self.onImageLoaded = onImageLoaded
     }
 
     private var targetMaxPixelSize: Int {
@@ -138,8 +147,7 @@ struct BookCoverView: View {
                     BookCoverFileStore.decodeThumbnail(from: inlineImageData, maxPixelSize: pixelSize)
                 }.value
                 guard !Task.isCancelled else { return }
-                loadedImage = decoded
-                loadedTaskKey = currentTaskKey
+                recordLoadedImage(decoded, for: currentTaskKey)
                 return
             }
 
@@ -150,8 +158,7 @@ struct BookCoverView: View {
                 maxPixelSize: pixelSize
             ) {
                 guard !Task.isCancelled else { return }
-                loadedImage = cached
-                loadedTaskKey = currentTaskKey
+                recordLoadedImage(cached, for: currentTaskKey)
                 return
             }
 
@@ -163,8 +170,7 @@ struct BookCoverView: View {
                 )
             {
                 guard !Task.isCancelled else { return }
-                loadedImage = localImage
-                loadedTaskKey = currentTaskKey
+                recordLoadedImage(localImage, for: currentTaskKey)
                 return
             }
             guard !Task.isCancelled else { return }
@@ -187,8 +193,17 @@ struct BookCoverView: View {
                 allowDownload: currentTaskKey.allowCatalogDownload
             )
             guard !Task.isCancelled else { return }
-            loadedImage = image
-            loadedTaskKey = currentTaskKey
+            recordLoadedImage(image, for: currentTaskKey)
+        }
+    }
+
+    private func recordLoadedImage(_ image: UIImage?, for key: CoverLoadKey) {
+        loadedImage = image
+        loadedTaskKey = key
+        let imageID = image.map(ObjectIdentifier.init)
+        if lastReportedImage?.key != key || lastReportedImage?.imageID != imageID {
+            lastReportedImage = ReportedImage(key: key, imageID: imageID)
+            onImageLoaded?(image)
         }
     }
 }
