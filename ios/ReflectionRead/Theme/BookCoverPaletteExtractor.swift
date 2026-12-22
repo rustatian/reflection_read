@@ -28,6 +28,14 @@ struct RGBColor: Sendable, Equatable {
         return String(format: "#%02X%02X%02X", red, green, blue)
     }
 
+    var roundedTo8Bit: RGBColor {
+        RGBColor(
+            r: (r * 255.0).rounded() / 255.0,
+            g: (g * 255.0).rounded() / 255.0,
+            b: (b * 255.0).rounded() / 255.0
+        )
+    }
+
     var color: Color {
         Color(.sRGB, red: r, green: g, blue: b, opacity: 1.0)
     }
@@ -77,69 +85,75 @@ enum BookCoverPaletteExtractor: Sendable {
         var pixels = [UInt8](repeating: 0, count: totalPixels * 4)
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
 
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-            let context = CGContext(
-                data: &pixels,
-                width: sampleWidth,
-                height: sampleHeight,
-                bitsPerComponent: 8,
-                bytesPerRow: sampleWidth * 4,
-                space: colorSpace,
-                bitmapInfo: bitmapInfo
-            )
-        else {
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
             return nil
         }
 
-        context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: 0, y: 0, width: sampleWidth, height: sampleHeight))
-
-        var buckets: [Int: Bucket] = [:]
-        for index in 0..<totalPixels {
-            let offset = index * 4
-            let alpha = Int(pixels[offset + 3])
-            guard alpha >= minimumAlpha else { continue }
-
-            let alphaScale = 255.0 / Double(alpha)
-            let r = min(255, Int((Double(pixels[offset]) * alphaScale).rounded()))
-            let g = min(255, Int((Double(pixels[offset + 1]) * alphaScale).rounded()))
-            let b = min(255, Int((Double(pixels[offset + 2]) * alphaScale).rounded()))
-
-            let hi = max(r, g, b)
-            let lo = min(r, g, b)
-            let chroma = hi - lo
-            guard chroma >= minimumChroma, hi >= minimumMaxChannel, lo <= maximumMinChannel else {
-                continue
+        return pixels.withUnsafeMutableBytes { buffer -> RGBColor? in
+            guard let baseAddress = buffer.baseAddress,
+                let context = CGContext(
+                    data: baseAddress,
+                    width: sampleWidth,
+                    height: sampleHeight,
+                    bitsPerComponent: 8,
+                    bytesPerRow: sampleWidth * 4,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo
+                )
+            else {
+                return nil
             }
 
-            let key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)
-            var bucket = buckets[key] ?? Bucket()
-            bucket.count += 1
-            bucket.chromaSum += chroma
-            bucket.sumR += r
-            bucket.sumG += g
-            bucket.sumB += b
-            buckets[key] = bucket
-        }
+            context.interpolationQuality = .high
+            context.draw(image, in: CGRect(x: 0, y: 0, width: sampleWidth, height: sampleHeight))
 
-        guard
-            let winner = buckets.max(by: { lhs, rhs in
-                if lhs.value.chromaSum != rhs.value.chromaSum {
-                    return lhs.value.chromaSum < rhs.value.chromaSum
+            var buckets: [Int: Bucket] = [:]
+            for index in 0..<totalPixels {
+                let offset = index * 4
+                let alpha = Int(buffer[offset + 3])
+                guard alpha >= minimumAlpha else { continue }
+
+                let alphaScale = 255.0 / Double(alpha)
+                let r = min(255, Int((Double(buffer[offset]) * alphaScale).rounded()))
+                let g = min(255, Int((Double(buffer[offset + 1]) * alphaScale).rounded()))
+                let b = min(255, Int((Double(buffer[offset + 2]) * alphaScale).rounded()))
+
+                let hi = max(r, g, b)
+                let lo = min(r, g, b)
+                let chroma = hi - lo
+                guard chroma >= minimumChroma, hi >= minimumMaxChannel, lo <= maximumMinChannel else {
+                    continue
                 }
-                return lhs.key > rhs.key
-            })?.value,
-            Double(winner.count) / Double(totalPixels) >= minimumCoverageFraction
-        else {
-            return nil
-        }
 
-        let count = Double(winner.count)
-        return RGBColor(
-            r: Double(winner.sumR) / count / 255.0,
-            g: Double(winner.sumG) / count / 255.0,
-            b: Double(winner.sumB) / count / 255.0
-        )
+                let key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)
+                var bucket = buckets[key] ?? Bucket()
+                bucket.count += 1
+                bucket.chromaSum += chroma
+                bucket.sumR += r
+                bucket.sumG += g
+                bucket.sumB += b
+                buckets[key] = bucket
+            }
+
+            guard
+                let winner = buckets.max(by: { lhs, rhs in
+                    if lhs.value.chromaSum != rhs.value.chromaSum {
+                        return lhs.value.chromaSum < rhs.value.chromaSum
+                    }
+                    return lhs.key > rhs.key
+                })?.value,
+                Double(winner.count) / Double(totalPixels) >= minimumCoverageFraction
+            else {
+                return nil
+            }
+
+            let count = Double(winner.count)
+            return RGBColor(
+                r: Double(winner.sumR) / count / 255.0,
+                g: Double(winner.sumG) / count / 255.0,
+                b: Double(winner.sumB) / count / 255.0
+            )
+        }
     }
 
     // WCAG 2.1 relative luminance and contrast ratio: https://www.w3.org/TR/WCAG21/#dfn-contrast-ratio
@@ -164,21 +178,21 @@ enum BookCoverPaletteExtractor: Sendable {
         toward target: RGBColor,
         minimumContrast: Double
     ) -> RGBColor {
-        if contrastRatio(base, background) >= minimumContrast {
+        if contrastRatio(base.roundedTo8Bit, background) >= minimumContrast {
             return base
         }
         var low = 0.0
         var high = 1.0
         for _ in 0..<contrastSearchIterations {
             let mid = (low + high) * 0.5
-            let candidate = mix(base, target, amount: mid)
+            let candidate = mix(base, target, amount: mid).roundedTo8Bit
             if contrastRatio(candidate, background) >= minimumContrast {
                 high = mid
             } else {
                 low = mid
             }
         }
-        return mix(base, target, amount: high)
+        return mix(base, target, amount: high).roundedTo8Bit
     }
 
     static func deriveAccentPalette(

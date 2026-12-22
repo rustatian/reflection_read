@@ -14,27 +14,6 @@ struct BookCoverPaletteExtractorTests {
         let expectedButton: UInt32
         let expectedPressed: UInt32
         let expectedOnAccent: UInt32
-        let buttonChannelTolerance: Int
-
-        init(
-            name: String,
-            baseHex: UInt32,
-            colorScheme: ColorScheme,
-            expectedAccent: UInt32,
-            expectedButton: UInt32,
-            expectedPressed: UInt32,
-            expectedOnAccent: UInt32,
-            buttonChannelTolerance: Int = 1
-        ) {
-            self.name = name
-            self.baseHex = baseHex
-            self.colorScheme = colorScheme
-            self.expectedAccent = expectedAccent
-            self.expectedButton = expectedButton
-            self.expectedPressed = expectedPressed
-            self.expectedOnAccent = expectedOnAccent
-            self.buttonChannelTolerance = buttonChannelTolerance
-        }
 
         var testDescription: String { "\(name) (\(colorScheme == .dark ? "dark" : "light"))" }
     }
@@ -72,10 +51,7 @@ struct BookCoverPaletteExtractorTests {
             expectedAccent: 0xF53925,
             expectedButton: 0xD83221,
             expectedPressed: 0xB52A1C,
-            expectedOnAccent: 0xFFFFFF,
-            // Continuous 24-iteration binary search stops at t=0.1106 (#DA3321, contrast 4.700),
-            // whereas the Page 15 reference hex #D83221 matches t=0.12 (R diff = +2, pressed R diff = +2).
-            buttonChannelTolerance: 2
+            expectedOnAccent: 0xFFFFFF
         ),
         ReferenceCase(
             name: "Give and Take",
@@ -192,13 +168,7 @@ struct BookCoverPaletteExtractorTests {
         // Alpha 160 passes minimumAlpha (160). Premultiplied (128, 32, 32) -> (204, 51, 51).
         let image = try makeTestImage { _ in (128, 32, 32, 160) }
         let extracted = try #require(BookCoverPaletteExtractor.extractBaseRGB(from: image))
-        #expect(
-            withinChannelTolerance(
-                extracted,
-                RGBColor(r: 204.0 / 255.0, g: 51.0 / 255.0, b: 51.0 / 255.0),
-                maxDiff: 1
-            )
-        )
+        #expect(withinOneChannel(extracted, RGBColor(r: 204.0 / 255.0, g: 51.0 / 255.0, b: 51.0 / 255.0)))
     }
 
     @Test func extractBaseRGBPicksHighestChromaSumBucket() throws {
@@ -234,7 +204,7 @@ struct BookCoverPaletteExtractorTests {
     }
 
     @Test(arguments: Self.referenceCases)
-    private func deriveAccentPaletteMatchesPage15Reference(_ testCase: ReferenceCase) {
+    private func deriveAccentPaletteMatchesPage15Reference(_ testCase: ReferenceCase) throws {
         let canvas = testCase.colorScheme == .dark ? AppPalette.darkCanvasRGB : AppPalette.lightCanvasRGB
         let surface = testCase.colorScheme == .dark ? AppPalette.darkSurfaceRGB : AppPalette.lightSurfaceRGB
         let derived = BookCoverPaletteExtractor.deriveAccentPalette(
@@ -245,23 +215,15 @@ struct BookCoverPaletteExtractorTests {
         )
 
         #expect(
-            withinChannelTolerance(derived.accent, RGBColor(hex: testCase.expectedAccent), maxDiff: 1),
+            withinOneChannel(derived.accent, RGBColor(hex: testCase.expectedAccent)),
             "accent \(derived.accent.hexString) != \(RGBColor(hex: testCase.expectedAccent).hexString)"
         )
         #expect(
-            withinChannelTolerance(
-                derived.buttonBackground,
-                RGBColor(hex: testCase.expectedButton),
-                maxDiff: testCase.buttonChannelTolerance
-            ),
+            withinOneChannel(derived.buttonBackground, RGBColor(hex: testCase.expectedButton)),
             "button \(derived.buttonBackground.hexString) != \(RGBColor(hex: testCase.expectedButton).hexString)"
         )
         #expect(
-            withinChannelTolerance(
-                derived.buttonPressed,
-                RGBColor(hex: testCase.expectedPressed),
-                maxDiff: testCase.buttonChannelTolerance
-            ),
+            withinOneChannel(derived.buttonPressed, RGBColor(hex: testCase.expectedPressed)),
             "pressed \(derived.buttonPressed.hexString) != \(RGBColor(hex: testCase.expectedPressed).hexString)"
         )
         #expect(derived.onAccent.hexString == RGBColor(hex: testCase.expectedOnAccent).hexString)
@@ -275,6 +237,11 @@ struct BookCoverPaletteExtractorTests {
         #expect(
             BookCoverPaletteExtractor.contrastRatio(derived.aiBadgeForeground, derived.aiBadgeBackground) >= 4.5
         )
+        let roundedAccent = try rgbFromHex(derived.accent.hexString)
+        let roundedButton = try rgbFromHex(derived.buttonBackground.hexString)
+        let roundedOnAccent = try rgbFromHex(derived.onAccent.hexString)
+        #expect(BookCoverPaletteExtractor.contrastRatio(roundedAccent, canvas) >= 3.0)
+        #expect(BookCoverPaletteExtractor.contrastRatio(roundedButton, roundedOnAccent) >= 4.7)
     }
 
     @Test func brightYellowCoverDarkensToMeetLightModeContrast() throws {
@@ -404,13 +371,19 @@ struct BookCoverPaletteExtractorTests {
         return RGBColor(r: Double(resolved.red), g: Double(resolved.green), b: Double(resolved.blue))
     }
 
-    private func withinChannelTolerance(_ lhs: RGBColor, _ rhs: RGBColor, maxDiff: Int) -> Bool {
+    private func rgbFromHex(_ hex: String) throws -> RGBColor {
+        let stripped = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
+        let value = try #require(UInt32(stripped, radix: 16))
+        return RGBColor(hex: value)
+    }
+
+    private func withinOneChannel(_ lhs: RGBColor, _ rhs: RGBColor) -> Bool {
         let lr = Int((lhs.r * 255.0).rounded())
         let lg = Int((lhs.g * 255.0).rounded())
         let lb = Int((lhs.b * 255.0).rounded())
         let rr = Int((rhs.r * 255.0).rounded())
         let rg = Int((rhs.g * 255.0).rounded())
         let rb = Int((rhs.b * 255.0).rounded())
-        return abs(lr - rr) <= maxDiff && abs(lg - rg) <= maxDiff && abs(lb - rb) <= maxDiff
+        return abs(lr - rr) <= 1 && abs(lg - rg) <= 1 && abs(lb - rb) <= 1
     }
 }
