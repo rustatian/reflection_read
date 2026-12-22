@@ -171,21 +171,41 @@ enum BookCoverPaletteExtractor: Sendable {
         toward target: RGBColor,
         minimumContrast: Double
     ) -> RGBColor {
-        if contrastRatio(base.roundedTo8Bit, background) >= minimumContrast {
-            return base.roundedTo8Bit
+        let roundedBase = base.roundedTo8Bit
+        let roundedBackground = background.roundedTo8Bit
+        if contrastRatio(roundedBase, roundedBackground) >= minimumContrast {
+            return roundedBase
         }
         var low = 0.0
         var high = 1.0
         for _ in 0..<contrastSearchIterations {
             let mid = (low + high) * 0.5
             let candidate = mix(base, target, amount: mid).roundedTo8Bit
-            if contrastRatio(candidate, background) >= minimumContrast {
+            if contrastRatio(candidate, roundedBackground) >= minimumContrast {
                 high = mid
             } else {
                 low = mid
             }
         }
         return mix(base, target, amount: high).roundedTo8Bit
+    }
+
+    static func deriveBadgeColors(
+        accent: RGBColor,
+        surface: RGBColor,
+        colorScheme: ColorScheme
+    ) -> (background: RGBColor, foreground: RGBColor) {
+        let isDark = colorScheme == .dark
+        let badgeMixAmount = isDark ? darkBadgeMixAmount : lightBadgeMixAmount
+        let shiftTarget = isDark ? white : black
+        let background = mix(surface.roundedTo8Bit, accent, amount: badgeMixAmount).roundedTo8Bit
+        let foreground = adjustedForContrast(
+            accent,
+            against: background,
+            toward: shiftTarget,
+            minimumContrast: minimumBadgeContrast
+        )
+        return (background: background, foreground: foreground)
     }
 
     static func deriveAccentPalette(
@@ -198,11 +218,12 @@ enum BookCoverPaletteExtractor: Sendable {
         let base = isDark ? mix(baseRGB, white, amount: darkBaseWhiteMix) : baseRGB
         let onAccent = isDark ? darkOnAccent : white
         let shiftTarget = isDark ? white : black
-        let badgeMixAmount = isDark ? darkBadgeMixAmount : lightBadgeMixAmount
+        let roundedCanvas = canvas.roundedTo8Bit
+        let roundedSurface = surface.roundedTo8Bit
 
         let accent = adjustedForContrast(
             base,
-            against: canvas,
+            against: roundedCanvas,
             toward: shiftTarget,
             minimumContrast: minimumAccentContrast
         )
@@ -212,21 +233,15 @@ enum BookCoverPaletteExtractor: Sendable {
             toward: shiftTarget,
             minimumContrast: minimumButtonContrast
         )
-        let buttonPressed = mix(buttonBackground, shiftTarget, amount: buttonPressedShift)
-        let aiBadgeBackground = mix(surface, accent, amount: badgeMixAmount)
-        let aiBadgeForeground = adjustedForContrast(
-            accent,
-            against: aiBadgeBackground,
-            toward: shiftTarget,
-            minimumContrast: minimumBadgeContrast
-        )
+        let buttonPressed = mix(buttonBackground, shiftTarget, amount: buttonPressedShift).roundedTo8Bit
+        let badge = deriveBadgeColors(accent: accent, surface: roundedSurface, colorScheme: colorScheme)
         return BookCoverAccentPalette(
             accent: accent,
             buttonBackground: buttonBackground,
             buttonPressed: buttonPressed,
             onAccent: onAccent,
-            aiBadgeBackground: aiBadgeBackground,
-            aiBadgeForeground: aiBadgeForeground
+            aiBadgeBackground: badge.background,
+            aiBadgeForeground: badge.foreground
         )
     }
 

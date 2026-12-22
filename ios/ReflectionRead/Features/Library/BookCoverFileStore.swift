@@ -11,23 +11,31 @@ struct BookCoverFileStore: Sendable {
 
     private let baseDirectoryOverride: URL?
     private let urlSession: URLSession
+    private let paletteCache: BookCoverPaletteCache
+    private let applyFileProtection: @Sendable (URL) throws -> Void
     private let memoryCache = CoverImageMemoryCache()
     private let remoteDownloadCoordinator = RemoteCoverDownloadCoordinator()
 
     init(
         baseDirectory: URL? = nil,
-        urlSession: URLSession = .shared
+        urlSession: URLSession = .shared,
+        paletteCache: BookCoverPaletteCache = .shared,
+        applyFileProtection: @escaping @Sendable (URL) throws -> Void = LocalMediaFileProtection.apply(to:)
     ) {
         self.baseDirectoryOverride = baseDirectory
         self.urlSession = urlSession
+        self.paletteCache = paletteCache
+        self.applyFileProtection = applyFileProtection
     }
 
     func saveCustomCover(bookID: String, jpegData: Data) throws -> URL {
         let fileURL = try customCoverFileURL(bookID: bookID)
         try jpegData.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        try LocalMediaFileProtection.apply(to: fileURL)
-        invalidateCache(forLocalPath: fileURL.path)
-        BookCoverPaletteCache.shared.invalidate(bookID: bookID)
+        defer {
+            invalidateCache(forLocalPath: fileURL.path)
+            paletteCache.invalidate(bookID: bookID)
+        }
+        try applyFileProtection(fileURL)
         return fileURL
     }
 
@@ -64,7 +72,7 @@ struct BookCoverFileStore: Sendable {
             try? fileManager.removeItem(at: directory)
         }
         memoryCache.removeAll()
-        BookCoverPaletteCache.shared.removeAll()
+        paletteCache.removeAll()
     }
 
     nonisolated func cachedCoverImage(

@@ -146,7 +146,6 @@ struct BookProgressSheetView: View {
                     } label: {
                         if isSaving {
                             ProgressView()
-                                .tint(palette.onAccent)
                                 .accessibilityLabel("Saving progress")
                         } else {
                             Text("Save progress")

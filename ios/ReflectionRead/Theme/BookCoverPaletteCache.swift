@@ -2,6 +2,14 @@ import Foundation
 import SwiftUI
 import Synchronization
 
+enum LoadedCoverSource: Sendable, Equatable {
+    case local(path: String)
+    case encryptedBlob(blobID: String, localPath: String)
+    case remote(url: URL)
+    case inline
+    case none
+}
+
 final class BookCoverPaletteCache: Sendable {
     static let shared = BookCoverPaletteCache()
     static let maxEntries = 256
@@ -20,11 +28,34 @@ final class BookCoverPaletteCache: Sendable {
     private struct State: Sendable {
         var entries: [CacheKey: CacheEntry] = [:]
         var insertionOrder: [CacheKey] = []
+        var generation: UInt64 = 0
     }
 
     private let state = Mutex(State())
 
     init() {}
+
+    func coverVersionKey(for source: LoadedCoverSource) -> String {
+        switch source {
+        case let .encryptedBlob(blobID, localPath):
+            let trimmed = blobID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                if let stamp = Self.localFileStamp(forPath: localPath) {
+                    return "blob:\(trimmed):\(stamp)"
+                }
+                return "blob:\(trimmed)"
+            }
+            return Self.localVersionKey(forPath: localPath)
+        case let .local(path):
+            return Self.localVersionKey(forPath: path)
+        case let .remote(url):
+            return "remote:\(BookCoverFileStore.normalizedRemoteCacheKey(for: url))"
+        case .inline:
+            return "inline"
+        case .none:
+            return "none"
+        }
+    }
 
     func coverVersionKey(
         customCoverBlobID: String?,
@@ -37,18 +68,23 @@ final class BookCoverPaletteCache: Sendable {
             return "blob:\(blobID)"
         }
         if let localPath, !localPath.isEmpty {
-            let standardizedPath = URL(fileURLWithPath: localPath).standardized.path
-            if let attributes = try? FileManager.default.attributesOfItem(atPath: standardizedPath) {
-                let fileSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
-                let mtimeNanoseconds = Self.nanoseconds(from: attributes[.modificationDate] as? Date)
-                return "local:\(standardizedPath):\(fileSize):\(mtimeNanoseconds)"
-            }
-            return "local:\(standardizedPath):missing"
+            return Self.localVersionKey(forPath: localPath)
         }
         if let remoteURL {
-            return "remote:\(BookCoverFileStore.normalizedRemoteCacheKey(for: remoteURL))"
+            return coverVersionKey(for: .remote(url: remoteURL))
         }
         return "none"
+    }
+
+    func lookup(
+        bookID: String,
+        coverVersionKey: String,
+        colorScheme: ColorScheme
+    ) -> (entry: CacheEntry?, generation: UInt64) {
+        let key = CacheKey(bookID: bookID, coverVersionKey: coverVersionKey, isDark: colorScheme == .dark)
+        return state.withLock { state in
+            (state.entries[key], state.generation)
+        }
     }
 
     func entry(
@@ -56,19 +92,23 @@ final class BookCoverPaletteCache: Sendable {
         coverVersionKey: String,
         colorScheme: ColorScheme
     ) -> CacheEntry? {
-        let key = CacheKey(bookID: bookID, coverVersionKey: coverVersionKey, isDark: colorScheme == .dark)
-        return state.withLock { $0.entries[key] }
+        lookup(bookID: bookID, coverVersionKey: coverVersionKey, colorScheme: colorScheme).entry
     }
 
+    @discardableResult
     func store(
         _ palette: AppPalette?,
         bookID: String,
         coverVersionKey: String,
-        colorScheme: ColorScheme
-    ) {
+        colorScheme: ColorScheme,
+        expectedGeneration: UInt64? = nil
+    ) -> Bool {
         let key = CacheKey(bookID: bookID, coverVersionKey: coverVersionKey, isDark: colorScheme == .dark)
         let entry: CacheEntry = palette.map(CacheEntry.resolved) ?? .fallbackToBrand
-        state.withLock { state in
+        return state.withLock { state in
+            if let expectedGeneration, expectedGeneration != state.generation {
+                return false
+            }
             if state.entries[key] == nil {
                 state.insertionOrder.append(key)
                 while state.insertionOrder.count > Self.maxEntries {
@@ -77,11 +117,13 @@ final class BookCoverPaletteCache: Sendable {
                 }
             }
             state.entries[key] = entry
+            return true
         }
     }
 
     func invalidate(bookID: String) {
         state.withLock { state in
+            state.generation &+= 1
             state.insertionOrder.removeAll { key in
                 guard key.bookID == bookID else { return false }
                 state.entries.removeValue(forKey: key)
@@ -92,16 +134,30 @@ final class BookCoverPaletteCache: Sendable {
 
     func removeAll() {
         state.withLock { state in
+            state.generation &+= 1
             state.entries.removeAll()
             state.insertionOrder.removeAll()
         }
     }
 
-    private static func nanoseconds(from date: Date?) -> Int64 {
-        guard let date else { return 0 }
-        let clampedSeconds = min(max(date.timeIntervalSince1970, -9_000_000_000), 9_000_000_000)
-        let wholeSeconds = Int64(clampedSeconds.rounded(.towardZero))
-        let fractionalNanoseconds = Int64(((clampedSeconds - Double(wholeSeconds)) * 1_000_000_000).rounded())
-        return wholeSeconds &* 1_000_000_000 &+ fractionalNanoseconds
+    private static func localVersionKey(forPath localPath: String) -> String {
+        guard !localPath.isEmpty else { return "none" }
+        let standardizedPath = URL(fileURLWithPath: localPath).standardized.path
+        if let stamp = localFileStamp(forPath: standardizedPath) {
+            return "local:\(standardizedPath):\(stamp)"
+        }
+        return "local:\(standardizedPath):missing"
+    }
+
+    private static func localFileStamp(forPath path: String) -> String? {
+        guard !path.isEmpty else { return nil }
+        let standardizedPath = URL(fileURLWithPath: path).standardized.path
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: standardizedPath) else {
+            return nil
+        }
+        let fileSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+        let mtime = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let mtimeBits = (mtime + 0).bitPattern
+        return "\(fileSize):\(mtimeBits)"
     }
 }

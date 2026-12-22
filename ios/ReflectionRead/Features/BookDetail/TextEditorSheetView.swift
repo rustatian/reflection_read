@@ -87,7 +87,6 @@ struct TextEditorSheetView<ValidationError: LocalizedError>: View {
                     } label: {
                         if isSaving {
                             ProgressView()
-                                .tint(palette.onAccent)
                                 .accessibilityLabel(savingAccessibilityLabel)
                         } else {
                             Text(saveButtonTitle)

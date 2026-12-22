@@ -18,6 +18,7 @@ struct AppPalette: Sendable, Equatable {
     let chipForeground: Color
     let voiceWaveform: Color
     let reflectionStay: Color
+    let reflectionStayIcon: Color
     let reflectionStuck: Color
     let reflectionStuckIcon: Color
     let reflectionAha: Color
@@ -25,6 +26,7 @@ struct AppPalette: Sendable, Equatable {
     let reflectionConnection: Color
     let reflectionConnectionIcon: Color
     let reflectionAction: Color
+    let reflectionActionIcon: Color
     let destructive: Color
     let onDestructive: Color
 
@@ -43,30 +45,18 @@ struct AppPalette: Sendable, Equatable {
 
     private static let lightBrandAccentRGB = RGBColor(hex: 0x205037)
     private static let lightBrandPressedRGB = RGBColor(hex: 0x103123)
-    private static let lightBrandBadgeBackgroundRGB = BookCoverPaletteExtractor.mix(
-        lightSurfaceRGB,
-        lightBrandAccentRGB,
-        amount: BookCoverPaletteExtractor.lightBadgeMixAmount
-    )
-    private static let lightBrandBadgeForegroundRGB = BookCoverPaletteExtractor.adjustedForContrast(
-        lightBrandAccentRGB,
-        against: lightBrandBadgeBackgroundRGB,
-        toward: RGBColor(hex: 0x000000),
-        minimumContrast: BookCoverPaletteExtractor.minimumBadgeContrast
+    private static let lightBrandBadge = BookCoverPaletteExtractor.deriveBadgeColors(
+        accent: lightBrandAccentRGB,
+        surface: lightSurfaceRGB,
+        colorScheme: .light
     )
 
     private static let darkBrandAccentRGB = RGBColor(hex: 0xFFD089)
     private static let darkBrandPressedRGB = RGBColor(hex: 0xE9B46B)
-    private static let darkBrandBadgeBackgroundRGB = BookCoverPaletteExtractor.mix(
-        darkSurfaceRGB,
-        darkBrandAccentRGB,
-        amount: BookCoverPaletteExtractor.darkBadgeMixAmount
-    )
-    private static let darkBrandBadgeForegroundRGB = BookCoverPaletteExtractor.adjustedForContrast(
-        darkBrandAccentRGB,
-        against: darkBrandBadgeBackgroundRGB,
-        toward: RGBColor(hex: 0xFFFFFF),
-        minimumContrast: BookCoverPaletteExtractor.minimumBadgeContrast
+    private static let darkBrandBadge = BookCoverPaletteExtractor.deriveBadgeColors(
+        accent: darkBrandAccentRGB,
+        surface: darkSurfaceRGB,
+        colorScheme: .dark
     )
 
     static func forColorScheme(_ colorScheme: ColorScheme) -> AppPalette {
@@ -75,6 +65,13 @@ struct AppPalette: Sendable, Equatable {
 
     static func resolved(for colorScheme: ColorScheme, override: AppPalette?) -> AppPalette {
         override ?? forColorScheme(colorScheme)
+    }
+
+    func buttonColors(isEnabled: Bool, isPressed: Bool) -> (fill: Color, foreground: Color) {
+        guard isEnabled else {
+            return (surfaceSecondary, textSecondary)
+        }
+        return (isPressed ? buttonPressed : buttonBackground, onAccent)
     }
 
     func applyingCoverAccent(_ accent: BookCoverAccentPalette) -> AppPalette {
@@ -96,6 +93,7 @@ struct AppPalette: Sendable, Equatable {
             chipForeground: chipForeground,
             voiceWaveform: accent.accent.color,
             reflectionStay: reflectionStay,
+            reflectionStayIcon: reflectionStayIcon,
             reflectionStuck: reflectionStuck,
             reflectionStuckIcon: reflectionStuckIcon,
             reflectionAha: reflectionAha,
@@ -103,6 +101,7 @@ struct AppPalette: Sendable, Equatable {
             reflectionConnection: reflectionConnection,
             reflectionConnectionIcon: reflectionConnectionIcon,
             reflectionAction: reflectionAction,
+            reflectionActionIcon: reflectionActionIcon,
             destructive: destructive,
             onDestructive: onDestructive
         )
@@ -120,12 +119,13 @@ struct AppPalette: Sendable, Equatable {
         buttonBackground: lightBrandAccentRGB.color,
         buttonPressed: lightBrandPressedRGB.color,
         onAccent: RGBColor(hex: 0xFFFFFF).color,
-        aiBadgeBackground: lightBrandBadgeBackgroundRGB.color,
-        aiBadgeForeground: lightBrandBadgeForegroundRGB.color,
+        aiBadgeBackground: lightBrandBadge.background.color,
+        aiBadgeForeground: lightBrandBadge.foreground.color,
         chipBackground: Color(red: 0.925, green: 0.906, blue: 0.855),
         chipForeground: Color(red: 0.180, green: 0.231, blue: 0.196),
         voiceWaveform: lightBrandAccentRGB.color,
         reflectionStay: Color(red: 0.918, green: 0.937, blue: 0.894),
+        reflectionStayIcon: lightBrandAccentRGB.color,
         reflectionStuck: Color(red: 0.969, green: 0.922, blue: 0.867),
         reflectionStuckIcon: Color(red: 0.620, green: 0.282, blue: 0.118),
         reflectionAha: Color(red: 0.976, green: 0.941, blue: 0.839),
@@ -133,6 +133,7 @@ struct AppPalette: Sendable, Equatable {
         reflectionConnection: Color(red: 0.937, green: 0.918, blue: 0.949),
         reflectionConnectionIcon: Color(red: 0.275, green: 0.357, blue: 0.490),
         reflectionAction: Color(red: 0.918, green: 0.937, blue: 0.894),
+        reflectionActionIcon: lightBrandAccentRGB.color,
         destructive: Color(red: 0.706, green: 0.235, blue: 0.200),
         onDestructive: Color(red: 0.980, green: 0.969, blue: 0.941)
     )
@@ -149,12 +150,13 @@ struct AppPalette: Sendable, Equatable {
         buttonBackground: darkBrandAccentRGB.color,
         buttonPressed: darkBrandPressedRGB.color,
         onAccent: RGBColor(hex: 0x111C17).color,
-        aiBadgeBackground: darkBrandBadgeBackgroundRGB.color,
-        aiBadgeForeground: darkBrandBadgeForegroundRGB.color,
+        aiBadgeBackground: darkBrandBadge.background.color,
+        aiBadgeForeground: darkBrandBadge.foreground.color,
         chipBackground: Color(red: 0.141, green: 0.184, blue: 0.173),
         chipForeground: Color(red: 0.843, green: 0.827, blue: 0.780),
         voiceWaveform: darkBrandAccentRGB.color,
         reflectionStay: Color(red: 0.082, green: 0.161, blue: 0.141),
+        reflectionStayIcon: darkBrandAccentRGB.color,
         reflectionStuck: Color(red: 0.165, green: 0.122, blue: 0.098),
         reflectionStuckIcon: Color(red: 0.910, green: 0.580, blue: 0.369),
         reflectionAha: Color(red: 0.173, green: 0.141, blue: 0.086),
@@ -162,6 +164,7 @@ struct AppPalette: Sendable, Equatable {
         reflectionConnection: Color(red: 0.094, green: 0.157, blue: 0.169),
         reflectionConnectionIcon: Color(red: 0.584, green: 0.722, blue: 0.859),
         reflectionAction: Color(red: 0.110, green: 0.137, blue: 0.118),
+        reflectionActionIcon: darkBrandAccentRGB.color,
         destructive: Color(red: 0.878, green: 0.424, blue: 0.396),
         onDestructive: Color(red: 0.098, green: 0.063, blue: 0.059)
     )

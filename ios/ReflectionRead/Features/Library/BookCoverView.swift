@@ -1,6 +1,23 @@
 import SwiftUI
 import UIKit
 
+struct CoverImageLoadReporter<Key: Equatable>: Equatable {
+    private(set) var lastKey: Key?
+    private(set) var lastImageID: ObjectIdentifier?
+    private(set) var lastSource: LoadedCoverSource?
+
+    mutating func shouldReport(image: UIImage?, source: LoadedCoverSource, for key: Key) -> Bool {
+        let imageID = image.map(ObjectIdentifier.init)
+        guard lastKey != key || lastImageID != imageID || lastSource != source else {
+            return false
+        }
+        lastKey = key
+        lastImageID = imageID
+        lastSource = source
+        return true
+    }
+}
+
 struct BookCoverView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.libraryIsReadOnly) private var isReadOnly
@@ -15,7 +32,7 @@ struct BookCoverView: View {
     let width: CGFloat
     let height: CGFloat
     var cornerRadius: CGFloat = 10
-    let onImageLoaded: (@MainActor (UIImage?) -> Void)?
+    let onImageLoaded: (@MainActor (UIImage?, LoadedCoverSource) -> Void)?
 
     private struct CoverLoadKey: Equatable, Sendable {
         let localPath: String?
@@ -27,14 +44,8 @@ struct BookCoverView: View {
         let inlineImageData: Data?
     }
 
-    private struct ReportedImage: Equatable {
-        let key: CoverLoadKey
-        let imageID: ObjectIdentifier?
-    }
-
     @State private var loadedImage: UIImage?
-    @State private var loadedTaskKey: CoverLoadKey?
-    @State private var lastReportedImage: ReportedImage?
+    @State private var loadReporter = CoverImageLoadReporter<CoverLoadKey>()
 
     nonisolated init(
         title: String,
@@ -47,7 +58,7 @@ struct BookCoverView: View {
         width: CGFloat = 76,
         height: CGFloat = 112,
         cornerRadius: CGFloat = 10,
-        onImageLoaded: (@MainActor (UIImage?) -> Void)? = nil
+        onImageLoaded: (@MainActor (UIImage?, LoadedCoverSource) -> Void)? = nil
     ) {
         self.title = title
         self.author = author
@@ -86,20 +97,50 @@ struct BookCoverView: View {
         maxPixelSize: Int,
         store: BookCoverFileStore = .shared
     ) -> UIImage? {
+        synchronousCachedCover(
+            localPath: localPath,
+            remoteURL: remoteURL,
+            encryptedBlobID: encryptedBlobID,
+            maxPixelSize: maxPixelSize,
+            store: store
+        )?.image
+    }
+
+    private nonisolated static func synchronousCachedCover(
+        localPath: String?,
+        remoteURL: URL?,
+        encryptedBlobID: String?,
+        maxPixelSize: Int,
+        store: BookCoverFileStore = .shared
+    ) -> (image: UIImage, source: LoadedCoverSource)? {
+        if let localPath, !localPath.isEmpty,
+            let localImage = store.cachedCoverImage(
+                localPath: localPath,
+                remoteURL: nil,
+                maxPixelSize: maxPixelSize
+            )
+        {
+            return (localImage, .local(path: localPath))
+        }
         let hasLocalPath = !(localPath?.isEmpty ?? true)
         let hasEncryptedFallback = !(encryptedBlobID?.isEmpty ?? true)
-        return store.cachedCoverImage(
-            localPath: localPath,
-            remoteURL: (hasLocalPath || hasEncryptedFallback) ? nil : remoteURL,
-            maxPixelSize: maxPixelSize
-        )
+        if !hasLocalPath, !hasEncryptedFallback, let remoteURL,
+            let remoteImage = store.cachedCoverImage(
+                localPath: nil,
+                remoteURL: remoteURL,
+                maxPixelSize: maxPixelSize
+            )
+        {
+            return (remoteImage, .remote(url: remoteURL))
+        }
+        return nil
     }
 
     private func resolvedDisplayImage(
         currentTaskKey: CoverLoadKey,
         pixelSize: Int
     ) -> UIImage? {
-        if loadedTaskKey == currentTaskKey {
+        if loadReporter.lastKey == currentTaskKey {
             return loadedImage
         }
         guard inlineImageData == nil else {
@@ -147,18 +188,18 @@ struct BookCoverView: View {
                     BookCoverFileStore.decodeThumbnail(from: inlineImageData, maxPixelSize: pixelSize)
                 }.value
                 guard !Task.isCancelled else { return }
-                recordLoadedImage(decoded, for: currentTaskKey)
+                recordLoadedImage(decoded, source: decoded == nil ? .none : .inline, for: currentTaskKey)
                 return
             }
 
-            if let cached = Self.synchronousCachedCoverImage(
+            if let cached = Self.synchronousCachedCover(
                 localPath: localPath,
                 remoteURL: remoteURL,
                 encryptedBlobID: encryptedBlobID,
                 maxPixelSize: pixelSize
             ) {
                 guard !Task.isCancelled else { return }
-                recordLoadedImage(cached, for: currentTaskKey)
+                recordLoadedImage(cached.image, source: cached.source, for: currentTaskKey)
                 return
             }
 
@@ -170,40 +211,56 @@ struct BookCoverView: View {
                 )
             {
                 guard !Task.isCancelled else { return }
-                recordLoadedImage(localImage, for: currentTaskKey)
+                recordLoadedImage(localImage, source: .local(path: localPath), for: currentTaskKey)
                 return
             }
             guard !Task.isCancelled else { return }
 
-            var resolvedLocalPath: String?
             if currentTaskKey.allowEncryptedDownload,
                 let encryptedBlobID,
                 !encryptedBlobID.isEmpty,
                 let resolveEncryptedCover,
                 let decryptedPath = await resolveEncryptedCover()
             {
-                resolvedLocalPath = decryptedPath
+                guard !Task.isCancelled else { return }
+                if let encryptedImage = await BookCoverFileStore.shared.loadOrFetchCoverImage(
+                    localPath: decryptedPath,
+                    remoteURL: nil,
+                    maxPixelSize: pixelSize
+                ) {
+                    guard !Task.isCancelled else { return }
+                    recordLoadedImage(
+                        encryptedImage,
+                        source: .encryptedBlob(blobID: encryptedBlobID, localPath: decryptedPath),
+                        for: currentTaskKey
+                    )
+                    return
+                }
             }
             guard !Task.isCancelled else { return }
 
-            let image = await BookCoverFileStore.shared.loadOrFetchCoverImage(
-                localPath: resolvedLocalPath,
-                remoteURL: remoteURL,
-                maxPixelSize: pixelSize,
-                allowDownload: currentTaskKey.allowCatalogDownload
-            )
+            if let remoteURL,
+                let remoteImage = await BookCoverFileStore.shared.loadOrFetchCoverImage(
+                    localPath: nil,
+                    remoteURL: remoteURL,
+                    maxPixelSize: pixelSize,
+                    allowDownload: currentTaskKey.allowCatalogDownload
+                )
+            {
+                guard !Task.isCancelled else { return }
+                recordLoadedImage(remoteImage, source: .remote(url: remoteURL), for: currentTaskKey)
+                return
+            }
             guard !Task.isCancelled else { return }
-            recordLoadedImage(image, for: currentTaskKey)
+            recordLoadedImage(nil, source: .none, for: currentTaskKey)
         }
     }
 
-    private func recordLoadedImage(_ image: UIImage?, for key: CoverLoadKey) {
+    private func recordLoadedImage(_ image: UIImage?, source: LoadedCoverSource, for key: CoverLoadKey) {
+        let shouldReport = loadReporter.shouldReport(image: image, source: source, for: key)
         loadedImage = image
-        loadedTaskKey = key
-        let imageID = image.map(ObjectIdentifier.init)
-        if lastReportedImage?.key != key || lastReportedImage?.imageID != imageID {
-            lastReportedImage = ReportedImage(key: key, imageID: imageID)
-            onImageLoaded?(image)
+        if shouldReport {
+            onImageLoaded?(image, source)
         }
     }
 }

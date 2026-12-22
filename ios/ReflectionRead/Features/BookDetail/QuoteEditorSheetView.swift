@@ -109,7 +109,6 @@ struct QuoteEditorSheetView: View {
                     Button(action: startSubmit) {
                         if isSaving {
                             ProgressView()
-                                .tint(palette.onAccent)
                                 .accessibilityLabel("Saving quote")
                         } else {
                             Text(saveButtonTitle)
