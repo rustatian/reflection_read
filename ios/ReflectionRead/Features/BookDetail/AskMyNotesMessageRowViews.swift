@@ -72,22 +72,21 @@ struct AskMyNotesAssistantCardView: View {
 
     var body: some View {
         let resolvedRelatedNotes = message.relatedNoteIDs.compactMap { notesByID[$0] }
+        let badgeForeground = message.insufficientNotes ? palette.reflectionAhaIcon : palette.aiBadgeForeground
+        let badgeBackground = message.insufficientNotes ? palette.reflectionAha : palette.aiBadgeBackground
         let badge = HStack(spacing: 6) {
             Image(systemName: message.insufficientNotes ? "info.circle" : "sparkles")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(message.insufficientNotes ? palette.reflectionAhaIcon : palette.accent)
+                .foregroundStyle(badgeForeground)
                 .accessibilityHidden(true)
 
             Text(message.insufficientNotes ? "Not enough info in your notes" : "Grounded in your notes")
                 .font(AppTypography.chip)
-                .foregroundStyle(message.insufficientNotes ? palette.reflectionAhaIcon : palette.accent)
+                .foregroundStyle(badgeForeground)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(
-            message.insufficientNotes ? palette.reflectionAha : palette.chipBackground,
-            in: Capsule()
-        )
+        .background(badgeBackground, in: Capsule())
         let timeLabel = Text(message.createdAt, format: .dateTime.hour().minute())
             .font(.caption)
             .foregroundStyle(palette.textSecondary)

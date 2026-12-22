@@ -9,6 +9,7 @@ private enum BookDetailSheet: Identifiable {
     case viewQuote(LocalQuote)
     case editQuote(LocalQuote)
     case askMyNotes
+    case progress
 
     var id: String {
         switch self {
@@ -18,6 +19,7 @@ private enum BookDetailSheet: Identifiable {
         case let .viewQuote(quote): "view-quote-\(quote.id)"
         case let .editQuote(quote): "edit-quote-\(quote.id)"
         case .askMyNotes: "ask-my-notes"
+        case .progress: "progress"
         }
     }
 }
@@ -33,25 +35,6 @@ private enum SheetFollowUpAction {
 private struct NoteHighlightRequest: Equatable {
     let noteID: String
     let token = UUID()
-}
-
-private struct CoverSourceInputs: Equatable, Sendable {
-    let bookID: String
-    let customCoverBlobID: String?
-    let customCoverLocalPath: String?
-    let remoteURL: URL?
-}
-
-private struct LoadedCoverImage {
-    let sourceInputs: CoverSourceInputs
-    let image: UIImage
-}
-
-private struct PaletteExtractionRequest: Equatable {
-    let bookID: String
-    let coverVersionKey: String
-    let colorScheme: ColorScheme
-    let imageID: ObjectIdentifier
 }
 
 struct BookDetailView: View {
@@ -73,7 +56,7 @@ struct BookDetailView: View {
     let hasAIConsent: Bool
     let onRequestAIConsent: () -> Void
     let onUpgradeToPro: (String?) -> Void
-    let onUpdateProgress: (AppPalette?) -> Void
+    let onSaveProgress: (UpdateBookMutation) async -> String?
 
     @Namespace private var segmentPositions
     @State private var selectedTab: BookDetailTab
@@ -91,10 +74,8 @@ struct BookDetailView: View {
     @State private var activeHighlight: NoteHighlightRequest?
     @State private var retryingNoteIDs: Set<String> = []
     @State private var activeError: AppErrorPresentation?
-    @State private var lastLoadedCover: LoadedCoverImage?
-    @State private var resolvedCoverSourceInputs: CoverSourceInputs
-    @State private var coverVersionKey: String
-    @State private var paletteCacheRevision = 0
+    @State private var loadedCover: LoadedBookCover?
+    @State private var resolvedCoverPalette: ResolvedCoverPaletteState?
 
     init(
         book: LocalBook,
@@ -103,7 +84,7 @@ struct BookDetailView: View {
         initialTab: BookDetailTab = .notes,
         onRequestAIConsent: @escaping () -> Void,
         onUpgradeToPro: @escaping (String?) -> Void = { _ in },
-        onUpdateProgress: @escaping (AppPalette?) -> Void
+        onSaveProgress: @escaping (UpdateBookMutation) async -> String?
     ) {
         self.init(
             book: book,
@@ -113,7 +94,7 @@ struct BookDetailView: View {
             initialSheet: nil,
             onRequestAIConsent: onRequestAIConsent,
             onUpgradeToPro: onUpgradeToPro,
-            onUpdateProgress: onUpdateProgress
+            onSaveProgress: onSaveProgress
         )
     }
 
@@ -126,7 +107,7 @@ struct BookDetailView: View {
             initialShowAskMyNotes: Bool,
             onRequestAIConsent: @escaping () -> Void,
             onUpgradeToPro: @escaping (String?) -> Void = { _ in },
-            onUpdateProgress: @escaping (AppPalette?) -> Void
+            onSaveProgress: @escaping (UpdateBookMutation) async -> String?
         ) {
             self.init(
                 book: book,
@@ -136,7 +117,7 @@ struct BookDetailView: View {
                 initialSheet: initialShowAskMyNotes ? .askMyNotes : nil,
                 onRequestAIConsent: onRequestAIConsent,
                 onUpgradeToPro: onUpgradeToPro,
-                onUpdateProgress: onUpdateProgress
+                onSaveProgress: onSaveProgress
             )
         }
     #endif
@@ -149,30 +130,16 @@ struct BookDetailView: View {
         initialSheet: BookDetailSheet?,
         onRequestAIConsent: @escaping () -> Void,
         onUpgradeToPro: @escaping (String?) -> Void,
-        onUpdateProgress: @escaping (AppPalette?) -> Void
+        onSaveProgress: @escaping (UpdateBookMutation) async -> String?
     ) {
         self.book = book
         self.syncCoordinator = syncCoordinator
         self.hasAIConsent = hasAIConsent
         self.onRequestAIConsent = onRequestAIConsent
         self.onUpgradeToPro = onUpgradeToPro
-        self.onUpdateProgress = onUpdateProgress
+        self.onSaveProgress = onSaveProgress
         _selectedTab = State(initialValue: initialTab)
         _activeSheet = State(initialValue: initialSheet)
-        let initialCoverInputs = CoverSourceInputs(
-            bookID: book.id,
-            customCoverBlobID: book.customCoverBlobID,
-            customCoverLocalPath: book.customCoverLocalPath,
-            remoteURL: book.coverURL
-        )
-        _resolvedCoverSourceInputs = State(initialValue: initialCoverInputs)
-        _coverVersionKey = State(
-            initialValue: BookCoverPaletteCache.shared.coverVersionKey(
-                customCoverBlobID: initialCoverInputs.customCoverBlobID,
-                localPath: initialCoverInputs.customCoverLocalPath,
-                remoteURL: initialCoverInputs.remoteURL
-            )
-        )
 
         let targetBookID = book.id
         _bookNotes = Query(
@@ -213,146 +180,67 @@ struct BookDetailView: View {
         return bookNotes.filter { selectedFilter.matches($0, now: now) }
     }
 
-    private var coverSourceInputs: CoverSourceInputs {
-        CoverSourceInputs(
-            bookID: book.id,
-            customCoverBlobID: book.customCoverBlobID,
-            customCoverLocalPath: book.customCoverLocalPath,
-            remoteURL: book.coverURL
-        )
-    }
-
-    private var progressText: String {
+    private var progressText: LocalizedStringResource {
         if let pageCount = book.pageCount, pageCount > 0 {
-            return "\(book.currentPage) of \(pageCount) pages · \(book.progressPercent)%"
+            "\(book.currentPage) of ^[\(pageCount) page](inflect: true) · \(book.progressPercent)%"
+        } else {
+            "\(book.progressPercent)%"
         }
-        return "\(book.progressPercent)%"
     }
 
-    private var progressAccessibilityLabel: String {
+    private var progressAccessibilityLabel: LocalizedStringResource {
         if let pageCount = book.pageCount, pageCount > 0 {
-            return "Reading progress \(book.currentPage) of \(pageCount) pages, \(book.progressPercent) percent"
+            "Reading progress \(book.currentPage) of ^[\(pageCount) page](inflect: true), \(book.progressPercent) percent"
+        } else {
+            "Reading progress \(book.progressPercent) percent"
         }
-        return "Reading progress \(book.progressPercent) percent"
     }
 
-    private func handleCoverImageLoaded(_ image: UIImage?, sourceInputs: CoverSourceInputs) {
+    private func handleCoverImageLoaded(_ image: UIImage?, source: LoadedCoverSource, bookID: String) {
         if let image {
-            lastLoadedCover = LoadedCoverImage(
-                sourceInputs: sourceInputs,
-                image: image
-            )
-        } else if lastLoadedCover?.sourceInputs == sourceInputs {
-            lastLoadedCover = nil
+            loadedCover = LoadedBookCover(bookID: bookID, source: source, image: image)
+        } else if loadedCover?.bookID == bookID {
+            loadedCover = nil
         }
     }
 
     var body: some View {
-        let currentCoverInputs = coverSourceInputs
-        let versionKey = coverVersionKey
-        let isCoverResolved = resolvedCoverSourceInputs == currentCoverInputs
-        let _ = paletteCacheRevision
-        let cacheEntry: BookCoverPaletteCache.CacheEntry? =
-            isCoverResolved
-            ? BookCoverPaletteCache.shared.entry(
-                bookID: book.id,
-                coverVersionKey: versionKey,
-                colorScheme: colorScheme
-            )
-            : nil
-        let bookPaletteOverride: AppPalette? =
-            if case let .resolved(cachedPalette) = cacheEntry {
-                cachedPalette
-            } else {
-                nil
-            }
+        let bookPaletteOverride = BookCoverPaletteLogic.paletteOverride(
+            from: resolvedCoverPalette,
+            bookID: book.id,
+            source: loadedCover?.source,
+            colorScheme: colorScheme
+        )
         let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
-        let extractionRequest: PaletteExtractionRequest? =
-            if isCoverResolved,
-                cacheEntry == nil,
-                let lastLoadedCover,
-                lastLoadedCover.sourceInputs == currentCoverInputs,
-                lastLoadedCover.image.cgImage != nil
-            {
-                PaletteExtractionRequest(
-                    bookID: currentCoverInputs.bookID,
-                    coverVersionKey: versionKey,
-                    colorScheme: colorScheme,
-                    imageID: ObjectIdentifier(lastLoadedCover.image)
-                )
-            } else {
-                nil
-            }
 
         ScrollViewReader { scrollProxy in
-            scrollContent(
-                palette: palette,
-                bookPaletteOverride: bookPaletteOverride,
-                coverSourceInputs: currentCoverInputs
-            )
-            .task(id: pendingScrollRequest) {
-                guard let request = pendingScrollRequest else { return }
-                try? await Task.sleep(for: .milliseconds(50))
-                guard !Task.isCancelled else { return }
-                if reduceMotion {
-                    scrollProxy.scrollTo(request.noteID, anchor: .center)
-                } else {
-                    withAnimation(.easeInOut(duration: 0.3)) {
+            scrollContent(palette: palette)
+                .task(id: pendingScrollRequest) {
+                    guard let request = pendingScrollRequest else { return }
+                    try? await Task.sleep(for: .milliseconds(50))
+                    guard !Task.isCancelled else { return }
+                    if reduceMotion {
                         scrollProxy.scrollTo(request.noteID, anchor: .center)
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.3)) {
+                            scrollProxy.scrollTo(request.noteID, anchor: .center)
+                        }
                     }
+                    activeHighlight = request
+                    pendingScrollRequest = nil
                 }
-                activeHighlight = request
-                pendingScrollRequest = nil
-            }
-            .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
-                sheetContent(sheet)
-                    .environment(\.bookPaletteOverride, bookPaletteOverride)
-            }
+                .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
+                    sheetContent(sheet)
+                        .environment(\.bookPaletteOverride, bookPaletteOverride)
+                }
         }
-        .environment(\.bookPaletteOverride, bookPaletteOverride)
-        .task(id: currentCoverInputs) {
-            guard currentCoverInputs != resolvedCoverSourceInputs else { return }
-            let refreshedKey = await Task.detached(priority: .userInitiated) {
-                BookCoverPaletteCache.shared.coverVersionKey(
-                    customCoverBlobID: currentCoverInputs.customCoverBlobID,
-                    localPath: currentCoverInputs.customCoverLocalPath,
-                    remoteURL: currentCoverInputs.remoteURL
-                )
-            }.value
-            guard !Task.isCancelled else { return }
-            resolvedCoverSourceInputs = currentCoverInputs
-            coverVersionKey = refreshedKey
-        }
-        .task(id: extractionRequest) {
-            guard let request = extractionRequest,
-                let loaded = lastLoadedCover,
-                loaded.sourceInputs == currentCoverInputs,
-                loaded.sourceInputs.bookID == request.bookID,
-                coverVersionKey == request.coverVersionKey,
-                ObjectIdentifier(loaded.image) == request.imageID,
-                let cgImage = loaded.image.cgImage
-            else {
-                return
-            }
-            let extracted = await Task.detached(priority: .userInitiated) {
-                BookCoverPaletteExtractor.extractPalette(from: cgImage, colorScheme: request.colorScheme)
-            }.value
-            guard !Task.isCancelled,
-                book.id == request.bookID,
-                resolvedCoverSourceInputs == currentCoverInputs,
-                coverVersionKey == request.coverVersionKey,
-                colorScheme == request.colorScheme
-            else {
-                return
-            }
-            BookCoverPaletteCache.shared.store(
-                extracted,
-                bookID: request.bookID,
-                coverVersionKey: request.coverVersionKey,
-                colorScheme: request.colorScheme
+        .modifier(
+            BookCoverPaletteModifier(
+                bookID: book.id,
+                loadedCover: loadedCover,
+                resolvedState: $resolvedCoverPalette
             )
-            paletteCacheRevision &+= 1
-        }
+        )
         .task(id: activeHighlight) {
             guard let current = activeHighlight else { return }
             try? await Task.sleep(for: .seconds(2.5))
@@ -472,21 +360,17 @@ struct BookDetailView: View {
                 }
             )
             .presentationDetents([.large])
+
+        case .progress:
+            BookProgressSheetView(book: book, onSave: onSaveProgress)
+                .presentationDetents([.medium, .large])
         }
     }
 
-    private func scrollContent(
-        palette: AppPalette,
-        bookPaletteOverride: AppPalette?,
-        coverSourceInputs: CoverSourceInputs
-    ) -> some View {
+    private func scrollContent(palette: AppPalette) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                bookHeader(
-                    palette: palette,
-                    bookPaletteOverride: bookPaletteOverride,
-                    coverSourceInputs: coverSourceInputs
-                )
+                bookHeader(palette: palette)
                 segmentedToggle(palette: palette)
 
                 ZStack(alignment: .topLeading) {
@@ -520,7 +404,7 @@ struct BookDetailView: View {
                     }
                     Button("Update progress", systemImage: "slider.horizontal.3") {
                         stopOrCancelAudio()
-                        onUpdateProgress(bookPaletteOverride)
+                        activeSheet = .progress
                     }
                     if transfersEnabled, syncCoordinator != nil {
                         Button("Sync now", systemImage: "arrow.triangle.2.circlepath") {
@@ -636,11 +520,8 @@ struct BookDetailView: View {
         }
     }
 
-    private func bookHeader(
-        palette: AppPalette,
-        bookPaletteOverride: AppPalette?,
-        coverSourceInputs: CoverSourceInputs
-    ) -> some View {
+    private func bookHeader(palette: AppPalette) -> some View {
+        let currentBookID = book.id
         let layout =
             dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
@@ -659,8 +540,8 @@ struct BookDetailView: View {
                 width: 68,
                 height: 98,
                 cornerRadius: 8,
-                onImageLoaded: { image in
-                    handleCoverImageLoaded(image, sourceInputs: coverSourceInputs)
+                onImageLoaded: { image, source in
+                    handleCoverImageLoaded(image, source: source, bookID: currentBookID)
                 }
             )
             .accessibilityHidden(true)
@@ -678,7 +559,7 @@ struct BookDetailView: View {
 
                 Button {
                     stopOrCancelAudio()
-                    onUpdateProgress(bookPaletteOverride)
+                    activeSheet = .progress
                 } label: {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(progressText)
@@ -755,7 +636,7 @@ struct BookDetailView: View {
         return layout {
             segmentButtons(palette: palette)
         }
-        .overlay(alignment: .bottom) {
+        .background(alignment: .bottom) {
             Rectangle()
                 .fill(palette.border)
                 .frame(height: 1)

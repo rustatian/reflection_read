@@ -295,7 +295,7 @@ private struct VoiceNotePlaybackRow: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.onAccent)
                             .frame(width: 30, height: 30)
-                            .background(palette.accent, in: Circle())
+                            .background(palette.buttonBackground, in: Circle())
                     }
                 }
                 .frame(minWidth: 44, minHeight: 44)

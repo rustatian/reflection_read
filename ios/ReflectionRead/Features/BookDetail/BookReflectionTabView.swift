@@ -119,38 +119,31 @@ struct BookReflectionTabView: View {
             }
         }
         .sheet(item: $activeSheet) { sheet in
-            Group {
+            let (title, initialText, saveButtonTitle): (String, String, String) =
                 switch sheet {
                 case .addAction:
-                    TextEditorSheetView(
-                        title: "New action",
-                        placeholder: "Turn an insight into one concrete step...",
-                        accessibilityLabel: "Action text",
-                        savingAccessibilityLabel: "Saving action",
-                        lineLimit: 3...8,
-                        saveButtonTitle: "Add action",
-                        validate: ActionFormValidator.validate(text:)
-                    ) { text in
-                        await addAction(text: text)
-                    }
-                    .presentationDetents([.medium, .large])
-
+                    ("New action", "", "Add action")
                 case let .editAction(action):
-                    TextEditorSheetView(
-                        title: "Edit action",
-                        placeholder: "Turn an insight into one concrete step...",
-                        accessibilityLabel: "Action text",
-                        savingAccessibilityLabel: "Saving action",
-                        initialText: action.text,
-                        lineLimit: 3...8,
-                        saveButtonTitle: "Save changes",
-                        validate: ActionFormValidator.validate(text:)
-                    ) { text in
-                        await editAction(action, newText: text)
-                    }
-                    .presentationDetents([.medium, .large])
+                    ("Edit action", action.text, "Save changes")
+                }
+            TextEditorSheetView(
+                title: title,
+                placeholder: "Turn an insight into one concrete step...",
+                accessibilityLabel: "Action text",
+                savingAccessibilityLabel: "Saving action",
+                initialText: initialText,
+                lineLimit: 3...8,
+                saveButtonTitle: saveButtonTitle,
+                validate: ActionFormValidator.validate(text:)
+            ) { text in
+                switch sheet {
+                case .addAction:
+                    await addAction(text: text)
+                case let .editAction(action):
+                    await editAction(action, newText: text)
                 }
             }
+            .presentationDetents([.medium, .large])
             .environment(\.bookPaletteOverride, bookPaletteOverride)
         }
         .onDisappear {
@@ -183,7 +176,7 @@ struct BookReflectionTabView: View {
                 title: "What stayed with you",
                 bodyText: text,
                 systemImage: "leaf",
-                iconColor: palette.accent,
+                iconColor: palette.reflectionStayIcon,
                 cardBackground: palette.reflectionStay
             )
         }
@@ -224,7 +217,7 @@ struct BookReflectionTabView: View {
             HStack(spacing: 10) {
                 Image(systemName: "target")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.reflectionActionIcon)
                     .accessibilityHidden(true)
 
                 Text("From reflection to action")

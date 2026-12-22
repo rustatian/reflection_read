@@ -23,13 +23,16 @@ struct BookCoverPaletteExtractorTests {
         let expectedButton: UInt32
         let expectedPressed: UInt32
         let expectedOnAccent: UInt32
+        let expectedBadgeBackground: UInt32
+        let expectedBadgeForeground: UInt32
 
         var testDescription: String { "\(name) (\(colorScheme == .dark ? "dark" : "light"))" }
     }
 
-    private struct SkipFilterCase: Sendable, CustomTestStringConvertible {
+    private struct FilterCase: Sendable, CustomTestStringConvertible {
         let name: String
         let rgba: (UInt8, UInt8, UInt8, UInt8)
+        let expectedHex: String?
 
         var testDescription: String { name }
     }
@@ -42,7 +45,9 @@ struct BookCoverPaletteExtractorTests {
             expectedAccent: 0x157A79,
             expectedButton: 0x157A79,
             expectedPressed: 0x126666,
-            expectedOnAccent: 0xFFFFFF
+            expectedOnAccent: 0xFFFFFF,
+            expectedBadgeBackground: 0xE3EEEC,
+            expectedBadgeForeground: 0x157776
         ),
         ReferenceCase(
             name: "Culture Code",
@@ -51,16 +56,21 @@ struct BookCoverPaletteExtractorTests {
             expectedAccent: 0x5EA3A3,
             expectedButton: 0x5EA3A3,
             expectedPressed: 0x78B2B2,
-            expectedOnAccent: 0x111C17
+            expectedOnAccent: 0x111C17,
+            expectedBadgeBackground: 0x253837,
+            expectedBadgeForeground: 0x66A7A7
         ),
+        // Binary search stops at #D93321 (4.72 contrast vs white) instead of spec example #D83221 (4.77).
         ReferenceCase(
             name: "Give and Take",
             baseHex: 0xF53925,
             colorScheme: .light,
             expectedAccent: 0xF53925,
-            expectedButton: 0xD83221,
-            expectedPressed: 0xB52A1C,
-            expectedOnAccent: 0xFFFFFF
+            expectedButton: 0xD93321,
+            expectedPressed: 0xB62B1C,
+            expectedOnAccent: 0xFFFFFF,
+            expectedBadgeBackground: 0xFEE6E2,
+            expectedBadgeForeground: 0xC92F1E
         ),
         ReferenceCase(
             name: "Give and Take",
@@ -69,7 +79,9 @@ struct BookCoverPaletteExtractorTests {
             expectedAccent: 0xF87669,
             expectedButton: 0xF87669,
             expectedPressed: 0xF98C81,
-            expectedOnAccent: 0x111C17
+            expectedOnAccent: 0x111C17,
+            expectedBadgeBackground: 0x41302C,
+            expectedBadgeForeground: 0xF87669
         ),
         ReferenceCase(
             name: "Deep Work",
@@ -78,7 +90,9 @@ struct BookCoverPaletteExtractorTests {
             expectedAccent: 0x2952C1,
             expectedButton: 0x2952C1,
             expectedPressed: 0x2245A2,
-            expectedOnAccent: 0xFFFFFF
+            expectedOnAccent: 0xFFFFFF,
+            expectedBadgeBackground: 0xE5E9F5,
+            expectedBadgeForeground: 0x2952C1
         ),
         ReferenceCase(
             name: "Deep Work",
@@ -87,40 +101,48 @@ struct BookCoverPaletteExtractorTests {
             expectedAccent: 0x6B88D4,
             expectedButton: 0x6B88D4,
             expectedPressed: 0x839BDB,
-            expectedOnAccent: 0x111C17
+            expectedOnAccent: 0x111C17,
+            expectedBadgeBackground: 0x283440,
+            expectedBadgeForeground: 0x8099DA
         ),
     ]
 
-    private static let skipFilterCases: [SkipFilterCase] = [
-        SkipFilterCase(name: "transparent border pixel (alpha 159)", rgba: (120, 20, 20, 159)),
-        SkipFilterCase(name: "gray pixel (chroma 31)", rgba: (131, 100, 100, 255)),
-        SkipFilterCase(name: "dark pixel (max channel 59)", rgba: (59, 10, 10, 255)),
-        SkipFilterCase(name: "near-white pixel (min channel 223)", rgba: (255, 223, 223, 255)),
+    private static let skipFilterCases: [FilterCase] = [
+        FilterCase(name: "transparent border pixel (alpha 159)", rgba: (120, 20, 20, 159), expectedHex: nil),
+        FilterCase(name: "gray pixel (chroma 31)", rgba: (131, 100, 100, 255), expectedHex: nil),
+        FilterCase(name: "dark pixel (max channel 59)", rgba: (59, 10, 10, 255), expectedHex: nil),
+        FilterCase(name: "near-white pixel (min channel 223)", rgba: (255, 223, 223, 255), expectedHex: nil),
     ]
 
-    @Test func brandLightTokensMatchSpecification() {
+    private static let acceptFilterCases: [FilterCase] = [
+        FilterCase(name: "minimum chroma (32)", rgba: (132, 100, 100, 255), expectedHex: "#846464"),
+        FilterCase(name: "minimum max channel (60)", rgba: (60, 10, 10, 255), expectedHex: "#3C0A0A"),
+        FilterCase(name: "maximum min channel (222)", rgba: (255, 222, 222, 255), expectedHex: "#FFDEDE"),
+    ]
+
+    @Test func brandLightTokensMatchSpecification() throws {
         let light = AppPalette.light
         #expect(rgb(from: light.accent).hexString == "#205037")
         #expect(rgb(from: light.buttonBackground).hexString == "#205037")
         #expect(rgb(from: light.buttonPressed).hexString == "#103123")
         #expect(rgb(from: light.onAccent).hexString == "#FFFFFF")
         #expect(rgb(from: light.voiceWaveform).hexString == "#205037")
-
-        let expectedBadgeBg = BookCoverPaletteExtractor.mix(
-            AppPalette.lightSurfaceRGB,
-            RGBColor(hex: 0x205037),
-            amount: 0.12
-        )
-        #expect(rgb(from: light.aiBadgeBackground).hexString == expectedBadgeBg.hexString)
-        #expect(
-            BookCoverPaletteExtractor.contrastRatio(
-                rgb(from: light.aiBadgeForeground),
-                rgb(from: light.aiBadgeBackground)
-            ) >= 4.5
+        #expect(rgb(from: light.reflectionStayIcon).hexString == "#205037")
+        #expect(rgb(from: light.reflectionActionIcon).hexString == "#205037")
+        #expect(rgb(from: light.aiBadgeBackground).hexString == "#E4E9E4")
+        #expect(rgb(from: light.aiBadgeForeground).hexString == "#205037")
+        try expectRoundedContrast(
+            accent: rgb(from: light.accent),
+            buttonBackground: rgb(from: light.buttonBackground),
+            buttonPressed: rgb(from: light.buttonPressed),
+            onAccent: rgb(from: light.onAccent),
+            badgeBackground: rgb(from: light.aiBadgeBackground),
+            badgeForeground: rgb(from: light.aiBadgeForeground),
+            canvas: AppPalette.lightCanvasRGB
         )
     }
 
-    @Test func brandDarkTokensMatchSpecification() {
+    @Test func brandDarkTokensMatchSpecification() throws {
         let dark = AppPalette.dark
         #expect(rgb(from: dark.accent).hexString == "#FFD089")
         #expect(rgb(from: dark.accentSecondary).hexString == "#E9B46B")
@@ -128,18 +150,19 @@ struct BookCoverPaletteExtractorTests {
         #expect(rgb(from: dark.buttonPressed).hexString == "#E9B46B")
         #expect(rgb(from: dark.onAccent).hexString == "#111C17")
         #expect(rgb(from: dark.voiceWaveform).hexString == "#FFD089")
-
-        let expectedBadgeBg = BookCoverPaletteExtractor.mix(
-            AppPalette.darkSurfaceRGB,
-            RGBColor(hex: 0xFFD089),
-            amount: 0.18
-        )
-        #expect(rgb(from: dark.aiBadgeBackground).hexString == expectedBadgeBg.hexString)
-        #expect(
-            BookCoverPaletteExtractor.contrastRatio(
-                rgb(from: dark.aiBadgeForeground),
-                rgb(from: dark.aiBadgeBackground)
-            ) >= 4.5
+        #expect(rgb(from: dark.reflectionStayIcon).hexString == "#FFD089")
+        #expect(rgb(from: dark.reflectionActionIcon).hexString == "#FFD089")
+        // Green channel: 33 * 0.82 + 208 * 0.18 = 64.5; Swift .rounded() rounds half away from zero to 65 (0x41).
+        #expect(rgb(from: dark.aiBadgeBackground).hexString == "#424132")
+        #expect(rgb(from: dark.aiBadgeForeground).hexString == "#FFD089")
+        try expectRoundedContrast(
+            accent: rgb(from: dark.accent),
+            buttonBackground: rgb(from: dark.buttonBackground),
+            buttonPressed: rgb(from: dark.buttonPressed),
+            onAccent: rgb(from: dark.onAccent),
+            badgeBackground: rgb(from: dark.aiBadgeBackground),
+            badgeForeground: rgb(from: dark.aiBadgeForeground),
+            canvas: AppPalette.darkCanvasRGB
         )
     }
 
@@ -151,9 +174,16 @@ struct BookCoverPaletteExtractorTests {
     }
 
     @Test(arguments: Self.skipFilterCases)
-    private func extractBaseRGBSkipsFilteredPixels(_ testCase: SkipFilterCase) throws {
+    private func extractBaseRGBSkipsFilteredPixels(_ testCase: FilterCase) throws {
         let image = try makeTestImage { _ in testCase.rgba }
         #expect(BookCoverPaletteExtractor.extractBaseRGB(from: image) == nil)
+    }
+
+    @Test(arguments: Self.acceptFilterCases)
+    private func extractBaseRGBAcceptsBoundaryFilterPixels(_ testCase: FilterCase) throws {
+        let image = try makeTestImage { _ in testCase.rgba }
+        let extracted = try #require(BookCoverPaletteExtractor.extractBaseRGB(from: image))
+        #expect(extracted.hexString == testCase.expectedHex)
     }
 
     @Test func extractBaseRGBReturnsNilBelowMinimumCoverage() throws {
@@ -173,11 +203,78 @@ struct BookCoverPaletteExtractorTests {
         #expect(extracted.hexString == "#F53925")
     }
 
+    @Test func extractBaseRGBAveragesSimilarColorsInSameBucket() throws {
+        // Both shades map to 5-bit bucket (30, 7, 4); combined count 72 reaches minimum coverage.
+        let image = try makeTestImage { index in
+            if index < 36 {
+                return (240, 56, 32, 255)
+            }
+            if index < 72 {
+                return (246, 58, 36, 255)
+            }
+            return (240, 240, 240, 255)
+        }
+        let extracted = try #require(BookCoverPaletteExtractor.extractBaseRGB(from: image))
+        #expect(extracted.hexString == "#F33922")
+    }
+
     @Test func extractBaseRGBUnpremultipliesOpaqueEnoughPixels() throws {
         // Alpha 160 passes minimumAlpha (160). Premultiplied (128, 32, 32) -> (204, 51, 51).
-        let image = try makeTestImage { _ in (128, 32, 32, 160) }
-        let extracted = try #require(BookCoverPaletteExtractor.extractBaseRGB(from: image))
-        #expect(withinOneChannel(extracted, RGBColor(r: 204.0 / 255.0, g: 51.0 / 255.0, b: 51.0 / 255.0)))
+        let exactImage = try makeTestImage { _ in (128, 32, 32, 160) }
+        let exactExtracted = try #require(BookCoverPaletteExtractor.extractBaseRGB(from: exactImage))
+        #expect(exactExtracted.hexString == "#CC3333")
+
+        // Fractional unpremultiply (129, 33, 33, 160) -> (205.59, 52.59, 52.59) -> rounded (206, 53, 53).
+        let fractionalImage = try makeTestImage { _ in (129, 33, 33, 160) }
+        let fractionalExtracted = try #require(BookCoverPaletteExtractor.extractBaseRGB(from: fractionalImage))
+        #expect(fractionalExtracted.hexString == "#CE3535")
+    }
+
+    @Test func extractBaseRGBHandlesNonSRGBAndAlternativePixelLayouts() throws {
+        let p3Space = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        let p3Image = try makeTestImage(colorSpace: p3Space) { _ in (255, 0, 0, 255) }
+        let p3Extracted = try #require(BookCoverPaletteExtractor.extractBaseRGB(from: p3Image))
+        #expect(p3Extracted.r > 0.9)
+        #expect(p3Extracted.g < 0.2)
+        #expect(p3Extracted.b < 0.2)
+
+        let grayImage = try makeGrayscaleImage(level: 128)
+        #expect(BookCoverPaletteExtractor.extractBaseRGB(from: grayImage) == nil)
+
+        let straightInfo = CGBitmapInfo(
+            rawValue: CGImageAlphaInfo.last.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        )
+        let straightImage = try makeTestImage(bitmapInfo: straightInfo) { _ in (204, 51, 51, 160) }
+        let straightExtracted = try #require(BookCoverPaletteExtractor.extractBaseRGB(from: straightImage))
+        #expect(straightExtracted.hexString == "#CC3333")
+
+        let bgraLittleInfo = CGBitmapInfo(
+            rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        )
+        let bgraLittleImage = try makeTestImage(bitmapInfo: bgraLittleInfo) { _ in (51, 102, 204, 255) }
+        let bgraExtracted = try #require(BookCoverPaletteExtractor.extractBaseRGB(from: bgraLittleImage))
+        #expect(bgraExtracted.hexString == "#CC6633")
+    }
+
+    @Test func extractBaseRGBHandlesOneByOneAndAllZeroAlphaImages() throws {
+        let singlePixel = try makeTestImage(width: 1, height: 1) { _ in (21, 122, 121, 255) }
+        let singleExtracted = try #require(BookCoverPaletteExtractor.extractBaseRGB(from: singlePixel))
+        #expect(singleExtracted.hexString == "#157A79")
+
+        let transparent = try makeTestImage { _ in (255, 0, 0, 0) }
+        #expect(BookCoverPaletteExtractor.extractBaseRGB(from: transparent) == nil)
+    }
+
+    @Test func adjustedForContrastTerminatesForUnachievableTarget() {
+        let white = RGBColor(hex: 0xFFFFFF)
+        let result = BookCoverPaletteExtractor.adjustedForContrast(
+            white,
+            against: white,
+            toward: white,
+            minimumContrast: 4.5
+        )
+        #expect(!result.r.isNaN && !result.g.isNaN && !result.b.isNaN)
+        #expect(result.hexString == "#FFFFFF")
     }
 
     @Test func extractBaseRGBPicksHighestChromaSumBucket() throws {
@@ -223,53 +320,44 @@ struct BookCoverPaletteExtractorTests {
             surface: surface
         )
 
-        #expect(
-            withinOneChannel(derived.accent, RGBColor(hex: testCase.expectedAccent)),
-            "accent \(derived.accent.hexString) != \(RGBColor(hex: testCase.expectedAccent).hexString)"
-        )
-        #expect(
-            withinOneChannel(derived.buttonBackground, RGBColor(hex: testCase.expectedButton)),
-            "button \(derived.buttonBackground.hexString) != \(RGBColor(hex: testCase.expectedButton).hexString)"
-        )
-        #expect(
-            withinOneChannel(derived.buttonPressed, RGBColor(hex: testCase.expectedPressed)),
-            "pressed \(derived.buttonPressed.hexString) != \(RGBColor(hex: testCase.expectedPressed).hexString)"
-        )
+        #expect(derived.accent.hexString == RGBColor(hex: testCase.expectedAccent).hexString)
+        #expect(derived.buttonBackground.hexString == RGBColor(hex: testCase.expectedButton).hexString)
+        #expect(derived.buttonPressed.hexString == RGBColor(hex: testCase.expectedPressed).hexString)
         #expect(derived.onAccent.hexString == RGBColor(hex: testCase.expectedOnAccent).hexString)
+        #expect(derived.aiBadgeBackground.hexString == RGBColor(hex: testCase.expectedBadgeBackground).hexString)
+        #expect(derived.aiBadgeForeground.hexString == RGBColor(hex: testCase.expectedBadgeForeground).hexString)
 
-        let expectedMixAmount = testCase.colorScheme == .dark ? 0.18 : 0.12
-        let expectedBadgeBg = BookCoverPaletteExtractor.mix(surface, derived.accent, amount: expectedMixAmount)
-        #expect(derived.aiBadgeBackground.hexString == expectedBadgeBg.hexString)
-
-        #expect(BookCoverPaletteExtractor.contrastRatio(derived.accent, canvas) >= 3.0)
-        #expect(BookCoverPaletteExtractor.contrastRatio(derived.buttonBackground, derived.onAccent) >= 4.7)
-        #expect(
-            BookCoverPaletteExtractor.contrastRatio(derived.aiBadgeForeground, derived.aiBadgeBackground) >= 4.5
+        try expectRoundedContrast(
+            accent: derived.accent,
+            buttonBackground: derived.buttonBackground,
+            buttonPressed: derived.buttonPressed,
+            onAccent: derived.onAccent,
+            badgeBackground: derived.aiBadgeBackground,
+            badgeForeground: derived.aiBadgeForeground,
+            canvas: canvas
         )
-        let roundedAccent = try rgbFromHex(derived.accent.hexString)
-        let roundedButton = try rgbFromHex(derived.buttonBackground.hexString)
-        let roundedOnAccent = try rgbFromHex(derived.onAccent.hexString)
-        #expect(BookCoverPaletteExtractor.contrastRatio(roundedAccent, canvas) >= 3.0)
-        #expect(BookCoverPaletteExtractor.contrastRatio(roundedButton, roundedOnAccent) >= 4.7)
     }
 
     @Test func brightYellowCoverDarkensToMeetLightModeContrast() throws {
         let image = try makeTestImage { _ in (255, 230, 0, 255) }
         let palette = try #require(BookCoverPaletteExtractor.extractPalette(from: image, colorScheme: .light))
         let accent = rgb(from: palette.accent)
-        let button = rgb(from: palette.buttonBackground)
         let onAccent = rgb(from: palette.onAccent)
-        let badgeBg = rgb(from: palette.aiBadgeBackground)
-        let badgeFg = rgb(from: palette.aiBadgeForeground)
 
         #expect(onAccent.hexString == "#FFFFFF")
-        #expect(BookCoverPaletteExtractor.contrastRatio(accent, AppPalette.lightCanvasRGB) >= 3.0)
-        #expect(BookCoverPaletteExtractor.contrastRatio(button, onAccent) >= 4.7)
-        #expect(BookCoverPaletteExtractor.contrastRatio(badgeFg, badgeBg) >= 4.5)
-        #expect(accent.hexString != "#FFE600")
+        #expect(accent.hexString == "#A09000")
+        try expectRoundedContrast(
+            accent: accent,
+            buttonBackground: rgb(from: palette.buttonBackground),
+            buttonPressed: rgb(from: palette.buttonPressed),
+            onAccent: onAccent,
+            badgeBackground: rgb(from: palette.aiBadgeBackground),
+            badgeForeground: rgb(from: palette.aiBadgeForeground),
+            canvas: AppPalette.lightCanvasRGB
+        )
     }
 
-    @Test func darkModeBrightensVeryDarkCoverBeyondDarkBase() {
+    @Test func darkModeBrightensVeryDarkCoverBeyondDarkBase() throws {
         let baseRGB = RGBColor(hex: 0x3C0000)
         let darkBase = BookCoverPaletteExtractor.mix(baseRGB, RGBColor(hex: 0xFFFFFF), amount: 0.31)
         let derived = BookCoverPaletteExtractor.deriveAccentPalette(
@@ -280,20 +368,46 @@ struct BookCoverPaletteExtractorTests {
         )
         let black = RGBColor(hex: 0x000000)
 
-        #expect(BookCoverPaletteExtractor.contrastRatio(derived.accent, AppPalette.darkCanvasRGB) >= 3.0)
-        #expect(BookCoverPaletteExtractor.contrastRatio(derived.buttonBackground, RGBColor(hex: 0x111C17)) >= 4.7)
+        #expect(derived.onAccent.hexString == "#111C17")
+        try expectRoundedContrast(
+            accent: derived.accent,
+            buttonBackground: derived.buttonBackground,
+            buttonPressed: derived.buttonPressed,
+            onAccent: derived.onAccent,
+            badgeBackground: derived.aiBadgeBackground,
+            badgeForeground: derived.aiBadgeForeground,
+            canvas: AppPalette.darkCanvasRGB
+        )
         #expect(
             BookCoverPaletteExtractor.contrastRatio(derived.buttonBackground, black)
                 > BookCoverPaletteExtractor.contrastRatio(darkBase, black)
         )
     }
 
+    @Test func extractPaletteSupportsColorfulDarkModeCover() throws {
+        let image = try makeTestImage { _ in (21, 122, 121, 255) }
+        let palette = try #require(BookCoverPaletteExtractor.extractPalette(from: image, colorScheme: .dark))
+        #expect(rgb(from: palette.accent).hexString == "#5EA3A3")
+        #expect(rgb(from: palette.aiBadgeBackground).hexString == "#253837")
+        #expect(rgb(from: palette.aiBadgeForeground).hexString == "#66A7A7")
+        try expectRoundedContrast(
+            accent: rgb(from: palette.accent),
+            buttonBackground: rgb(from: palette.buttonBackground),
+            buttonPressed: rgb(from: palette.buttonPressed),
+            onAccent: rgb(from: palette.onAccent),
+            badgeBackground: rgb(from: palette.aiBadgeBackground),
+            badgeForeground: rgb(from: palette.aiBadgeForeground),
+            canvas: AppPalette.darkCanvasRGB
+        )
+    }
+
     @Test func extractBaseRGBResamplesLargerImage() throws {
         let width = 240
         let height = 336
+        let third = height / 3
         let image = try makeTestImage(width: width, height: height) { index in
             let row = index / width
-            return row < height / 4 ? (250, 250, 250, 255) : (21, 122, 121, 255)
+            return (row >= third && row < third * 2) ? (21, 122, 121, 255) : (250, 250, 250, 255)
         }
         let extracted = try #require(BookCoverPaletteExtractor.extractBaseRGB(from: image))
         #expect(extracted.hexString == "#157A79")
@@ -338,6 +452,7 @@ struct BookCoverPaletteExtractorTests {
         #expect(updated.chipBackground == base.chipBackground)
         #expect(updated.chipForeground == base.chipForeground)
         #expect(updated.reflectionStay == base.reflectionStay)
+        #expect(updated.reflectionStayIcon == base.reflectionStayIcon)
         #expect(updated.reflectionStuck == base.reflectionStuck)
         #expect(updated.reflectionStuckIcon == base.reflectionStuckIcon)
         #expect(updated.reflectionAha == base.reflectionAha)
@@ -345,29 +460,158 @@ struct BookCoverPaletteExtractorTests {
         #expect(updated.reflectionConnection == base.reflectionConnection)
         #expect(updated.reflectionConnectionIcon == base.reflectionConnectionIcon)
         #expect(updated.reflectionAction == base.reflectionAction)
+        #expect(updated.reflectionActionIcon == base.reflectionActionIcon)
         #expect(updated.destructive == base.destructive)
         #expect(updated.onDestructive == base.onDestructive)
     }
 
-    @Test func resolvedReturnsOverrideOrBrandPalette() {
+    @Test func resolvedReturnsOverrideOrBrandPaletteAndLogicScopesByScheme() {
         #expect(EnvironmentValues().bookPaletteOverride == nil)
         #expect(AppPalette.resolved(for: .light, override: nil) == .light)
         #expect(AppPalette.resolved(for: .dark, override: nil) == .dark)
 
+        let source = LoadedCoverSource.remote(url: URL(string: "https://covers.example.com/book.jpg")!)
         let overrideAccent = BookCoverPaletteExtractor.deriveAccentPalette(
             from: RGBColor(hex: 0x2952C1),
             colorScheme: .light,
             canvas: AppPalette.lightCanvasRGB,
             surface: AppPalette.lightSurfaceRGB
         )
-        let custom = AppPalette.light.applyingCoverAccent(overrideAccent)
-        #expect(AppPalette.resolved(for: .light, override: custom) == custom)
-        #expect(AppPalette.resolved(for: .dark, override: custom) == custom)
+        let customLight = AppPalette.light.applyingCoverAccent(overrideAccent)
+        let resolvedLight = ResolvedCoverPaletteState(
+            bookID: "book-1",
+            source: source,
+            coverVersionKey: "remote:https://covers.example.com/book.jpg",
+            colorScheme: .light,
+            entry: .resolved(customLight)
+        )
+
+        #expect(AppPalette.resolved(for: .light, override: customLight) == customLight)
+        #expect(
+            BookCoverPaletteLogic.paletteOverride(
+                from: resolvedLight,
+                bookID: "book-1",
+                source: source,
+                colorScheme: .light
+            ) == customLight
+        )
+        #expect(
+            BookCoverPaletteLogic.paletteOverride(
+                from: resolvedLight,
+                bookID: "book-1",
+                source: source,
+                colorScheme: .dark
+            ) == nil
+        )
+        #expect(
+            BookCoverPaletteLogic.paletteOverride(
+                from: resolvedLight,
+                bookID: "other-book",
+                source: source,
+                colorScheme: .light
+            ) == nil
+        )
+    }
+
+    @Test func paletteLogicHandlesFallbackUncacheableSourcesAndGenerationDrop() async throws {
+        let cache = BookCoverPaletteCache()
+        let image = try makeTestImage { _ in (21, 122, 121, 255) }
+        let remoteURL = try #require(URL(string: "https://covers.example.com/cover.jpg"))
+
+        #expect(
+            await BookCoverPaletteLogic.resolvePalette(
+                bookID: "b1",
+                source: .inline,
+                cgImage: image,
+                colorScheme: .light,
+                cache: cache
+            ) == nil
+        )
+        #expect(
+            await BookCoverPaletteLogic.resolvePalette(
+                bookID: "b1",
+                source: .none,
+                cgImage: image,
+                colorScheme: .light,
+                cache: cache
+            ) == nil
+        )
+        #expect(cache.entry(bookID: "b1", coverVersionKey: "inline", colorScheme: .light) == nil)
+        #expect(cache.entry(bookID: "b1", coverVersionKey: "none", colorScheme: .light) == nil)
+
+        // Fallback to brand entry returns nil override.
+        let fallbackState = try #require(
+            await BookCoverPaletteLogic.resolvePalette(
+                bookID: "mono",
+                source: .remote(url: remoteURL),
+                cgImage: image,
+                colorScheme: .light,
+                cache: cache,
+                extract: { _, _ in nil }
+            )
+        )
+        #expect(fallbackState.entry == .fallbackToBrand)
+        #expect(
+            BookCoverPaletteLogic.paletteOverride(
+                from: fallbackState,
+                bookID: "mono",
+                source: .remote(url: remoteURL),
+                colorScheme: .light
+            ) == nil
+        )
+
+        // Generation change during extraction drops the stale write and returns nil.
+        let staleResult = await BookCoverPaletteLogic.resolvePalette(
+            bookID: "stale",
+            source: .remote(url: remoteURL),
+            cgImage: image,
+            colorScheme: .dark,
+            cache: cache,
+            extract: { _, _ in
+                cache.invalidate(bookID: "stale")
+                return AppPalette.dark
+            }
+        )
+        #expect(staleResult == nil)
+        #expect(
+            cache.entry(
+                bookID: "stale",
+                coverVersionKey: "remote:https://covers.example.com/cover.jpg",
+                colorScheme: .dark
+            ) == nil
+        )
+    }
+
+    private func expectRoundedContrast(
+        accent: RGBColor,
+        buttonBackground: RGBColor,
+        buttonPressed: RGBColor,
+        onAccent: RGBColor,
+        badgeBackground: RGBColor,
+        badgeForeground: RGBColor,
+        canvas: RGBColor
+    ) throws {
+        let roundedCanvas = try rgbFromHex(canvas.roundedTo8Bit.hexString)
+        let roundedAccent = try rgbFromHex(accent.hexString)
+        let roundedButton = try rgbFromHex(buttonBackground.hexString)
+        let roundedPressed = try rgbFromHex(buttonPressed.hexString)
+        let roundedOnAccent = try rgbFromHex(onAccent.hexString)
+        let roundedBadgeBg = try rgbFromHex(badgeBackground.hexString)
+        let roundedBadgeFg = try rgbFromHex(badgeForeground.hexString)
+
+        #expect(BookCoverPaletteExtractor.contrastRatio(roundedAccent, roundedCanvas) >= 3.0)
+        #expect(BookCoverPaletteExtractor.contrastRatio(roundedButton, roundedOnAccent) >= 4.7)
+        #expect(BookCoverPaletteExtractor.contrastRatio(roundedPressed, roundedOnAccent) >= 4.7)
+        #expect(BookCoverPaletteExtractor.contrastRatio(roundedBadgeFg, roundedBadgeBg) >= 4.5)
     }
 
     private func makeTestImage(
         width: Int = BookCoverPaletteExtractor.sampleWidth,
         height: Int = BookCoverPaletteExtractor.sampleHeight,
+        colorSpace: CGColorSpace? = nil,
+        bitmapInfo: CGBitmapInfo = CGBitmapInfo(
+            rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ),
         pixel: (Int) -> (UInt8, UInt8, UInt8, UInt8)
     ) throws -> CGImage {
         let count = width * height
@@ -383,10 +627,7 @@ struct BookCoverPaletteExtractorTests {
 
         let data = Data(bytes)
         let provider = try #require(CGDataProvider(data: data as CFData))
-        let colorSpace = try #require(CGColorSpace(name: CGColorSpace.sRGB))
-        let bitmapInfo = CGBitmapInfo(
-            rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-        )
+        let resolvedSpace = try #require(colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB))
         return try #require(
             CGImage(
                 width: width,
@@ -394,8 +635,31 @@ struct BookCoverPaletteExtractorTests {
                 bitsPerComponent: 8,
                 bitsPerPixel: 32,
                 bytesPerRow: width * 4,
-                space: colorSpace,
+                space: resolvedSpace,
                 bitmapInfo: bitmapInfo,
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+            )
+        )
+    }
+
+    private func makeGrayscaleImage(level: UInt8) throws -> CGImage {
+        let width = BookCoverPaletteExtractor.sampleWidth
+        let height = BookCoverPaletteExtractor.sampleHeight
+        let data = Data(repeating: level, count: width * height)
+        let provider = try #require(CGDataProvider(data: data as CFData))
+        let space = try #require(CGColorSpace(name: CGColorSpace.genericGrayGamma2_2))
+        return try #require(
+            CGImage(
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bitsPerPixel: 8,
+                bytesPerRow: width,
+                space: space,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
                 provider: provider,
                 decode: nil,
                 shouldInterpolate: false,
@@ -413,15 +677,5 @@ struct BookCoverPaletteExtractorTests {
         let stripped = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
         let value = try #require(UInt32(stripped, radix: 16))
         return RGBColor(hex: value)
-    }
-
-    private func withinOneChannel(_ lhs: RGBColor, _ rhs: RGBColor) -> Bool {
-        let lr = Int((lhs.r * 255.0).rounded())
-        let lg = Int((lhs.g * 255.0).rounded())
-        let lb = Int((lhs.b * 255.0).rounded())
-        let rr = Int((rhs.r * 255.0).rounded())
-        let rg = Int((rhs.g * 255.0).rounded())
-        let rb = Int((rhs.b * 255.0).rounded())
-        return abs(lr - rr) <= 1 && abs(lg - rg) <= 1 && abs(lb - rb) <= 1
     }
 }
