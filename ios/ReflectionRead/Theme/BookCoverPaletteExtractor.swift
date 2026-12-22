@@ -21,13 +21,6 @@ struct RGBColor: Sendable, Equatable {
         )
     }
 
-    var hexString: String {
-        let red = Int((r * 255.0).rounded())
-        let green = Int((g * 255.0).rounded())
-        let blue = Int((b * 255.0).rounded())
-        return String(format: "#%02X%02X%02X", red, green, blue)
-    }
-
     var roundedTo8Bit: RGBColor {
         RGBColor(
             r: (r * 255.0).rounded() / 255.0,
@@ -179,7 +172,7 @@ enum BookCoverPaletteExtractor: Sendable {
         minimumContrast: Double
     ) -> RGBColor {
         if contrastRatio(base.roundedTo8Bit, background) >= minimumContrast {
-            return base
+            return base.roundedTo8Bit
         }
         var low = 0.0
         var high = 1.0
@@ -201,58 +194,30 @@ enum BookCoverPaletteExtractor: Sendable {
         canvas: RGBColor,
         surface: RGBColor
     ) -> BookCoverAccentPalette {
-        if colorScheme == .dark {
-            let onAccent = darkOnAccent
-            let darkBase = mix(baseRGB, white, amount: darkBaseWhiteMix)
-            let accent = adjustedForContrast(
-                darkBase,
-                against: canvas,
-                toward: white,
-                minimumContrast: minimumAccentContrast
-            )
-            let buttonBackground = adjustedForContrast(
-                accent,
-                against: onAccent,
-                toward: white,
-                minimumContrast: minimumButtonContrast
-            )
-            let buttonPressed = mix(buttonBackground, white, amount: buttonPressedShift)
-            let aiBadgeBackground = mix(surface, accent, amount: darkBadgeMixAmount)
-            let aiBadgeForeground = adjustedForContrast(
-                accent,
-                against: aiBadgeBackground,
-                toward: white,
-                minimumContrast: minimumBadgeContrast
-            )
-            return BookCoverAccentPalette(
-                accent: accent,
-                buttonBackground: buttonBackground,
-                buttonPressed: buttonPressed,
-                onAccent: onAccent,
-                aiBadgeBackground: aiBadgeBackground,
-                aiBadgeForeground: aiBadgeForeground
-            )
-        }
+        let isDark = colorScheme == .dark
+        let base = isDark ? mix(baseRGB, white, amount: darkBaseWhiteMix) : baseRGB
+        let onAccent = isDark ? darkOnAccent : white
+        let shiftTarget = isDark ? white : black
+        let badgeMixAmount = isDark ? darkBadgeMixAmount : lightBadgeMixAmount
 
-        let onAccent = white
         let accent = adjustedForContrast(
-            baseRGB,
+            base,
             against: canvas,
-            toward: black,
+            toward: shiftTarget,
             minimumContrast: minimumAccentContrast
         )
         let buttonBackground = adjustedForContrast(
             accent,
-            against: white,
-            toward: black,
+            against: onAccent,
+            toward: shiftTarget,
             minimumContrast: minimumButtonContrast
         )
-        let buttonPressed = mix(buttonBackground, black, amount: buttonPressedShift)
-        let aiBadgeBackground = mix(surface, accent, amount: lightBadgeMixAmount)
+        let buttonPressed = mix(buttonBackground, shiftTarget, amount: buttonPressedShift)
+        let aiBadgeBackground = mix(surface, accent, amount: badgeMixAmount)
         let aiBadgeForeground = adjustedForContrast(
             accent,
             against: aiBadgeBackground,
-            toward: black,
+            toward: shiftTarget,
             minimumContrast: minimumBadgeContrast
         )
         return BookCoverAccentPalette(

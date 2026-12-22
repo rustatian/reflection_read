@@ -16,7 +16,6 @@ struct AppPalette: Sendable, Equatable {
     let aiBadgeForeground: Color
     let chipBackground: Color
     let chipForeground: Color
-    let voiceAccent: Color
     let voiceWaveform: Color
     let reflectionStay: Color
     let reflectionStuck: Color
@@ -95,7 +94,6 @@ struct AppPalette: Sendable, Equatable {
             aiBadgeForeground: accent.aiBadgeForeground.color,
             chipBackground: chipBackground,
             chipForeground: chipForeground,
-            voiceAccent: accent.buttonBackground.color,
             voiceWaveform: accent.accent.color,
             reflectionStay: reflectionStay,
             reflectionStuck: reflectionStuck,
@@ -126,7 +124,6 @@ struct AppPalette: Sendable, Equatable {
         aiBadgeForeground: lightBrandBadgeForegroundRGB.color,
         chipBackground: Color(red: 0.925, green: 0.906, blue: 0.855),
         chipForeground: Color(red: 0.180, green: 0.231, blue: 0.196),
-        voiceAccent: lightBrandAccentRGB.color,
         voiceWaveform: lightBrandAccentRGB.color,
         reflectionStay: Color(red: 0.918, green: 0.937, blue: 0.894),
         reflectionStuck: Color(red: 0.969, green: 0.922, blue: 0.867),
@@ -156,8 +153,7 @@ struct AppPalette: Sendable, Equatable {
         aiBadgeForeground: darkBrandBadgeForegroundRGB.color,
         chipBackground: Color(red: 0.141, green: 0.184, blue: 0.173),
         chipForeground: Color(red: 0.843, green: 0.827, blue: 0.780),
-        voiceAccent: Color(red: 0.118, green: 0.337, blue: 0.282),
-        voiceWaveform: Color(red: 0.451, green: 0.780, blue: 0.678),
+        voiceWaveform: darkBrandAccentRGB.color,
         reflectionStay: Color(red: 0.082, green: 0.161, blue: 0.141),
         reflectionStuck: Color(red: 0.165, green: 0.122, blue: 0.098),
         reflectionStuckIcon: Color(red: 0.910, green: 0.580, blue: 0.369),

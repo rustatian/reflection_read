@@ -28,6 +28,6 @@ struct PrimaryButtonStyle: ButtonStyle {
                     .fill(fill)
             }
             .scaleEffect(isPressed && !reduceMotion ? 0.99 : 1.0)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isPressed)
     }
 }

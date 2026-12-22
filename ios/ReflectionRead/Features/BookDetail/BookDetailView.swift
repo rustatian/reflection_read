@@ -236,44 +236,6 @@ struct BookDetailView: View {
         return "Reading progress \(book.progressPercent) percent"
     }
 
-    private func resolvedBookPaletteOverride(for versionKey: String, cacheRevision: Int) -> AppPalette? {
-        _ = cacheRevision
-        guard
-            case let .resolved(palette) = BookCoverPaletteCache.shared.entry(
-                bookID: book.id,
-                coverVersionKey: versionKey,
-                colorScheme: colorScheme
-            )
-        else {
-            return nil
-        }
-        return palette
-    }
-
-    private func paletteExtractionRequest(
-        for sourceInputs: CoverSourceInputs,
-        versionKey: String
-    ) -> PaletteExtractionRequest? {
-        guard resolvedCoverSourceInputs == sourceInputs,
-            BookCoverPaletteCache.shared.entry(
-                bookID: sourceInputs.bookID,
-                coverVersionKey: versionKey,
-                colorScheme: colorScheme
-            ) == nil,
-            let lastLoadedCover,
-            lastLoadedCover.sourceInputs == sourceInputs,
-            lastLoadedCover.image.cgImage != nil
-        else {
-            return nil
-        }
-        return PaletteExtractionRequest(
-            bookID: sourceInputs.bookID,
-            coverVersionKey: versionKey,
-            colorScheme: colorScheme,
-            imageID: ObjectIdentifier(lastLoadedCover.image)
-        )
-    }
-
     private func handleCoverImageLoaded(_ image: UIImage?, sourceInputs: CoverSourceInputs) {
         if let image {
             lastLoadedCover = LoadedCoverImage(
@@ -288,15 +250,39 @@ struct BookDetailView: View {
     var body: some View {
         let currentCoverInputs = coverSourceInputs
         let versionKey = coverVersionKey
-        let bookPaletteOverride = resolvedBookPaletteOverride(
-            for: versionKey,
-            cacheRevision: paletteCacheRevision
-        )
+        let isCoverResolved = resolvedCoverSourceInputs == currentCoverInputs
+        let _ = paletteCacheRevision
+        let cacheEntry: BookCoverPaletteCache.CacheEntry? =
+            isCoverResolved
+            ? BookCoverPaletteCache.shared.entry(
+                bookID: book.id,
+                coverVersionKey: versionKey,
+                colorScheme: colorScheme
+            )
+            : nil
+        let bookPaletteOverride: AppPalette? =
+            if case let .resolved(cachedPalette) = cacheEntry {
+                cachedPalette
+            } else {
+                nil
+            }
         let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
-        let extractionRequest = paletteExtractionRequest(
-            for: currentCoverInputs,
-            versionKey: versionKey
-        )
+        let extractionRequest: PaletteExtractionRequest? =
+            if isCoverResolved,
+                cacheEntry == nil,
+                let lastLoadedCover,
+                lastLoadedCover.sourceInputs == currentCoverInputs,
+                lastLoadedCover.image.cgImage != nil
+            {
+                PaletteExtractionRequest(
+                    bookID: currentCoverInputs.bookID,
+                    coverVersionKey: versionKey,
+                    colorScheme: colorScheme,
+                    imageID: ObjectIdentifier(lastLoadedCover.image)
+                )
+            } else {
+                nil
+            }
 
         ScrollViewReader { scrollProxy in
             scrollContent(
@@ -715,11 +701,13 @@ struct BookDetailView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if !dynamicTypeSize.isAccessibilitySize {
-                Text("\u{201C}\u{201C}")
-                    .font(.system(size: 58, weight: .bold, design: .serif))
+            if dynamicTypeSize < .xxLarge {
+                Text("\u{201C}")
+                    .font(.system(size: 84, weight: .bold, design: .serif))
                     .foregroundStyle(palette.accent)
                     .fixedSize()
+                    .frame(height: 52, alignment: .top)
+                    .offset(y: -12)
                     .accessibilityHidden(true)
             }
         }

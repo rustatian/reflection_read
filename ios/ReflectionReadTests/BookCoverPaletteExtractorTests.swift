@@ -5,6 +5,15 @@ import Testing
 
 @testable import ReflectionRead
 
+private extension RGBColor {
+    var hexString: String {
+        let red = Int((r * 255.0).rounded())
+        let green = Int((g * 255.0).rounded())
+        let blue = Int((b * 255.0).rounded())
+        return String(format: "#%02X%02X%02X", red, green, blue)
+    }
+}
+
 struct BookCoverPaletteExtractorTests {
     private struct ReferenceCase: Sendable, CustomTestStringConvertible {
         let name: String
@@ -95,7 +104,6 @@ struct BookCoverPaletteExtractorTests {
         #expect(rgb(from: light.buttonBackground).hexString == "#205037")
         #expect(rgb(from: light.buttonPressed).hexString == "#103123")
         #expect(rgb(from: light.onAccent).hexString == "#FFFFFF")
-        #expect(rgb(from: light.voiceAccent).hexString == "#205037")
         #expect(rgb(from: light.voiceWaveform).hexString == "#205037")
 
         let expectedBadgeBg = BookCoverPaletteExtractor.mix(
@@ -119,6 +127,7 @@ struct BookCoverPaletteExtractorTests {
         #expect(rgb(from: dark.buttonBackground).hexString == "#FFD089")
         #expect(rgb(from: dark.buttonPressed).hexString == "#E9B46B")
         #expect(rgb(from: dark.onAccent).hexString == "#111C17")
+        #expect(rgb(from: dark.voiceWaveform).hexString == "#FFD089")
 
         let expectedBadgeBg = BookCoverPaletteExtractor.mix(
             AppPalette.darkSurfaceRGB,
@@ -260,6 +269,36 @@ struct BookCoverPaletteExtractorTests {
         #expect(accent.hexString != "#FFE600")
     }
 
+    @Test func darkModeBrightensVeryDarkCoverBeyondDarkBase() {
+        let baseRGB = RGBColor(hex: 0x3C0000)
+        let darkBase = BookCoverPaletteExtractor.mix(baseRGB, RGBColor(hex: 0xFFFFFF), amount: 0.31)
+        let derived = BookCoverPaletteExtractor.deriveAccentPalette(
+            from: baseRGB,
+            colorScheme: .dark,
+            canvas: AppPalette.darkCanvasRGB,
+            surface: AppPalette.darkSurfaceRGB
+        )
+        let black = RGBColor(hex: 0x000000)
+
+        #expect(BookCoverPaletteExtractor.contrastRatio(derived.accent, AppPalette.darkCanvasRGB) >= 3.0)
+        #expect(BookCoverPaletteExtractor.contrastRatio(derived.buttonBackground, RGBColor(hex: 0x111C17)) >= 4.7)
+        #expect(
+            BookCoverPaletteExtractor.contrastRatio(derived.buttonBackground, black)
+                > BookCoverPaletteExtractor.contrastRatio(darkBase, black)
+        )
+    }
+
+    @Test func extractBaseRGBResamplesLargerImage() throws {
+        let width = 240
+        let height = 336
+        let image = try makeTestImage(width: width, height: height) { index in
+            let row = index / width
+            return row < height / 4 ? (250, 250, 250, 255) : (21, 122, 121, 255)
+        }
+        let extracted = try #require(BookCoverPaletteExtractor.extractBaseRGB(from: image))
+        #expect(extracted.hexString == "#157A79")
+    }
+
     @Test func extractPaletteReturnsNilForGrayscaleCover() throws {
         let image = try makeTestImage { _ in (128, 128, 128, 255) }
         #expect(BookCoverPaletteExtractor.extractPalette(from: image, colorScheme: .light) == nil)
@@ -287,7 +326,6 @@ struct BookCoverPaletteExtractorTests {
         #expect(updated.onAccent == accent.onAccent.color)
         #expect(updated.aiBadgeBackground == accent.aiBadgeBackground.color)
         #expect(updated.aiBadgeForeground == accent.aiBadgeForeground.color)
-        #expect(updated.voiceAccent == accent.buttonBackground.color)
         #expect(updated.voiceWaveform == accent.accent.color)
 
         // Preserved neutral and category tokens
@@ -328,10 +366,10 @@ struct BookCoverPaletteExtractorTests {
     }
 
     private func makeTestImage(
+        width: Int = BookCoverPaletteExtractor.sampleWidth,
+        height: Int = BookCoverPaletteExtractor.sampleHeight,
         pixel: (Int) -> (UInt8, UInt8, UInt8, UInt8)
     ) throws -> CGImage {
-        let width = BookCoverPaletteExtractor.sampleWidth
-        let height = BookCoverPaletteExtractor.sampleHeight
         let count = width * height
         var bytes = [UInt8](repeating: 0, count: count * 4)
         for index in 0..<count {
