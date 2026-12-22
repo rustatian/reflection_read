@@ -2,11 +2,12 @@ import SwiftUI
 
 struct EditorialCardModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     var cornerRadius: CGFloat = 18
     var backgroundOverride: Color?
 
     func body(content: Content) -> some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .background {
