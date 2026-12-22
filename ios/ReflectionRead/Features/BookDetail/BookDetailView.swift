@@ -1072,7 +1072,7 @@ struct BookDetailView: View {
             HStack(spacing: 8) {
                 Image(systemName: "waveform.and.mic")
                     .font(.headline)
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.accentText)
                     .accessibilityHidden(true)
 
                 Text(bookNotes.isEmpty ? "Capture your first thought" : "No notes match this filter")

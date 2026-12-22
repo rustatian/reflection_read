@@ -368,7 +368,7 @@ struct BookCoverPaletteExtractorTests {
         let onAccent = rgb(from: palette.onAccent)
 
         #expect(onAccent.hexString == "#FFFFFF")
-        #expect(accent.hexString == "#988A00")
+        #expect(accent.hexString == "#A09000")
         try expectRoundedContrast(
             accent: accent,
             accentText: accentText,
@@ -506,7 +506,7 @@ struct BookCoverPaletteExtractorTests {
         #expect(updated.onAccent == accent.onAccent.color)
         #expect(updated.aiBadgeBackground == accent.aiBadgeBackground.color)
         #expect(updated.aiBadgeForeground == accent.aiBadgeForeground.color)
-        #expect(updated.voiceWaveform == accent.accent.color)
+        #expect(updated.voiceWaveform == accent.accentText.color)
 
         // Preserved neutral and category tokens
         #expect(updated.canvas == base.canvas)
@@ -879,7 +879,7 @@ struct BookCoverPaletteExtractorTests {
         try Data("cover-v1".utf8).write(to: fileURL)
 
         let localSource = LoadedCoverSource.local(path: fileURL.path)
-        let localV1Key = cache.coverVersionKey(for: localSource)
+        let localV1Key = versionKey(for: localSource)
         let nilLocalOutcome = await BookCoverPaletteLogic.resolvePalette(
             bookID: "local-nil-key",
             source: localSource,
@@ -896,9 +896,9 @@ struct BookCoverPaletteExtractorTests {
         #expect(cache.entry(bookID: "local-nil-key", coverVersionKey: localV1Key, colorScheme: .light) == nil)
 
         let blobSource = LoadedCoverSource.encryptedBlob(blobID: "blob-1", localPath: fileURL.path)
-        let blobV1Key = cache.coverVersionKey(for: blobSource)
+        let blobV1Key = versionKey(for: blobSource)
         try Data("cover-v2-longer".utf8).write(to: fileURL)
-        let blobV2Key = cache.coverVersionKey(for: blobSource)
+        let blobV2Key = versionKey(for: blobSource)
         #expect(blobV2Key != blobV1Key)
         let blobOverwriteOutcome = await BookCoverPaletteLogic.resolvePalette(
             bookID: "blob-overwrite",
@@ -916,7 +916,7 @@ struct BookCoverPaletteExtractorTests {
         #expect(cache.entry(bookID: "blob-overwrite", coverVersionKey: blobV2Key, colorScheme: .light) == nil)
         #expect(staleExtractCalls.withLock { $0 } == 0)
 
-        let localV2Key = cache.coverVersionKey(for: localSource)
+        let localV2Key = versionKey(for: localSource)
         let midExtractOutcome = await BookCoverPaletteLogic.resolvePalette(
             bookID: "local-mid-extract",
             source: localSource,
@@ -929,7 +929,7 @@ struct BookCoverPaletteExtractorTests {
                 return AppPalette.light
             }
         )
-        let localV3Key = cache.coverVersionKey(for: localSource)
+        let localV3Key = versionKey(for: localSource)
         #expect(localV3Key != localV2Key)
         #expect(midExtractOutcome == .staleCoverNeedsReload)
         #expect(cache.entry(bookID: "local-mid-extract", coverVersionKey: localV2Key, colorScheme: .light) == nil)
@@ -954,6 +954,207 @@ struct BookCoverPaletteExtractorTests {
                 coverVersionKey: "remote:https://covers.example.com/cover.jpg",
                 colorScheme: .dark
             ) == nil
+        )
+    }
+
+    @Test func resolvePaletteReturnsUnavailableWhenLocalFileDeletedDuringExtract() async throws {
+        let cache = BookCoverPaletteCache()
+        let image = try makeTestImage { _ in (21, 122, 121, 255) }
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "palette-delete-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let fileURL = tempDir.appending(path: "cover.jpg")
+        try Data("cover-v1".utf8).write(to: fileURL)
+        let localSource = LoadedCoverSource.local(path: fileURL.path)
+        let localV1Key = versionKey(for: localSource)
+
+        let outcome = await BookCoverPaletteLogic.resolvePalette(
+            bookID: "deleted-mid-extract",
+            source: localSource,
+            cgImage: image,
+            colorScheme: .light,
+            cache: cache,
+            loadedVersionKey: localV1Key,
+            extract: { _, _ in
+                try? FileManager.default.removeItem(at: fileURL)
+                return AppPalette.light
+            }
+        )
+
+        #expect(outcome == .unavailable)
+        #expect(cache.entry(bookID: "deleted-mid-extract", coverVersionKey: localV1Key, colorScheme: .light) == nil)
+    }
+
+    @Test func resolvePaletteReturnsUnavailableOnCacheMissWithNilCGImage() async throws {
+        let cache = BookCoverPaletteCache()
+        let remoteURL = try #require(URL(string: "https://covers.example.com/nil-image.jpg"))
+        let extractCalls = Mutex(0)
+
+        let outcome = await BookCoverPaletteLogic.resolvePalette(
+            bookID: "nil-miss",
+            source: .remote(url: remoteURL),
+            cgImage: nil,
+            colorScheme: .light,
+            cache: cache,
+            extract: { _, _ in
+                extractCalls.withLock { $0 += 1 }
+                return AppPalette.light
+            }
+        )
+
+        #expect(outcome == .unavailable)
+        #expect(extractCalls.withLock { $0 } == 0)
+        #expect(
+            cache.entry(
+                bookID: "nil-miss",
+                coverVersionKey: "remote:https://covers.example.com/nil-image.jpg",
+                colorScheme: .light
+            ) == nil
+        )
+    }
+
+    @Test func resolvePaletteReturnsUnavailableWhenTaskIsCancelled() async throws {
+        let cache = BookCoverPaletteCache()
+        let image = try makeTestImage { _ in (21, 122, 121, 255) }
+        let remoteURL = try #require(URL(string: "https://covers.example.com/cancelled.jpg"))
+        let remoteKey = "remote:https://covers.example.com/cancelled.jpg"
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "palette-cancel-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appending(path: "cover.jpg")
+        try Data("cover-cancel".utf8).write(to: fileURL)
+        let localSource = LoadedCoverSource.local(path: fileURL.path)
+        let localKey = versionKey(for: localSource)
+
+        let preCancelExtractCalls = Mutex(0)
+        let preCancelledRemoteTask = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await BookCoverPaletteLogic.resolvePalette(
+                bookID: "pre-cancel-remote",
+                source: .remote(url: remoteURL),
+                cgImage: image,
+                colorScheme: .light,
+                cache: cache,
+                extract: { _, _ in
+                    preCancelExtractCalls.withLock { $0 += 1 }
+                    return AppPalette.light
+                }
+            )
+        }
+        #expect(await preCancelledRemoteTask.value == .unavailable)
+        #expect(cache.entry(bookID: "pre-cancel-remote", coverVersionKey: remoteKey, colorScheme: .light) == nil)
+
+        let preCancelledLocalTask = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await BookCoverPaletteLogic.resolvePalette(
+                bookID: "pre-cancel-local",
+                source: localSource,
+                cgImage: image,
+                colorScheme: .light,
+                cache: cache,
+                loadedVersionKey: localKey,
+                extract: { _, _ in
+                    preCancelExtractCalls.withLock { $0 += 1 }
+                    return AppPalette.light
+                }
+            )
+        }
+        #expect(await preCancelledLocalTask.value == .unavailable)
+        #expect(preCancelExtractCalls.withLock { $0 } == 0)
+        #expect(cache.entry(bookID: "pre-cancel-local", coverVersionKey: localKey, colorScheme: .light) == nil)
+
+        let midExtractCalls = Mutex(0)
+        let midCancelTask = Task {
+            await BookCoverPaletteLogic.resolvePalette(
+                bookID: "mid-cancel",
+                source: .remote(url: remoteURL),
+                cgImage: image,
+                colorScheme: .light,
+                cache: cache,
+                extract: { _, _ in
+                    midExtractCalls.withLock { $0 += 1 }
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return AppPalette.light
+                }
+            )
+        }
+        #expect(await midCancelTask.value == .unavailable)
+        #expect(midExtractCalls.withLock { $0 } == 1)
+        #expect(cache.entry(bookID: "mid-cancel", coverVersionKey: remoteKey, colorScheme: .light) == nil)
+    }
+
+    @Test func paletteTaskKeyTracksVersionGenerationAndBookIDMismatch() throws {
+        let remoteURL = try #require(URL(string: "https://covers.example.com/task-key.jpg"))
+        let request = BookCoverRequest(localPath: nil, encryptedBlobID: nil, remoteURL: remoteURL)
+        let source = LoadedCoverSource.remote(url: remoteURL)
+        let image = UIImage()
+        let tokenA = BookCoverPaletteCache.GenerationToken(wipe: 0, book: 1)
+        let tokenB = BookCoverPaletteCache.GenerationToken(wipe: 0, book: 2)
+        let tokenWiped = BookCoverPaletteCache.GenerationToken(wipe: 1, book: 1)
+
+        func makeCover(
+            bookID: String = "book-1",
+            versionKey: String? = "v1",
+            generation: BookCoverPaletteCache.GenerationToken? = tokenA
+        ) -> LoadedBookCover {
+            LoadedBookCover(
+                bookID: bookID,
+                request: request,
+                source: source,
+                image: image,
+                loadedVersionKey: versionKey,
+                loadedGeneration: generation
+            )
+        }
+
+        let baseKey = try #require(
+            BookCoverPaletteLogic.taskKey(bookID: "book-1", loadedCover: makeCover(), colorScheme: .light)
+        )
+        let changedVersionKey = try #require(
+            BookCoverPaletteLogic.taskKey(
+                bookID: "book-1",
+                loadedCover: makeCover(versionKey: "v2"),
+                colorScheme: .light
+            )
+        )
+        let changedBookGenKey = try #require(
+            BookCoverPaletteLogic.taskKey(
+                bookID: "book-1",
+                loadedCover: makeCover(generation: tokenB),
+                colorScheme: .light
+            )
+        )
+        let changedWipeGenKey = try #require(
+            BookCoverPaletteLogic.taskKey(
+                bookID: "book-1",
+                loadedCover: makeCover(generation: tokenWiped),
+                colorScheme: .light
+            )
+        )
+        let nilGenKey = try #require(
+            BookCoverPaletteLogic.taskKey(
+                bookID: "book-1",
+                loadedCover: makeCover(generation: nil),
+                colorScheme: .light
+            )
+        )
+
+        #expect(baseKey != changedVersionKey)
+        #expect(baseKey != changedBookGenKey)
+        #expect(baseKey != changedWipeGenKey)
+        #expect(baseKey != nilGenKey)
+        #expect(
+            BookCoverPaletteLogic.taskKey(
+                bookID: "book-1",
+                loadedCover: makeCover(bookID: "book-2"),
+                colorScheme: .light
+            ) == nil
+        )
+        #expect(
+            BookCoverPaletteLogic.taskKey(bookID: "book-1", loadedCover: nil, colorScheme: .light) == nil
         )
     }
 
@@ -995,18 +1196,6 @@ struct BookCoverPaletteExtractorTests {
 
         #expect(
             BookCoverPaletteExtractor.contrastRatio(roundedAccent, roundedCanvas) >= 3.0,
-            sourceLocation: sourceLocation
-        )
-        #expect(
-            BookCoverPaletteExtractor.contrastRatio(roundedAccent, roundedSurface) >= 3.0,
-            sourceLocation: sourceLocation
-        )
-        #expect(
-            BookCoverPaletteExtractor.contrastRatio(roundedAccent, roundedSurfaceSecondary) >= 3.0,
-            sourceLocation: sourceLocation
-        )
-        #expect(
-            BookCoverPaletteExtractor.contrastRatio(roundedAccent, roundedReflectionStay) >= 3.0,
             sourceLocation: sourceLocation
         )
         #expect(
@@ -1126,5 +1315,16 @@ struct BookCoverPaletteExtractorTests {
         let stripped = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
         let value = try #require(UInt32(stripped, radix: 16), sourceLocation: sourceLocation)
         return RGBColor(hex: value)
+    }
+
+    private func versionKey(for source: LoadedCoverSource) -> String {
+        let fileStamp: String? =
+            switch source {
+            case let .encryptedBlob(_, localPath), let .local(localPath):
+                BookCoverPaletteCache.localFileStamp(forPath: localPath)
+            case .remote, .inline, .none:
+                nil
+            }
+        return BookCoverPaletteCache.coverVersionKey(for: source, fileStamp: fileStamp)
     }
 }

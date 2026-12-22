@@ -9,7 +9,7 @@ struct AskMyNotesScopeCardView: View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "text.magnifyingglass")
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(palette.accent)
+                .foregroundStyle(palette.accentText)
                 .frame(width: 30, height: 30)
                 .background(palette.surfaceSecondary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .accessibilityHidden(true)

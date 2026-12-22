@@ -241,7 +241,7 @@ enum BookCoverPaletteExtractor: Sendable {
 
         let accent = adjustedForContrast(
             base,
-            against: neutralBackgrounds,
+            against: canvas.roundedTo8Bit,
             toward: shiftTarget,
             minimumContrast: minimumAccentContrast
         )

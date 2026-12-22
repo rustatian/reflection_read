@@ -204,7 +204,7 @@ struct BookNoteCardView: View {
         .editorialCard(cornerRadius: 16)
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(palette.accent.opacity(isHighlighted ? 1 : 0), lineWidth: 2)
+                .strokeBorder(palette.accentText.opacity(isHighlighted ? 1 : 0), lineWidth: 2)
         }
         .onChange(of: hasSummary) { _, newValue in
             if !newValue {
@@ -289,7 +289,7 @@ private struct VoiceNotePlaybackRow: View {
                     if isLoadingAudio {
                         ProgressView()
                             .controlSize(.small)
-                            .tint(palette.accent)
+                            .tint(palette.accentText)
                     } else {
                         Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 13, weight: .semibold))
@@ -307,7 +307,7 @@ private struct VoiceNotePlaybackRow: View {
             WaveformBarsView(
                 peaks: displayedPeaks,
                 progress: playbackProgress,
-                activeColor: palette.accent,
+                activeColor: palette.accentText,
                 inactiveColor: palette.textSecondary.opacity(0.68),
                 barWidth: 2.2,
                 barSpacing: 2.0,
@@ -366,7 +366,7 @@ private struct VoiceNotePlaybackRow: View {
             HStack(spacing: 5) {
                 ProgressView()
                     .controlSize(.mini)
-                    .tint(palette.accent)
+                    .tint(palette.accentText)
                 Text("Transcribing")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(palette.textSecondary)
@@ -408,7 +408,7 @@ private struct NoteSummaryStatusBadge: View {
             HStack(spacing: 5) {
                 ProgressView()
                     .controlSize(.mini)
-                    .tint(palette.accent)
+                    .tint(palette.accentText)
                 Text("Summarizing")
                     .font(AppTypography.chip)
                     .foregroundStyle(palette.textSecondary)

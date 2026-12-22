@@ -10,7 +10,6 @@ struct BookCoverPaletteCacheTests {
 
     @Test
     func coverVersionKeyHandlesLoadedCoverSources() throws {
-        let cache = BookCoverPaletteCache()
         let tempDir = FileManager.default.temporaryDirectory
             .appending(path: "palette-cache-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -25,24 +24,24 @@ struct BookCoverPaletteCacheTests {
             URL(string: "https://storage.example.com/covers/42.jpg?Expires=200&Signature=b#p2")
         )
 
-        #expect(cache.coverVersionKey(for: .inline) == "inline")
-        #expect(cache.coverVersionKey(for: .none) == "none")
-        #expect(cache.coverVersionKey(for: .local(path: "")) == "none")
+        #expect(versionKey(for: .inline) == "inline")
+        #expect(versionKey(for: .none) == "none")
+        #expect(versionKey(for: .local(path: "")) == "none")
         #expect(
-            cache.coverVersionKey(for: .local(path: nonStandardizedPath))
+            versionKey(for: .local(path: nonStandardizedPath))
                 == "local:\(fileURL.standardized.path):missing")
         #expect(
-            cache.coverVersionKey(for: .encryptedBlob(blobID: "  blob-trimmed  ", localPath: nonStandardizedPath))
+            versionKey(for: .encryptedBlob(blobID: "  blob-trimmed  ", localPath: nonStandardizedPath))
                 == "blob:blob-trimmed"
         )
         #expect(
-            cache.coverVersionKey(for: .encryptedBlob(blobID: "   ", localPath: nonStandardizedPath))
+            versionKey(for: .encryptedBlob(blobID: "   ", localPath: nonStandardizedPath))
                 == "local:\(fileURL.standardized.path):missing"
         )
-        #expect(cache.coverVersionKey(for: .encryptedBlob(blobID: "   ", localPath: "")) == "none")
+        #expect(versionKey(for: .encryptedBlob(blobID: "   ", localPath: "")) == "none")
 
-        let remoteFirstKey = cache.coverVersionKey(for: .remote(url: remoteFirst))
-        let remoteSecondKey = cache.coverVersionKey(for: .remote(url: remoteSecond))
+        let remoteFirstKey = versionKey(for: .remote(url: remoteFirst))
+        let remoteSecondKey = versionKey(for: .remote(url: remoteSecond))
         #expect(remoteFirstKey == "remote:https://storage.example.com/covers/42.jpg")
         #expect(remoteFirstKey == remoteSecondKey)
 
@@ -52,9 +51,9 @@ struct BookCoverPaletteCacheTests {
         try FileManager.default.setAttributes([.modificationDate: firstMtime], ofItemAtPath: fileURL.path)
         let firstBits = (firstMtime.timeIntervalSince1970 + 0).bitPattern
 
-        let localFirstKey = cache.coverVersionKey(for: .local(path: nonStandardizedPath))
-        let blobFirstKey = cache.coverVersionKey(for: .encryptedBlob(blobID: "  blob-1  ", localPath: fileURL.path))
-        let blankBlobExistingFileKey = cache.coverVersionKey(
+        let localFirstKey = versionKey(for: .local(path: nonStandardizedPath))
+        let blobFirstKey = versionKey(for: .encryptedBlob(blobID: "  blob-1  ", localPath: fileURL.path))
+        let blankBlobExistingFileKey = versionKey(
             for: .encryptedBlob(blobID: "   ", localPath: nonStandardizedPath)
         )
         #expect(localFirstKey == "local:\(fileURL.standardized.path):128:\(firstBits)")
@@ -68,8 +67,8 @@ struct BookCoverPaletteCacheTests {
         try secondData.write(to: fileURL)
         try FileManager.default.setAttributes([.modificationDate: firstMtime], ofItemAtPath: fileURL.path)
 
-        let sizeChangedKey = cache.coverVersionKey(for: .local(path: fileURL.path))
-        let blobSizeChangedKey = cache.coverVersionKey(for: .encryptedBlob(blobID: "blob-1", localPath: fileURL.path))
+        let sizeChangedKey = versionKey(for: .local(path: fileURL.path))
+        let blobSizeChangedKey = versionKey(for: .encryptedBlob(blobID: "blob-1", localPath: fileURL.path))
         #expect(sizeChangedKey == "local:\(fileURL.standardized.path):256:\(firstBits)")
         #expect(blobSizeChangedKey == "blob:blob-1:256:\(firstBits)")
 
@@ -77,7 +76,7 @@ struct BookCoverPaletteCacheTests {
         let subSecondMtime = Date(timeIntervalSince1970: 1_700_000_000.5)
         try FileManager.default.setAttributes([.modificationDate: subSecondMtime], ofItemAtPath: fileURL.path)
         let subSecondBits = (subSecondMtime.timeIntervalSince1970 + 0).bitPattern
-        let mtimeChangedKey = cache.coverVersionKey(for: .local(path: fileURL.path))
+        let mtimeChangedKey = versionKey(for: .local(path: fileURL.path))
         #expect(mtimeChangedKey == "local:\(fileURL.standardized.path):256:\(subSecondBits)")
         #expect(mtimeChangedKey != sizeChangedKey)
     }
@@ -405,6 +404,71 @@ struct BookCoverPaletteCacheTests {
     }
 
     @Test
+    func concurrentStoreOnlyExercisesFIFOEvictionAndStaysBounded() async {
+        let cache = BookCoverPaletteCache()
+        let bookCount = 80
+        let keysPerBook = 4
+        let totalDistinctKeys = bookCount * keysPerBook
+        #expect(totalDistinctKeys > BookCoverPaletteCache.maxEntries)
+
+        await withTaskGroup(of: Void.self) { group in
+            for worker in 0..<8 {
+                group.addTask {
+                    for index in 0..<totalDistinctKeys where index % 8 == worker {
+                        let bookID = "evict-book-\(index / keysPerBook)"
+                        let versionKey = "remote:\(index % keysPerBook)"
+                        let lookup = cache.lookup(bookID: bookID, coverVersionKey: versionKey, colorScheme: .light)
+                        cache.store(
+                            AppPalette.light,
+                            bookID: bookID,
+                            coverVersionKey: versionKey,
+                            colorScheme: .light,
+                            expectedGeneration: lookup.generation
+                        )
+                    }
+                }
+            }
+        }
+
+        func countLiveEntries(includeOverflow: Bool) -> Int {
+            var count = 0
+            for bookIndex in 0..<bookCount {
+                for keyIndex in 0..<keysPerBook {
+                    let entry = cache.entry(
+                        bookID: "evict-book-\(bookIndex)",
+                        coverVersionKey: "remote:\(keyIndex)",
+                        colorScheme: .light
+                    )
+                    if let entry {
+                        #expect(entry == .resolved(AppPalette.light))
+                        count += 1
+                    }
+                }
+            }
+            if includeOverflow,
+                let overflowEntry = cache.entry(
+                    bookID: "book-overflow",
+                    coverVersionKey: "remote:0",
+                    colorScheme: .light
+                )
+            {
+                #expect(overflowEntry == .resolved(AppPalette.dark))
+                count += 1
+            }
+            return count
+        }
+
+        #expect(countLiveEntries(includeOverflow: false) == BookCoverPaletteCache.maxEntries)
+
+        cache.store(AppPalette.dark, bookID: "book-overflow", coverVersionKey: "remote:0", colorScheme: .light)
+        #expect(
+            cache.entry(bookID: "book-overflow", coverVersionKey: "remote:0", colorScheme: .light)
+                == .resolved(AppPalette.dark)
+        )
+        #expect(countLiveEntries(includeOverflow: true) == BookCoverPaletteCache.maxEntries)
+    }
+
+    @Test
     func fileStoreInvalidatesInjectedPaletteCacheOnSaveProtectionFailureAndWipe() async throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appending(path: "palette-store-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -480,7 +544,7 @@ struct BookCoverPaletteCacheTests {
 
         // Isolate file-only overwrite without calling paletteCache.invalidate.
         try blueJPEG.write(to: fileURL, options: .atomic)
-        let fileOnlyNewVersionKey = paletteCache.coverVersionKey(for: .local(path: fileURL.path))
+        let fileOnlyNewVersionKey = versionKey(for: .local(path: fileURL.path))
         #expect(fileOnlyNewVersionKey != loadedVersionKey)
 
         let fileOnlyOutcome = await BookCoverPaletteLogic.resolvePalette(
@@ -541,5 +605,16 @@ struct BookCoverPaletteCacheTests {
         #expect(duplicateNilReport == false)
         let keyChangeNilReport = reporter.shouldReport(image: nil, source: .none, for: "key-2")
         #expect(keyChangeNilReport)
+    }
+
+    private func versionKey(for source: LoadedCoverSource) -> String {
+        let fileStamp: String? =
+            switch source {
+            case let .encryptedBlob(_, localPath), let .local(localPath):
+                BookCoverPaletteCache.localFileStamp(forPath: localPath)
+            case .remote, .inline, .none:
+                nil
+            }
+        return BookCoverPaletteCache.coverVersionKey(for: source, fileStamp: fileStamp)
     }
 }

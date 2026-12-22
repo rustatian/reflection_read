@@ -64,17 +64,6 @@ final class BookCoverPaletteCache: Sendable {
         }
     }
 
-    func coverVersionKey(for source: LoadedCoverSource) -> String {
-        switch source {
-        case let .encryptedBlob(_, localPath):
-            Self.coverVersionKey(for: source, fileStamp: Self.localFileStamp(forPath: localPath))
-        case let .local(path):
-            Self.coverVersionKey(for: source, fileStamp: Self.localFileStamp(forPath: path))
-        case .remote, .inline, .none:
-            Self.coverVersionKey(for: source, fileStamp: nil)
-        }
-    }
-
     func generationToken(forBookID bookID: String) -> GenerationToken {
         state.withLock { state in
             GenerationToken(wipe: state.wipeGeneration, book: state.bookGenerations[bookID, default: 0])

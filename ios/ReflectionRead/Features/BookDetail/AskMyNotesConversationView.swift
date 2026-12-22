@@ -392,7 +392,7 @@ struct AskMyNotesConversationView: View {
 
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.body)
-                            .foregroundStyle(palette.accent)
+                            .foregroundStyle(palette.accentText)
                             .accessibilityHidden(true)
                     }
                     .padding(.horizontal, 14)
@@ -429,7 +429,7 @@ struct AskMyNotesConversationView: View {
     private func loadingCard(palette: AppPalette) -> some View {
         HStack(spacing: 10) {
             ProgressView()
-                .tint(palette.accent)
+                .tint(palette.accentText)
             Text("Searching your notes...")
                 .font(AppTypography.subheadline)
                 .foregroundStyle(palette.textSecondary)

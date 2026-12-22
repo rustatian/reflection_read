@@ -23,19 +23,34 @@ struct BookCoverFileStore: Sendable {
     private let urlSession: URLSession
     private let paletteCache: BookCoverPaletteCache
     private let applyFileProtection: @Sendable (URL) throws -> Void
-    private let memoryCache = CoverImageMemoryCache()
+    private let memoryCache: CoverImageMemoryCache
+    private let fileStampProvider: @Sendable (String) -> String?
+    private let decodeThumbnailAtURL: @Sendable (URL, Int) -> UIImage?
+    private let decodeThumbnailFromData: @Sendable (Data, Int) -> UIImage?
     private let remoteDownloadCoordinator = RemoteCoverDownloadCoordinator()
 
     init(
         baseDirectory: URL? = nil,
         urlSession: URLSession = .shared,
         paletteCache: BookCoverPaletteCache = .shared,
-        applyFileProtection: @escaping @Sendable (URL) throws -> Void = LocalMediaFileProtection.apply(to:)
+        applyFileProtection: @escaping @Sendable (URL) throws -> Void = LocalMediaFileProtection.apply(to:),
+        memoryCache: CoverImageMemoryCache = CoverImageMemoryCache(),
+        fileStampProvider: @escaping @Sendable (String) -> String? = BookCoverPaletteCache.localFileStamp(forPath:),
+        decodeThumbnailAtURL: @escaping @Sendable (URL, Int) -> UIImage? = BookCoverFileStore.decodeThumbnail(
+            at:maxPixelSize:
+        ),
+        decodeThumbnailFromData: @escaping @Sendable (Data, Int) -> UIImage? = BookCoverFileStore.decodeThumbnail(
+            from:maxPixelSize:
+        )
     ) {
         self.baseDirectoryOverride = baseDirectory
         self.urlSession = urlSession
         self.paletteCache = paletteCache
         self.applyFileProtection = applyFileProtection
+        self.memoryCache = memoryCache
+        self.fileStampProvider = fileStampProvider
+        self.decodeThumbnailAtURL = decodeThumbnailAtURL
+        self.decodeThumbnailFromData = decodeThumbnailFromData
     }
 
     func saveCustomCover(bookID: String, jpegData: Data) throws -> URL {
@@ -190,13 +205,13 @@ struct BookCoverFileStore: Sendable {
                 if let cached = lookup.asset {
                     return cached
                 }
-                let stampBefore = BookCoverPaletteCache.localFileStamp(forPath: localURL.path)
-                guard let image = Self.decodeThumbnail(at: localURL, maxPixelSize: boundedPixelSize) else {
+                let stampBefore = fileStampProvider(localURL.path)
+                guard let image = decodeThumbnailAtURL(localURL, boundedPixelSize) else {
                     break
                 }
                 localDecodeSucceeded = true
                 guard !Task.isCancelled else { return nil }
-                let stampAfter = BookCoverPaletteCache.localFileStamp(forPath: localURL.path)
+                let stampAfter = fileStampProvider(localURL.path)
                 if let stampBefore, stampBefore == stampAfter {
                     let asset = LoadedCoverAsset(image: image, fileStamp: stampBefore)
                     if memoryCache.insert(
@@ -223,7 +238,7 @@ struct BookCoverFileStore: Sendable {
 
         let cachedURL = cachedFileURL(for: remoteURL)
         if let cachedURL,
-            let image = Self.decodeThumbnail(at: cachedURL, maxPixelSize: boundedPixelSize)
+            let image = decodeThumbnailAtURL(cachedURL, boundedPixelSize)
         {
             guard !Task.isCancelled else { return nil }
             let asset = LoadedCoverAsset(image: image, fileStamp: nil)
@@ -241,7 +256,12 @@ struct BookCoverFileStore: Sendable {
         }
 
         guard allowDownload, !Task.isCancelled else { return nil }
-        let downloadGeneration = memoryCache.lookup(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize).generation
+        guard
+            memoryCache.lookup(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize).generation
+                == remoteLookup.generation
+        else {
+            return nil
+        }
         guard
             let data = await remoteDownloadCoordinator.download(
                 remoteURL: remoteURL,
@@ -255,11 +275,11 @@ struct BookCoverFileStore: Sendable {
 
         guard !Task.isCancelled else { return nil }
         let postDownloadLookup = memoryCache.lookup(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize)
-        guard postDownloadLookup.generation == downloadGeneration else { return nil }
+        guard postDownloadLookup.generation == remoteLookup.generation else { return nil }
         if let cached = postDownloadLookup.asset {
             return cached
         }
-        guard let image = Self.decodeThumbnail(from: data, maxPixelSize: boundedPixelSize) else {
+        guard let image = decodeThumbnailFromData(data, boundedPixelSize) else {
             return nil
         }
         guard !Task.isCancelled else { return nil }
@@ -269,7 +289,7 @@ struct BookCoverFileStore: Sendable {
                 asset,
                 forSourceKey: remoteKey,
                 maxPixelSize: boundedPixelSize,
-                expectedGeneration: downloadGeneration
+                expectedGeneration: remoteLookup.generation
             )
         else {
             return nil
@@ -289,7 +309,7 @@ struct BookCoverFileStore: Sendable {
         decodeThumbnail(from: data, maxPixelSize: maxPixelSize)
     }
 
-    private nonisolated static func decodeThumbnail(at fileURL: URL, maxPixelSize: Int) -> UIImage? {
+    nonisolated static func decodeThumbnail(at fileURL: URL, maxPixelSize: Int) -> UIImage? {
         guard FileManager.default.fileExists(atPath: fileURL.path),
             let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil)
         else {
@@ -444,12 +464,11 @@ final class CoverImageMemoryCache: @unchecked Sendable {
         lookup(forSourceKey: sourceKey, maxPixelSize: maxPixelSize).asset
     }
 
-    @discardableResult
     func insert(
         _ asset: LoadedCoverAsset,
         forSourceKey sourceKey: String,
         maxPixelSize: Int,
-        expectedGeneration: GenerationToken? = nil
+        expectedGeneration: GenerationToken
     ) -> Bool {
         let key = Self.cacheKey(sourceKey: sourceKey, maxPixelSize: maxPixelSize)
         let cost = Self.decodedByteCost(for: asset.image)
@@ -458,7 +477,7 @@ final class CoverImageMemoryCache: @unchecked Sendable {
                 wipe: state.wipeGeneration,
                 source: state.sourceGenerations[sourceKey, default: 0]
             )
-            if let expectedGeneration, expectedGeneration != current {
+            guard expectedGeneration == current else {
                 return false
             }
             if state.keysBySource[sourceKey] == nil {

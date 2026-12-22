@@ -26,7 +26,7 @@ struct QuoteDetailSheetView: View {
                         HStack(spacing: 8) {
                             Image(systemName: "quote.opening")
                                 .font(.system(size: 18, weight: .semibold))
-                                .foregroundStyle(palette.accent)
+                                .foregroundStyle(palette.accentText)
                                 .accessibilityHidden(true)
 
                             Spacer()

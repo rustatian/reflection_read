@@ -39,6 +39,31 @@ enum PaletteResolutionOutcome: Equatable {
 }
 
 enum BookCoverPaletteLogic {
+    struct TaskKey: Equatable {
+        let bookID: String
+        let source: LoadedCoverSource
+        let imageID: ObjectIdentifier
+        let colorScheme: ColorScheme
+        let loadedVersionKey: String?
+        let loadedGeneration: BookCoverPaletteCache.GenerationToken?
+    }
+
+    static func taskKey(
+        bookID: String,
+        loadedCover: LoadedBookCover?,
+        colorScheme: ColorScheme
+    ) -> TaskKey? {
+        guard let loadedCover, loadedCover.bookID == bookID else { return nil }
+        return TaskKey(
+            bookID: bookID,
+            source: loadedCover.source,
+            imageID: ObjectIdentifier(loadedCover.image),
+            colorScheme: colorScheme,
+            loadedVersionKey: loadedCover.loadedVersionKey,
+            loadedGeneration: loadedCover.loadedGeneration
+        )
+    }
+
     static func activeCover(
         _ cover: LoadedBookCover?,
         bookID: String,
@@ -162,28 +187,12 @@ struct BookCoverPaletteModifier: ViewModifier {
     var onPaletteResolved: (() -> Void)? = nil
     var onStaleCoverDetected: ((LoadedBookCover) -> Void)? = nil
 
-    private struct TaskKey: Equatable {
-        let bookID: String
-        let source: LoadedCoverSource
-        let imageID: ObjectIdentifier
-        let colorScheme: ColorScheme
-        let loadedVersionKey: String?
-        let loadedGeneration: BookCoverPaletteCache.GenerationToken?
-    }
-
-    private var taskKey: TaskKey? {
-        guard let loadedCover, loadedCover.bookID == bookID else { return nil }
-        return TaskKey(
-            bookID: bookID,
-            source: loadedCover.source,
-            imageID: ObjectIdentifier(loadedCover.image),
-            colorScheme: colorScheme,
-            loadedVersionKey: loadedCover.loadedVersionKey,
-            loadedGeneration: loadedCover.loadedGeneration
-        )
-    }
-
     func body(content: Content) -> some View {
+        let taskKey = BookCoverPaletteLogic.taskKey(
+            bookID: bookID,
+            loadedCover: loadedCover,
+            colorScheme: colorScheme
+        )
         let override = BookCoverPaletteLogic.paletteOverride(
             from: resolvedState,
             bookID: bookID,

@@ -527,18 +527,366 @@ struct BookCoverFileStoreTests {
         let tempDir = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let store = BookCoverFileStore(baseDirectory: tempDir)
         let jpegData = try TestImageHelpers.makeSolidJPEGData(width: 300, height: 450, color: .systemGreen)
+        let remoteURL = try #require(
+            URL(string: "https://storage.googleapis.com/covers/pre-cancel-\(UUID().uuidString).jpg")
+        )
+        let requestCount = Mutex(0)
+        StubCoverURLProtocol.handlers.withLock {
+            $0[remoteURL.absoluteString] = { _ in
+                requestCount.withLock { $0 += 1 }
+                return (200, jpegData)
+            }
+        }
+        defer {
+            StubCoverURLProtocol.handlers.withLock { _ = $0.removeValue(forKey: remoteURL.absoluteString) }
+        }
+
+        let store = BookCoverFileStore(baseDirectory: tempDir, urlSession: makeStubSession())
         let fileURL = try store.saveCustomCover(bookID: "book-cancelled", jpegData: jpegData)
 
         let cancelledTask = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return await store.loadOrFetchCoverAsset(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 162)
+            return await store.loadOrFetchCoverAsset(localPath: fileURL.path, remoteURL: remoteURL, maxPixelSize: 162)
         }
         let result = await cancelledTask.value
 
         #expect(result == nil)
-        #expect(store.cachedCoverAsset(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 162) == nil)
+        #expect(requestCount.withLock { $0 } == 0)
+        #expect(store.cachedCoverAsset(localPath: fileURL.path, remoteURL: remoteURL, maxPixelSize: 162) == nil)
+    }
+
+    @Test
+    func loadOrFetchCoverAssetRetriesLocalStampMismatchAndExhaustsWithoutRemoteFallback() async throws {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let image = try #require(UIImage(systemName: "book"))
+        let jpegData = try TestImageHelpers.makeSolidJPEGData(width: 200, height: 300, color: .systemBlue)
+        let remoteURL = try #require(
+            URL(string: "https://storage.googleapis.com/covers/retry-exhaust-\(UUID().uuidString).jpg")
+        )
+        let requestCount = Mutex(0)
+        StubCoverURLProtocol.handlers.withLock {
+            $0[remoteURL.absoluteString] = { _ in
+                requestCount.withLock { $0 += 1 }
+                return (200, jpegData)
+            }
+        }
+        defer {
+            StubCoverURLProtocol.handlers.withLock { _ = $0.removeValue(forKey: remoteURL.absoluteString) }
+        }
+
+        // First attempt sees mismatched stamps ("s1" vs "s2"); retry sees matching ("s3" vs "s3").
+        let retryStamps = Mutex(["s1", "s2", "s3", "s3"])
+        let retryDecodeCount = Mutex(0)
+        let retryStore = BookCoverFileStore(
+            baseDirectory: tempDir,
+            urlSession: makeStubSession(),
+            fileStampProvider: { _ in retryStamps.withLock { $0.isEmpty ? nil : $0.removeFirst() } },
+            decodeThumbnailAtURL: { _, _ in
+                retryDecodeCount.withLock { $0 += 1 }
+                return image
+            }
+        )
+        let retryPath = tempDir.appending(path: "Covers/retry.jpg").path
+        let retried = try #require(
+            await retryStore.loadOrFetchCoverAsset(localPath: retryPath, remoteURL: remoteURL, maxPixelSize: 162)
+        )
+        #expect(retried.fileStamp == "s3")
+        #expect(retryDecodeCount.withLock { $0 } == 2)
+        #expect(requestCount.withLock { $0 } == 0)
+        #expect(
+            retryStore.cachedCoverAsset(localPath: retryPath, remoteURL: nil, maxPixelSize: 162)?.fileStamp == "s3"
+        )
+
+        // Two consecutive mismatches exhaust retries and must not fall through to remoteURL.
+        let exhaustStamps = Mutex(["s1", "s2", "s3", "s4"])
+        let exhaustDecodeCount = Mutex(0)
+        let exhaustStore = BookCoverFileStore(
+            baseDirectory: tempDir,
+            urlSession: makeStubSession(),
+            fileStampProvider: { _ in exhaustStamps.withLock { $0.isEmpty ? nil : $0.removeFirst() } },
+            decodeThumbnailAtURL: { _, _ in
+                exhaustDecodeCount.withLock { $0 += 1 }
+                return image
+            }
+        )
+        let exhaustPath = tempDir.appending(path: "Covers/exhaust.jpg").path
+        let exhausted = await exhaustStore.loadOrFetchCoverAsset(
+            localPath: exhaustPath,
+            remoteURL: remoteURL,
+            maxPixelSize: 162
+        )
+        #expect(exhausted == nil)
+        #expect(exhaustDecodeCount.withLock { $0 } == 2)
+        #expect(requestCount.withLock { $0 } == 0)
+        #expect(exhaustStore.cachedCoverAsset(localPath: exhaustPath, remoteURL: remoteURL, maxPixelSize: 162) == nil)
+    }
+
+    @Test
+    func loadOrFetchCoverAssetRejectsPostDecodeCancellationAndMemoryCacheWipe() async throws {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let image = try #require(UIImage(systemName: "book"))
+        let jpegData = try TestImageHelpers.makeSolidJPEGData(width: 200, height: 300, color: .systemTeal)
+
+        // 1. Local post-decode cancellation returns nil without inserting or falling back to remoteURL.
+        let localCancelURL = try #require(
+            URL(string: "https://storage.googleapis.com/covers/local-cancel-\(UUID().uuidString).jpg")
+        )
+        let localCancelRequests = Mutex(0)
+        let localCancelDecodes = Mutex(0)
+        StubCoverURLProtocol.handlers.withLock {
+            $0[localCancelURL.absoluteString] = { _ in
+                localCancelRequests.withLock { $0 += 1 }
+                return (200, jpegData)
+            }
+        }
+        defer {
+            StubCoverURLProtocol.handlers.withLock { _ = $0.removeValue(forKey: localCancelURL.absoluteString) }
+        }
+        let localCancelStore = BookCoverFileStore(
+            baseDirectory: tempDir,
+            urlSession: makeStubSession(),
+            fileStampProvider: { _ in "s1" },
+            decodeThumbnailAtURL: { _, _ in
+                localCancelDecodes.withLock { $0 += 1 }
+                withUnsafeCurrentTask { $0?.cancel() }
+                return image
+            }
+        )
+        let localPath = tempDir.appending(path: "Covers/post-decode-cancel.jpg").path
+        let localCancelResult = await Task {
+            await localCancelStore.loadOrFetchCoverAsset(
+                localPath: localPath,
+                remoteURL: localCancelURL,
+                maxPixelSize: 162
+            )
+        }.value
+        #expect(localCancelResult == nil)
+        #expect(localCancelDecodes.withLock { $0 } == 1)
+        #expect(localCancelRequests.withLock { $0 } == 0)
+        #expect(
+            localCancelStore.cachedCoverAsset(localPath: localPath, remoteURL: localCancelURL, maxPixelSize: 162) == nil
+        )
+
+        // 2. Wipe during cached-remote disk decode rejects insert and returns nil.
+        let cachedRemoteMemory = CoverImageMemoryCache()
+        let cachedRemoteURL = try #require(
+            URL(string: "https://storage.googleapis.com/covers/cached-remote-wipe-\(UUID().uuidString).jpg")
+        )
+        let cachedRemoteRequests = Mutex(0)
+        let cachedRemoteDecodes = Mutex(0)
+        StubCoverURLProtocol.handlers.withLock {
+            $0[cachedRemoteURL.absoluteString] = { _ in
+                cachedRemoteRequests.withLock { $0 += 1 }
+                return (200, jpegData)
+            }
+        }
+        defer {
+            StubCoverURLProtocol.handlers.withLock { _ = $0.removeValue(forKey: cachedRemoteURL.absoluteString) }
+        }
+        let cachedRemoteStore = BookCoverFileStore(
+            baseDirectory: tempDir,
+            urlSession: makeStubSession(),
+            memoryCache: cachedRemoteMemory,
+            decodeThumbnailAtURL: { _, _ in
+                cachedRemoteDecodes.withLock { $0 += 1 }
+                cachedRemoteMemory.removeAll()
+                return image
+            }
+        )
+        #expect(
+            await cachedRemoteStore.loadOrFetchCoverAsset(
+                localPath: nil,
+                remoteURL: cachedRemoteURL,
+                maxPixelSize: 162
+            ) == nil
+        )
+        #expect(cachedRemoteDecodes.withLock { $0 } == 1)
+        #expect(cachedRemoteRequests.withLock { $0 } == 0)
+        #expect(
+            cachedRemoteStore.cachedCoverAsset(localPath: nil, remoteURL: cachedRemoteURL, maxPixelSize: 162) == nil
+        )
+
+        // 2b. Cancellation during cached-remote disk decode returns nil without inserting or downloading.
+        let cachedCancelURL = try #require(
+            URL(string: "https://storage.googleapis.com/covers/cached-remote-cancel-\(UUID().uuidString).jpg")
+        )
+        let cachedCancelRequests = Mutex(0)
+        let cachedCancelDecodes = Mutex(0)
+        StubCoverURLProtocol.handlers.withLock {
+            $0[cachedCancelURL.absoluteString] = { _ in
+                cachedCancelRequests.withLock { $0 += 1 }
+                return (200, jpegData)
+            }
+        }
+        defer {
+            StubCoverURLProtocol.handlers.withLock { _ = $0.removeValue(forKey: cachedCancelURL.absoluteString) }
+        }
+        let cachedCancelStore = BookCoverFileStore(
+            baseDirectory: tempDir,
+            urlSession: makeStubSession(),
+            decodeThumbnailAtURL: { _, _ in
+                cachedCancelDecodes.withLock { $0 += 1 }
+                withUnsafeCurrentTask { $0?.cancel() }
+                return image
+            }
+        )
+        let cachedCancelResult = await Task {
+            await cachedCancelStore.loadOrFetchCoverAsset(
+                localPath: nil,
+                remoteURL: cachedCancelURL,
+                maxPixelSize: 162
+            )
+        }.value
+        #expect(cachedCancelResult == nil)
+        #expect(cachedCancelDecodes.withLock { $0 } == 1)
+        #expect(cachedCancelRequests.withLock { $0 } == 0)
+        #expect(
+            cachedCancelStore.cachedCoverAsset(localPath: nil, remoteURL: cachedCancelURL, maxPixelSize: 162) == nil
+        )
+
+        // 3. Wipe during disk lookup (miss/corrupt file) prevents starting a pre-wipe remote download (#1531).
+        let diskMissMemory = CoverImageMemoryCache()
+        let diskMissURL = try #require(
+            URL(string: "https://storage.googleapis.com/covers/disk-miss-wipe-\(UUID().uuidString).jpg")
+        )
+        let diskMissRequests = Mutex(0)
+        let diskMissDecodes = Mutex(0)
+        StubCoverURLProtocol.handlers.withLock {
+            $0[diskMissURL.absoluteString] = { _ in
+                diskMissRequests.withLock { $0 += 1 }
+                return (200, jpegData)
+            }
+        }
+        defer {
+            StubCoverURLProtocol.handlers.withLock { _ = $0.removeValue(forKey: diskMissURL.absoluteString) }
+        }
+        let diskMissStore = BookCoverFileStore(
+            baseDirectory: tempDir,
+            urlSession: makeStubSession(),
+            memoryCache: diskMissMemory,
+            decodeThumbnailAtURL: { _, _ in
+                diskMissDecodes.withLock { $0 += 1 }
+                diskMissMemory.removeAll()
+                return nil
+            }
+        )
+        #expect(
+            await diskMissStore.loadOrFetchCoverAsset(localPath: nil, remoteURL: diskMissURL, maxPixelSize: 162) == nil
+        )
+        #expect(diskMissDecodes.withLock { $0 } == 1)
+        #expect(diskMissRequests.withLock { $0 } == 0)
+        #expect(diskMissStore.cachedCoverAsset(localPath: nil, remoteURL: diskMissURL, maxPixelSize: 162) == nil)
+
+        // 4. Wipe completing after download stops before decoding or inserting.
+        let postDownloadMemory = CoverImageMemoryCache()
+        let postDownloadURL = try #require(
+            URL(string: "https://storage.googleapis.com/covers/post-download-wipe-\(UUID().uuidString).jpg")
+        )
+        let postDownloadRequests = Mutex(0)
+        let postDownloadDecodeCount = Mutex(0)
+        StubCoverURLProtocol.handlers.withLock {
+            $0[postDownloadURL.absoluteString] = { _ in
+                postDownloadRequests.withLock { $0 += 1 }
+                postDownloadMemory.removeAll()
+                return (200, jpegData)
+            }
+        }
+        defer {
+            StubCoverURLProtocol.handlers.withLock { _ = $0.removeValue(forKey: postDownloadURL.absoluteString) }
+        }
+        let postDownloadStore = BookCoverFileStore(
+            baseDirectory: tempDir,
+            urlSession: makeStubSession(),
+            memoryCache: postDownloadMemory,
+            decodeThumbnailFromData: { _, _ in
+                postDownloadDecodeCount.withLock { $0 += 1 }
+                return image
+            }
+        )
+        #expect(
+            await postDownloadStore.loadOrFetchCoverAsset(
+                localPath: nil,
+                remoteURL: postDownloadURL,
+                maxPixelSize: 162
+            ) == nil
+        )
+        #expect(postDownloadRequests.withLock { $0 } == 1)
+        #expect(postDownloadDecodeCount.withLock { $0 } == 0)
+        #expect(
+            postDownloadStore.cachedCoverAsset(localPath: nil, remoteURL: postDownloadURL, maxPixelSize: 162) == nil
+        )
+
+        // 5. Wipe during downloaded-data decode rejects final cache insert.
+        let duringDecodeMemory = CoverImageMemoryCache()
+        let duringDecodeURL = try #require(
+            URL(string: "https://storage.googleapis.com/covers/during-decode-wipe-\(UUID().uuidString).jpg")
+        )
+        let duringDecodeCount = Mutex(0)
+        StubCoverURLProtocol.handlers.withLock {
+            $0[duringDecodeURL.absoluteString] = { _ in (200, jpegData) }
+        }
+        defer {
+            StubCoverURLProtocol.handlers.withLock { _ = $0.removeValue(forKey: duringDecodeURL.absoluteString) }
+        }
+        let duringDecodeStore = BookCoverFileStore(
+            baseDirectory: tempDir,
+            urlSession: makeStubSession(),
+            memoryCache: duringDecodeMemory,
+            decodeThumbnailFromData: { _, _ in
+                duringDecodeCount.withLock { $0 += 1 }
+                duringDecodeMemory.removeAll()
+                return image
+            }
+        )
+        #expect(
+            await duringDecodeStore.loadOrFetchCoverAsset(
+                localPath: nil,
+                remoteURL: duringDecodeURL,
+                maxPixelSize: 162
+            ) == nil
+        )
+        #expect(duringDecodeCount.withLock { $0 } == 1)
+        #expect(
+            duringDecodeStore.cachedCoverAsset(localPath: nil, remoteURL: duringDecodeURL, maxPixelSize: 162) == nil
+        )
+
+        // 6. Cancellation during downloaded-data decode returns nil without inserting.
+        let cancelDecodeURL = try #require(
+            URL(string: "https://storage.googleapis.com/covers/cancel-decode-\(UUID().uuidString).jpg")
+        )
+        let cancelDecodeCount = Mutex(0)
+        StubCoverURLProtocol.handlers.withLock {
+            $0[cancelDecodeURL.absoluteString] = { _ in (200, jpegData) }
+        }
+        defer {
+            StubCoverURLProtocol.handlers.withLock { _ = $0.removeValue(forKey: cancelDecodeURL.absoluteString) }
+        }
+        let cancelDecodeStore = BookCoverFileStore(
+            baseDirectory: tempDir,
+            urlSession: makeStubSession(),
+            decodeThumbnailFromData: { _, _ in
+                cancelDecodeCount.withLock { $0 += 1 }
+                withUnsafeCurrentTask { $0?.cancel() }
+                return image
+            }
+        )
+        let cancelDecodeResult = await Task {
+            await cancelDecodeStore.loadOrFetchCoverAsset(
+                localPath: nil,
+                remoteURL: cancelDecodeURL,
+                maxPixelSize: 162
+            )
+        }.value
+        #expect(cancelDecodeResult == nil)
+        #expect(cancelDecodeCount.withLock { $0 } == 1)
+        #expect(
+            cancelDecodeStore.cachedCoverAsset(localPath: nil, remoteURL: cancelDecodeURL, maxPixelSize: 162) == nil
+        )
     }
 
     private func makeTempDirectory() -> URL {

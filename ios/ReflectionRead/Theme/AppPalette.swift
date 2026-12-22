@@ -97,7 +97,7 @@ struct AppPalette: Sendable, Equatable {
             aiBadgeForeground: accent.aiBadgeForeground.color,
             chipBackground: chipBackground,
             chipForeground: chipForeground,
-            voiceWaveform: accent.accent.color,
+            voiceWaveform: accent.accentText.color,
             reflectionStay: reflectionStay,
             reflectionStayIcon: reflectionStayIcon,
             reflectionStuck: reflectionStuck,

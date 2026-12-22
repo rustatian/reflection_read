@@ -20,7 +20,7 @@ struct WaveformBarsView: View {
 
     var body: some View {
         let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
-        let playedColor = activeColor ?? palette.accent
+        let playedColor = activeColor ?? palette.accentText
         let unplayedColor = inactiveColor ?? palette.textSecondary.opacity(0.45)
         let bars = displayPeaks
         let clampedProgress = min(1, max(0, progress))

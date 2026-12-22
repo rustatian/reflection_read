@@ -235,7 +235,7 @@ struct AskMyNotesSheetView: View {
                                 }
                                 .tint(
                                     colorScheme == .dark
-                                        ? AppPalette.light.buttonBackground
+                                        ? palette.aiBadgeBackground
                                         : palette.buttonBackground
                                 )
                                 .disabled(isMutatingThread)

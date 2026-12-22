@@ -168,7 +168,7 @@ struct AskMyNotesAssistantCardView: View {
 
         return HStack(alignment: .top, spacing: 10) {
             RoundedRectangle(cornerRadius: 2, style: .continuous)
-                .fill(palette.accent)
+                .fill(palette.accentText)
                 .frame(width: 3)
                 .accessibilityHidden(true)
 
@@ -199,7 +199,7 @@ struct AskMyNotesAssistantCardView: View {
             HStack(alignment: .center, spacing: 10) {
                 Image(systemName: note.kind == .voice ? "waveform.badge.mic" : "doc.text")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.accentText)
                     .frame(width: 28, height: 28)
                     .background(palette.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .accessibilityHidden(true)

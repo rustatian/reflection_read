@@ -125,7 +125,7 @@ struct BookProgressSheetView: View {
                             in: 0...Double(total),
                             step: 1
                         )
-                        .tint(palette.accent)
+                        .tint(palette.accentText)
                         .accessibilityLabel("Reading progress")
                         .accessibilityValue("\(previewPercent) percent")
                     }

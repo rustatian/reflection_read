@@ -10,7 +10,7 @@ struct AskMyNotesThreadRowView: View {
         HStack(alignment: .center, spacing: 12) {
             Image(systemName: "bubble.left.and.bubble.right")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(palette.accent)
+                .foregroundStyle(palette.accentText)
                 .frame(width: 34, height: 34)
                 .background(palette.surfaceSecondary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .accessibilityHidden(true)
