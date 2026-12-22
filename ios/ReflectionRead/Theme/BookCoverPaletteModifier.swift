@@ -39,15 +39,6 @@ enum PaletteResolutionOutcome: Equatable {
 }
 
 enum BookCoverPaletteLogic {
-    static func isCacheable(source: LoadedCoverSource) -> Bool {
-        switch source {
-        case .local, .encryptedBlob, .remote:
-            true
-        case .inline, .none:
-            false
-        }
-    }
-
     static func activeCover(
         _ cover: LoadedBookCover?,
         bookID: String,
@@ -90,20 +81,20 @@ enum BookCoverPaletteLogic {
             from:colorScheme:
         )
     ) async -> PaletteResolutionOutcome {
-        guard isCacheable(source: source) else {
-            return .unavailable
-        }
-        let currentVersionKey = cache.coverVersionKey(for: source)
-        guard !Task.isCancelled else { return .unavailable }
+        let currentVersionKey: String
         switch source {
-        case .local, .encryptedBlob:
-            if currentVersionKey.hasSuffix(":missing") {
+        case let .local(path), let .encryptedBlob(_, path):
+            guard !path.isEmpty, let fileStamp = BookCoverPaletteCache.localFileStamp(forPath: path) else {
                 return .unavailable
             }
-            if loadedVersionKey == nil || loadedVersionKey != currentVersionKey {
+            currentVersionKey = BookCoverPaletteCache.coverVersionKey(for: source, fileStamp: fileStamp)
+            guard !Task.isCancelled else { return .unavailable }
+            if loadedVersionKey != currentVersionKey {
                 return .staleCoverNeedsReload
             }
         case .remote:
+            currentVersionKey = BookCoverPaletteCache.coverVersionKey(for: source, fileStamp: nil)
+            guard !Task.isCancelled else { return .unavailable }
             if let loadedVersionKey, loadedVersionKey != currentVersionKey {
                 return .staleCoverNeedsReload
             }
@@ -129,8 +120,11 @@ enum BookCoverPaletteLogic {
         let extracted = extract(cgImage, colorScheme)
         guard !Task.isCancelled else { return .unavailable }
         switch source {
-        case .local, .encryptedBlob:
-            if cache.coverVersionKey(for: source) != currentVersionKey {
+        case let .local(path), let .encryptedBlob(_, path):
+            guard let latestStamp = BookCoverPaletteCache.localFileStamp(forPath: path) else {
+                return .unavailable
+            }
+            if BookCoverPaletteCache.coverVersionKey(for: source, fileStamp: latestStamp) != currentVersionKey {
                 return .staleCoverNeedsReload
             }
         case .remote, .inline, .none:
@@ -173,6 +167,8 @@ struct BookCoverPaletteModifier: ViewModifier {
         let source: LoadedCoverSource
         let imageID: ObjectIdentifier
         let colorScheme: ColorScheme
+        let loadedVersionKey: String?
+        let loadedGeneration: BookCoverPaletteCache.GenerationToken?
     }
 
     private var taskKey: TaskKey? {
@@ -181,7 +177,9 @@ struct BookCoverPaletteModifier: ViewModifier {
             bookID: bookID,
             source: loadedCover.source,
             imageID: ObjectIdentifier(loadedCover.image),
-            colorScheme: colorScheme
+            colorScheme: colorScheme,
+            loadedVersionKey: loadedCover.loadedVersionKey,
+            loadedGeneration: loadedCover.loadedGeneration
         )
     }
 

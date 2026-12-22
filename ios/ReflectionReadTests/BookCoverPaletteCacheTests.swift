@@ -1,7 +1,6 @@
 import Foundation
 import SwiftUI
 import Testing
-import UIKit
 
 @testable import ReflectionRead
 
@@ -91,7 +90,9 @@ struct BookCoverPaletteCacheTests {
                 from: RGBColor(hex: 0x157A79),
                 colorScheme: .light,
                 canvas: AppPalette.lightCanvasRGB,
-                surface: AppPalette.lightSurfaceRGB
+                surface: AppPalette.lightSurfaceRGB,
+                surfaceSecondary: AppPalette.lightSurfaceSecondaryRGB,
+                reflectionStay: AppPalette.lightReflectionStayRGB
             )
         )
         let darkPalette = AppPalette.dark.applyingCoverAccent(
@@ -99,7 +100,9 @@ struct BookCoverPaletteCacheTests {
                 from: RGBColor(hex: 0x157A79),
                 colorScheme: .dark,
                 canvas: AppPalette.darkCanvasRGB,
-                surface: AppPalette.darkSurfaceRGB
+                surface: AppPalette.darkSurfaceRGB,
+                surfaceSecondary: AppPalette.darkSurfaceSecondaryRGB,
+                reflectionStay: AppPalette.darkReflectionStayRGB
             )
         )
 
@@ -212,6 +215,36 @@ struct BookCoverPaletteCacheTests {
     }
 
     @Test
+    func invalidateRolloverAtMaxTrackedBookGenerationsInvalidatesOlderTokens() {
+        let cache = BookCoverPaletteCache()
+        let kept = cache.lookup(bookID: "book-keep", coverVersionKey: "blob:k1", colorScheme: .light)
+
+        for index in 0..<BookCoverPaletteCache.maxTrackedBookGenerations {
+            cache.invalidate(bookID: "book-other-\(index)")
+        }
+        let acceptedAtLimit = cache.store(
+            AppPalette.light,
+            bookID: "book-keep",
+            coverVersionKey: "blob:k1",
+            colorScheme: .light,
+            expectedGeneration: kept.generation
+        )
+        #expect(acceptedAtLimit)
+
+        // Invalidating one more distinct book triggers wipeGeneration rollover.
+        cache.invalidate(bookID: "book-overflow")
+        let acceptedAfterRollover = cache.store(
+            AppPalette.dark,
+            bookID: "book-keep",
+            coverVersionKey: "blob:k2",
+            colorScheme: .light,
+            expectedGeneration: kept.generation
+        )
+        #expect(acceptedAfterRollover == false)
+        #expect(cache.entry(bookID: "book-keep", coverVersionKey: "blob:k2", colorScheme: .light) == nil)
+    }
+
+    @Test
     func evictionRespectsMaxEntriesInvalidateRemoveAllAndFallbackToBrand() {
         let cache = BookCoverPaletteCache()
         let limit = BookCoverPaletteCache.maxEntries
@@ -286,11 +319,13 @@ struct BookCoverPaletteCacheTests {
     @Test
     func concurrentAccessRemainsSafeUnderTaskGroup() async {
         let cache = BookCoverPaletteCache()
+        // 70 books * 4 written (keyIndex, scheme) pairs = 280 > maxEntries (256), forcing concurrent FIFO eviction.
+        let bookCount = 70
         await withTaskGroup(of: Void.self) { group in
             for worker in 0..<12 {
                 group.addTask {
-                    for step in 0..<80 {
-                        let bookID = "book-\((worker + step) % 24)"
+                    for step in 0..<120 {
+                        let bookID = "book-\((worker * 7 + step) % bookCount)"
                         let scheme: ColorScheme = step.isMultiple(of: 2) ? .light : .dark
                         let lookup = cache.lookup(
                             bookID: bookID,
@@ -315,7 +350,8 @@ struct BookCoverPaletteCacheTests {
             }
         }
 
-        for bookIndex in 0..<24 {
+        var nonNilCount = 0
+        for bookIndex in 0..<bookCount {
             for keyIndex in 0..<4 {
                 for scheme in [ColorScheme.light, ColorScheme.dark] {
                     let entry = cache.entry(
@@ -323,15 +359,24 @@ struct BookCoverPaletteCacheTests {
                         coverVersionKey: "remote:\(keyIndex)",
                         colorScheme: scheme
                     )
-                    let isValidState =
-                        entry == nil || entry == .fallbackToBrand || entry == .resolved(AppPalette.light)
-                    #expect(isValidState)
+                    let isWrittenPair = keyIndex.isMultiple(of: 2) == (scheme == .light)
+                    if isWrittenPair == false {
+                        #expect(entry == nil)
+                    } else {
+                        let isValidState =
+                            entry == nil || entry == .fallbackToBrand || entry == .resolved(AppPalette.light)
+                        #expect(isValidState)
+                        if entry != nil {
+                            nonNilCount += 1
+                        }
+                    }
                 }
             }
         }
+        #expect(nonNilCount <= BookCoverPaletteCache.maxEntries)
 
         cache.removeAll()
-        for bookIndex in 0..<24 {
+        for bookIndex in 0..<bookCount {
             for keyIndex in 0..<4 {
                 for scheme in [ColorScheme.light, ColorScheme.dark] {
                     #expect(
@@ -423,16 +468,22 @@ struct BookCoverPaletteCacheTests {
         let loadedAsset = try #require(
             await store.loadOrFetchCoverAsset(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 162)
         )
+        let loadedStamp = try #require(loadedAsset.fileStamp)
+        let cachedAsset = try #require(
+            store.cachedCoverAsset(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 162)
+        )
+        #expect(cachedAsset.fileStamp == loadedStamp)
         let loadedVersionKey = BookCoverPaletteCache.coverVersionKey(
             for: .local(path: fileURL.path),
-            fileStamp: loadedAsset.fileStamp
+            fileStamp: loadedStamp
         )
 
-        _ = try store.saveCustomCover(bookID: "book-race", jpegData: blueJPEG)
-        let newVersionKey = paletteCache.coverVersionKey(for: .local(path: fileURL.path))
-        #expect(newVersionKey != loadedVersionKey)
+        // Isolate file-only overwrite without calling paletteCache.invalidate.
+        try blueJPEG.write(to: fileURL, options: .atomic)
+        let fileOnlyNewVersionKey = paletteCache.coverVersionKey(for: .local(path: fileURL.path))
+        #expect(fileOnlyNewVersionKey != loadedVersionKey)
 
-        let outcome = await BookCoverPaletteLogic.resolvePalette(
+        let fileOnlyOutcome = await BookCoverPaletteLogic.resolvePalette(
             bookID: "book-race",
             source: .local(path: fileURL.path),
             cgImage: loadedAsset.image.cgImage,
@@ -441,10 +492,31 @@ struct BookCoverPaletteCacheTests {
             loadedVersionKey: loadedVersionKey,
             expectedGeneration: loadGeneration
         )
-        #expect(outcome == .staleCoverNeedsReload)
+        #expect(fileOnlyOutcome == .staleCoverNeedsReload)
         #expect(
-            paletteCache.entry(bookID: "book-race", coverVersionKey: newVersionKey, colorScheme: .light) == nil
+            paletteCache.entry(bookID: "book-race", coverVersionKey: fileOnlyNewVersionKey, colorScheme: .light) == nil
         )
+
+        // Isolate generation-only invalidation with matching file stamp.
+        let tokenBeforeInvalidate = paletteCache.generationToken(forBookID: "book-race")
+        paletteCache.invalidate(bookID: "book-race")
+        let generationOnlyOutcome = await BookCoverPaletteLogic.resolvePalette(
+            bookID: "book-race",
+            source: .local(path: fileURL.path),
+            cgImage: loadedAsset.image.cgImage,
+            colorScheme: .light,
+            cache: paletteCache,
+            loadedVersionKey: fileOnlyNewVersionKey,
+            expectedGeneration: tokenBeforeInvalidate
+        )
+        #expect(generationOnlyOutcome == .staleCoverNeedsReload)
+        #expect(
+            paletteCache.entry(bookID: "book-race", coverVersionKey: fileOnlyNewVersionKey, colorScheme: .light) == nil
+        )
+
+        // Full saveCustomCover updates disk and invalidates both caches.
+        _ = try store.saveCustomCover(bookID: "book-race", jpegData: redJPEG)
+        #expect(store.cachedCoverAsset(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 162) == nil)
     }
 
     @Test

@@ -18,7 +18,7 @@ struct AccentCapsuleButtonStyle: ButtonStyle {
     }
 }
 
-struct AccentCapsuleButtonBody<Label: View>: View {
+private struct AccentCapsuleButtonBody<Label: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     @Environment(\.isEnabled) private var isEnabled

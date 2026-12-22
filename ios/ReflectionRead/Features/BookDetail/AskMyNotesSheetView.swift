@@ -233,7 +233,11 @@ struct AskMyNotesSheetView: View {
                                         initialTitle: summary.title
                                     )
                                 }
-                                .tint(palette.accent)
+                                .tint(
+                                    colorScheme == .dark
+                                        ? AppPalette.light.buttonBackground
+                                        : palette.buttonBackground
+                                )
                                 .disabled(isMutatingThread)
                             }
                         }

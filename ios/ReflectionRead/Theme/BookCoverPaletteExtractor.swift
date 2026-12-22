@@ -173,9 +173,18 @@ enum BookCoverPaletteExtractor: Sendable {
         toward target: RGBColor,
         minimumContrast: Double
     ) -> RGBColor {
+        adjustedForContrast(base, against: [background], toward: target, minimumContrast: minimumContrast)
+    }
+
+    static func adjustedForContrast(
+        _ base: RGBColor,
+        against backgrounds: [RGBColor],
+        toward target: RGBColor,
+        minimumContrast: Double
+    ) -> RGBColor {
         let roundedBase = base.roundedTo8Bit
-        let roundedBackground = background.roundedTo8Bit
-        if contrastRatio(roundedBase, roundedBackground) >= minimumContrast {
+        let roundedBackgrounds = backgrounds.map(\.roundedTo8Bit)
+        if roundedBackgrounds.allSatisfy({ contrastRatio(roundedBase, $0) >= minimumContrast }) {
             return roundedBase
         }
         var low = 0.0
@@ -183,7 +192,7 @@ enum BookCoverPaletteExtractor: Sendable {
         for _ in 0..<contrastSearchIterations {
             let mid = (low + high) * 0.5
             let candidate = mix(base, target, amount: mid).roundedTo8Bit
-            if contrastRatio(candidate, roundedBackground) >= minimumContrast {
+            if roundedBackgrounds.allSatisfy({ contrastRatio(candidate, $0) >= minimumContrast }) {
                 high = mid
             } else {
                 low = mid
@@ -214,30 +223,31 @@ enum BookCoverPaletteExtractor: Sendable {
         from baseRGB: RGBColor,
         colorScheme: ColorScheme,
         canvas: RGBColor,
-        surface: RGBColor
+        surface: RGBColor,
+        surfaceSecondary: RGBColor,
+        reflectionStay: RGBColor
     ) -> BookCoverAccentPalette {
         let isDark = colorScheme == .dark
         let base = isDark ? mix(baseRGB, white, amount: darkBaseWhiteMix) : baseRGB
         let onAccent = isDark ? darkOnAccent : white
         let shiftTarget = isDark ? white : black
-        let roundedCanvas = canvas.roundedTo8Bit
         let roundedSurface = surface.roundedTo8Bit
+        let neutralBackgrounds = [
+            canvas.roundedTo8Bit,
+            roundedSurface,
+            surfaceSecondary.roundedTo8Bit,
+            reflectionStay.roundedTo8Bit,
+        ]
 
         let accent = adjustedForContrast(
             base,
-            against: roundedCanvas,
+            against: neutralBackgrounds,
             toward: shiftTarget,
             minimumContrast: minimumAccentContrast
         )
-        let accentTextOnCanvas = adjustedForContrast(
-            accent,
-            against: roundedCanvas,
-            toward: shiftTarget,
-            minimumContrast: minimumTextAccentContrast
-        )
         let accentText = adjustedForContrast(
-            accentTextOnCanvas,
-            against: roundedSurface,
+            accent,
+            against: neutralBackgrounds,
             toward: shiftTarget,
             minimumContrast: minimumTextAccentContrast
         )
@@ -267,11 +277,17 @@ enum BookCoverPaletteExtractor: Sendable {
         let basePalette = AppPalette.forColorScheme(colorScheme)
         let canvas = colorScheme == .dark ? AppPalette.darkCanvasRGB : AppPalette.lightCanvasRGB
         let surface = colorScheme == .dark ? AppPalette.darkSurfaceRGB : AppPalette.lightSurfaceRGB
+        let surfaceSecondary =
+            colorScheme == .dark ? AppPalette.darkSurfaceSecondaryRGB : AppPalette.lightSurfaceSecondaryRGB
+        let reflectionStay =
+            colorScheme == .dark ? AppPalette.darkReflectionStayRGB : AppPalette.lightReflectionStayRGB
         let accentPalette = deriveAccentPalette(
             from: baseRGB,
             colorScheme: colorScheme,
             canvas: canvas,
-            surface: surface
+            surface: surface,
+            surfaceSecondary: surfaceSecondary,
+            reflectionStay: reflectionStay
         )
         return basePalette.applyingCoverAccent(accentPalette)
     }

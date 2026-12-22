@@ -457,6 +457,90 @@ struct BookCoverFileStoreTests {
         #expect(FileManager.default.fileExists(atPath: tempDir.appending(path: "CoverCache").path) == false)
     }
 
+    @Test
+    func coverImageMemoryCacheRejectsStaleInsertAfterSourceInvalidationWipeAndRollover() throws {
+        let image = try #require(UIImage(systemName: "book"))
+        let asset = LoadedCoverAsset(image: image, fileStamp: "s1")
+        let cache = CoverImageMemoryCache()
+
+        // Invalidating another source must not reject an in-flight insert for src-keep.
+        let kept = cache.lookup(forSourceKey: "src-keep", maxPixelSize: 162)
+        cache.removeImages(forSourceKey: "src-other")
+        #expect(
+            cache.insert(asset, forSourceKey: "src-keep", maxPixelSize: 162, expectedGeneration: kept.generation)
+        )
+
+        // Invalidating the same source rejects a stale insert carrying the old token.
+        let beforeRemove = cache.lookup(forSourceKey: "src-keep", maxPixelSize: 162)
+        cache.removeImages(forSourceKey: "src-keep")
+        #expect(
+            cache.insert(
+                asset,
+                forSourceKey: "src-keep",
+                maxPixelSize: 162,
+                expectedGeneration: beforeRemove.generation
+            ) == false
+        )
+        #expect(cache.asset(forSourceKey: "src-keep", maxPixelSize: 162) == nil)
+
+        // removeAll invalidates every source token.
+        let beforeWipe = cache.lookup(forSourceKey: "src-wipe", maxPixelSize: 162)
+        cache.removeAll()
+        #expect(
+            cache.insert(
+                asset,
+                forSourceKey: "src-wipe",
+                maxPixelSize: 162,
+                expectedGeneration: beforeWipe.generation
+            ) == false
+        )
+        #expect(cache.asset(forSourceKey: "src-wipe", maxPixelSize: 162) == nil)
+
+        // Exceeding maxTrackedSourceGenerations rolls wipeGeneration and rejects older tokens.
+        let rolloverCache = CoverImageMemoryCache()
+        let rolloverKept = rolloverCache.lookup(forSourceKey: "src-rollover-keep", maxPixelSize: 162)
+        for index in 0..<CoverImageMemoryCache.maxTrackedSourceGenerations {
+            rolloverCache.removeImages(forSourceKey: "src-r-\(index)")
+        }
+        #expect(
+            rolloverCache.insert(
+                asset,
+                forSourceKey: "src-rollover-keep",
+                maxPixelSize: 162,
+                expectedGeneration: rolloverKept.generation
+            )
+        )
+        rolloverCache.removeImages(forSourceKey: "src-r-overflow")
+        #expect(
+            rolloverCache.insert(
+                asset,
+                forSourceKey: "src-rollover-keep",
+                maxPixelSize: 210,
+                expectedGeneration: rolloverKept.generation
+            ) == false
+        )
+        #expect(rolloverCache.asset(forSourceKey: "src-rollover-keep", maxPixelSize: 210) == nil)
+    }
+
+    @Test
+    func cancelledLoadOrFetchCoverAssetDoesNotPopulateMemoryCache() async throws {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = BookCoverFileStore(baseDirectory: tempDir)
+        let jpegData = try TestImageHelpers.makeSolidJPEGData(width: 300, height: 450, color: .systemGreen)
+        let fileURL = try store.saveCustomCover(bookID: "book-cancelled", jpegData: jpegData)
+
+        let cancelledTask = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await store.loadOrFetchCoverAsset(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 162)
+        }
+        let result = await cancelledTask.value
+
+        #expect(result == nil)
+        #expect(store.cachedCoverAsset(localPath: fileURL.path, remoteURL: nil, maxPixelSize: 162) == nil)
+    }
+
     private func makeTempDirectory() -> URL {
         FileManager.default.temporaryDirectory
             .appending(path: "book-cover-store-tests-\(UUID().uuidString)", directoryHint: .isDirectory)

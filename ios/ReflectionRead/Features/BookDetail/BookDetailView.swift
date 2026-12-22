@@ -295,7 +295,7 @@ struct BookDetailView: View {
         let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
 
         ScrollViewReader { scrollProxy in
-            scrollContent(palette: palette)
+            scrollContent(palette: palette, coverRequest: currentCoverRequest)
                 .task(id: pendingScrollRequest) {
                     guard let request = pendingScrollRequest else { return }
                     try? await Task.sleep(for: .milliseconds(50))
@@ -455,10 +455,10 @@ struct BookDetailView: View {
         }
     }
 
-    private func scrollContent(palette: AppPalette) -> some View {
+    private func scrollContent(palette: AppPalette, coverRequest: BookCoverRequest) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                bookHeader(palette: palette)
+                bookHeader(palette: palette, coverRequest: coverRequest)
                 segmentedToggle(palette: palette)
                     .padding(.horizontal, 20)
 
@@ -608,16 +608,8 @@ struct BookDetailView: View {
         }
     }
 
-    private func bookHeader(palette: AppPalette) -> some View {
+    private func bookHeader(palette: AppPalette, coverRequest: BookCoverRequest) -> some View {
         let currentBookID = book.id
-        let currentLocalPath = book.customCoverLocalPath
-        let currentRemoteURL = book.coverURL
-        let currentBlobID = book.customCoverBlobID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let currentRequest = BookCoverRequest(
-            localPath: currentLocalPath,
-            encryptedBlobID: currentBlobID,
-            remoteURL: currentRemoteURL
-        )
         let showsDecorativeQuote = dynamicTypeSize < .xxLarge
         let quoteTrailingClearance: CGFloat = showsDecorativeQuote ? 96 : 0
         let layout =
@@ -628,12 +620,12 @@ struct BookDetailView: View {
             BookCoverView(
                 title: book.title,
                 author: book.author,
-                localPath: currentLocalPath,
-                remoteURL: currentRemoteURL,
-                encryptedBlobID: currentBlobID,
+                localPath: coverRequest.localPath,
+                remoteURL: coverRequest.remoteURL,
+                encryptedBlobID: coverRequest.encryptedBlobID,
                 resolveEncryptedCover: {
-                    guard let syncCoordinator, let currentBlobID, !currentBlobID.isEmpty else { return nil }
-                    return try? await syncCoordinator.downloadCustomCover(bookID: currentBookID, blobID: currentBlobID)
+                    guard let syncCoordinator, let blobID = coverRequest.encryptedBlobID else { return nil }
+                    return try? await syncCoordinator.downloadCustomCover(bookID: currentBookID, blobID: blobID)
                         .path
                 },
                 width: 68,
@@ -642,7 +634,7 @@ struct BookDetailView: View {
                 paletteBookID: currentBookID,
                 reloadNonce: coverReloadNonce,
                 onImageLoaded: { report in
-                    handleCoverImageLoaded(report, bookID: currentBookID, request: currentRequest)
+                    handleCoverImageLoaded(report, bookID: currentBookID, request: coverRequest)
                 }
             )
             .accessibilityHidden(true)

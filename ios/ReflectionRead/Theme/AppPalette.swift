@@ -43,6 +43,10 @@ struct AppPalette: Sendable, Equatable {
     static let lightSurfaceRGB = RGBColor(r: 1.000, g: 0.996, b: 0.988)
     static let darkCanvasRGB = RGBColor(r: 0.067, g: 0.086, b: 0.082)
     static let darkSurfaceRGB = RGBColor(r: 0.098, g: 0.129, b: 0.122)
+    static let lightSurfaceSecondaryRGB = RGBColor(r: 0.949, g: 0.933, b: 0.898)
+    static let darkSurfaceSecondaryRGB = RGBColor(r: 0.125, g: 0.165, b: 0.153)
+    static let lightReflectionStayRGB = RGBColor(r: 0.918, g: 0.937, b: 0.894)
+    static let darkReflectionStayRGB = RGBColor(r: 0.082, g: 0.161, b: 0.141)
 
     private static let lightBrandAccentRGB = RGBColor(hex: 0x205037)
     private static let lightBrandPressedRGB = RGBColor(hex: 0x103123)
@@ -112,7 +116,7 @@ struct AppPalette: Sendable, Equatable {
     static let light = AppPalette(
         canvas: lightCanvasRGB.color,
         surface: lightSurfaceRGB.color,
-        surfaceSecondary: Color(red: 0.949, green: 0.933, blue: 0.898),
+        surfaceSecondary: lightSurfaceSecondaryRGB.color,
         border: Color(red: 0.894, green: 0.867, blue: 0.808),
         textPrimary: Color(red: 0.110, green: 0.149, blue: 0.122),
         textSecondary: Color(red: 0.353, green: 0.392, blue: 0.361),
@@ -127,7 +131,7 @@ struct AppPalette: Sendable, Equatable {
         chipBackground: Color(red: 0.925, green: 0.906, blue: 0.855),
         chipForeground: Color(red: 0.180, green: 0.231, blue: 0.196),
         voiceWaveform: lightBrandAccentRGB.color,
-        reflectionStay: Color(red: 0.918, green: 0.937, blue: 0.894),
+        reflectionStay: lightReflectionStayRGB.color,
         reflectionStayIcon: lightBrandAccentRGB.color,
         reflectionStuck: Color(red: 0.969, green: 0.922, blue: 0.867),
         reflectionStuckIcon: Color(red: 0.620, green: 0.282, blue: 0.118),
@@ -144,7 +148,7 @@ struct AppPalette: Sendable, Equatable {
     static let dark = AppPalette(
         canvas: darkCanvasRGB.color,
         surface: darkSurfaceRGB.color,
-        surfaceSecondary: Color(red: 0.125, green: 0.165, blue: 0.153),
+        surfaceSecondary: darkSurfaceSecondaryRGB.color,
         border: Color(red: 0.173, green: 0.220, blue: 0.204),
         textPrimary: Color(red: 0.957, green: 0.937, blue: 0.894),
         textSecondary: Color(red: 0.659, green: 0.698, blue: 0.675),
@@ -159,7 +163,7 @@ struct AppPalette: Sendable, Equatable {
         chipBackground: Color(red: 0.141, green: 0.184, blue: 0.173),
         chipForeground: Color(red: 0.843, green: 0.827, blue: 0.780),
         voiceWaveform: darkBrandAccentRGB.color,
-        reflectionStay: Color(red: 0.082, green: 0.161, blue: 0.141),
+        reflectionStay: darkReflectionStayRGB.color,
         reflectionStayIcon: darkBrandAccentRGB.color,
         reflectionStuck: Color(red: 0.165, green: 0.122, blue: 0.098),
         reflectionStuckIcon: Color(red: 0.910, green: 0.580, blue: 0.369),

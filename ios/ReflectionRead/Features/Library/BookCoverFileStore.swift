@@ -5,9 +5,14 @@ import Synchronization
 import UIKit
 import UniformTypeIdentifiers
 
-struct LoadedCoverAsset: Sendable {
+final class LoadedCoverAsset: Sendable {
     let image: UIImage
     let fileStamp: String?
+
+    init(image: UIImage, fileStamp: String?) {
+        self.image = image
+        self.fileStamp = fileStamp
+    }
 }
 
 struct BookCoverFileStore: Sendable {
@@ -166,7 +171,8 @@ struct BookCoverFileStore: Sendable {
         )?.image
     }
 
-    nonisolated func loadOrFetchCoverAsset(
+    @concurrent
+    func loadOrFetchCoverAsset(
         localPath: String?,
         remoteURL: URL?,
         maxPixelSize: Int = 420,
@@ -176,27 +182,42 @@ struct BookCoverFileStore: Sendable {
 
         if let localPath, !localPath.isEmpty {
             let localKey = Self.localSourceKey(forPath: localPath)
-            if let cached = memoryCache.asset(forSourceKey: localKey, maxPixelSize: boundedPixelSize) {
-                return cached
-            }
             let localURL = URL(fileURLWithPath: localPath)
+            var localDecodeSucceeded = false
             for _ in 0..<2 {
+                guard !Task.isCancelled else { return nil }
+                let lookup = memoryCache.lookup(forSourceKey: localKey, maxPixelSize: boundedPixelSize)
+                if let cached = lookup.asset {
+                    return cached
+                }
                 let stampBefore = BookCoverPaletteCache.localFileStamp(forPath: localURL.path)
                 guard let image = Self.decodeThumbnail(at: localURL, maxPixelSize: boundedPixelSize) else {
                     break
                 }
+                localDecodeSucceeded = true
+                guard !Task.isCancelled else { return nil }
                 let stampAfter = BookCoverPaletteCache.localFileStamp(forPath: localURL.path)
                 if let stampBefore, stampBefore == stampAfter {
                     let asset = LoadedCoverAsset(image: image, fileStamp: stampBefore)
-                    memoryCache.insert(asset, forSourceKey: localKey, maxPixelSize: boundedPixelSize)
-                    return asset
+                    if memoryCache.insert(
+                        asset,
+                        forSourceKey: localKey,
+                        maxPixelSize: boundedPixelSize,
+                        expectedGeneration: lookup.generation
+                    ) {
+                        return asset
+                    }
                 }
+            }
+            if localDecodeSucceeded {
+                return nil
             }
         }
 
         guard !Task.isCancelled, let remoteURL else { return nil }
         let remoteKey = Self.remoteSourceKey(for: remoteURL)
-        if let cached = memoryCache.asset(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize) {
+        let remoteLookup = memoryCache.lookup(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize)
+        if let cached = remoteLookup.asset {
             return cached
         }
 
@@ -204,12 +225,23 @@ struct BookCoverFileStore: Sendable {
         if let cachedURL,
             let image = Self.decodeThumbnail(at: cachedURL, maxPixelSize: boundedPixelSize)
         {
+            guard !Task.isCancelled else { return nil }
             let asset = LoadedCoverAsset(image: image, fileStamp: nil)
-            memoryCache.insert(asset, forSourceKey: remoteKey, maxPixelSize: boundedPixelSize)
+            guard
+                memoryCache.insert(
+                    asset,
+                    forSourceKey: remoteKey,
+                    maxPixelSize: boundedPixelSize,
+                    expectedGeneration: remoteLookup.generation
+                )
+            else {
+                return nil
+            }
             return asset
         }
 
         guard allowDownload, !Task.isCancelled else { return nil }
+        let downloadGeneration = memoryCache.lookup(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize).generation
         guard
             let data = await remoteDownloadCoordinator.download(
                 remoteURL: remoteURL,
@@ -222,14 +254,26 @@ struct BookCoverFileStore: Sendable {
         }
 
         guard !Task.isCancelled else { return nil }
-        if let cached = memoryCache.asset(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize) {
+        let postDownloadLookup = memoryCache.lookup(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize)
+        guard postDownloadLookup.generation == downloadGeneration else { return nil }
+        if let cached = postDownloadLookup.asset {
             return cached
         }
         guard let image = Self.decodeThumbnail(from: data, maxPixelSize: boundedPixelSize) else {
             return nil
         }
+        guard !Task.isCancelled else { return nil }
         let asset = LoadedCoverAsset(image: image, fileStamp: nil)
-        memoryCache.insert(asset, forSourceKey: remoteKey, maxPixelSize: boundedPixelSize)
+        guard
+            memoryCache.insert(
+                asset,
+                forSourceKey: remoteKey,
+                maxPixelSize: boundedPixelSize,
+                expectedGeneration: downloadGeneration
+            )
+        else {
+            return nil
+        }
         return asset
     }
 
@@ -238,6 +282,11 @@ struct BookCoverFileStore: Sendable {
             return nil
         }
         return createThumbnail(from: source, maxPixelSize: maxPixelSize)
+    }
+
+    @concurrent
+    static func decodeThumbnailAsync(from data: Data, maxPixelSize: Int = 420) async -> UIImage? {
+        decodeThumbnail(from: data, maxPixelSize: maxPixelSize)
     }
 
     private nonisolated static func decodeThumbnail(at fileURL: URL, maxPixelSize: Int) -> UIImage? {
@@ -351,43 +400,67 @@ struct BookCoverFileStore: Sendable {
     }
 }
 
-private final class CachedCoverEntry: @unchecked Sendable {
-    let asset: LoadedCoverAsset
-
-    init(asset: LoadedCoverAsset) {
-        self.asset = asset
+final class CoverImageMemoryCache: @unchecked Sendable {
+    struct GenerationToken: Sendable, Equatable {
+        let wipe: UInt64
+        let source: UInt64
     }
-}
 
-private final class CoverImageMemoryCache: @unchecked Sendable {
     private struct State: Sendable {
         var keysBySource: [String: Set<String>] = [:]
         var sourceInsertionOrder: [String] = []
+        var wipeGeneration: UInt64 = 0
+        var sourceGenerations: [String: UInt64] = [:]
     }
 
     private static let maxTrackedSources = 512
+    static let maxTrackedSourceGenerations = 1024
 
-    private let cache: NSCache<NSString, CachedCoverEntry>
+    private let cache: NSCache<NSString, LoadedCoverAsset>
     private let state = Mutex(State())
 
     init() {
-        let cache = NSCache<NSString, CachedCoverEntry>()
+        let cache = NSCache<NSString, LoadedCoverAsset>()
         cache.countLimit = 256
         cache.totalCostLimit = 48 * 1024 * 1024
         self.cache = cache
     }
 
-    func asset(forSourceKey sourceKey: String, maxPixelSize: Int) -> LoadedCoverAsset? {
+    func lookup(
+        forSourceKey sourceKey: String,
+        maxPixelSize: Int
+    ) -> (asset: LoadedCoverAsset?, generation: GenerationToken) {
         let key = Self.cacheKey(sourceKey: sourceKey, maxPixelSize: maxPixelSize) as NSString
-        return state.withLock { _ in
-            cache.object(forKey: key)?.asset
+        return state.withLock { state in
+            let token = GenerationToken(
+                wipe: state.wipeGeneration,
+                source: state.sourceGenerations[sourceKey, default: 0]
+            )
+            return (cache.object(forKey: key), token)
         }
     }
 
-    func insert(_ asset: LoadedCoverAsset, forSourceKey sourceKey: String, maxPixelSize: Int) {
+    func asset(forSourceKey sourceKey: String, maxPixelSize: Int) -> LoadedCoverAsset? {
+        lookup(forSourceKey: sourceKey, maxPixelSize: maxPixelSize).asset
+    }
+
+    @discardableResult
+    func insert(
+        _ asset: LoadedCoverAsset,
+        forSourceKey sourceKey: String,
+        maxPixelSize: Int,
+        expectedGeneration: GenerationToken? = nil
+    ) -> Bool {
         let key = Self.cacheKey(sourceKey: sourceKey, maxPixelSize: maxPixelSize)
         let cost = Self.decodedByteCost(for: asset.image)
-        state.withLock { state in
+        return state.withLock { state in
+            let current = GenerationToken(
+                wipe: state.wipeGeneration,
+                source: state.sourceGenerations[sourceKey, default: 0]
+            )
+            if let expectedGeneration, expectedGeneration != current {
+                return false
+            }
             if state.keysBySource[sourceKey] == nil {
                 state.sourceInsertionOrder.append(sourceKey)
                 while state.sourceInsertionOrder.count > Self.maxTrackedSources {
@@ -400,12 +473,20 @@ private final class CoverImageMemoryCache: @unchecked Sendable {
                 }
             }
             state.keysBySource[sourceKey, default: []].insert(key)
-            cache.setObject(CachedCoverEntry(asset: asset), forKey: key as NSString, cost: cost)
+            cache.setObject(asset, forKey: key as NSString, cost: cost)
+            return true
         }
     }
 
     func removeImages(forSourceKey sourceKey: String) {
         state.withLock { state in
+            if state.sourceGenerations[sourceKey] == nil,
+                state.sourceGenerations.count >= Self.maxTrackedSourceGenerations
+            {
+                state.wipeGeneration &+= 1
+                state.sourceGenerations.removeAll()
+            }
+            state.sourceGenerations[sourceKey, default: 0] &+= 1
             if let keys = state.keysBySource.removeValue(forKey: sourceKey) {
                 for key in keys {
                     cache.removeObject(forKey: key as NSString)
@@ -417,6 +498,8 @@ private final class CoverImageMemoryCache: @unchecked Sendable {
 
     func removeAll() {
         state.withLock { state in
+            state.wipeGeneration &+= 1
+            state.sourceGenerations.removeAll()
             state.keysBySource.removeAll()
             state.sourceInsertionOrder.removeAll()
             cache.removeAllObjects()

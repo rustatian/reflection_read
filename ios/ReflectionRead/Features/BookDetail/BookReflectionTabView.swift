@@ -328,7 +328,7 @@ struct BookReflectionTabView: View {
     private func generatingCard(palette: AppPalette) -> some View {
         HStack(spacing: 12) {
             ProgressView()
-                .tint(palette.accent)
+                .tint(palette.reflectionStayIcon)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Generating your reflection")
                     .font(AppTypography.cardTitle)
