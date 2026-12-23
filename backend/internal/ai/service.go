@@ -528,12 +528,7 @@ func (s *Service) finalizeOrRecordUsage(ctx context.Context, userID, reservation
 	var err error
 	for attempt := range 2 {
 		if attempt > 0 {
-			timer := time.NewTimer(100 * time.Millisecond)
-			select {
-			case <-timer.C:
-			case <-baseCtx.Done():
-				timer.Stop()
-			}
+			time.Sleep(100 * time.Millisecond)
 		}
 		attemptCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
 		err = db.WithTenantTx(attemptCtx, s.pool, userID, func(tx pgx.Tx) error {
@@ -561,7 +556,7 @@ func (s *Service) finalizeOrRecordUsage(ctx context.Context, userID, reservation
 }
 
 func isRetryableUsageWriteError(err error) bool {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) {
 		return false
 	}
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && len(pgErr.Code) >= 2 {
