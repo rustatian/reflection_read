@@ -1553,7 +1553,7 @@ struct OutboxSyncTests {
             Issue.record("Expected decrypted reflection payload")
         }
 
-        // Deleting the last remaining active source of a multi-source-only reflection marks stale without upsert when kept.
+        // Deleting one source of a multi-source theme while another source stays active marks stale without upsert.
         let secondBookID = "01950000-0000-7000-8000-000000001006"
         let multiNoteA = "01950000-0000-7000-8000-000000001007"
         let multiNoteB = "01950000-0000-7000-8000-000000001008"
@@ -1581,16 +1581,63 @@ struct OutboxSyncTests {
         try clearMultiOutbox.delete(model: LocalOutboxEntry.self)
         try clearMultiOutbox.save()
 
+        currentNow.withLock { $0 = deleteTime.addingTimeInterval(30) }
         try await engine.deleteNoteLocally(noteID: multiNoteA)
         let multiCheckCtx = ModelContext(container)
         let multiRef = try #require(
             try multiCheckCtx.fetch(FetchDescriptor<LocalReflection>()).first(where: { $0.id == multiRefID })
         )
         #expect(multiRef.stale == true)
+        #expect(multiRef.updatedAt == deleteTime)
         #expect(multiRef.themes.map(\.id) == ["t-multi"])
         #expect(
             try multiCheckCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
                 .filter { $0.entityTypeRaw == OutboxEntityType.reflection.rawValue && $0.entityID == multiRefID }
+                .isEmpty
+        )
+
+        // Deleting a note present only in sourceNoteFingerprints marks stale without changing themes or upserting.
+        let fpBookID = "01950000-0000-7000-8000-000000001050"
+        let fpDeletedNote = "01950000-0000-7000-8000-000000001051"
+        let fpLiveNote = "01950000-0000-7000-8000-000000001052"
+        let fpSeedTime = deleteTime.addingTimeInterval(60)
+        currentNow.withLock { $0 = fpSeedTime }
+        try await engine.addBookLocally(AddBookMutation(id: fpBookID, title: "FP", author: "Author"))
+        try await engine.createTextNoteLocally(
+            CreateTextNoteMutation(id: fpDeletedNote, userBookID: fpBookID, content: "Gone", createdAt: fpSeedTime)
+        )
+        try await engine.createTextNoteLocally(
+            CreateTextNoteMutation(id: fpLiveNote, userBookID: fpBookID, content: "Stay", createdAt: fpSeedTime)
+        )
+        let fpRefID = try await engine.saveGeneratedReflectionLocally(
+            userBookID: fpBookID,
+            result: StatelessReflectionResult(
+                whatStayed: "", whereStuck: "", ahaMoments: "", personalConnections: "", suggestedActions: [],
+                summaryShort: "",
+                themes: [ReflectionTheme(id: "t-live-only", title: "L", headline: "H", sourceNoteIDs: [fpLiveNote])]
+            ),
+            sourceNoteFingerprints: [
+                fpDeletedNote: ReflectionThemeDiff.noteFingerprint(for: "Gone"),
+                fpLiveNote: ReflectionThemeDiff.noteFingerprint(for: "Stay"),
+            ],
+            usesStructuredThemes: true
+        )
+        let clearFPOutbox = ModelContext(container)
+        try clearFPOutbox.delete(model: LocalOutboxEntry.self)
+        try clearFPOutbox.save()
+
+        currentNow.withLock { $0 = fpSeedTime.addingTimeInterval(30) }
+        try await engine.deleteNoteLocally(noteID: fpDeletedNote)
+        let fpCheckCtx = ModelContext(container)
+        let fpRef = try #require(
+            try fpCheckCtx.fetch(FetchDescriptor<LocalReflection>()).first(where: { $0.id == fpRefID })
+        )
+        #expect(fpRef.stale == true)
+        #expect(fpRef.themes.map(\.id) == ["t-live-only"])
+        #expect(fpRef.updatedAt == fpSeedTime)
+        #expect(
+            try fpCheckCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
+                .filter { $0.entityTypeRaw == OutboxEntityType.reflection.rawValue && $0.entityID == fpRefID }
                 .isEmpty
         )
     }
@@ -1668,16 +1715,18 @@ struct OutboxSyncTests {
         #expect(deletedIDs.contains(answerDeleteID))
         #expect(deletedIDs.contains(answerCascadeID))
 
-        let deletedAnswerItem = try #require(deletedItems.first(where: { $0.recordID == answerDeleteID }))
-        let decryptedTombstone = try EncryptedRecordEnvelope.decrypt(
-            deletedAnswerItem.ciphertext,
-            masterKey: Self.masterKey,
-            userID: Self.userID,
-            recordID: answerDeleteID,
-            version: deletedAnswerItem.version
-        )
-        #expect(decryptedTombstone.entityType == .reflectAnswer)
-        #expect(decryptedTombstone.deletedAt == deleteTime)
+        for targetID in [answerDeleteID, answerCascadeID] {
+            let deletedAnswerItem = try #require(deletedItems.first(where: { $0.recordID == targetID }))
+            let decryptedTombstone = try EncryptedRecordEnvelope.decrypt(
+                deletedAnswerItem.ciphertext,
+                masterKey: Self.masterKey,
+                userID: Self.userID,
+                recordID: targetID,
+                version: deletedAnswerItem.version
+            )
+            #expect(decryptedTombstone.entityType == .reflectAnswer)
+            #expect(decryptedTombstone.deletedAt == deleteTime)
+        }
 
         let readContext = ModelContext(container)
         let storedAnswers = try readContext.fetch(FetchDescriptor<LocalReflectAnswer>())
@@ -1877,6 +1926,39 @@ struct OutboxSyncTests {
             usesStructuredThemes: true
         )
 
+        // Empty sourceNoteFingerprints: tombstoned theme drops with stale true; live-only stays stale false.
+        let emptyFpTombRefID = try await engine.saveGeneratedReflectionLocally(
+            userBookID: bookID,
+            result: StatelessReflectionResult(
+                whatStayed: "", whereStuck: "", ahaMoments: "", personalConnections: "", suggestedActions: [],
+                summaryShort: "",
+                themes: [ReflectionTheme(id: "t-empty-tomb", title: "T", headline: "H", sourceNoteIDs: [noteA])]
+            ),
+            sourceNoteFingerprints: [:],
+            usesStructuredThemes: true
+        )
+        let emptyFpLiveRefID = try await engine.saveGeneratedReflectionLocally(
+            userBookID: bookID,
+            result: StatelessReflectionResult(
+                whatStayed: "", whereStuck: "", ahaMoments: "", personalConnections: "", suggestedActions: [],
+                summaryShort: "",
+                themes: [ReflectionTheme(id: "t-empty-live", title: "L", headline: "H", sourceNoteIDs: [noteB])]
+            ),
+            sourceNoteFingerprints: [:],
+            usesStructuredThemes: true
+        )
+        // Isolated hasDeletedSource: deleted note exists only in sourceNoteFingerprints, not in result.themes.
+        let fpOnlyDeletedRefID = try await engine.saveGeneratedReflectionLocally(
+            userBookID: bookID,
+            result: StatelessReflectionResult(
+                whatStayed: "", whereStuck: "", ahaMoments: "", personalConnections: "", suggestedActions: [],
+                summaryShort: "",
+                themes: [ReflectionTheme(id: "t-b-only", title: "B", headline: "H", sourceNoteIDs: [noteB])]
+            ),
+            sourceNoteFingerprints: preFingerprints,
+            usesStructuredThemes: true
+        )
+
         let readCtx = ModelContext(container)
         let reflections = try readCtx.fetch(FetchDescriptor<LocalReflection>())
         let deletedRef = try #require(reflections.first(where: { $0.id == deletedRefID }))
@@ -1890,5 +1972,14 @@ struct OutboxSyncTests {
         let cleanRef = try #require(reflections.first(where: { $0.id == cleanRefID }))
         #expect(cleanRef.themes.map(\.id) == ["t-g"])
         #expect(cleanRef.stale == false)
+        let emptyFpTombRef = try #require(reflections.first(where: { $0.id == emptyFpTombRefID }))
+        #expect(emptyFpTombRef.themes.isEmpty)
+        #expect(emptyFpTombRef.stale == true)
+        let emptyFpLiveRef = try #require(reflections.first(where: { $0.id == emptyFpLiveRefID }))
+        #expect(emptyFpLiveRef.themes.map(\.id) == ["t-empty-live"])
+        #expect(emptyFpLiveRef.stale == false)
+        let fpOnlyDeletedRef = try #require(reflections.first(where: { $0.id == fpOnlyDeletedRefID }))
+        #expect(fpOnlyDeletedRef.themes.map(\.id) == ["t-b-only"])
+        #expect(fpOnlyDeletedRef.stale == true)
     }
 }

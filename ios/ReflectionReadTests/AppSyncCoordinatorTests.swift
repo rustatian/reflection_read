@@ -775,15 +775,24 @@ struct AppSyncCoordinatorTests {
                 usesStructuredThemes: true,
                 themes: [ReflectionTheme(id: "t-v1", title: "V1", headline: "H1", sourceNoteIDs: [noteValidID])],
                 sourceNoteFingerprints: [noteValidID: ReflectionThemeDiff.noteFingerprint(for: "Valid note.")],
+                generatedAt: baseDate, updatedAt: baseDate.addingTimeInterval(100)
+            )
+        )
+        seedContext.insert(
+            LocalReflection(
+                id: "ref-v2-ready", userBookID: bookID, version: 2, status: .ready,
+                usesStructuredThemes: true,
+                themes: [ReflectionTheme(id: "t-v2-ready", title: "V2", headline: "H2", sourceNoteIDs: [noteValidID])],
+                sourceNoteFingerprints: [noteValidID: ReflectionThemeDiff.noteFingerprint(for: "Valid note.")],
                 generatedAt: baseDate, updatedAt: baseDate
             )
         )
         seedContext.insert(
             LocalReflection(
-                id: "ref-v2-failed", userBookID: bookID, version: 2, status: .failed,
+                id: "ref-v3-failed", userBookID: bookID, version: 3, status: .failed,
                 usesStructuredThemes: true,
-                themes: [ReflectionTheme(id: "t-v2", title: "V2", headline: "H2", sourceNoteIDs: [noteValidID])],
-                generatedAt: baseDate, updatedAt: baseDate
+                themes: [ReflectionTheme(id: "t-v3", title: "V3", headline: "H3", sourceNoteIDs: [noteValidID])],
+                generatedAt: baseDate, updatedAt: baseDate.addingTimeInterval(200)
             )
         )
         for index in 0..<22 {
@@ -831,7 +840,7 @@ struct AppSyncCoordinatorTests {
         let savedID = try await coordinator.generateBookReflection(userBookID: bookID)
         let input = try #require(await recorder.lastReflectionInput)
         #expect(input.notes.map(\.id) == [noteValidID])
-        #expect(input.existingThemes.map(\.id) == ["t-v1"])
+        #expect(input.existingThemes.map(\.id) == ["t-v2-ready"])
         #expect(input.reflectAnswers.count == 20)
         #expect(input.reflectAnswers.first?.id == "ans-21")
         #expect(input.reflectAnswers.first?.question == "Q21")
@@ -951,6 +960,10 @@ struct AppSyncCoordinatorTests {
 
         let (enteredStream, enteredCont) = AsyncStream<Void>.makeStream()
         let (releaseStream, releaseCont) = AsyncStream<Void>.makeStream()
+        defer {
+            releaseCont.yield()
+            releaseCont.finish()
+        }
         let staleRecorder = RecordingSyncAndAiClient(
             reflectionHandler: { _ in
                 enteredCont.yield()
@@ -969,8 +982,20 @@ struct AppSyncCoordinatorTests {
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
         )
 
-        let task = Task { try await coordinator.generateBookReflection(userBookID: bookID) }
-        for await _ in enteredStream { break }
+        let task = Task {
+            defer { enteredCont.finish() }
+            return try await coordinator.generateBookReflection(userBookID: bookID)
+        }
+        var didEnter = false
+        for await _ in enteredStream {
+            didEnter = true
+            break
+        }
+        if !didEnter {
+            _ = try await task.value
+            Issue.record("Expected generateBookReflection to enter AI handler before exiting.")
+            return
+        }
         await coordinator.wipeLocalData()
         releaseCont.yield()
         releaseCont.finish()

@@ -1850,4 +1850,113 @@ struct DeltaSyncMergeTests {
         let outbox = try readCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
         #expect(outbox.isEmpty)
     }
+
+    @Test("Remote reflection preserves payload stale flag and remote fingerprint-only tombstone marks stale")
+    func remoteStalePropagationAndFingerprintOnlyTombstone() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000001201"
+        let fpOnlyTombID = "01950000-0000-7000-8000-000000001202"
+        let liveNoteID = "01950000-0000-7000-8000-000000001203"
+        let existingFpRefID = "01950000-0000-7000-8000-000000001204"
+        let remoteStaleRefID = "01950000-0000-7000-8000-000000001205"
+        let remoteLegacyNilStaleID = "01950000-0000-7000-8000-000000001206"
+        let t1 = Self.baseTime.addingTimeInterval(30)
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Sync", author: "Author"))
+        seedContext.insert(
+            LocalReflection(
+                id: existingFpRefID,
+                userBookID: bookID,
+                version: 1,
+                status: .ready,
+                usesStructuredThemes: true,
+                themes: [ReflectionTheme(id: "t-live", title: "Live", headline: "H", sourceNoteIDs: [liveNoteID])],
+                sourceNoteFingerprints: [fpOnlyTombID: "fp-gone", liveNoteID: "fp-live"],
+                generatedAt: Self.baseTime,
+                stale: false,
+                updatedAt: Self.baseTime,
+                syncSeq: 950,
+                recordVersion: 1
+            )
+        )
+        try seedContext.save()
+
+        let records: [EncryptedRecordDTO] = [
+            try Self.encrypt(
+                EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+                recordID: fpOnlyTombID, version: 2, syncSeq: 951, deletedAt: t1
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .reflection, updatedAt: t1,
+                    payload: .reflection(
+                        ReflectionRecordPayload(
+                            id: remoteStaleRefID, userBookID: bookID, version: 2,
+                            statusRaw: ReflectionStatusValue.ready.rawValue,
+                            usesStructuredThemes: true,
+                            themes: [
+                                ReflectionTheme(
+                                    id: "t-stale", title: "Stale", headline: "H", sourceNoteIDs: [liveNoteID])
+                            ],
+                            sourceNoteFingerprints: [liveNoteID: "fp-live"],
+                            stale: true,
+                            generatedAt: t1
+                        )
+                    )
+                ),
+                recordID: remoteStaleRefID, version: 1, syncSeq: 952
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .reflection, updatedAt: t1,
+                    payload: .reflection(
+                        ReflectionRecordPayload(
+                            id: remoteLegacyNilStaleID, userBookID: bookID, version: 3,
+                            statusRaw: ReflectionStatusValue.ready.rawValue,
+                            usesStructuredThemes: true,
+                            themes: [
+                                ReflectionTheme(
+                                    id: "t-clean", title: "Clean", headline: "H", sourceNoteIDs: [liveNoteID])
+                            ],
+                            sourceNoteFingerprints: [liveNoteID: "fp-live"],
+                            stale: nil,
+                            generatedAt: t1
+                        )
+                    )
+                ),
+                recordID: remoteLegacyNilStaleID, version: 1, syncSeq: 953
+            ),
+        ]
+
+        let apiClient = FakeAPIClient(
+            pullRecordsHandler: { cursor, _ in
+                guard cursor < 953 else {
+                    return PullRecordsPageDTO(nextCursor: cursor, hasMore: false, serverTime: t1)
+                }
+                return PullRecordsPageDTO(nextCursor: 953, hasMore: false, serverTime: t1, records: records)
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { t1 }
+        )
+
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        let readCtx = ModelContext(container)
+        let reflections = try readCtx.fetch(FetchDescriptor<LocalReflection>())
+        let fpRef = try #require(reflections.first(where: { $0.id == existingFpRefID }))
+        #expect(fpRef.stale == true)
+        #expect(fpRef.themes.map(\.id) == ["t-live"])
+        #expect(fpRef.updatedAt == Self.baseTime)
+        #expect(reflections.first(where: { $0.id == remoteStaleRefID })?.stale == true)
+        #expect(reflections.first(where: { $0.id == remoteLegacyNilStaleID })?.stale == false)
+
+        let outbox = try readCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
+        #expect(outbox.filter { $0.entityTypeRaw == OutboxEntityType.reflection.rawValue }.isEmpty)
+    }
 }
