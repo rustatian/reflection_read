@@ -80,6 +80,24 @@ private final class StubCloudAI: AiAPIClientProtocol, Sendable {
     }
 }
 
+private struct SuspendingOnDeviceSpeech: OnDeviceSpeechTranscribing, Sendable {
+    let onEnter: @Sendable () -> Void
+    let waitForRelease: @Sendable () async -> String?
+
+    func checkSupport(for locale: Locale) async -> SpeechLocaleSupportStatus {
+        .supported(localeName: locale.identifier, isInstalled: true)
+    }
+
+    func transcribeFile(
+        at audioURL: URL,
+        locale: Locale,
+        contextualTerms: [String]
+    ) async throws -> String? {
+        onEnter()
+        return await waitForRelease()
+    }
+}
+
 @Suite("VoiceTranscriptionRouter Privacy Toggle and Fallback Routing")
 struct VoiceTranscriptionRouterTests {
     private func makeTempAudioFile() throws -> URL {
@@ -325,5 +343,87 @@ struct VoiceTranscriptionRouterTests {
             allowCloudAI: true
         )
         #expect(cloud.lastInput?.durationSeconds == 300)
+    }
+
+    @Test("Rechecks beforeCloudFallback and task cancellation before cloud fallback", .timeLimit(.minutes(1)))
+    func rechecksFallbackGuardAndCancellationAfterLocalSpeech() async throws {
+        let audioURL = try makeTempAudioFile()
+        defer { try? FileManager.default.removeItem(at: audioURL) }
+
+        let (entered, enteredCont) = AsyncStream<Void>.makeStream()
+        let (release, releaseCont) = AsyncStream<Void>.makeStream()
+        defer {
+            releaseCont.yield()
+            releaseCont.finish()
+        }
+        let speech = SuspendingOnDeviceSpeech(
+            onEnter: {
+                enteredCont.yield()
+                enteredCont.finish()
+            },
+            waitForRelease: {
+                for await _ in release { break }
+                return nil
+            }
+        )
+        let cloud = StubCloudAI(transcribeResult: .success("Should not be called"))
+        let router = VoiceTranscriptionRouter(onDeviceSpeech: speech, cloudAI: cloud)
+
+        let allowFallback = Mutex(true)
+        let guardTask = Task {
+            await router.transcribe(
+                audioURL: audioURL,
+                durationSeconds: 10,
+                bookTitle: "DDIA",
+                bookAuthor: "Martin Kleppmann",
+                preferOnDevice: true,
+                allowCloudAI: true,
+                beforeCloudFallback: {
+                    allowFallback.withLock { $0 } ? nil : .localOnlyNoCloud
+                }
+            )
+        }
+        for await _ in entered { break }
+        allowFallback.withLock { $0 = false }
+        releaseCont.yield()
+        releaseCont.finish()
+
+        #expect(await guardTask.value == .localOnlyNoCloud)
+        #expect(cloud.invocations == 0)
+
+        let (cancelEntered, cancelEnteredCont) = AsyncStream<Void>.makeStream()
+        let (cancelRelease, cancelReleaseCont) = AsyncStream<Void>.makeStream()
+        defer {
+            cancelReleaseCont.yield()
+            cancelReleaseCont.finish()
+        }
+        let cancelSpeech = SuspendingOnDeviceSpeech(
+            onEnter: {
+                cancelEnteredCont.yield()
+                cancelEnteredCont.finish()
+            },
+            waitForRelease: {
+                for await _ in cancelRelease { break }
+                return nil
+            }
+        )
+        let cancelRouter = VoiceTranscriptionRouter(onDeviceSpeech: cancelSpeech, cloudAI: cloud)
+        let cancelTask = Task {
+            await cancelRouter.transcribe(
+                audioURL: audioURL,
+                durationSeconds: 10,
+                bookTitle: "DDIA",
+                bookAuthor: "Martin Kleppmann",
+                preferOnDevice: true,
+                allowCloudAI: true
+            )
+        }
+        for await _ in cancelEntered { break }
+        cancelTask.cancel()
+        cancelReleaseCont.yield()
+        cancelReleaseCont.finish()
+
+        #expect(await cancelTask.value == .deferredToOutbox)
+        #expect(cloud.invocations == 0)
     }
 }

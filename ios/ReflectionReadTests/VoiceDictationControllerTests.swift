@@ -1,42 +1,7 @@
 import Foundation
-import Observation
 import ReflectionReadCore
 import Testing
 @testable import ReflectionRead
-
-@MainActor
-@Observable
-private final class StubVoiceDictationRecorder: VoiceDictationRecording {
-    var elapsedSeconds = 0
-    var liveWaveform: [Float] = []
-    var errorMessage: String?
-    var onAutoFinalize: (@MainActor (CompletedVoiceRecording) -> Void)?
-
-    var startResult = true
-    var stopResult: CompletedVoiceRecording?
-    var startHook: (@MainActor () async -> Void)?
-    private(set) var startCalls = 0
-    private(set) var stopCalls = 0
-    private(set) var cancelCalls = 0
-
-    func startRecording() async -> Bool {
-        startCalls += 1
-        if let startHook {
-            await startHook()
-        }
-        guard startResult else { return false }
-        return true
-    }
-
-    func stopAndFinalize() -> CompletedVoiceRecording? {
-        stopCalls += 1
-        return stopResult
-    }
-
-    func cancelRecording() {
-        cancelCalls += 1
-    }
-}
 
 @MainActor
 struct VoiceDictationControllerTests {
@@ -264,7 +229,7 @@ struct VoiceDictationControllerTests {
         #expect(results == ["Second transcript", "Fresh"])
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func startStopAutoFinalizeAndCancelSerializationWorkWithRecorderSeam() async throws {
         let (autoRec, dir) = try makeRecording(name: "autofinalize.m4a")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -338,7 +303,8 @@ struct VoiceDictationControllerTests {
 
         // Auto-finalize while idle deletes stray recording immediately.
         let (stray, _) = try makeRecording(name: "stray.m4a", in: dir)
-        recorder.onAutoFinalize?(stray)
+        let idleAutoFinalize = try #require(recorder.onAutoFinalize)
+        idleAutoFinalize(stray)
         #expect(FileManager.default.fileExists(atPath: stray.fileURL.path) == false)
 
         // Auto-finalize while recording transcribes once, deletes file, and returns idle.
@@ -354,7 +320,8 @@ struct VoiceDictationControllerTests {
         )
         try #require(startedForAuto)
         try #require(controller.state == .recording)
-        recorder.onAutoFinalize?(autoRec)
+        let activeAutoFinalize = try #require(recorder.onAutoFinalize)
+        activeAutoFinalize(autoRec)
         var autoCaptured: String?
         for await text in autoStream {
             autoCaptured = text
@@ -376,7 +343,8 @@ struct VoiceDictationControllerTests {
                 handoffCont.finish()
             }
         )
-        #expect(restart)
+        try #require(restart)
+        try #require(controller.state == .recording)
         controller.stopAndTranscribe()
         var captured: String?
         for await text in handoffStream {

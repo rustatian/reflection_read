@@ -533,7 +533,8 @@ struct AppSyncCoordinatorTests {
             vaultKeyStore: keyStore,
             initialUserID: Self.testUserID,
             coverFileStore: coverStore,
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         await coordinator.syncNow(ignoreBackoff: true)
@@ -2146,7 +2147,8 @@ struct AppSyncCoordinatorTests {
             aiClient: recorder,
             mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         await #expect(throws: APIError.unauthenticated) {
@@ -2250,7 +2252,8 @@ struct AppSyncCoordinatorTests {
             vaultKeyStore: keyStore,
             initialUserID: Self.testUserID,
             coverFileStore: coverStore,
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         let overwrittenCoverURL = try await coordinator.downloadCustomCover(
