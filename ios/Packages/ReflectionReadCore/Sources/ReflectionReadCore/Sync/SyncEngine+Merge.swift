@@ -48,12 +48,20 @@ extension SyncEngine {
             }
 
             if !missingTombstonedNoteIDs.isEmpty {
-                try pruneReflectionThemesAfterNoteDeletions(
-                    bookID: nil,
-                    deletedNoteIDs: missingTombstonedNoteIDs,
-                    timestamp: page.serverTime,
-                    enqueueSync: false
-                )
+                var stillTombstonedNoteIDs: Set<String> = []
+                for noteID in missingTombstonedNoteIDs {
+                    if try fetchNote(id: noteID)?.deletedAt != nil {
+                        stillTombstonedNoteIDs.insert(noteID)
+                    }
+                }
+                if !stillTombstonedNoteIDs.isEmpty {
+                    try pruneReflectionThemesAfterNoteDeletions(
+                        bookID: nil,
+                        deletedNoteIDs: stillTombstonedNoteIDs,
+                        timestamp: page.serverTime,
+                        enqueueSync: false
+                    )
+                }
             }
 
             for bookID in touchedNoteBookIDs {
@@ -462,9 +470,9 @@ extension SyncEngine {
                 entityKey: entityKey(.note, id: record.recordID),
                 localPath: &note.localAudioPath
             )
-            try pruneReflectionThemesAfterNoteDeletion(
+            try pruneReflectionThemesAfterNoteDeletions(
                 bookID: note.userBookID,
-                deletedNoteID: note.id,
+                deletedNoteIDs: [note.id],
                 timestamp: envelope.updatedAt,
                 enqueueSync: false
             )
@@ -486,9 +494,9 @@ extension SyncEngine {
             if let onMissingNoteTombstone {
                 onMissingNoteTombstone(record.recordID)
             } else {
-                try pruneReflectionThemesAfterNoteDeletion(
+                try pruneReflectionThemesAfterNoteDeletions(
                     bookID: nil,
-                    deletedNoteID: record.recordID,
+                    deletedNoteIDs: [record.recordID],
                     timestamp: envelope.updatedAt,
                     enqueueSync: false
                 )
@@ -644,20 +652,6 @@ extension SyncEngine {
         }
     }
 
-    func pruneReflectionThemesAfterNoteDeletion(
-        bookID: String?,
-        deletedNoteID: String,
-        timestamp: Date,
-        enqueueSync: Bool
-    ) throws(APIError) {
-        try pruneReflectionThemesAfterNoteDeletions(
-            bookID: bookID,
-            deletedNoteIDs: [deletedNoteID],
-            timestamp: timestamp,
-            enqueueSync: enqueueSync
-        )
-    }
-
     func pruneReflectionThemesAfterNoteDeletions(
         bookID: String?,
         deletedNoteIDs: Set<String>,
@@ -677,15 +671,23 @@ extension SyncEngine {
         var tombstonedByBookID: [String: Set<String>] = [:]
         for reflection in activeReflections {
             let existingThemes = reflection.themes
-            let matchedThemeIDs = Set(existingThemes.flatMap(\.sourceNoteIDs)).intersection(deletedNoteIDs)
-            let referencesDeletedInFingerprints = reflection.sourceNoteFingerprints.keys.contains {
-                deletedNoteIDs.contains($0)
+            var matchedDeletedNoteIDs: Set<String> = []
+            for theme in existingThemes {
+                for noteID in theme.sourceNoteIDs where deletedNoteIDs.contains(noteID) {
+                    matchedDeletedNoteIDs.insert(noteID)
+                }
             }
-            guard !matchedThemeIDs.isEmpty || referencesDeletedInFingerprints else { continue }
+            if matchedDeletedNoteIDs.isEmpty {
+                let referencesDeletedInFingerprints = reflection.sourceNoteFingerprints.keys.contains {
+                    deletedNoteIDs.contains($0)
+                }
+                if referencesDeletedInFingerprints {
+                    reflection.stale = true
+                }
+                continue
+            }
 
             reflection.stale = true
-            guard !matchedThemeIDs.isEmpty else { continue }
-
             let tombstoned: Set<String>
             if let cached = tombstonedByBookID[reflection.userBookID] {
                 tombstoned = cached
@@ -698,7 +700,7 @@ extension SyncEngine {
             let keptThemes = filterThemes(
                 existingThemes,
                 tombstonedNoteIDs: tombstoned,
-                onlyCheckingDeletedNoteIDs: matchedThemeIDs
+                onlyCheckingDeletedNoteIDs: matchedDeletedNoteIDs
             )
             if keptThemes.count != existingThemes.count {
                 reflection.themes = keptThemes

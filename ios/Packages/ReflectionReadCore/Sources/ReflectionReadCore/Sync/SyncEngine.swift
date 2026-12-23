@@ -442,9 +442,9 @@ public actor SyncEngine {
         try softDeleteAndEnqueueRecord(existingNote, entityType: .note, recordID: noteID, timestamp: timestamp)
         if let existingNote {
             try recomputeBookNotesCount(bookID: existingNote.userBookID)
-            try pruneReflectionThemesAfterNoteDeletion(
+            try pruneReflectionThemesAfterNoteDeletions(
                 bookID: existingNote.userBookID,
-                deletedNoteID: noteID,
+                deletedNoteIDs: [noteID],
                 timestamp: timestamp,
                 enqueueSync: true
             )
