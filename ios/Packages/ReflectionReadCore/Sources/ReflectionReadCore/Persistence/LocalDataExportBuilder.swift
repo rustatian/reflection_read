@@ -364,7 +364,10 @@ public enum LocalDataExportBuilder {
             let books = try context.fetch(
                 FetchDescriptor<LocalBook>(sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]))
             let notes = try context.fetch(
-                FetchDescriptor<LocalNote>(sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]))
+                FetchDescriptor<LocalNote>(
+                    predicate: #Predicate { $0.userBookID != "" },
+                    sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]
+                ))
             let quotes = try context.fetch(
                 FetchDescriptor<LocalQuote>(sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]))
             let askNoteThreads = try context.fetch(

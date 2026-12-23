@@ -951,6 +951,41 @@ public actor SyncEngine {
         let nextVersion = (existingReflections.map(\.version).max() ?? 0) + 1
         let resolvedUsesStructuredThemes =
             usesStructuredThemes ?? (!result.themes.isEmpty || !sourceNoteFingerprints.isEmpty)
+        let tombstoned = try tombstonedNoteIDs(forBookID: userBookID)
+        let filteredThemes =
+            resolvedUsesStructuredThemes
+            ? filterThemes(result.themes, tombstonedNoteIDs: tombstoned)
+            : result.themes
+        let isStale: Bool
+        if resolvedUsesStructuredThemes {
+            let themesReferenceTombstoned = result.themes.contains { theme in
+                theme.sourceNoteIDs.contains { tombstoned.contains($0) }
+            }
+            if sourceNoteFingerprints.isEmpty {
+                isStale = themesReferenceTombstoned
+            } else {
+                let activeNotes = try fetchNotes(forBookID: userBookID).filter { $0.deletedAt == nil }
+                var currentFingerprints: [String: String] = [:]
+                var activeNoteIDs: Set<String> = []
+                for note in activeNotes {
+                    activeNoteIDs.insert(note.id)
+                    let trimmed = note.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        currentFingerprints[note.id] = ReflectionThemeDiff.noteFingerprint(for: trimmed)
+                    }
+                }
+                let hasDeletedSource = sourceNoteFingerprints.keys.contains { tombstoned.contains($0) }
+                let hasEmptiedSource = activeNoteIDs.contains { noteID in
+                    sourceNoteFingerprints[noteID] != nil && currentFingerprints[noteID] == nil
+                }
+                let hasEditedOrAddedNote = currentFingerprints.contains { noteID, fingerprint in
+                    sourceNoteFingerprints[noteID] != fingerprint
+                }
+                isStale = themesReferenceTombstoned || hasDeletedSource || hasEmptiedSource || hasEditedOrAddedNote
+            }
+        } else {
+            isStale = false
+        }
 
         let reflectionID = UUIDv7.generate(now: timestamp)
         let reflection = LocalReflection(
@@ -964,23 +999,23 @@ public actor SyncEngine {
             personalConnections: result.personalConnections,
             summaryShort: result.summaryShort,
             usesStructuredThemes: resolvedUsesStructuredThemes,
-            themes: result.themes,
+            themes: filteredThemes,
             personalConnectionsAnswerID: result.personalConnectionsAnswerID,
             sourceNoteFingerprints: sourceNoteFingerprints,
             generatedAt: timestamp,
-            stale: false,
+            stale: isStale,
             updatedAt: timestamp
         )
         modelContext.insert(reflection)
         try enqueueRecordUpsert(entityType: .reflection, recordID: reflectionID, timestamp: timestamp)
 
-        // Preserve completed and user-edited actions while replacing stale unedited AI suggestions.
+        // Preserve completed, user-edited, and confirmed actions while replacing stale unconfirmed AI suggestions.
         let existingActions = try fetchActions(forBookID: userBookID).filter { $0.deletedAt == nil }
         var preservedTexts: Set<String> = []
         var maxSortOrder = -1
 
         for action in existingActions {
-            if action.isCompleted || action.isUserEdited {
+            if action.isCompleted || action.isUserEdited || action.confirmationState == .confirmed {
                 preservedTexts.insert(action.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
                 maxSortOrder = max(maxSortOrder, action.sortOrder)
                 continue

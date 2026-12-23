@@ -42,9 +42,11 @@ struct ReflectionThemesCardView: View {
                 .foregroundStyle(palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             } else {
+                let themesToShow = visibleThemes
+                let firstThemeID = themesToShow.first?.id
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(visibleThemes.enumerated()), id: \.element.id) { index, theme in
-                        if index > 0 {
+                    ForEach(themesToShow) { theme in
+                        if theme.id != firstThemeID {
                             Divider()
                                 .overlay(palette.border.opacity(0.6))
                         }
@@ -84,7 +86,7 @@ struct ReflectionThemesCardView: View {
                             Text(isExpanded ? "Show less" : "Show all")
                                 .font(.footnote.weight(.semibold))
                             Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                                .font(.caption2.weight(.semibold))
+                                .font(.caption.weight(.semibold))
                                 .accessibilityHidden(true)
                         }
                         .foregroundStyle(palette.textPrimary)

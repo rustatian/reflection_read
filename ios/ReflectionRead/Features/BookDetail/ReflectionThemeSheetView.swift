@@ -26,14 +26,17 @@ struct ReflectionThemeSheetView: View {
 
                 Spacer(minLength: 8)
 
-                Button("Close", systemImage: "xmark") {
+                Button {
                     dismiss()
+                } label: {
+                    Label("Close", systemImage: "xmark")
+                        .labelStyle(.iconOnly)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .background(palette.surfaceSecondary, in: .circle)
+                        .contentShape(.circle)
                 }
-                .labelStyle(.iconOnly)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(palette.textSecondary)
-                .frame(minWidth: 44, minHeight: 44)
-                .background(palette.surfaceSecondary, in: .circle)
                 .buttonStyle(.plain)
             }
 
@@ -73,7 +76,7 @@ struct ReflectionThemeSheetView: View {
         .padding(.top, 24)
         .padding(.bottom, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(palette.surface.ignoresSafeArea())
+        .background(palette.surface)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }

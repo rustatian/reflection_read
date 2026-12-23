@@ -106,7 +106,7 @@ struct BookReflectionTabView: View {
                     failedCard(palette: palette)
 
                 case .ready, .unspecified:
-                    if !isReadOnly && isReflectionStale {
+                    if !isReadOnly && hasUsableNotes && isReflectionStale {
                         refreshBanner(palette: palette)
                     }
                     structuredSections(reflection: reflection, palette: palette)
@@ -121,43 +121,17 @@ struct BookReflectionTabView: View {
             }
         }
         .sheet(item: $activeSheet) { sheet in
-            switch sheet {
-            case let .viewTheme(theme):
-                ReflectionThemeSheetView(theme: theme)
-                    .environment(\.bookPaletteOverride, bookPaletteOverride)
-
-            case .addAction, .editAction:
-                let (title, initialText, saveButtonTitle): (String, String, String) =
-                    switch sheet {
-                    case .addAction:
-                        ("New action", "", "Add action")
-                    case let .editAction(action):
-                        ("Edit action", action.text, "Save changes")
-                    case .viewTheme:
-                        ("", "", "")
-                    }
-                TextEditorSheetView(
-                    title: title,
-                    placeholder: "Turn an insight into one concrete step...",
-                    accessibilityLabel: "Action text",
-                    savingAccessibilityLabel: "Saving action",
-                    initialText: initialText,
-                    lineLimit: 3...8,
-                    saveButtonTitle: saveButtonTitle,
-                    validate: ActionFormValidator.validate(text:)
-                ) { text in
-                    switch sheet {
-                    case .addAction:
-                        await addAction(text: text)
-                    case let .editAction(action):
-                        await editAction(action, newText: text)
-                    case .viewTheme:
-                        nil
-                    }
+            Group {
+                switch sheet {
+                case let .viewTheme(theme):
+                    ReflectionThemeSheetView(theme: theme)
+                case .addAction:
+                    actionEditorSheet(editing: nil)
+                case let .editAction(action):
+                    actionEditorSheet(editing: action)
                 }
-                .presentationDetents([.medium, .large])
-                .environment(\.bookPaletteOverride, bookPaletteOverride)
             }
+            .environment(\.bookPaletteOverride, bookPaletteOverride)
         }
         .onDisappear {
             generationTask?.cancel()
@@ -180,6 +154,26 @@ struct BookReflectionTabView: View {
             }
         }
         .appErrorAlert($activeError, onUpgrade: onUpgradeToPro)
+    }
+
+    private func actionEditorSheet(editing action: LocalReflectionAction?) -> some View {
+        TextEditorSheetView(
+            title: action == nil ? "New action" : "Edit action",
+            placeholder: "Turn an insight into one concrete step...",
+            accessibilityLabel: "Action text",
+            savingAccessibilityLabel: "Saving action",
+            initialText: action?.text ?? "",
+            lineLimit: 3...8,
+            saveButtonTitle: action == nil ? "Add action" : "Save changes",
+            validate: ActionFormValidator.validate(text:)
+        ) { text in
+            if let action {
+                await editAction(action, newText: text)
+            } else {
+                await addAction(text: text)
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 
     @ViewBuilder
