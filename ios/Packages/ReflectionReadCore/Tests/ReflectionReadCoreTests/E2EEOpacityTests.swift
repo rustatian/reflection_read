@@ -129,6 +129,13 @@ struct E2EEOpacityTests {
                 answeredAt: Self.fixedNow
             )
         )
+        let actionID = "01950000-0000-7000-8000-000000000997"
+        try await deviceAEngine.createBookActionLocally(
+            CreateBookActionMutation(id: actionID, userBookID: bookID, text: sentinelAction, sortOrder: 0)
+        )
+        try await deviceAEngine.updateActionLocally(
+            UpdateActionMutation(id: actionID, confirmationState: .needsReview)
+        )
         try await deviceAEngine.saveGeneratedReflectionLocally(
             userBookID: bookID,
             result: StatelessReflectionResult(

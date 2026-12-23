@@ -111,6 +111,46 @@ struct AppErrorMapperTests {
             expectedOpensPaywall: false
         ),
         APIMappingCase(
+            name: "suggestActionOptions unavailable uses action fallback copy",
+            error: .unavailable("ai service is temporarily unavailable"),
+            context: .suggestActionOptions,
+            expectedTitle: "Could Not Suggest Actions",
+            expectedMessageFragment: "still write your own action",
+            forbiddenFragment: "ai service is temporarily unavailable",
+            expectedRetryable: true,
+            expectedOpensPaywall: false
+        ),
+        APIMappingCase(
+            name: "monthly action suggestion quota maps to paywall-capable HIG copy",
+            error: .resourceExhausted("monthly ai quota exceeded: monthly action suggestion quota reached"),
+            context: .suggestActionOptions,
+            expectedTitle: "Monthly AI Limit Reached",
+            expectedMessageFragment: "monthly action suggestion limit",
+            forbiddenFragment: "monthly action suggestion quota reached",
+            expectedRetryable: false,
+            expectedOpensPaywall: true
+        ),
+        APIMappingCase(
+            name: "saveAction localStorageFailed uses save action fallback copy",
+            error: .localStorageFailed("sqlite error"),
+            context: .saveAction,
+            expectedTitle: "Could Not Save Action",
+            expectedMessageFragment: "Could not save your action on this device",
+            forbiddenFragment: "sqlite error",
+            expectedRetryable: false,
+            expectedOpensPaywall: false
+        ),
+        APIMappingCase(
+            name: "deleteAction localStorageFailed uses delete action fallback copy",
+            error: .localStorageFailed("sqlite error"),
+            context: .deleteAction,
+            expectedTitle: "Could Not Delete Action",
+            expectedMessageFragment: "Could not delete your action on this device",
+            forbiddenFragment: "sqlite error",
+            expectedRetryable: false,
+            expectedOpensPaywall: false
+        ),
+        APIMappingCase(
             name: "monthly ask book notes quota maps to paywall-capable HIG copy",
             error: .resourceExhausted("monthly ai quota exceeded: monthly note chat quota reached"),
             context: .askBookNotes,

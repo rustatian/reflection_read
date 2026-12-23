@@ -47,6 +47,10 @@ private actor SessionStubAiClient: AiAPIClientProtocol {
     {
         questionResult
     }
+
+    func suggestActionOptions(_ input: SuggestActionOptionsInput) async throws(APIError) -> ActionOptionsResult {
+        throw .unavailable("unused")
+    }
 }
 
 @MainActor
