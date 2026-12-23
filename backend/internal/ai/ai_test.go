@@ -1533,11 +1533,27 @@ func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
 		t.Fatalf("unexpected captured GenerateReflection input: %+v", provider.reflectIn)
 	}
 
-	// Pre-allocation bounds and 1 MiB text-RPC body limit reject oversized requests before calling the service.
+	// Pre-allocation bounds and 1 MiB text-RPC limits reject oversized requests before calling the provider.
+	resetReflectIn := func() {
+		provider.mu.Lock()
+		provider.reflectIn = nil
+		provider.mu.Unlock()
+	}
+	assertReflectNotCalled := func(label string) {
+		t.Helper()
+		provider.mu.Lock()
+		got := provider.reflectIn
+		provider.mu.Unlock()
+		if got != nil {
+			t.Fatalf("%s unexpectedly invoked provider.GenerateReflection", label)
+		}
+	}
+
 	tooManyThemes := make([]*reflectionreadv1.ExistingReflectionTheme, maxExistingThemes+1)
 	for i := range tooManyThemes {
 		tooManyThemes[i] = &reflectionreadv1.ExistingReflectionTheme{}
 	}
+	resetReflectIn()
 	overThemesReq := connect.NewRequest(&reflectionreadv1.GenerateReflectionRequest{
 		BookTitle:      "Book",
 		BookAuthor:     "Author",
@@ -1548,11 +1564,13 @@ func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
 	if _, err := client.GenerateReflection(t.Context(), overThemesReq); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("oversized existing_themes code = %v, want CodeInvalidArgument", connect.CodeOf(err))
 	}
+	assertReflectNotCalled("oversized existing_themes")
 
 	tooManyNotes := make([]*reflectionreadv1.StatelessBookNote, maxNotesPerRequest+1)
 	for i := range tooManyNotes {
 		tooManyNotes[i] = &reflectionreadv1.StatelessBookNote{}
 	}
+	resetReflectIn()
 	overNotesReq := connect.NewRequest(&reflectionreadv1.GenerateReflectionRequest{
 		BookTitle:  "Book",
 		BookAuthor: "Author",
@@ -1562,15 +1580,90 @@ func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
 	if _, err := client.GenerateReflection(t.Context(), overNotesReq); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("oversized notes code = %v, want CodeInvalidArgument", connect.CodeOf(err))
 	}
+	assertReflectNotCalled("oversized notes")
 
+	// Control: < 1 MiB text request padded in ExistingActions succeeds (validateReflectInput trims ExistingActions).
+	resetReflectIn()
+	underLimitReq := connect.NewRequest(&reflectionreadv1.GenerateReflectionRequest{
+		BookTitle:       "Book",
+		BookAuthor:      "Author",
+		Notes:           []*reflectionreadv1.StatelessBookNote{{Id: "n1", Content: "Note."}},
+		ExistingActions: []string{strings.Repeat("a", maxTextRPCMessageBytes-4096)},
+	})
+	underLimitReq.Header().Set("Authorization", "Bearer "+tok)
+	if _, err := client.GenerateReflection(t.Context(), underLimitReq); err != nil {
+		t.Fatalf("<1 MiB control GenerateReflection failed: %v", err)
+	}
+	provider.mu.Lock()
+	calledUnderLimit := provider.reflectIn != nil
+	provider.mu.Unlock()
+	if !calledUnderLimit {
+		t.Fatal("<1 MiB control GenerateReflection did not invoke provider")
+	}
+
+	// Uncompressed > 1 MiB text request fails with CodeResourceExhausted before calling the provider.
+	resetReflectIn()
 	oversizedBodyReq := connect.NewRequest(&reflectionreadv1.GenerateReflectionRequest{
-		BookTitle:  "Book",
-		BookAuthor: "Author",
-		Notes:      []*reflectionreadv1.StatelessBookNote{{Id: "n1", Content: strings.Repeat("x", maxTextRPCMessageBytes+1024)}},
+		BookTitle:       "Book",
+		BookAuthor:      "Author",
+		Notes:           []*reflectionreadv1.StatelessBookNote{{Id: "n1", Content: "Note."}},
+		ExistingActions: []string{strings.Repeat("x", maxTextRPCMessageBytes+1024)},
 	})
 	oversizedBodyReq.Header().Set("Authorization", "Bearer "+tok)
-	if _, err := client.GenerateReflection(t.Context(), oversizedBodyReq); err == nil {
-		t.Fatal("expected error for >1 MiB text RPC body")
+	if _, err := client.GenerateReflection(t.Context(), oversizedBodyReq); connect.CodeOf(err) != connect.CodeResourceExhausted {
+		t.Fatalf(">1 MiB uncompressed text RPC code = %v, want CodeResourceExhausted", connect.CodeOf(err))
+	}
+	assertReflectNotCalled(">1 MiB uncompressed text RPC")
+
+	// Gzipped > 1 MiB uncompressed (tiny wire body) must still fail with CodeResourceExhausted via WithReadMaxBytes.
+	gzipClient := reflectionreadv1connect.NewAiServiceClient(newH2CClient(), consentedServer.URL, connect.WithSendGzip())
+	resetReflectIn()
+	gzipOversizedReq := connect.NewRequest(&reflectionreadv1.GenerateReflectionRequest{
+		BookTitle:       "Book",
+		BookAuthor:      "Author",
+		Notes:           []*reflectionreadv1.StatelessBookNote{{Id: "n1", Content: "Note."}},
+		ExistingActions: []string{strings.Repeat("z", maxTextRPCMessageBytes+1024)},
+	})
+	gzipOversizedReq.Header().Set("Authorization", "Bearer "+tok)
+	if _, err := gzipClient.GenerateReflection(t.Context(), gzipOversizedReq); connect.CodeOf(err) != connect.CodeResourceExhausted {
+		t.Fatalf(">1 MiB gzipped text RPC code = %v, want CodeResourceExhausted", connect.CodeOf(err))
+	}
+	assertReflectNotCalled(">1 MiB gzipped text RPC")
+
+	// Control: > 1 MiB TranscribeAudio request (<= 2 MiB audio limit) succeeds on the 4 MiB handler.
+	largeAudioReq := connect.NewRequest(&reflectionreadv1.TranscribeAudioRequest{
+		AudioData:       bytes.Repeat([]byte{0x02}, maxTextRPCMessageBytes+1024),
+		ContentType:     "audio/mp4",
+		DurationSeconds: 20,
+	})
+	largeAudioReq.Header().Set("Authorization", "Bearer "+tok)
+	if _, err := client.TranscribeAudio(t.Context(), largeAudioReq); err != nil {
+		t.Fatalf(">1 MiB TranscribeAudio control failed: %v", err)
+	}
+}
+
+func testReflectionPromptData(
+	in *ReflectInput,
+	noteRefToID map[string]string,
+	themeRefToExisting map[string]ExistingThemeInput,
+	answerRefToID map[string]string,
+) *reflectionPromptData {
+	var (
+		preserved    []ReflectionTheme
+		preservedIDs map[string]struct{}
+		seenTitles   map[string]struct{}
+	)
+	if len(noteRefToID) > 0 && len(in.ExistingThemes) > 0 {
+		preserved, preservedIDs, seenTitles = selectPreservedThemes(in.ExistingThemes, validNoteIDSet(noteRefToID))
+	}
+	return &reflectionPromptData{
+		noteRefToID:        noteRefToID,
+		themeRefToExisting: themeRefToExisting,
+		answerRefToID:      answerRefToID,
+		preserved:          preserved,
+		preservedIDs:       preservedIDs,
+		seenTitles:         seenTitles,
+		includeThemes:      len(noteRefToID) > 0 && len(preserved) < maxReflectionThemes,
 	}
 }
 
@@ -1610,7 +1703,7 @@ func TestNormalizeReflectionThemesAndSkipActions(t *testing.T) {
 		parsed.PersonalConnectionsAnswerRef = "A1"
 		in := &ReflectInput{SkipSuggestedActions: true, ExistingThemes: []ExistingThemeInput{existing}}
 
-		res, err := normalizeReflectionResult(parsed, in, noteRefToID, themeRefToExisting, answerRefToID, Usage{})
+		res, err := normalizeReflectionResult(parsed, in, testReflectionPromptData(in, noteRefToID, themeRefToExisting, answerRefToID), Usage{})
 		if err != nil {
 			t.Fatalf("normalizeReflectionResult: %v", err)
 		}
@@ -1638,7 +1731,7 @@ func TestNormalizeReflectionThemesAndSkipActions(t *testing.T) {
 			{ExistingThemeRef: "T1", Title: "Renamed", Headline: "Rewrite attempt.", SourceNoteRefs: []string{"N1"}},
 		})
 		in := &ReflectInput{ExistingThemes: []ExistingThemeInput{existing}}
-		res, err := normalizeReflectionResult(parsed, in, noteRefToID, themeRefToExisting, answerRefToID, Usage{})
+		res, err := normalizeReflectionResult(parsed, in, testReflectionPromptData(in, noteRefToID, themeRefToExisting, answerRefToID), Usage{})
 		if err != nil {
 			t.Fatalf("normalizeReflectionResult: %v", err)
 		}
@@ -1658,7 +1751,7 @@ func TestNormalizeReflectionThemesAndSkipActions(t *testing.T) {
 			{ExistingThemeRef: "T1", Title: "Trust signals", Headline: "Updated.", SourceNoteRefs: []string{"N2"}},
 		})
 		in := &ReflectInput{ExistingThemes: []ExistingThemeInput{affected}}
-		res, err := normalizeReflectionResult(parsed, in, noteRefToID, map[string]ExistingThemeInput{"T1": affected}, answerRefToID, Usage{})
+		res, err := normalizeReflectionResult(parsed, in, testReflectionPromptData(in, noteRefToID, map[string]ExistingThemeInput{"T1": affected}, answerRefToID), Usage{})
 		if err != nil {
 			t.Fatalf("normalizeReflectionResult: %v", err)
 		}
@@ -1677,7 +1770,7 @@ func TestNormalizeReflectionThemesAndSkipActions(t *testing.T) {
 		})
 		parsed.PersonalConnectionsAnswerRef = "UNKNOWN"
 		in := &ReflectInput{ExistingThemes: []ExistingThemeInput{existing}}
-		resDeleted, err := normalizeReflectionResult(parsed, in, map[string]string{"N2": "n2"}, themeRefToExisting, answerRefToID, Usage{})
+		resDeleted, err := normalizeReflectionResult(parsed, in, testReflectionPromptData(in, map[string]string{"N2": "n2"}, themeRefToExisting, answerRefToID), Usage{})
 		if err != nil {
 			t.Fatalf("normalizeReflectionResult deleted source: %v", err)
 		}
@@ -1701,7 +1794,7 @@ func TestNormalizeReflectionThemesAndSkipActions(t *testing.T) {
 			{ExistingThemeRef: "T1", Title: "Second title", Headline: "Second.", SourceNoteRefs: []string{"N2"}},
 		})
 		in := &ReflectInput{ExistingThemes: []ExistingThemeInput{affected}}
-		res, err := normalizeReflectionResult(parsed, in, noteRefToID, map[string]ExistingThemeInput{"T1": affected}, answerRefToID, Usage{})
+		res, err := normalizeReflectionResult(parsed, in, testReflectionPromptData(in, noteRefToID, map[string]ExistingThemeInput{"T1": affected}, answerRefToID), Usage{})
 		if err != nil {
 			t.Fatalf("normalizeReflectionResult: %v", err)
 		}
@@ -1727,7 +1820,7 @@ func TestNormalizeReflectionThemesAndSkipActions(t *testing.T) {
 				SourceNoteRefs: []string{"N1"},
 			})
 		}
-		res, err := normalizeReflectionResult(baseParsed(rawThemes), &ReflectInput{}, noteRefToID, nil, nil, Usage{})
+		res, err := normalizeReflectionResult(baseParsed(rawThemes), &ReflectInput{}, testReflectionPromptData(&ReflectInput{}, noteRefToID, nil, nil), Usage{})
 		if err != nil {
 			t.Fatalf("normalizeReflectionResult: %v", err)
 		}
@@ -1746,16 +1839,42 @@ func TestNormalizeReflectionThemesAndSkipActions(t *testing.T) {
 		hallucinated := baseParsed([]structuredReflectionThemeJSON{
 			{Title: "Bad", Headline: "No ref.", SourceNoteRefs: []string{"BAD"}},
 		})
-		res, err := normalizeReflectionResult(hallucinated, &ReflectInput{}, noteRefToID, nil, nil, Usage{})
+		res, err := normalizeReflectionResult(hallucinated, &ReflectInput{}, testReflectionPromptData(&ReflectInput{}, noteRefToID, nil, nil), Usage{})
 		if err != nil || len(res.Themes) != 0 {
 			t.Fatalf("expected 0 themes for all-hallucinated output, got res=%+v err=%v", res, err)
 		}
 		legacy := baseParsed([]structuredReflectionThemeJSON{
 			{Title: "Ignored", Headline: "Legacy.", SourceNoteRefs: []string{"N1"}},
 		})
-		resLegacy, err := normalizeReflectionResult(legacy, &ReflectInput{}, map[string]string{}, nil, nil, Usage{})
+		resLegacy, err := normalizeReflectionResult(legacy, &ReflectInput{}, testReflectionPromptData(&ReflectInput{}, map[string]string{}, nil, nil), Usage{})
 		if err != nil || len(resLegacy.Themes) != 0 {
 			t.Fatalf("expected 0 themes for legacy ID-less notes, got res=%+v err=%v", resLegacy, err)
+		}
+	})
+
+	t.Run("ranks updated theme ahead of preserved theme when it has more source notes and keeps tie order", func(t *testing.T) {
+		t.Parallel()
+		notes := map[string]string{"N1": "n1", "N2": "n2", "N3": "n3"}
+		keepOne := ExistingThemeInput{ID: "keep-1", Title: "Keep One", Headline: "One note.", Explanation: "Kept 1.", SourceNoteIDs: []string{"n1"}, Affected: false}
+		keepTwo := ExistingThemeInput{ID: "keep-2", Title: "Keep Two", Headline: "Two notes.", Explanation: "Kept 2.", SourceNoteIDs: []string{"n1", "n2"}, Affected: false}
+		updated := ExistingThemeInput{ID: "upd-3", Title: "Updated Three", Headline: "Old.", SourceNoteIDs: []string{"n1"}, Affected: true}
+		in := &ReflectInput{ExistingThemes: []ExistingThemeInput{keepOne, keepTwo, updated}}
+		themeRefs := map[string]ExistingThemeInput{"T1": keepOne, "T2": keepTwo, "T3": updated}
+		parsed := baseParsed([]structuredReflectionThemeJSON{
+			{ExistingThemeRef: "T3", Title: "Updated Three", Headline: "Now broader.", SourceNoteRefs: []string{"N1", "N2", "N3"}},
+			{Title: "New Tied", Headline: "Ties Keep Two.", SourceNoteRefs: []string{"N2", "N3"}},
+		})
+		res, err := normalizeReflectionResult(parsed, in, testReflectionPromptData(in, notes, themeRefs, nil), Usage{})
+		if err != nil {
+			t.Fatalf("normalizeReflectionResult: %v", err)
+		}
+		gotOrder := []string{res.Themes[0].ID, res.Themes[1].ID, res.Themes[2].Title, res.Themes[3].ID}
+		wantOrder := []string{"upd-3", "keep-2", "New Tied", "keep-1"}
+		if !slices.Equal(gotOrder, wantOrder) {
+			t.Fatalf("theme order = %v, want %v (%+v)", gotOrder, wantOrder, res.Themes)
+		}
+		if res.Themes[1].Headline != "Two notes." || res.Themes[3].Explanation != "Kept 1." {
+			t.Fatalf("preserved themes altered during sort: %+v", res.Themes)
 		}
 	})
 }
@@ -2012,10 +2131,7 @@ func TestNormalizeAskBookNotesResult(t *testing.T) {
 }
 
 func TestStatelessQuotaEnforcementAndNonContentLedger(t *testing.T) {
-	pool := tryOpenAppPool(t)
-	if pool == nil {
-		t.Skip("local postgres is not running; skipping DB quota test")
-	}
+	pool := openAppPool(t)
 
 	uid := seedUser(t, pool)
 	svc := NewService(&ServiceConfig{
@@ -2154,6 +2270,11 @@ func TestStatelessQuotaEnforcementAndNonContentLedger(t *testing.T) {
 func TestQuotaLimitsNormalizeDefaults(t *testing.T) {
 	t.Parallel()
 
+	defaults := auth.DefaultQuotaLimits()
+	if defaults.FreeReflectQuestions != 15 || defaults.ProReflectQuestions != 200 || defaults.FreeActionOptions != 10 || defaults.ProActionOptions != 100 {
+		t.Fatalf("DefaultQuotaLimits() Road to 1.0 limits = (%d, %d, %d, %d), want (15, 200, 10, 100)",
+			defaults.FreeReflectQuestions, defaults.ProReflectQuestions, defaults.FreeActionOptions, defaults.ProActionOptions)
+	}
 	got := (auth.QuotaLimits{}).Normalize()
 	if got.FreeReflectQuestions != 15 || got.ProReflectQuestions != 200 || got.FreeActionOptions != 10 || got.ProActionOptions != 100 {
 		t.Fatalf("Normalize() Road to 1.0 limits = (%d, %d, %d, %d), want (15, 200, 10, 100)",
@@ -2162,10 +2283,7 @@ func TestQuotaLimitsNormalizeDefaults(t *testing.T) {
 }
 
 func TestProTierQuotasForReflectQuestionAndActionOptions(t *testing.T) {
-	pool := tryOpenAppPool(t)
-	if pool == nil {
-		t.Skip("local postgres is not running; skipping Pro quota test")
-	}
+	pool := openAppPool(t)
 
 	uid := seedUser(t, pool)
 	if err := db.WithTenantTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
@@ -2222,13 +2340,9 @@ type blockingQuotaProvider struct {
 	failPlain atomic.Bool
 	panicNow  atomic.Bool
 	blockOnce atomic.Bool
-	startGate chan struct{}
 }
 
 func (p *blockingQuotaProvider) maybeBlockOrFail() error {
-	if p.startGate != nil {
-		<-p.startGate
-	}
 	n := p.calls.Add(1)
 	if p.panicNow.Load() {
 		panic("provider panic")
@@ -2268,12 +2382,9 @@ func (p *blockingQuotaProvider) SuggestActionOptions(ctx context.Context, in *Ac
 }
 
 func TestConcurrentQuotaReservationPreventsOversubscription(t *testing.T) {
-	pool := tryOpenAppPool(t)
-	if pool == nil {
-		t.Skip("local postgres is not running; skipping concurrent quota test")
-	}
+	pool := openAppPool(t)
 
-	now := time.Now().UTC()
+	now := time.Date(2097, 4, 15, 12, 0, 0, 0, time.UTC)
 	cases := []struct {
 		name         string
 		operation    string
@@ -2420,7 +2531,7 @@ func TestConcurrentQuotaReservationPreventsOversubscription(t *testing.T) {
 
 			// Verify barrier-synchronized concurrent race on pg_advisory_xact_lock.
 			uidRace := seedUser(t, pool)
-			raceProv := &blockingQuotaProvider{startGate: make(chan struct{})}
+			raceProv := &blockingQuotaProvider{}
 			raceSvc := NewService(&ServiceConfig{
 				Pool:     pool,
 				Provider: raceProv,
@@ -2434,13 +2545,20 @@ func TestConcurrentQuotaReservationPreventsOversubscription(t *testing.T) {
 			})
 			const racers = 8
 			results := make([]error, racers)
+			ready := make(chan struct{}, racers)
+			start := make(chan struct{})
 			var raceWG sync.WaitGroup
 			for i := range racers {
 				raceWG.Go(func() {
+					ready <- struct{}{}
+					<-start
 					results[i] = tc.call(t.Context(), raceSvc, uidRace)
 				})
 			}
-			close(raceProv.startGate)
+			for range racers {
+				<-ready
+			}
+			close(start)
 			raceWG.Wait()
 			successes, quotaErrs := 0, 0
 			for _, resErr := range results {
@@ -2520,13 +2638,207 @@ func TestConcurrentQuotaReservationPreventsOversubscription(t *testing.T) {
 			}
 		})
 	}
+
+	// Verify lease expires_at and ledger created_at use the clock read after acquiring the advisory lock.
+	t.Run("reservation lease starts after advisory lock wait", func(t *testing.T) {
+		uid := seedUser(t, pool)
+		var clockCalls atomic.Int32
+		postLockNow := now.Add(20 * time.Second)
+		prov := &blockingQuotaProvider{
+			entered: make(chan struct{}, 1),
+			release: make(chan struct{}),
+		}
+		prov.blockOnce.Store(true)
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(prov.release) }) }
+		t.Cleanup(release)
+
+		svc := NewService(&ServiceConfig{
+			Pool:     pool,
+			Provider: prov,
+			Now: func() time.Time {
+				if clockCalls.Add(1) == 1 {
+					return now
+				}
+				return postLockNow
+			},
+			QuotaLimits:            auth.QuotaLimits{FreeReflectQuestions: 1},
+			DailyAICostLimitMicros: 5_000_000,
+		})
+
+		var (
+			wg      sync.WaitGroup
+			callErr error
+			done    = make(chan struct{})
+		)
+		wg.Go(func() {
+			defer close(done)
+			_, callErr = svc.GenerateReflectQuestion(t.Context(), uid, &ReflectQuestionInput{
+				BookTitle: "The Culture Code",
+				Notes:     []NoteInput{{ID: "n1", Kind: "text", Content: "Write first."}},
+			})
+		})
+
+		select {
+		case <-prov.entered:
+		case <-done:
+			t.Fatalf("call exited before entering provider: %v", callErr)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for provider entry")
+		}
+
+		var resCreatedAt, resExpiresAt time.Time
+		if err := db.WithTenantSnapshotTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
+			return tx.QueryRow(t.Context(),
+				`SELECT created_at, expires_at FROM usage_reservations WHERE user_id = $1 AND operation = 'reflect_question'`,
+				uid.String(),
+			).Scan(&resCreatedAt, &resExpiresAt)
+		}); err != nil {
+			t.Fatalf("read reservation timestamps: %v", err)
+		}
+		wantExpiresAt := postLockNow.Add(noteChatTimeout + reservationLeaseBuffer)
+		if !resCreatedAt.Equal(postLockNow) || !resExpiresAt.Equal(wantExpiresAt) {
+			t.Fatalf("reservation times = (created=%v, expires=%v), want (%v, %v)", resCreatedAt.UTC(), resExpiresAt.UTC(), postLockNow, wantExpiresAt)
+		}
+
+		release()
+		wg.Wait()
+		if callErr != nil {
+			t.Fatalf("GenerateReflectQuestion failed: %v", callErr)
+		}
+
+		var ledgerCreatedAt time.Time
+		if err := db.WithTenantSnapshotTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
+			return tx.QueryRow(t.Context(),
+				`SELECT created_at FROM usage_ledger WHERE user_id = $1 AND operation = 'reflect_question'`,
+				uid.String(),
+			).Scan(&ledgerCreatedAt)
+		}); err != nil {
+			t.Fatalf("read ledger created_at: %v", err)
+		}
+		if !ledgerCreatedAt.Equal(postLockNow) {
+			t.Fatalf("ledger created_at = %v, want %v", ledgerCreatedAt.UTC(), postLockNow)
+		}
+	})
+}
+
+func TestMonthlyQuotaRollsOverAcrossUTCMonthBoundary(t *testing.T) {
+	pool := openAppPool(t)
+
+	endOfMarch := time.Date(2097, 3, 31, 23, 59, 59, 0, time.UTC)
+	startOfApril := time.Date(2097, 4, 1, 0, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name         string
+		operation    string
+		audioSeconds int32
+		call         func(context.Context, *Service, uuid.UUID) error
+	}{
+		{
+			name:         "transcribe",
+			operation:    "transcribe",
+			audioSeconds: 45,
+			call: func(ctx context.Context, svc *Service, uid uuid.UUID) error {
+				_, err := svc.TranscribeAudio(ctx, uid, &TranscribeInput{
+					AudioData:       []byte("audio"),
+					ContentType:     "audio/mp4",
+					DurationSeconds: 45,
+				})
+				return err
+			},
+		},
+		{
+			name:      "reflect_question",
+			operation: "reflect_question",
+			call: func(ctx context.Context, svc *Service, uid uuid.UUID) error {
+				_, err := svc.GenerateReflectQuestion(ctx, uid, &ReflectQuestionInput{
+					BookTitle: "The Culture Code",
+					Notes:     []NoteInput{{ID: "n1", Kind: "text", Content: "Write first."}},
+				})
+				return err
+			},
+		},
+		{
+			name:      "suggest_actions",
+			operation: "suggest_actions",
+			call: func(ctx context.Context, svc *Service, uid uuid.UUID) error {
+				_, err := svc.SuggestActionOptions(ctx, uid, &ActionOptionsInput{
+					BookTitle: "The Culture Code",
+					Notes:     []NoteInput{{ID: "n1", Kind: "text", Content: "Write first."}},
+				})
+				return err
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name+"_ledger_rollover", func(t *testing.T) {
+			uid := seedUser(t, pool)
+			var current atomic.Int64
+			current.Store(endOfMarch.UnixNano())
+			svc := NewService(&ServiceConfig{
+				Pool:     pool,
+				Provider: &stubProvider{},
+				Now:      func() time.Time { return time.Unix(0, current.Load()).UTC() },
+				QuotaLimits: auth.QuotaLimits{
+					FreeVoiceMinutes:     1,
+					FreeReflectQuestions: 1,
+					FreeActionOptions:    1,
+				},
+				DailyAICostLimitMicros: 5_000_000,
+			})
+
+			if err := tc.call(t.Context(), svc, uid); err != nil {
+				t.Fatalf("March call failed: %v", err)
+			}
+			if err := tc.call(t.Context(), svc, uid); !errors.Is(err, ErrQuotaExceeded) {
+				t.Fatalf("second March call error = %v, want ErrQuotaExceeded", err)
+			}
+			current.Store(startOfApril.UnixNano())
+			if err := tc.call(t.Context(), svc, uid); err != nil {
+				t.Fatalf("April rollover call failed: %v", err)
+			}
+		})
+
+		t.Run(tc.name+"_unexpired_reservation_rollover", func(t *testing.T) {
+			uid := seedUser(t, pool)
+			var current atomic.Int64
+			current.Store(endOfMarch.UnixNano())
+			svc := NewService(&ServiceConfig{
+				Pool:     pool,
+				Provider: &stubProvider{},
+				Now:      func() time.Time { return time.Unix(0, current.Load()).UTC() },
+				QuotaLimits: auth.QuotaLimits{
+					FreeVoiceMinutes:     1,
+					FreeReflectQuestions: 1,
+					FreeActionOptions:    1,
+				},
+				DailyAICostLimitMicros: 5_000_000,
+			})
+
+			if err := db.WithTenantTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
+				_, err := tx.Exec(t.Context(),
+					`INSERT INTO usage_reservations (id, user_id, operation, audio_seconds, expires_at, created_at)
+					 VALUES ($1, $2, $3, $4, $5, $6)`,
+					uuid.NewV7().String(), uid.String(), tc.operation, tc.audioSeconds, endOfMarch.Add(2*time.Minute), endOfMarch,
+				)
+				return err
+			}); err != nil {
+				t.Fatalf("seed March reservation: %v", err)
+			}
+			if err := tc.call(t.Context(), svc, uid); !errors.Is(err, ErrQuotaExceeded) {
+				t.Fatalf("March call with active reservation error = %v, want ErrQuotaExceeded", err)
+			}
+			current.Store(startOfApril.UnixNano())
+			if err := tc.call(t.Context(), svc, uid); err != nil {
+				t.Fatalf("April call with unexpired March reservation failed: %v", err)
+			}
+		})
+	}
 }
 
 func TestRejectedGeminiOutputRecordsTokenUsageOnce(t *testing.T) {
-	pool := tryOpenAppPool(t)
-	if pool == nil {
-		t.Skip("local postgres is not running; skipping rejected usage test")
-	}
+	pool := openAppPool(t)
 
 	isolatedDay := time.Date(2097, time.March, 15, 12, 0, 0, 0, time.UTC)
 
@@ -2803,15 +3115,15 @@ func TestRejectedGeminiOutputRecordsTokenUsageOnce(t *testing.T) {
 	}
 }
 
-func tryOpenAppPool(t *testing.T) *pgxpool.Pool {
+func openAppPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	if err := runMigrations(); err != nil {
-		return nil
+		t.Fatalf("runMigrations: %v", err)
 	}
 	appDSN := cmp.Or(os.Getenv("APP_DATABASE_URL"), defaultAppUserURL)
 	pool, err := db.Open(t.Context(), appDSN)
 	if err != nil {
-		return nil
+		t.Fatalf("open app pool: %v", err)
 	}
 	t.Cleanup(pool.Close)
 	return pool

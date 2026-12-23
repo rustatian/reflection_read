@@ -593,6 +593,39 @@ func TestSyncSequenceAndSchemaConstraints(t *testing.T) {
 		assertPGCode(t, err, "23514")
 	})
 
+	t.Run("validates usage_ledger operation check and usage_reservations CHECK constraints", func(t *testing.T) {
+		f := seedTenantFixture(t, appPool, "usage-checks")
+		ctx := t.Context()
+
+		var validated bool
+		if err := appPool.QueryRow(ctx,
+			"SELECT convalidated FROM pg_constraint WHERE conname = 'usage_ledger_operation_check'",
+		).Scan(&validated); err != nil {
+			t.Fatalf("query usage_ledger_operation_check convalidated: %v", err)
+		}
+		if !validated {
+			t.Fatal("usage_ledger_operation_check convalidated = false, want true")
+		}
+
+		err := db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
+			_, execErr := tx.Exec(ctx,
+				"INSERT INTO usage_reservations (id, user_id, operation, audio_seconds, expires_at) VALUES ($1, $2, 'transcribe', -1, now() + interval '1 minute')",
+				uuid.NewV7().String(), f.userID.String(),
+			)
+			return execErr
+		})
+		assertPGCode(t, err, "23514")
+
+		err = db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
+			_, execErr := tx.Exec(ctx,
+				"INSERT INTO usage_reservations (id, user_id, operation, expires_at) VALUES ($1, $2, 'suggest_skills', now() + interval '1 minute')",
+				uuid.NewV7().String(), f.userID.String(),
+			)
+			return execErr
+		})
+		assertPGCode(t, err, "23514")
+	})
+
 	t.Run("supports pg_trgm search on shared books_catalog", func(t *testing.T) {
 		ctx := t.Context()
 		catalogID := uuid.NewV7()

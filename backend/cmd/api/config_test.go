@@ -20,9 +20,24 @@ func TestAPIConfigValidate(t *testing.T) {
 		wantDailyMicros int64
 	}{
 		{
-			name:            "allows probe-only mode when no auth or feature settings are configured",
-			cfg:             apiConfig{},
-			wantQuota:       auth.DefaultQuotaLimits(),
+			name: "allows probe-only mode when no auth or feature settings are configured",
+			cfg:  apiConfig{},
+			wantQuota: auth.QuotaLimits{
+				FreeVoiceMinutes:     5,
+				ProVoiceMinutes:      120,
+				FreeReflections:      2,
+				ProReflections:       30,
+				FreeInsights:         2,
+				ProInsights:          30,
+				FreeNoteSummaries:    60,
+				ProNoteSummaries:     600,
+				FreeNoteQuestions:    15,
+				ProNoteQuestions:     200,
+				FreeReflectQuestions: 15,
+				ProReflectQuestions:  200,
+				FreeActionOptions:    10,
+				ProActionOptions:     100,
+			},
 			wantDailyMicros: db.DefaultDailyAICostLimitMicros,
 		},
 		{
