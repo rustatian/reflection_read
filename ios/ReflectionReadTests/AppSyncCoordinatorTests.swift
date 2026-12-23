@@ -853,7 +853,7 @@ struct AppSyncCoordinatorTests {
         )
         #expect(savedRef.sourceNoteFingerprints.keys.sorted() == [noteValidID])
 
-        // Scalar budget boundary: exact 30,000 fits; next larger entry stops scanning older smaller entries.
+        // Scalar budget boundary: exact 30,000 fits with valid per-field limits; overflow stops scanning older answers.
         let budgetContainer = try ModelContainerFactory.makeInMemoryContainer()
         let budgetBookID = "01950000-0000-7000-8000-000000000944"
         let budgetCtx = ModelContext(budgetContainer)
@@ -864,12 +864,22 @@ struct AppSyncCoordinatorTests {
                 transcriptionStatus: .ready, createdAt: baseDate, updatedAt: baseDate
             )
         )
+        for index in 0..<7 {
+            budgetCtx.insert(
+                LocalReflectAnswer(
+                    id: "a-fit-\(index)", userBookID: budgetBookID,
+                    question: String(repeating: "q", count: 200),
+                    answer: String(repeating: "a", count: 3_800),
+                    answeredAt: baseDate.addingTimeInterval(Double(100 - index)), updatedAt: baseDate
+                )
+            )
+        }
         budgetCtx.insert(
             LocalReflectAnswer(
-                id: "a-fits-exact", userBookID: budgetBookID,
-                question: String(repeating: "q", count: 10_000),
-                answer: String(repeating: "a", count: 20_000),
-                answeredAt: baseDate.addingTimeInterval(30), updatedAt: baseDate
+                id: "a-fit-exact-last", userBookID: budgetBookID,
+                question: String(repeating: "q", count: 200),
+                answer: String(repeating: "a", count: 1_800),
+                answeredAt: baseDate.addingTimeInterval(50), updatedAt: baseDate
             )
         )
         budgetCtx.insert(
@@ -889,9 +899,10 @@ struct AppSyncCoordinatorTests {
         )
         _ = try await budgetCoordinator.generateBookReflection(userBookID: budgetBookID)
         let budgetInput = try #require(await budgetRecorder.lastReflectionInput)
-        #expect(budgetInput.reflectAnswers.map(\.id) == ["a-fits-exact"])
+        #expect(budgetInput.reflectAnswers.count == 8)
+        #expect(budgetInput.reflectAnswers.last?.id == "a-fit-exact-last")
 
-        // Overflow on a second newer answer stops scanning an older smaller answer.
+        // Oversized per-field values are clipped to 400 / 4,000, and overflow stops scanning older smaller answers.
         let overflowContainer = try ModelContainerFactory.makeInMemoryContainer()
         let overflowBookID = "01950000-0000-7000-8000-000000000945"
         let overflowCtx = ModelContext(overflowContainer)
@@ -902,27 +913,29 @@ struct AppSyncCoordinatorTests {
                 transcriptionStatus: .ready, createdAt: baseDate, updatedAt: baseDate
             )
         )
-        overflowCtx.insert(
-            LocalReflectAnswer(
-                id: "a-first-20k", userBookID: overflowBookID,
-                question: String(repeating: "q", count: 10_000),
-                answer: String(repeating: "a", count: 10_000),
-                answeredAt: baseDate.addingTimeInterval(30), updatedAt: baseDate
+        for index in 0..<6 {
+            overflowCtx.insert(
+                LocalReflectAnswer(
+                    id: "a-clip-\(index)", userBookID: overflowBookID,
+                    question: String(repeating: "q", count: 500),
+                    answer: String(repeating: "a", count: 4_500),
+                    answeredAt: baseDate.addingTimeInterval(Double(100 - index)), updatedAt: baseDate
+                )
             )
-        )
+        }
         overflowCtx.insert(
             LocalReflectAnswer(
-                id: "a-second-15k", userBookID: overflowBookID,
-                question: String(repeating: "q", count: 7_500),
-                answer: String(repeating: "a", count: 7_500),
+                id: "a-overflow-next", userBookID: overflowBookID,
+                question: String(repeating: "q", count: 400),
+                answer: String(repeating: "a", count: 3_500),
                 answeredAt: baseDate.addingTimeInterval(20), updatedAt: baseDate
             )
         )
         overflowCtx.insert(
             LocalReflectAnswer(
-                id: "a-third-100", userBookID: overflowBookID,
-                question: String(repeating: "q", count: 50),
-                answer: String(repeating: "a", count: 50),
+                id: "a-smaller-older", userBookID: overflowBookID,
+                question: "q",
+                answer: "a",
                 answeredAt: baseDate.addingTimeInterval(10), updatedAt: baseDate
             )
         )
@@ -937,7 +950,9 @@ struct AppSyncCoordinatorTests {
         )
         _ = try await overflowCoordinator.generateBookReflection(userBookID: overflowBookID)
         let overflowInput = try #require(await overflowRecorder.lastReflectionInput)
-        #expect(overflowInput.reflectAnswers.map(\.id) == ["a-first-20k"])
+        #expect(overflowInput.reflectAnswers.count == 6)
+        #expect(overflowInput.reflectAnswers.first?.question.unicodeScalars.count == 400)
+        #expect(overflowInput.reflectAnswers.first?.answer.unicodeScalars.count == 4_000)
     }
 
     @Test
@@ -2261,6 +2276,173 @@ struct AppSyncCoordinatorTests {
         )
         #expect(storedFreshBook.customCoverLocalPath == freshCoverURL.path)
     }
+
+    @Test
+    func generateReflectQuestionBuildsBoundedPayloadAndSaveDeleteReflectAnswersSync() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let suiteName = "sync-coord-reflect-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let bookID = "01950000-0000-7000-8000-000000000970"
+        let otherBookID = "01950000-0000-7000-8000-000000000971"
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let seedCtx = ModelContext(container)
+        seedCtx.insert(
+            LocalBook(
+                id: bookID,
+                title: String(repeating: "T", count: 350),
+                author: String(repeating: "A", count: 250)
+            )
+        )
+        seedCtx.insert(LocalBook(id: otherBookID, title: "Other", author: "Author"))
+        seedCtx.insert(
+            LocalNote(
+                id: "n-early", userBookID: bookID, kind: .text, content: "Early thought",
+                transcriptionStatus: .ready, createdAt: baseDate, updatedAt: baseDate
+            )
+        )
+        seedCtx.insert(
+            LocalNote(
+                id: "n-late", userBookID: bookID, kind: .voice, content: "Late thought",
+                transcriptionStatus: .ready, createdAt: baseDate.addingTimeInterval(60), updatedAt: baseDate
+            )
+        )
+        seedCtx.insert(
+            LocalNote(
+                id: "n-deleted", userBookID: bookID, kind: .text, content: "Removed",
+                transcriptionStatus: .ready, createdAt: baseDate.addingTimeInterval(10), updatedAt: baseDate,
+                deletedAt: baseDate
+            )
+        )
+        try seedCtx.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-reflect-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let recorder = RecordingSyncAndAiClient()
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            aiClient: recorder,
+            mediaClient: AppStubMediaClient(),
+            syncPreferences: defaults,
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        coordinator.recordDismissedReflectQuestion("Dismissed Q?", for: bookID)
+        coordinator.recordDismissedReflectQuestion("Other book Q?", for: otherBookID)
+
+        let savedID = try await coordinator.saveReflectAnswer(
+            SaveReflectAnswerMutation(
+                id: "ans-1",
+                userBookID: bookID,
+                question: "Saved Q?",
+                answer: "My personal example.",
+                relatedNoteIDs: ["n-early"],
+                answeredAt: baseDate.addingTimeInterval(120)
+            )
+        )
+        #expect(savedID == "ans-1")
+
+        let generated = try await coordinator.generateReflectQuestion(
+            userBookID: bookID,
+            sessionExcludedQuestions: ["Session Q?", "  dismissed   q?  "]
+        )
+        #expect(generated.insufficientNotes == false)
+        #expect(generated.question == "How did this idea show up this week?")
+
+        let input = try #require(await recorder.lastReflectQuestionInput)
+        #expect(input.bookTitle.unicodeScalars.count == 300)
+        #expect(input.bookAuthor.unicodeScalars.count == 200)
+        #expect(input.notes.map(\.id) == ["n-early", "n-late"])
+        #expect(input.priorAnswers.map(\.id) == ["ans-1"])
+        #expect(input.previousQuestions == ["dismissed   q?", "Session Q?", "Saved Q?"])
+
+        try await coordinator.deleteReflectAnswer(answerID: savedID)
+        let readCtx = ModelContext(container)
+        let deletedAnswer = try #require(
+            try readCtx.fetch(FetchDescriptor<LocalReflectAnswer>(predicate: #Predicate { $0.id == savedID })).first
+        )
+        #expect(deletedAnswer.deletedAt != nil)
+
+        try await coordinator.deleteBook(bookID: bookID)
+        #expect(coordinator.dismissedReflectQuestions(for: bookID).isEmpty)
+        #expect(coordinator.dismissedReflectQuestions(for: otherBookID) == ["Other book Q?"])
+
+        let dictationDir = VoiceDictationController.temporaryDirectoryURL
+        try FileManager.default.createDirectory(at: dictationDir, withIntermediateDirectories: true)
+        let strayDictation = dictationDir.appending(path: "stray.m4a")
+        try Data("stray".utf8).write(to: strayDictation)
+
+        await coordinator.wipeLocalData()
+        #expect(coordinator.dismissedReflectQuestions(for: otherBookID).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: strayDictation.path) == false)
+    }
+
+    @Test
+    func generateReflectQuestionCancelsOnStaleSession() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000975"
+        let seedCtx = ModelContext(container)
+        seedCtx.insert(LocalBook(id: bookID, title: "Stale Q", author: "Author"))
+        seedCtx.insert(
+            LocalNote(
+                id: "n-stale-q", userBookID: bookID, kind: .text, content: "Thought",
+                transcriptionStatus: .ready
+            )
+        )
+        try seedCtx.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-stale-q-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let (enteredStream, enteredCont) = AsyncStream<Void>.makeStream()
+        let (releaseStream, releaseCont) = AsyncStream<Void>.makeStream()
+        defer {
+            releaseCont.yield()
+            releaseCont.finish()
+        }
+        let recorder = RecordingSyncAndAiClient(
+            reflectQuestionHandler: { _ in
+                enteredCont.yield()
+                enteredCont.finish()
+                for await _ in releaseStream { break }
+                return ReflectQuestionResult(question: "Late question?", relatedNoteIDs: ["n-stale-q"])
+            }
+        )
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            aiClient: recorder,
+            mediaClient: AppStubMediaClient(),
+            initialUserID: "user-a",
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        let task = Task {
+            defer { enteredCont.finish() }
+            return try await coordinator.generateReflectQuestion(userBookID: bookID)
+        }
+        var didEnter = false
+        for await _ in enteredStream {
+            didEnter = true
+            break
+        }
+        try #require(didEnter)
+
+        coordinator.setActiveUserID("user-b")
+        releaseCont.yield()
+        releaseCont.finish()
+
+        await #expect(throws: APIError.cancelled) {
+            _ = try await task.value
+        }
+    }
 }
 
 private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
@@ -2269,6 +2451,7 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
     private(set) var lastInsightInput: GenerateInsightInput?
     private(set) var lastSummarizeInput: SummarizeNoteInput?
     private(set) var lastAskNotesInput: AskBookNotesInput?
+    private(set) var lastReflectQuestionInput: GenerateReflectQuestionInput?
     private let pullGate: TestAsyncGate?
     private let pulledProfile: ReaderProfile?
     private let blobDownloadURLHandler: (@Sendable (String) async throws(APIError) -> SignedBlobDownloadURL)?
@@ -2276,6 +2459,8 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
     private let reflectionHandler:
         (@Sendable (GenerateReflectionInput) async throws(APIError) -> StatelessReflectionResult)?
     private let askNotesHandler: (@Sendable (AskBookNotesInput) async throws(APIError) -> AskBookNotesResult)?
+    private let reflectQuestionHandler:
+        (@Sendable (GenerateReflectQuestionInput) async throws(APIError) -> ReflectQuestionResult)?
 
     init(
         pullGate: TestAsyncGate? = nil,
@@ -2284,6 +2469,8 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
         reflectionHandler: (@Sendable (GenerateReflectionInput) async throws(APIError) -> StatelessReflectionResult)? =
             nil,
         askNotesHandler: (@Sendable (AskBookNotesInput) async throws(APIError) -> AskBookNotesResult)? = nil,
+        reflectQuestionHandler:
+            (@Sendable (GenerateReflectQuestionInput) async throws(APIError) -> ReflectQuestionResult)? = nil,
         blobDownloadURLHandler: (@Sendable (String) async throws(APIError) -> SignedBlobDownloadURL)? = nil
     ) {
         self.pullGate = pullGate
@@ -2291,6 +2478,7 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
         self.summarizeHandler = summarizeHandler
         self.reflectionHandler = reflectionHandler
         self.askNotesHandler = askNotesHandler
+        self.reflectQuestionHandler = reflectQuestionHandler
         self.blobDownloadURLHandler = blobDownloadURLHandler
     }
 
@@ -2409,6 +2597,21 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
                     AskBookNotesQuote(noteID: citedID, quote: "Boundaries protect givers from burnout.")
                 ],
             relatedNoteIDs: citedID.isEmpty ? [] : [citedID],
+            insufficientNotes: false
+        )
+    }
+
+    func generateReflectQuestion(
+        _ input: GenerateReflectQuestionInput
+    ) async throws(APIError) -> ReflectQuestionResult {
+        calls.append("GenerateReflectQuestion")
+        lastReflectQuestionInput = input
+        if let reflectQuestionHandler {
+            return try await reflectQuestionHandler(input)
+        }
+        return ReflectQuestionResult(
+            question: "How did this idea show up this week?",
+            relatedNoteIDs: input.notes.first.map { [$0.id] } ?? [],
             insufficientNotes: false
         )
     }
