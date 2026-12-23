@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	reflectionreadv1 "github.com/rustatian/reflection_read/backend/gen/reflectionread/v1"
 	"github.com/rustatian/reflection_read/backend/gen/reflectionread/v1/reflectionreadv1connect"
@@ -240,19 +241,11 @@ func (h *connectHandler) AskBookNotes(
 
 	notes := make([]AskBookNoteInput, 0, len(req.Msg.GetNotes()))
 	for _, n := range req.Msg.GetNotes() {
-		kind := "text"
-		if n.GetKind() == reflectionreadv1.NoteKind_NOTE_KIND_VOICE {
-			kind = "voice"
-		}
-		var createdAt time.Time
-		if ts := n.GetCreatedAt(); ts != nil && ts.IsValid() {
-			createdAt = ts.AsTime()
-		}
 		notes = append(notes, AskBookNoteInput{
 			ID:        n.GetId(),
-			Kind:      kind,
+			Kind:      fromProtoNoteKind(n.GetKind()),
 			Content:   n.GetContent(),
-			CreatedAt: createdAt,
+			CreatedAt: fromProtoTimestamp(n.GetCreatedAt()),
 		})
 	}
 
@@ -352,22 +345,28 @@ func fromProtoReaderProfile(prof *reflectionreadv1.StatelessReaderProfile) Reade
 	}
 }
 
+func fromProtoNoteKind(kind reflectionreadv1.NoteKind) string {
+	if kind == reflectionreadv1.NoteKind_NOTE_KIND_VOICE {
+		return "voice"
+	}
+	return "text"
+}
+
+func fromProtoTimestamp(ts *timestamppb.Timestamp) time.Time {
+	if ts != nil && ts.IsValid() {
+		return ts.AsTime()
+	}
+	return time.Time{}
+}
+
 func fromProtoStatelessNotes(protoNotes []*reflectionreadv1.StatelessBookNote) []NoteInput {
 	notes := make([]NoteInput, 0, len(protoNotes))
 	for _, n := range protoNotes {
-		kind := "text"
-		if n.GetKind() == reflectionreadv1.NoteKind_NOTE_KIND_VOICE {
-			kind = "voice"
-		}
-		var createdAt time.Time
-		if ts := n.GetCreatedAt(); ts != nil && ts.IsValid() {
-			createdAt = ts.AsTime()
-		}
 		notes = append(notes, NoteInput{
 			ID:        n.GetId(),
-			Kind:      kind,
+			Kind:      fromProtoNoteKind(n.GetKind()),
 			Content:   n.GetContent(),
-			CreatedAt: createdAt,
+			CreatedAt: fromProtoTimestamp(n.GetCreatedAt()),
 		})
 	}
 	return notes
@@ -376,15 +375,11 @@ func fromProtoStatelessNotes(protoNotes []*reflectionreadv1.StatelessBookNote) [
 func fromProtoReflectAnswers(protoAnswers []*reflectionreadv1.StatelessReflectAnswer) []ReflectAnswerInput {
 	answers := make([]ReflectAnswerInput, 0, len(protoAnswers))
 	for _, a := range protoAnswers {
-		var answeredAt time.Time
-		if ts := a.GetAnsweredAt(); ts != nil && ts.IsValid() {
-			answeredAt = ts.AsTime()
-		}
 		answers = append(answers, ReflectAnswerInput{
 			ID:         a.GetId(),
 			Question:   a.GetQuestion(),
 			Answer:     a.GetAnswer(),
-			AnsweredAt: answeredAt,
+			AnsweredAt: fromProtoTimestamp(a.GetAnsweredAt()),
 		})
 	}
 	return answers

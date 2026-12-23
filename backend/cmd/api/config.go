@@ -137,62 +137,33 @@ func (c *apiConfig) hasDependentFeatureConfig() bool {
 
 func (c *apiConfig) parseLimits() (apiLimits, error) {
 	defaults := auth.DefaultQuotaLimits()
-
-	freeVoice, err := parseOptionalPositiveInt("FREE_VOICE_MINUTES_LIMIT", c.FreeVoiceMinutesLimit, defaults.FreeVoiceMinutes)
-	if err != nil {
-		return apiLimits{}, err
-	}
-	proVoice, err := parseOptionalPositiveInt("PRO_VOICE_MINUTES_LIMIT", c.ProVoiceMinutesLimit, defaults.ProVoiceMinutes)
-	if err != nil {
-		return apiLimits{}, err
-	}
-	freeReflect, err := parseOptionalPositiveInt("FREE_REFLECTIONS_LIMIT", c.FreeReflectionsLimit, defaults.FreeReflections)
-	if err != nil {
-		return apiLimits{}, err
-	}
-	proReflect, err := parseOptionalPositiveInt("PRO_REFLECTIONS_LIMIT", c.ProReflectionsLimit, defaults.ProReflections)
-	if err != nil {
-		return apiLimits{}, err
-	}
-	freeInsights, err := parseOptionalPositiveInt("FREE_INSIGHTS_LIMIT", c.FreeInsightsLimit, defaults.FreeInsights)
-	if err != nil {
-		return apiLimits{}, err
-	}
-	proInsights, err := parseOptionalPositiveInt("PRO_INSIGHTS_LIMIT", c.ProInsightsLimit, defaults.ProInsights)
-	if err != nil {
-		return apiLimits{}, err
-	}
-	freeNoteSummaries, err := parseOptionalPositiveInt("FREE_NOTE_SUMMARIES_LIMIT", c.FreeNoteSummariesLimit, defaults.FreeNoteSummaries)
-	if err != nil {
-		return apiLimits{}, err
-	}
-	proNoteSummaries, err := parseOptionalPositiveInt("PRO_NOTE_SUMMARIES_LIMIT", c.ProNoteSummariesLimit, defaults.ProNoteSummaries)
-	if err != nil {
-		return apiLimits{}, err
-	}
-	freeNoteQuestions, err := parseOptionalPositiveInt("FREE_NOTE_QUESTIONS_LIMIT", c.FreeNoteQuestionsLimit, defaults.FreeNoteQuestions)
-	if err != nil {
-		return apiLimits{}, err
-	}
-	proNoteQuestions, err := parseOptionalPositiveInt("PRO_NOTE_QUESTIONS_LIMIT", c.ProNoteQuestionsLimit, defaults.ProNoteQuestions)
-	if err != nil {
-		return apiLimits{}, err
-	}
-	freeReflectQuestions, err := parseOptionalPositiveInt("FREE_REFLECT_QUESTIONS_LIMIT", c.FreeReflectQuestionsLimit, defaults.FreeReflectQuestions)
-	if err != nil {
-		return apiLimits{}, err
-	}
-	proReflectQuestions, err := parseOptionalPositiveInt("PRO_REFLECT_QUESTIONS_LIMIT", c.ProReflectQuestionsLimit, defaults.ProReflectQuestions)
-	if err != nil {
-		return apiLimits{}, err
-	}
-	freeActionOptions, err := parseOptionalPositiveInt("FREE_ACTION_OPTIONS_LIMIT", c.FreeActionOptionsLimit, defaults.FreeActionOptions)
-	if err != nil {
-		return apiLimits{}, err
-	}
-	proActionOptions, err := parseOptionalPositiveInt("PRO_ACTION_OPTIONS_LIMIT", c.ProActionOptionsLimit, defaults.ProActionOptions)
-	if err != nil {
-		return apiLimits{}, err
+	var quota auth.QuotaLimits
+	for _, spec := range []struct {
+		env      string
+		raw      string
+		dst      *int
+		fallback int
+	}{
+		{"FREE_VOICE_MINUTES_LIMIT", c.FreeVoiceMinutesLimit, &quota.FreeVoiceMinutes, defaults.FreeVoiceMinutes},
+		{"PRO_VOICE_MINUTES_LIMIT", c.ProVoiceMinutesLimit, &quota.ProVoiceMinutes, defaults.ProVoiceMinutes},
+		{"FREE_REFLECTIONS_LIMIT", c.FreeReflectionsLimit, &quota.FreeReflections, defaults.FreeReflections},
+		{"PRO_REFLECTIONS_LIMIT", c.ProReflectionsLimit, &quota.ProReflections, defaults.ProReflections},
+		{"FREE_INSIGHTS_LIMIT", c.FreeInsightsLimit, &quota.FreeInsights, defaults.FreeInsights},
+		{"PRO_INSIGHTS_LIMIT", c.ProInsightsLimit, &quota.ProInsights, defaults.ProInsights},
+		{"FREE_NOTE_SUMMARIES_LIMIT", c.FreeNoteSummariesLimit, &quota.FreeNoteSummaries, defaults.FreeNoteSummaries},
+		{"PRO_NOTE_SUMMARIES_LIMIT", c.ProNoteSummariesLimit, &quota.ProNoteSummaries, defaults.ProNoteSummaries},
+		{"FREE_NOTE_QUESTIONS_LIMIT", c.FreeNoteQuestionsLimit, &quota.FreeNoteQuestions, defaults.FreeNoteQuestions},
+		{"PRO_NOTE_QUESTIONS_LIMIT", c.ProNoteQuestionsLimit, &quota.ProNoteQuestions, defaults.ProNoteQuestions},
+		{"FREE_REFLECT_QUESTIONS_LIMIT", c.FreeReflectQuestionsLimit, &quota.FreeReflectQuestions, defaults.FreeReflectQuestions},
+		{"PRO_REFLECT_QUESTIONS_LIMIT", c.ProReflectQuestionsLimit, &quota.ProReflectQuestions, defaults.ProReflectQuestions},
+		{"FREE_ACTION_OPTIONS_LIMIT", c.FreeActionOptionsLimit, &quota.FreeActionOptions, defaults.FreeActionOptions},
+		{"PRO_ACTION_OPTIONS_LIMIT", c.ProActionOptionsLimit, &quota.ProActionOptions, defaults.ProActionOptions},
+	} {
+		val, err := parseOptionalPositiveInt(spec.env, spec.raw, spec.fallback)
+		if err != nil {
+			return apiLimits{}, err
+		}
+		*spec.dst = val
 	}
 	dailyMicros, err := parseOptionalPositiveInt64("DAILY_AI_COST_LIMIT_MICROS", c.DailyAICostLimitMicros, db.DefaultDailyAICostLimitMicros)
 	if err != nil {
@@ -200,22 +171,7 @@ func (c *apiConfig) parseLimits() (apiLimits, error) {
 	}
 
 	return apiLimits{
-		quota: auth.QuotaLimits{
-			FreeVoiceMinutes:     freeVoice,
-			ProVoiceMinutes:      proVoice,
-			FreeReflections:      freeReflect,
-			ProReflections:       proReflect,
-			FreeInsights:         freeInsights,
-			ProInsights:          proInsights,
-			FreeNoteSummaries:    freeNoteSummaries,
-			ProNoteSummaries:     proNoteSummaries,
-			FreeNoteQuestions:    freeNoteQuestions,
-			ProNoteQuestions:     proNoteQuestions,
-			FreeReflectQuestions: freeReflectQuestions,
-			ProReflectQuestions:  proReflectQuestions,
-			FreeActionOptions:    freeActionOptions,
-			ProActionOptions:     proActionOptions,
-		},
+		quota:                  quota,
 		dailyAICostLimitMicros: dailyMicros,
 	}, nil
 }

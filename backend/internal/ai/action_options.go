@@ -1,14 +1,11 @@
 package ai
 
 import (
-	"cmp"
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 	"uuid"
 
 	"google.golang.org/genai"
@@ -36,7 +33,7 @@ type structuredActionOptionsJSON struct {
 	InsufficientNotes bool     `json:"insufficient_notes"`
 }
 
-// SuggestActionOptions validates context, enforces the monthly action suggestion quota and daily cost cap, and returns up to three drafts in memory.
+// SuggestActionOptions validates context, reserves a monthly action suggestion quota unit and daily cost cap, and returns up to three drafts in memory.
 func (s *Service) SuggestActionOptions(ctx context.Context, userID uuid.UUID, in *ActionOptionsInput) (*ActionOptionsResult, error) {
 	if s.provider == nil {
 		return nil, errors.New("ai provider is not configured")
@@ -49,10 +46,11 @@ func (s *Service) SuggestActionOptions(ctx context.Context, userID uuid.UUID, in
 		ctx,
 		userID,
 		"suggest_actions",
+		DefaultAIModel,
 		0,
 		noteChatTimeout,
-		func(now time.Time) error {
-			return s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "suggest_actions", s.quotaLimits.FreeActionOptions, s.quotaLimits.ProActionOptions, "monthly action suggestion quota reached")
+		func(now time.Time) (uuid.UUID, error) {
+			return s.reserveOperationCountQuotaAndDailyCost(ctx, userID, now, "suggest_actions", DefaultAIModel, s.quotaLimits.FreeActionOptions, s.quotaLimits.ProActionOptions, "monthly action suggestion quota reached")
 		},
 		func(callCtx context.Context) (*ActionOptionsResult, Usage, error) {
 			res, err := s.provider.SuggestActionOptions(callCtx, validated)
@@ -67,49 +65,32 @@ func (s *Service) SuggestActionOptions(ctx context.Context, userID uuid.UUID, in
 // SuggestActionOptions returns up to three optional concrete action drafts grounded in book notes and saved reader answers.
 func (g *GeminiClient) SuggestActionOptions(ctx context.Context, in *ActionOptionsInput) (*ActionOptionsResult, error) {
 	prompt := buildActionOptionsPrompt(in)
-	genCfg := &genai.GenerateContentConfig{
-		SystemInstruction: &genai.Content{
-			Parts: []*genai.Part{genai.NewPartFromText(actionOptionsSystemInstruction())},
-		},
-		MaxOutputTokens:  reflectionMaxOutputTokens,
-		ThinkingConfig:   &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow},
-		ResponseMIMEType: "application/json",
-		ResponseSchema:   actionOptionsResponseSchema(),
-	}
-
-	resp, err := g.client.Models.GenerateContent(
+	parsed, usage, err := g.generateStructuredJSON[structuredActionOptionsJSON](
 		ctx,
-		g.aiModel,
-		[]*genai.Content{genai.NewContentFromText(prompt, genai.RoleUser)},
-		genCfg,
+		"suggest action options",
+		actionOptionsSystemInstruction(),
+		prompt,
+		actionOptionsResponseSchema(),
+		reflectionMaxOutputTokens,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("gemini suggest action options: %w", err)
+		return nil, err
 	}
 
-	var parsed structuredActionOptionsJSON
-	if err := json.Unmarshal([]byte(resp.Text()), &parsed); err != nil {
-		return nil, fmt.Errorf("decode gemini action options output: %w", err)
+	res, err := normalizeActionOptionsResult(&parsed, in.ExistingActions, usage)
+	if err != nil {
+		return nil, wrapUsageError(usage, err)
 	}
-
-	return normalizeActionOptionsResult(
-		&parsed,
-		in.ExistingActions,
-		usageFromResponse(g.aiModel, resp, defaultAIInputMicrosPerMillion, defaultAIOutputMicrosPerMillion),
-	)
+	return res, nil
 }
 
 func validateActionOptionsInput(in *ActionOptionsInput) (*ActionOptionsInput, error) {
 	if in == nil {
 		return nil, fmt.Errorf("%w: input is required", ErrInvalidInput)
 	}
-	title := strings.TrimSpace(in.BookTitle)
-	author := strings.TrimSpace(in.BookAuthor)
-	if title == "" || utf8.RuneCountInString(title) > maxTitleRunes {
-		return nil, fmt.Errorf("%w: book_title must be 1 to %d characters", ErrInvalidInput, maxTitleRunes)
-	}
-	if utf8.RuneCountInString(author) > maxAuthorRunes {
-		return nil, fmt.Errorf("%w: book_author must be at most %d characters", ErrInvalidInput, maxAuthorRunes)
+	title, author, err := validateBookMeta(in.BookTitle, in.BookAuthor, false)
+	if err != nil {
+		return nil, err
 	}
 	notes, err := validateStatelessNotes(in.Notes, false)
 	if err != nil {
@@ -123,17 +104,12 @@ func validateActionOptionsInput(in *ActionOptionsInput) (*ActionOptionsInput, er
 		return nil, fmt.Errorf("%w: at least one note or reflect answer is required", ErrInvalidInput)
 	}
 	return &ActionOptionsInput{
-		Profile: ReaderProfileInput{
-			DisplayName:  truncateRunes(strings.TrimSpace(in.Profile.DisplayName), maxAuthorRunes),
-			RoleHeadline: truncateRunes(strings.TrimSpace(in.Profile.RoleHeadline), maxAuthorRunes),
-			Bio:          truncateRunes(strings.TrimSpace(in.Profile.Bio), maxProfileFieldRunes),
-			FocusSkills:  trimList(in.Profile.FocusSkills, maxFocusSkills, maxSkillNameRunes),
-		},
+		Profile:         normalizeReaderProfile(in.Profile),
 		BookTitle:       title,
 		BookAuthor:      author,
 		Notes:           notes,
 		ReflectAnswers:  answers,
-		ExistingActions: trimList(in.ExistingActions, maxExistingActions, maxActionTextRunes),
+		ExistingActions: trimList(in.ExistingActions, maxExistingActionsForDedup, maxActionTextRunes),
 	}, nil
 }
 
@@ -170,12 +146,7 @@ func actionOptionsResponseSchema() *genai.Schema {
 func buildActionOptionsPrompt(in *ActionOptionsInput) string {
 	var b strings.Builder
 	writeReaderProfileXML(&b, &in.Profile)
-
-	b.WriteString("<book title=\"")
-	writeEscapedXMLText(&b, in.BookTitle)
-	b.WriteString("\" author=\"")
-	writeEscapedXMLText(&b, cmp.Or(in.BookAuthor, "Unknown author"))
-	b.WriteString("\"/>\n\n")
+	writeBookXML(&b, in.BookTitle, in.BookAuthor, nil)
 
 	_ = writeReaderNotesXML(&b, in.Notes)
 	_ = writeReflectAnswersXML(&b, "reflect_answers", in.ReflectAnswers)
@@ -191,37 +162,7 @@ func normalizeActionOptionsResult(parsed *structuredActionOptionsJSON, existingA
 		}, nil
 	}
 
-	existing := make(map[string]struct{}, len(existingActions))
-	for _, act := range existingActions {
-		key := strings.ToLower(strings.TrimSpace(act))
-		if key != "" {
-			existing[key] = struct{}{}
-		}
-	}
-
-	hadNonEmptyRaw := false
-	options := make([]string, 0, min(len(parsed.Options), maxSuggestedActionsCount))
-	seen := make(map[string]struct{}, maxSuggestedActionsCount)
-	for _, item := range parsed.Options {
-		trimmed := truncateRunes(strings.TrimSpace(item), maxActionTextRunes)
-		if trimmed == "" {
-			continue
-		}
-		hadNonEmptyRaw = true
-		key := strings.ToLower(trimmed)
-		if _, dupExisting := existing[key]; dupExisting {
-			continue
-		}
-		if _, dupOption := seen[key]; dupOption {
-			continue
-		}
-		seen[key] = struct{}{}
-		options = append(options, trimmed)
-		if len(options) == maxSuggestedActionsCount {
-			break
-		}
-	}
-
+	options, hadNonEmptyRaw := normalizeActionsExcluding(parsed.Options, existingActions)
 	if len(options) == 0 {
 		if hadNonEmptyRaw {
 			return &ActionOptionsResult{

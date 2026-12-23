@@ -180,14 +180,16 @@ func (s *Service) runStateless[T any](
 	ctx context.Context,
 	userID uuid.UUID,
 	operation string,
+	defaultModel string,
 	audioSeconds int32,
 	timeout time.Duration,
-	checkQuota func(now time.Time) error,
+	reserve func(now time.Time) (uuid.UUID, error),
 	call func(context.Context) (T, Usage, error),
 ) (T, error) {
 	var zero T
 	now := s.now().UTC()
-	if err := checkQuota(now); err != nil {
+	reservationID, err := reserve(now)
+	if err != nil {
 		return zero, err
 	}
 
@@ -196,14 +198,19 @@ func (s *Service) runStateless[T any](
 
 	res, usage, err := call(callCtx)
 	if err != nil {
+		if errUsage, ok := usageFromError(err); ok {
+			s.finalizeOrRecordUsage(ctx, userID, reservationID, operation, defaultModel, audioSeconds, errUsage, now)
+		} else if reservationID != uuid.Nil() {
+			s.releaseQuotaReservation(ctx, userID, reservationID, operation)
+		}
 		return zero, err
 	}
 
-	s.recordUsageBestEffort(ctx, userID, operation, audioSeconds, usage)
+	s.finalizeOrRecordUsage(ctx, userID, reservationID, operation, defaultModel, audioSeconds, usage, now)
 	return res, nil
 }
 
-// TranscribeAudio checks quotas, calls the AI provider in memory, and records non-content usage telemetry.
+// TranscribeAudio checks quotas, reserves a quota unit, calls the AI provider in memory, and records non-content usage telemetry.
 func (s *Service) TranscribeAudio(ctx context.Context, userID uuid.UUID, in *TranscribeInput) (*TranscribeResult, error) {
 	if s.provider == nil {
 		return nil, errors.New("ai provider is not configured")
@@ -216,10 +223,11 @@ func (s *Service) TranscribeAudio(ctx context.Context, userID uuid.UUID, in *Tra
 		ctx,
 		userID,
 		"transcribe",
+		DefaultAIModel,
 		validated.DurationSeconds,
 		transcribeCallTimeout,
-		func(now time.Time) error {
-			return s.checkVoiceQuotaAndDailyCost(ctx, userID, validated.DurationSeconds, now)
+		func(now time.Time) (uuid.UUID, error) {
+			return s.reserveVoiceQuotaAndDailyCost(ctx, userID, validated.DurationSeconds, now)
 		},
 		func(callCtx context.Context) (*TranscribeResult, Usage, error) {
 			res, err := s.provider.TranscribeAudio(callCtx, validated)
@@ -231,7 +239,7 @@ func (s *Service) TranscribeAudio(ctx context.Context, userID uuid.UUID, in *Tra
 	)
 }
 
-// GenerateReflection checks quotas, generates a structured reflection in memory, and records non-content usage.
+// GenerateReflection reserves a quota unit, generates a structured reflection in memory, and records non-content usage.
 func (s *Service) GenerateReflection(ctx context.Context, userID uuid.UUID, in *ReflectInput) (*ReflectResult, error) {
 	if s.provider == nil {
 		return nil, errors.New("ai provider is not configured")
@@ -244,10 +252,11 @@ func (s *Service) GenerateReflection(ctx context.Context, userID uuid.UUID, in *
 		ctx,
 		userID,
 		"reflect",
+		DefaultAIModel,
 		0,
 		generateCallTimeout,
-		func(now time.Time) error {
-			return s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "reflect", s.quotaLimits.FreeReflections, s.quotaLimits.ProReflections, "monthly reflection quota reached")
+		func(now time.Time) (uuid.UUID, error) {
+			return s.reserveOperationCountQuotaAndDailyCost(ctx, userID, now, "reflect", DefaultAIModel, s.quotaLimits.FreeReflections, s.quotaLimits.ProReflections, "monthly reflection quota reached")
 		},
 		func(callCtx context.Context) (*ReflectResult, Usage, error) {
 			res, err := s.provider.GenerateReflection(callCtx, validated)
@@ -259,7 +268,7 @@ func (s *Service) GenerateReflection(ctx context.Context, userID uuid.UUID, in *
 	)
 }
 
-// GenerateInsight checks monthly insight quota and daily cost limit, synthesizes a period insight in memory, and records non-content usage.
+// GenerateInsight reserves a quota unit, synthesizes a period insight in memory, and records non-content usage.
 func (s *Service) GenerateInsight(ctx context.Context, userID uuid.UUID, in *InsightInput) (*InsightResult, error) {
 	if s.provider == nil {
 		return nil, errors.New("ai provider is not configured")
@@ -272,10 +281,11 @@ func (s *Service) GenerateInsight(ctx context.Context, userID uuid.UUID, in *Ins
 		ctx,
 		userID,
 		"insight",
+		DefaultAIModel,
 		0,
 		generateCallTimeout,
-		func(now time.Time) error {
-			return s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "insight", s.quotaLimits.FreeInsights, s.quotaLimits.ProInsights, "monthly insight quota reached")
+		func(now time.Time) (uuid.UUID, error) {
+			return s.reserveOperationCountQuotaAndDailyCost(ctx, userID, now, "insight", DefaultAIModel, s.quotaLimits.FreeInsights, s.quotaLimits.ProInsights, "monthly insight quota reached")
 		},
 		func(callCtx context.Context) (*InsightResult, Usage, error) {
 			res, err := s.provider.GenerateInsight(callCtx, validated)
@@ -300,10 +310,11 @@ func (s *Service) SuggestBookSkills(ctx context.Context, userID uuid.UUID, in *S
 		ctx,
 		userID,
 		"suggest_skills",
+		DefaultSkillModel,
 		0,
 		skillSuggestTimeout,
-		func(now time.Time) error {
-			return s.checkDailyCostOnly(ctx, now)
+		func(now time.Time) (uuid.UUID, error) {
+			return uuid.Nil(), s.checkDailyCostOnly(ctx, now)
 		},
 		func(callCtx context.Context) (*SkillsResult, Usage, error) {
 			res, err := s.provider.SuggestBookSkills(callCtx, validated)
@@ -315,7 +326,7 @@ func (s *Service) SuggestBookSkills(ctx context.Context, userID uuid.UUID, in *S
 	)
 }
 
-// SummarizeNote checks monthly quota and daily cost limit, summarizes a note in memory, and records non-content usage.
+// SummarizeNote reserves a quota unit, summarizes a note in memory, and records non-content usage.
 func (s *Service) SummarizeNote(ctx context.Context, userID uuid.UUID, in *SummarizeNoteInput) (*SummarizeNoteResult, error) {
 	if s.provider == nil {
 		return nil, errors.New("ai provider is not configured")
@@ -328,10 +339,11 @@ func (s *Service) SummarizeNote(ctx context.Context, userID uuid.UUID, in *Summa
 		ctx,
 		userID,
 		"summarize_note",
+		DefaultSkillModel,
 		0,
 		noteSummaryTimeout,
-		func(now time.Time) error {
-			return s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "summarize_note", s.quotaLimits.FreeNoteSummaries, s.quotaLimits.ProNoteSummaries, "monthly note summary quota reached")
+		func(now time.Time) (uuid.UUID, error) {
+			return s.reserveOperationCountQuotaAndDailyCost(ctx, userID, now, "summarize_note", DefaultSkillModel, s.quotaLimits.FreeNoteSummaries, s.quotaLimits.ProNoteSummaries, "monthly note summary quota reached")
 		},
 		func(callCtx context.Context) (*SummarizeNoteResult, Usage, error) {
 			res, err := s.provider.SummarizeNote(callCtx, validated)
@@ -343,17 +355,25 @@ func (s *Service) SummarizeNote(ctx context.Context, userID uuid.UUID, in *Summa
 	)
 }
 
-func (s *Service) checkMonthlyQuotaAndDailyCost(
+func (s *Service) reserveMonthlyQuotaAndDailyCost(
 	ctx context.Context,
 	userID uuid.UUID,
 	now time.Time,
+	operation string,
+	defaultModel string,
+	audioSeconds int32,
 	freeLimit, proLimit int,
 	checkUsage func(tx pgx.Tx, limit int, monthStart, monthEnd time.Time) error,
-) error {
+) (uuid.UUID, error) {
 	if s.pool == nil {
-		return nil
+		return uuid.Nil(), nil
 	}
-	return db.WithTenantSnapshotTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+	reservationID := uuid.NewV7()
+	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
+		// Use a dedicated advisory lock namespace so AI quota reservations do not contend with sync pushes.
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('tenant_ai_quota:' || $1, 0))", userID.String()); err != nil {
+			return fmt.Errorf("lock tenant ai quota: %w", err)
+		}
 		if err := db.CheckDailyAICostLimit(ctx, tx, now, s.dailyAICostLimitMicros); err != nil {
 			return err
 		}
@@ -366,12 +386,27 @@ func (s *Service) checkMonthlyQuotaAndDailyCost(
 			limit = proLimit
 		}
 		monthStart, monthEnd := utcMonthWindow(now)
-		return checkUsage(tx, limit, monthStart, monthEnd)
+		if err := checkUsage(tx, limit, monthStart, monthEnd); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			INSERT INTO usage_ledger (
+				id, user_id, idempotency_key, operation, model, audio_seconds, input_tokens, output_tokens, cost_micros, created_at
+			) VALUES ($1, $2, $3, $4, $5, $6, 0, 0, 0, $7)
+		`, reservationID.String(), userID.String(), reservationID.String(), operation, defaultModel, max(0, audioSeconds), now)
+		if err != nil {
+			return fmt.Errorf("reserve %s quota: %w", operation, err)
+		}
+		return nil
 	})
+	if err != nil {
+		return uuid.Nil(), err
+	}
+	return reservationID, nil
 }
 
-func (s *Service) checkVoiceQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, requestedSec int32, now time.Time) error {
-	return s.checkMonthlyQuotaAndDailyCost(ctx, userID, now, s.quotaLimits.FreeVoiceMinutes, s.quotaLimits.ProVoiceMinutes,
+func (s *Service) reserveVoiceQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, requestedSec int32, now time.Time) (uuid.UUID, error) {
+	return s.reserveMonthlyQuotaAndDailyCost(ctx, userID, now, "transcribe", DefaultAIModel, requestedSec, s.quotaLimits.FreeVoiceMinutes, s.quotaLimits.ProVoiceMinutes,
 		func(tx pgx.Tx, limitMinutes int, monthStart, monthEnd time.Time) error {
 			var usedSec int64
 			if err := tx.QueryRow(ctx, `
@@ -389,8 +424,8 @@ func (s *Service) checkVoiceQuotaAndDailyCost(ctx context.Context, userID uuid.U
 	)
 }
 
-func (s *Service) checkOperationCountQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, now time.Time, operation string, freeLimit, proLimit int, exceededMsg string) error {
-	return s.checkMonthlyQuotaAndDailyCost(ctx, userID, now, freeLimit, proLimit,
+func (s *Service) reserveOperationCountQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, now time.Time, operation, defaultModel string, freeLimit, proLimit int, exceededMsg string) (uuid.UUID, error) {
+	return s.reserveMonthlyQuotaAndDailyCost(ctx, userID, now, operation, defaultModel, 0, freeLimit, proLimit,
 		func(tx pgx.Tx, limit int, monthStart, monthEnd time.Time) error {
 			var usedCount int64
 			if err := tx.QueryRow(ctx, `
@@ -415,23 +450,48 @@ func (s *Service) checkDailyCostOnly(ctx context.Context, now time.Time) error {
 	return db.CheckDailyAICostLimit(ctx, s.pool, now, s.dailyAICostLimitMicros)
 }
 
-func (s *Service) recordUsageBestEffort(ctx context.Context, userID uuid.UUID, operation string, audioSeconds int32, usage Usage) {
+func (s *Service) finalizeOrRecordUsage(ctx context.Context, userID, reservationID uuid.UUID, operation, defaultModel string, audioSeconds int32, usage Usage, now time.Time) {
 	if s.pool == nil {
 		return
 	}
 	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	model := cmp.Or(usage.Model, defaultModel, DefaultAIModel)
 	err := db.WithTenantTx(recordCtx, s.pool, userID, func(tx pgx.Tx) error {
+		if reservationID != uuid.Nil() {
+			_, err := tx.Exec(recordCtx, `
+				UPDATE usage_ledger
+				SET model = $3, input_tokens = $4, output_tokens = $5, cost_micros = $6
+				WHERE user_id = $1 AND id = $2
+			`, userID.String(), reservationID.String(), model, max(0, usage.InputTokens), max(0, usage.OutputTokens), max(0, usage.CostMicros))
+			return err
+		}
+		id := uuid.NewV7().String()
 		_, err := tx.Exec(recordCtx, `
 			INSERT INTO usage_ledger (
-				user_id, idempotency_key, operation, model, audio_seconds, input_tokens, output_tokens, cost_micros
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+				id, user_id, idempotency_key, operation, model, audio_seconds, input_tokens, output_tokens, cost_micros, created_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 			ON CONFLICT (user_id, idempotency_key) DO NOTHING
-		`, userID.String(), uuid.NewV7().String(), operation, cmp.Or(usage.Model, DefaultAIModel), max(0, audioSeconds), max(0, usage.InputTokens), max(0, usage.OutputTokens), max(0, usage.CostMicros))
+		`, id, userID.String(), id, operation, model, max(0, audioSeconds), max(0, usage.InputTokens), max(0, usage.OutputTokens), max(0, usage.CostMicros), now)
 		return err
 	})
 	if err != nil {
 		s.logger.WarnContext(recordCtx, "record stateless ai usage failed", slog.String("operation", operation), slog.String("error", err.Error()))
+	}
+}
+
+func (s *Service) releaseQuotaReservation(ctx context.Context, userID, reservationID uuid.UUID, operation string) {
+	if s.pool == nil || reservationID == uuid.Nil() {
+		return
+	}
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	err := db.WithTenantTx(releaseCtx, s.pool, userID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(releaseCtx, `DELETE FROM usage_ledger WHERE user_id = $1 AND id = $2`, userID.String(), reservationID.String())
+		return err
+	})
+	if err != nil {
+		s.logger.WarnContext(releaseCtx, "release stateless ai quota reservation failed", slog.String("operation", operation), slog.String("error", err.Error()))
 	}
 }
 
@@ -484,13 +544,9 @@ func validateReflectInput(in *ReflectInput) (*ReflectInput, error) {
 	if in == nil {
 		return nil, fmt.Errorf("%w: input is required", ErrInvalidInput)
 	}
-	title := strings.TrimSpace(in.BookTitle)
-	author := strings.TrimSpace(in.BookAuthor)
-	if title == "" || utf8.RuneCountInString(title) > maxTitleRunes {
-		return nil, fmt.Errorf("%w: book_title must be 1 to %d characters", ErrInvalidInput, maxTitleRunes)
-	}
-	if author == "" || utf8.RuneCountInString(author) > maxAuthorRunes {
-		return nil, fmt.Errorf("%w: book_author must be 1 to %d characters", ErrInvalidInput, maxAuthorRunes)
+	title, author, err := validateBookMeta(in.BookTitle, in.BookAuthor, true)
+	if err != nil {
+		return nil, err
 	}
 	notes, err := validateStatelessNotes(in.Notes, true)
 	if err != nil {
@@ -522,12 +578,7 @@ func validateReflectInput(in *ReflectInput) (*ReflectInput, error) {
 	}
 
 	return &ReflectInput{
-		Profile: ReaderProfileInput{
-			DisplayName:  truncateRunes(strings.TrimSpace(in.Profile.DisplayName), maxAuthorRunes),
-			RoleHeadline: truncateRunes(strings.TrimSpace(in.Profile.RoleHeadline), maxAuthorRunes),
-			Bio:          truncateRunes(strings.TrimSpace(in.Profile.Bio), maxProfileFieldRunes),
-			FocusSkills:  trimList(in.Profile.FocusSkills, maxFocusSkills, maxSkillNameRunes),
-		},
+		Profile:              normalizeReaderProfile(in.Profile),
 		BookTitle:            title,
 		BookAuthor:           author,
 		BookSkills:           trimList(in.BookSkills, maxBookSkills, maxSkillNameRunes),

@@ -1,14 +1,11 @@
 package ai
 
 import (
-	"cmp"
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 	"uuid"
 
 	"google.golang.org/genai"
@@ -37,7 +34,7 @@ type structuredReflectQuestionJSON struct {
 	InsufficientNotes bool     `json:"insufficient_notes"`
 }
 
-// GenerateReflectQuestion validates book notes, enforces the monthly reflect question quota and daily cost cap, and returns one question in memory.
+// GenerateReflectQuestion validates book notes, reserves a monthly reflect question quota unit and daily cost cap, and returns one question in memory.
 func (s *Service) GenerateReflectQuestion(ctx context.Context, userID uuid.UUID, in *ReflectQuestionInput) (*ReflectQuestionResult, error) {
 	if s.provider == nil {
 		return nil, errors.New("ai provider is not configured")
@@ -50,10 +47,11 @@ func (s *Service) GenerateReflectQuestion(ctx context.Context, userID uuid.UUID,
 		ctx,
 		userID,
 		"reflect_question",
+		DefaultAIModel,
 		0,
 		noteChatTimeout,
-		func(now time.Time) error {
-			return s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "reflect_question", s.quotaLimits.FreeReflectQuestions, s.quotaLimits.ProReflectQuestions, "monthly reflect question quota reached")
+		func(now time.Time) (uuid.UUID, error) {
+			return s.reserveOperationCountQuotaAndDailyCost(ctx, userID, now, "reflect_question", DefaultAIModel, s.quotaLimits.FreeReflectQuestions, s.quotaLimits.ProReflectQuestions, "monthly reflect question quota reached")
 		},
 		func(callCtx context.Context) (*ReflectQuestionResult, Usage, error) {
 			res, err := s.provider.GenerateReflectQuestion(callCtx, validated)
@@ -68,49 +66,32 @@ func (s *Service) GenerateReflectQuestion(ctx context.Context, userID uuid.UUID,
 // GenerateReflectQuestion creates one open reflection question across all provided book notes.
 func (g *GeminiClient) GenerateReflectQuestion(ctx context.Context, in *ReflectQuestionInput) (*ReflectQuestionResult, error) {
 	prompt, noteRefToID := buildReflectQuestionPrompt(in)
-	genCfg := &genai.GenerateContentConfig{
-		SystemInstruction: &genai.Content{
-			Parts: []*genai.Part{genai.NewPartFromText(reflectQuestionSystemInstruction())},
-		},
-		MaxOutputTokens:  reflectionMaxOutputTokens,
-		ThinkingConfig:   &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow},
-		ResponseMIMEType: "application/json",
-		ResponseSchema:   reflectQuestionResponseSchema(),
-	}
-
-	resp, err := g.client.Models.GenerateContent(
+	parsed, usage, err := g.generateStructuredJSON[structuredReflectQuestionJSON](
 		ctx,
-		g.aiModel,
-		[]*genai.Content{genai.NewContentFromText(prompt, genai.RoleUser)},
-		genCfg,
+		"generate reflect question",
+		reflectQuestionSystemInstruction(),
+		prompt,
+		reflectQuestionResponseSchema(),
+		reflectionMaxOutputTokens,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("gemini generate reflect question: %w", err)
+		return nil, err
 	}
 
-	var parsed structuredReflectQuestionJSON
-	if err := json.Unmarshal([]byte(resp.Text()), &parsed); err != nil {
-		return nil, fmt.Errorf("decode gemini reflect question output: %w", err)
+	res, err := normalizeReflectQuestionResult(&parsed, in, noteRefToID, usage)
+	if err != nil {
+		return nil, wrapUsageError(usage, err)
 	}
-
-	return normalizeReflectQuestionResult(
-		&parsed,
-		noteRefToID,
-		usageFromResponse(g.aiModel, resp, defaultAIInputMicrosPerMillion, defaultAIOutputMicrosPerMillion),
-	)
+	return res, nil
 }
 
 func validateReflectQuestionInput(in *ReflectQuestionInput) (*ReflectQuestionInput, error) {
 	if in == nil {
 		return nil, fmt.Errorf("%w: input is required", ErrInvalidInput)
 	}
-	title := strings.TrimSpace(in.BookTitle)
-	author := strings.TrimSpace(in.BookAuthor)
-	if title == "" || utf8.RuneCountInString(title) > maxTitleRunes {
-		return nil, fmt.Errorf("%w: book_title must be 1 to %d characters", ErrInvalidInput, maxTitleRunes)
-	}
-	if utf8.RuneCountInString(author) > maxAuthorRunes {
-		return nil, fmt.Errorf("%w: book_author must be at most %d characters", ErrInvalidInput, maxAuthorRunes)
+	title, author, err := validateBookMeta(in.BookTitle, in.BookAuthor, false)
+	if err != nil {
+		return nil, err
 	}
 	notes, err := validateStatelessNotes(in.Notes, true)
 	if err != nil {
@@ -169,11 +150,7 @@ func reflectQuestionResponseSchema() *genai.Schema {
 
 func buildReflectQuestionPrompt(in *ReflectQuestionInput) (string, map[string]string) {
 	var b strings.Builder
-	b.WriteString("<book title=\"")
-	writeEscapedXMLText(&b, in.BookTitle)
-	b.WriteString("\" author=\"")
-	writeEscapedXMLText(&b, cmp.Or(in.BookAuthor, "Unknown author"))
-	b.WriteString("\"/>\n\n")
+	writeBookXML(&b, in.BookTitle, in.BookAuthor, nil)
 
 	noteRefToID := writeReaderNotesXML(&b, in.Notes)
 
@@ -191,7 +168,12 @@ func buildReflectQuestionPrompt(in *ReflectQuestionInput) (string, map[string]st
 	return b.String(), noteRefToID
 }
 
-func normalizeReflectQuestionResult(parsed *structuredReflectQuestionJSON, noteRefToID map[string]string, usage Usage) (*ReflectQuestionResult, error) {
+func normalizeReflectQuestionResult(
+	parsed *structuredReflectQuestionJSON,
+	in *ReflectQuestionInput,
+	noteRefToID map[string]string,
+	usage Usage,
+) (*ReflectQuestionResult, error) {
 	if parsed.InsufficientNotes {
 		return &ReflectQuestionResult{
 			InsufficientNotes: true,
@@ -203,9 +185,38 @@ func normalizeReflectQuestionResult(parsed *structuredReflectQuestionJSON, noteR
 	if question == "" {
 		return nil, errors.New("gemini returned empty reflect question")
 	}
+	if questionMatchesHistory(question, in.PreviousQuestions, in.PriorAnswers) {
+		return &ReflectQuestionResult{
+			InsufficientNotes: true,
+			Usage:             usage,
+		}, nil
+	}
 	return &ReflectQuestionResult{
 		Question:       question,
 		RelatedNoteIDs: mapUniqueRefs(parsed.RelatedNoteRefs, noteRefToID, maxRelatedNoteIDsCount),
 		Usage:          usage,
 	}, nil
+}
+
+func normalizeQuestionKey(raw string) string {
+	trimmed := truncateRunes(trimWrappingQuotes(strings.TrimSpace(raw)), maxReflectQuestionRunes)
+	return strings.ToLower(strings.Join(strings.Fields(trimmed), " "))
+}
+
+func questionMatchesHistory(question string, previousQuestions []string, priorAnswers []ReflectAnswerInput) bool {
+	key := normalizeQuestionKey(question)
+	if key == "" {
+		return false
+	}
+	for _, prev := range previousQuestions {
+		if normalizeQuestionKey(prev) == key {
+			return true
+		}
+	}
+	for _, ans := range priorAnswers {
+		if normalizeQuestionKey(ans.Question) == key {
+			return true
+		}
+	}
+	return false
 }
