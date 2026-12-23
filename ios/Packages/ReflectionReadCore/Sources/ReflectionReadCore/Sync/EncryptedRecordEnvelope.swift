@@ -8,6 +8,7 @@ public enum EncryptedRecordType: String, Codable, Sendable, Equatable, CaseItera
     case askNoteMessage = "ask_note_message"
     case reflection
     case action
+    case reflectAnswer = "reflect_answer"
     case insightSnapshot = "insight_snapshot"
     case profile
     case skill
@@ -21,6 +22,7 @@ public enum EncryptedRecordType: String, Codable, Sendable, Equatable, CaseItera
         case .askNoteMessage: .askNoteMessage
         case .reflection: .reflection
         case .action: .action
+        case .reflectAnswer: .reflectAnswer
         case .insightSnapshot: .insightSnapshot
         case .profile: .profile
         case .skill: .skill
@@ -276,6 +278,10 @@ public struct ReflectionRecordPayload: Codable, Sendable, Equatable {
     public let ahaMoments: String?
     public let personalConnections: String?
     public let summaryShort: String?
+    public let usesStructuredThemes: Bool?
+    public let themes: [ReflectionTheme]?
+    public let personalConnectionsAnswerID: String?
+    public let sourceNoteFingerprints: [String: String]?
     public let generatedAt: Date?
 
     enum CodingKeys: String, CodingKey {
@@ -288,6 +294,10 @@ public struct ReflectionRecordPayload: Codable, Sendable, Equatable {
         case ahaMoments = "aha_moments"
         case personalConnections = "personal_connections"
         case summaryShort = "summary_short"
+        case usesStructuredThemes = "uses_structured_themes"
+        case themes
+        case personalConnectionsAnswerID = "personal_connections_answer_id"
+        case sourceNoteFingerprints = "source_note_fingerprints"
         case generatedAt = "generated_at"
     }
 
@@ -301,6 +311,10 @@ public struct ReflectionRecordPayload: Codable, Sendable, Equatable {
         ahaMoments: String? = nil,
         personalConnections: String? = nil,
         summaryShort: String? = nil,
+        usesStructuredThemes: Bool? = nil,
+        themes: [ReflectionTheme]? = nil,
+        personalConnectionsAnswerID: String? = nil,
+        sourceNoteFingerprints: [String: String]? = nil,
         generatedAt: Date? = nil
     ) {
         self.id = id
@@ -312,6 +326,10 @@ public struct ReflectionRecordPayload: Codable, Sendable, Equatable {
         self.ahaMoments = ahaMoments
         self.personalConnections = personalConnections
         self.summaryShort = summaryShort
+        self.usesStructuredThemes = usesStructuredThemes
+        self.themes = themes
+        self.personalConnectionsAnswerID = personalConnectionsAnswerID
+        self.sourceNoteFingerprints = sourceNoteFingerprints
         self.generatedAt = generatedAt
     }
 }
@@ -324,6 +342,7 @@ public struct ActionRecordPayload: Codable, Sendable, Equatable {
     public let isCompleted: Bool
     public let completedAt: Date?
     public let isUserEdited: Bool
+    public let confirmationStateRaw: String?
     public let sortOrder: Int
 
     enum CodingKeys: String, CodingKey {
@@ -334,6 +353,7 @@ public struct ActionRecordPayload: Codable, Sendable, Equatable {
         case isCompleted = "is_completed"
         case completedAt = "completed_at"
         case isUserEdited = "is_user_edited"
+        case confirmationStateRaw = "confirmation_state"
         case sortOrder = "sort_order"
     }
 
@@ -345,6 +365,7 @@ public struct ActionRecordPayload: Codable, Sendable, Equatable {
         isCompleted: Bool = false,
         completedAt: Date? = nil,
         isUserEdited: Bool = false,
+        confirmationStateRaw: String? = nil,
         sortOrder: Int = 0
     ) {
         self.id = id
@@ -354,7 +375,42 @@ public struct ActionRecordPayload: Codable, Sendable, Equatable {
         self.isCompleted = isCompleted
         self.completedAt = completedAt
         self.isUserEdited = isUserEdited
+        self.confirmationStateRaw = confirmationStateRaw
         self.sortOrder = sortOrder
+    }
+}
+
+public struct ReflectAnswerRecordPayload: Codable, Sendable, Equatable {
+    public let id: String
+    public let userBookID: String
+    public let question: String
+    public let answer: String
+    public let relatedNoteIDs: [String]
+    public let answeredAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case userBookID = "user_book_id"
+        case question
+        case answer
+        case relatedNoteIDs = "related_note_ids"
+        case answeredAt = "answered_at"
+    }
+
+    public init(
+        id: String,
+        userBookID: String,
+        question: String,
+        answer: String,
+        relatedNoteIDs: [String] = [],
+        answeredAt: Date
+    ) {
+        self.id = id
+        self.userBookID = userBookID
+        self.question = question
+        self.answer = answer
+        self.relatedNoteIDs = relatedNoteIDs
+        self.answeredAt = answeredAt
     }
 }
 
@@ -436,6 +492,7 @@ public enum EncryptedRecordPayload: Sendable, Equatable {
     case askNoteMessage(AskNoteMessageRecordPayload)
     case reflection(ReflectionRecordPayload)
     case action(ActionRecordPayload)
+    case reflectAnswer(ReflectAnswerRecordPayload)
     case insightSnapshot(InsightSnapshotRecordPayload)
     case profile(ProfileRecordPayload)
     case skill(SkillRecordPayload)
@@ -518,6 +575,8 @@ public struct EncryptedRecordEnvelope: Codable, Sendable, Equatable {
             self.payload = .reflection(try container.decode(ReflectionRecordPayload.self, forKey: .payload))
         case .action:
             self.payload = .action(try container.decode(ActionRecordPayload.self, forKey: .payload))
+        case .reflectAnswer:
+            self.payload = .reflectAnswer(try container.decode(ReflectAnswerRecordPayload.self, forKey: .payload))
         case .insightSnapshot:
             self.payload = .insightSnapshot(try container.decode(InsightSnapshotRecordPayload.self, forKey: .payload))
         case .profile:
@@ -550,6 +609,8 @@ public struct EncryptedRecordEnvelope: Codable, Sendable, Equatable {
         case let .reflection(value):
             try container.encode(value, forKey: .payload)
         case let .action(value):
+            try container.encode(value, forKey: .payload)
+        case let .reflectAnswer(value):
             try container.encode(value, forKey: .payload)
         case let .insightSnapshot(value):
             try container.encode(value, forKey: .payload)

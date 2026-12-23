@@ -880,6 +880,10 @@ extension SyncEngine {
                             ahaMoments: reflection.ahaMoments,
                             personalConnections: reflection.personalConnections,
                             summaryShort: reflection.summaryShort,
+                            usesStructuredThemes: reflection.usesStructuredThemes,
+                            themes: reflection.themes,
+                            personalConnectionsAnswerID: reflection.personalConnectionsAnswerID,
+                            sourceNoteFingerprints: reflection.sourceNoteFingerprints,
                             generatedAt: reflection.generatedAt
                         )
                     )
@@ -907,7 +911,36 @@ extension SyncEngine {
                             isCompleted: action.isCompleted,
                             completedAt: action.completedAt,
                             isUserEdited: action.isUserEdited,
+                            confirmationStateRaw: action.confirmationStateRaw,
                             sortOrder: action.sortOrder
+                        )
+                    )
+                )
+            }
+
+        case .reflectAnswer:
+            guard let answer = try fetchReflectAnswer(id: recordID) else { return nil }
+            currentVersion = answer.recordVersion
+            updatedAt = answer.updatedAt
+            deletedAt = answer.deletedAt
+            if isDelete || answer.deletedAt != nil {
+                envelope = .tombstone(
+                    entityType: .reflectAnswer,
+                    deletedAt: answer.deletedAt ?? answer.updatedAt,
+                    updatedAt: answer.updatedAt
+                )
+            } else {
+                envelope = EncryptedRecordEnvelope(
+                    entityType: .reflectAnswer,
+                    updatedAt: answer.updatedAt,
+                    payload: .reflectAnswer(
+                        ReflectAnswerRecordPayload(
+                            id: answer.id,
+                            userBookID: answer.userBookID,
+                            question: answer.question,
+                            answer: answer.answer,
+                            relatedNoteIDs: answer.relatedNoteIDs,
+                            answeredAt: answer.answeredAt
                         )
                     )
                 )
@@ -1009,6 +1042,7 @@ extension SyncEngine {
         case .askNoteMessage: try fetchAskNoteMessage(id: recordID)
         case .reflection: try fetchReflection(id: recordID)
         case .action: try fetchAction(id: recordID)
+        case .reflectAnswer: try fetchReflectAnswer(id: recordID)
         case .insightSnapshot: try fetchInsightSnapshot(id: recordID)
         case .profile: try fetchLibraryProfile(for: recordID)
         case .skill: try fetchSkill(id: recordID)

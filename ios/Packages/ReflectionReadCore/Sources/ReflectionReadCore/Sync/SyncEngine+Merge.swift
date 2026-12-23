@@ -156,6 +156,16 @@ extension SyncEngine {
             )
             return nil
 
+        case .reflectAnswer:
+            try applyRemoteReflectAnswerEnvelope(
+                envelope,
+                record: record,
+                isTombstone: isTombstone,
+                deletedAt: effectiveDeletedAt,
+                pendingEntityKeys: pendingEntityKeys
+            )
+            return nil
+
         case .insightSnapshot:
             try applyRemoteInsightSnapshotEnvelope(
                 envelope,
@@ -303,7 +313,7 @@ extension SyncEngine {
                 pathToDelete = profile.avatarLocalPath
                 profile.avatarLocalPath = nil
             }
-        case .quote, .askNoteThread, .askNoteMessage, .reflection, .action, .insightSnapshot, .skill:
+        case .quote, .askNoteThread, .askNoteMessage, .reflection, .action, .reflectAnswer, .insightSnapshot, .skill:
             break
         }
         if let pathToDelete, !pathToDelete.isEmpty {
@@ -353,6 +363,11 @@ extension SyncEngine {
                 action.deletedAt = book.deletedAt
                 action.updatedAt = envelope.updatedAt
                 try prunePendingOutbox(entityType: .action, entityID: action.id)
+            }
+            for answer in try fetchReflectAnswers(forBookID: record.recordID) where answer.deletedAt == nil {
+                answer.deletedAt = book.deletedAt
+                answer.updatedAt = envelope.updatedAt
+                try prunePendingOutbox(entityType: .reflectAnswer, entityID: answer.id)
             }
             for quote in try fetchQuotes(forBookID: record.recordID) where quote.deletedAt == nil {
                 quote.deletedAt = book.deletedAt
@@ -433,6 +448,12 @@ extension SyncEngine {
                 entityKey: entityKey(.note, id: record.recordID),
                 localPath: &note.localAudioPath
             )
+            try pruneReflectionThemesAfterNoteDeletion(
+                bookID: note.userBookID,
+                deletedNoteID: note.id,
+                timestamp: envelope.updatedAt,
+                enqueueSync: false
+            )
         }
         guard case let .apply(existingNote) = decision else {
             return tombstonedBookID
@@ -511,6 +532,17 @@ extension SyncEngine {
                 return inserted
             }()
 
+        let tombstonedNoteIDs = Set(
+            try fetchNotes(forBookID: payload.userBookID)
+                .filter { $0.deletedAt != nil }
+                .map(\.id)
+        )
+        let rawThemes = payload.themes ?? []
+        let filteredThemes = rawThemes.filter { theme in
+            guard !theme.sourceNoteIDs.isEmpty else { return true }
+            return !theme.sourceNoteIDs.allSatisfy { tombstonedNoteIDs.contains($0) }
+        }
+
         reflection.userBookID = payload.userBookID
         reflection.version = payload.version
         reflection.statusRaw = payload.statusRaw
@@ -519,12 +551,49 @@ extension SyncEngine {
         reflection.ahaMoments = payload.ahaMoments
         reflection.personalConnections = payload.personalConnections
         reflection.summaryShort = payload.summaryShort
+        reflection.usesStructuredThemes = payload.usesStructuredThemes ?? false
+        reflection.themes = filteredThemes
+        reflection.personalConnectionsAnswerID = payload.personalConnectionsAnswerID
+        reflection.sourceNoteFingerprints = payload.sourceNoteFingerprints ?? [:]
         reflection.generatedAt = payload.generatedAt
-        reflection.stale = false
+        reflection.stale = filteredThemes.count != rawThemes.count
         reflection.updatedAt = envelope.updatedAt
         reflection.deletedAt = nil
         reflection.recordVersion = max(reflection.recordVersion, Int64(record.version))
         reflection.syncSeq = max(reflection.syncSeq, record.syncSeq)
+    }
+
+    func pruneReflectionThemesAfterNoteDeletion(
+        bookID: String,
+        deletedNoteID: String,
+        timestamp: Date,
+        enqueueSync: Bool
+    ) throws(APIError) {
+        let activeNoteIDs = Set(
+            try fetchNotes(forBookID: bookID)
+                .filter { $0.deletedAt == nil }
+                .map(\.id)
+        )
+        let activeReflections = try fetchReflections(forBookID: bookID)
+            .filter { $0.deletedAt == nil && $0.usesStructuredThemes }
+
+        for reflection in activeReflections {
+            let existingThemes = reflection.themes
+            let referencesDeletedNote = existingThemes.contains { $0.sourceNoteIDs.contains(deletedNoteID) }
+            guard referencesDeletedNote else { continue }
+
+            let keptThemes = existingThemes.filter { theme in
+                theme.sourceNoteIDs.contains { activeNoteIDs.contains($0) }
+            }
+            reflection.stale = true
+            if keptThemes.count != existingThemes.count {
+                reflection.themes = keptThemes
+                if enqueueSync {
+                    reflection.updatedAt = timestamp
+                    try enqueueRecordUpsert(entityType: .reflection, recordID: reflection.id, timestamp: timestamp)
+                }
+            }
+        }
     }
 
     private func applyRemoteActionEnvelope(
@@ -559,11 +628,56 @@ extension SyncEngine {
         action.isCompleted = payload.isCompleted
         action.completedAt = payload.completedAt
         action.isUserEdited = payload.isUserEdited
+        action.confirmationStateRaw = payload.confirmationStateRaw
         action.sortOrder = payload.sortOrder
         action.updatedAt = envelope.updatedAt
         action.deletedAt = nil
         action.recordVersion = max(action.recordVersion, Int64(record.version))
         action.syncSeq = max(action.syncSeq, record.syncSeq)
+    }
+
+    private func applyRemoteReflectAnswerEnvelope(
+        _ envelope: EncryptedRecordEnvelope,
+        record: EncryptedRecordDTO,
+        isTombstone: Bool,
+        deletedAt: Date?,
+        pendingEntityKeys: Set<String>
+    ) throws(APIError) {
+        let decision = try prepareRemoteMerge(
+            existing: try fetchReflectAnswer(id: record.recordID),
+            entityType: .reflectAnswer,
+            record: record,
+            envelope: envelope,
+            isTombstone: isTombstone,
+            deletedAt: deletedAt,
+            pendingEntityKeys: pendingEntityKeys
+        )
+        guard case let .apply(existing) = decision, case let .reflectAnswer(payload) = envelope.payload else {
+            return
+        }
+
+        let answer =
+            existing
+            ?? {
+                let inserted = LocalReflectAnswer(
+                    id: payload.id,
+                    userBookID: payload.userBookID,
+                    question: payload.question,
+                    answer: payload.answer
+                )
+                modelContext.insert(inserted)
+                return inserted
+            }()
+
+        answer.userBookID = payload.userBookID
+        answer.question = payload.question
+        answer.answer = payload.answer
+        answer.relatedNoteIDs = payload.relatedNoteIDs
+        answer.answeredAt = payload.answeredAt
+        answer.updatedAt = envelope.updatedAt
+        answer.deletedAt = nil
+        answer.recordVersion = max(answer.recordVersion, Int64(record.version))
+        answer.syncSeq = max(answer.syncSeq, record.syncSeq)
     }
 
     private func applyRemoteQuoteEnvelope(
@@ -1164,6 +1278,28 @@ extension SyncEngine {
         let targetBookID = bookID
         let descriptor = FetchDescriptor<LocalReflectionAction>(predicate: #Predicate { $0.userBookID == targetBookID })
         do { return try modelContext.fetch(descriptor) } catch { throw .localStorageFailed("Could not fetch actions.") }
+    }
+
+    func fetchAllReflectAnswers() throws(APIError) -> [LocalReflectAnswer] {
+        do { return try modelContext.fetch(FetchDescriptor<LocalReflectAnswer>()) } catch {
+            throw .localStorageFailed("Could not fetch reflect answers.")
+        }
+    }
+
+    func fetchReflectAnswer(id: String) throws(APIError) -> LocalReflectAnswer? {
+        let targetID = id
+        let descriptor = FetchDescriptor<LocalReflectAnswer>(predicate: #Predicate { $0.id == targetID })
+        do { return try modelContext.fetch(descriptor).first } catch {
+            throw .localStorageFailed("Could not fetch reflect answer.")
+        }
+    }
+
+    func fetchReflectAnswers(forBookID bookID: String) throws(APIError) -> [LocalReflectAnswer] {
+        let targetBookID = bookID
+        let descriptor = FetchDescriptor<LocalReflectAnswer>(predicate: #Predicate { $0.userBookID == targetBookID })
+        do { return try modelContext.fetch(descriptor) } catch {
+            throw .localStorageFailed("Could not fetch reflect answers.")
+        }
     }
 
     func fetchAllInsightSnapshots() throws(APIError) -> [LocalInsightSnapshot] {

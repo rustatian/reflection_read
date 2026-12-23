@@ -56,6 +56,7 @@ extension SyncEngine {
             || modelContext.fetchCount(FetchDescriptor<LocalAskNoteMessage>()) > 0
             || modelContext.fetchCount(FetchDescriptor<LocalReflection>()) > 0
             || modelContext.fetchCount(FetchDescriptor<LocalReflectionAction>()) > 0
+            || modelContext.fetchCount(FetchDescriptor<LocalReflectAnswer>()) > 0
             || modelContext.fetchCount(FetchDescriptor<LocalSkill>()) > 0
             || modelContext.fetchCount(FetchDescriptor<LocalInsightSnapshot>()) > 0
             || modelContext.fetchCount(FetchDescriptor<LocalOutboxEntry>()) > 0
