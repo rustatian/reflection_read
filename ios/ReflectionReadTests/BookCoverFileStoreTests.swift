@@ -1107,16 +1107,28 @@ struct BookCoverFileStoreTests {
                 await releaseWipe2.wait()
             }
         }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while await coordinator.activeWipeCount < 2, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        if await coordinator.activeWipeCount < 2 {
+        let releaseAndDrain: @Sendable () async -> Void = {
             await releaseFetch.open()
             await releaseWipe1.open()
             await releaseWipe2.open()
+            await wipe1.value
+            await wipe2.value
         }
-        try #require(await coordinator.activeWipeCount == 2)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        var observedWipeCount = await coordinator.activeWipeCount
+        while observedWipeCount < 2, ContinuousClock.now < deadline {
+            do {
+                try await Task.sleep(for: .milliseconds(5))
+            } catch {
+                await releaseAndDrain()
+                throw error
+            }
+            observedWipeCount = await coordinator.activeWipeCount
+        }
+        if observedWipeCount < 2 {
+            await releaseAndDrain()
+        }
+        try #require(observedWipeCount == 2)
         #expect(events.withLock { $0 }.isEmpty)
 
         await releaseFetch.open()
@@ -1193,25 +1205,20 @@ struct BookCoverFileStoreTests {
         }
         await fetchStarted.wait()
 
-        let wipeOpEntered = TestAsyncGate()
         let wipeTask = Task {
             await coordinator.performWipe {
                 events.withLock { $0.append("wipe-op") }
-                await wipeOpEntered.open()
             }
         }
         #expect(await downloadTask.value == .aborted)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while await coordinator.activeWipeCount < 1, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        if await coordinator.activeWipeCount < 1 {
+        let activeWipes = await coordinator.activeWipeCount
+        if activeWipes != 1 {
             await releaseFetch.open()
+            await wipeTask.value
         }
-        try #require(await coordinator.activeWipeCount == 1)
+        try #require(activeWipes == 1)
         #expect(events.withLock { $0 }.isEmpty)
         await releaseFetch.open()
-        await wipeOpEntered.wait()
         await wipeTask.value
         #expect(events.withLock { $0 } == ["fetch-finished", "wipe-op"])
         #expect(FileManager.default.fileExists(atPath: destinationURL.path) == false)
@@ -1333,12 +1340,16 @@ struct BookCoverFileStoreTests {
             let remoteDecodeEntered = TestAsyncGate()
             let releaseRemoteDecode = TestAsyncGate()
             let remoteDecodeCount = Mutex(0)
+            let remoteDecodeReturnedImage = Mutex(false)
             let remoteStore = BookCoverFileStore(
                 baseDirectory: tempDir,
                 urlSession: makeStubSession(),
                 decodeThumbnailAtURL: { url, maxPixelSize in
                     remoteDecodeCount.withLock { $0 += 1 }
                     let decoded = BookCoverFileStore.decodeThumbnail(at: url, maxPixelSize: maxPixelSize)
+                    if decoded != nil {
+                        remoteDecodeReturnedImage.withLock { $0 = true }
+                    }
                     await remoteDecodeEntered.open()
                     await releaseRemoteDecode.wait()
                     return decoded
@@ -1357,6 +1368,7 @@ struct BookCoverFileStoreTests {
             let remoteOutcome = await remoteLoadTask.value
             #expect(outcomeKind(remoteOutcome) == .aborted)
             #expect(remoteDecodeCount.withLock { $0 } == 1)
+            #expect(remoteDecodeReturnedImage.withLock { $0 })
             #expect(requestCount() == 1)
             #expect(remoteStore.cachedCoverAsset(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162) == nil)
             #expect(FileManager.default.fileExists(atPath: tempDir.appending(path: "CoverCache").path) == false)
@@ -1465,14 +1477,20 @@ struct BookCoverFileStoreTests {
         #expect(outcomeKind(activeWipeOutcome) == .aborted)
 
         // Completed wipe during a failing local decode skips the remote fallback and returns .aborted.
+        let expectedLocalPath = URL(fileURLWithPath: localPath).standardized.path
         try await withStubRemoteCover(prefix: "local-fail-wipe", data: jpegData) { remoteURL, requestCount in
             let completedWipeMemory = CoverImageMemoryCache()
+            let decodedPaths = Mutex<[String]>([])
             let completedWipeStore = BookCoverFileStore(
                 baseDirectory: tempDir,
                 urlSession: makeStubSession(),
                 memoryCache: completedWipeMemory,
-                decodeThumbnailAtURL: { _, _ in
-                    simulateWipe(completedWipeMemory)
+                decodeThumbnailAtURL: { url, _ in
+                    let standardizedPath = url.standardized.path
+                    decodedPaths.withLock { $0.append(standardizedPath) }
+                    if standardizedPath == expectedLocalPath {
+                        simulateWipe(completedWipeMemory)
+                    }
                     return nil
                 }
             )
@@ -1482,6 +1500,7 @@ struct BookCoverFileStoreTests {
                 maxPixelSize: 162
             )
             #expect(outcomeKind(outcome) == .aborted)
+            #expect(decodedPaths.withLock { $0 } == [expectedLocalPath])
             #expect(requestCount() == 0)
             #expect(
                 completedWipeStore.cachedCoverAsset(localPath: localPath, remoteURL: remoteURL, maxPixelSize: 162)
@@ -1492,13 +1511,18 @@ struct BookCoverFileStoreTests {
         // Local source invalidation during a failing local decode skips the remote fallback and returns .aborted.
         try await withStubRemoteCover(prefix: "local-fail-invalidate", data: jpegData) { remoteURL, requestCount in
             let invalidatedMemory = CoverImageMemoryCache()
-            let localKey = "local:\(URL(fileURLWithPath: localPath).standardized.path)"
+            let localKey = "local:\(expectedLocalPath)"
+            let decodedPaths = Mutex<[String]>([])
             let invalidatedStore = BookCoverFileStore(
                 baseDirectory: tempDir,
                 urlSession: makeStubSession(),
                 memoryCache: invalidatedMemory,
-                decodeThumbnailAtURL: { _, _ in
-                    invalidatedMemory.removeImages(forSourceKey: localKey)
+                decodeThumbnailAtURL: { url, _ in
+                    let standardizedPath = url.standardized.path
+                    decodedPaths.withLock { $0.append(standardizedPath) }
+                    if standardizedPath == expectedLocalPath {
+                        invalidatedMemory.removeImages(forSourceKey: localKey)
+                    }
                     return nil
                 }
             )
@@ -1508,6 +1532,7 @@ struct BookCoverFileStoreTests {
                 maxPixelSize: 162
             )
             #expect(outcomeKind(outcome) == .aborted)
+            #expect(decodedPaths.withLock { $0 } == [expectedLocalPath])
             #expect(requestCount() == 0)
             #expect(
                 invalidatedStore.cachedCoverAsset(localPath: localPath, remoteURL: remoteURL, maxPixelSize: 162) == nil)
