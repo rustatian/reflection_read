@@ -2437,8 +2437,7 @@ func TestConcurrentQuotaReservationPreventsOversubscription(t *testing.T) {
 				release: make(chan struct{}),
 			}
 			prov.blockOnce.Store(true)
-			var releaseOnce sync.Once
-			release := func() { releaseOnce.Do(func() { close(prov.release) }) }
+			release := sync.OnceFunc(func() { close(prov.release) })
 			t.Cleanup(release)
 
 			svc := NewService(&ServiceConfig{
@@ -2639,143 +2638,144 @@ func TestConcurrentQuotaReservationPreventsOversubscription(t *testing.T) {
 			}
 		})
 	}
+}
 
-	// Verify lease expires_at and ledger created_at use the clock read after acquiring the advisory lock.
-	t.Run("reservation lease starts after advisory lock wait", func(t *testing.T) {
-		uid := seedUser(t, pool)
-		var currentNow atomic.Int64
-		currentNow.Store(now.UnixNano())
-		postLockNow := now.Add(20 * time.Second)
-		prov := &blockingQuotaProvider{
-			entered: make(chan struct{}, 1),
-			release: make(chan struct{}),
-		}
-		prov.blockOnce.Store(true)
-		var releaseOnce sync.Once
-		release := func() { releaseOnce.Do(func() { close(prov.release) }) }
-		t.Cleanup(release)
+// Verify lease expires_at and ledger created_at use the clock read after acquiring the advisory lock.
+func TestReservationLeaseStartsAfterAdvisoryLockWait(t *testing.T) {
+	pool := openAppPool(t)
+	now := time.Date(2097, 4, 15, 12, 0, 0, 0, time.UTC)
+	uid := seedUser(t, pool)
+	var currentNow atomic.Int64
+	currentNow.Store(now.UnixNano())
+	postLockNow := now.Add(20 * time.Second)
+	prov := &blockingQuotaProvider{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	prov.blockOnce.Store(true)
+	release := sync.OnceFunc(func() { close(prov.release) })
 
-		lockConn, err := pool.Acquire(t.Context())
-		if err != nil {
-			t.Fatalf("acquire lock conn: %v", err)
-		}
-		lockTx, err := lockConn.Begin(t.Context())
-		if err != nil {
-			lockConn.Release()
-			t.Fatalf("begin lock tx: %v", err)
-		}
-		var releaseLockOnce sync.Once
-		releaseLock := func() {
-			releaseLockOnce.Do(func() {
-				rbCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				_ = lockTx.Rollback(rbCtx)
-				lockConn.Release()
-			})
-		}
-		t.Cleanup(releaseLock)
-		if _, err := lockTx.Exec(t.Context(),
-			"SELECT pg_advisory_xact_lock(hashtextextended('tenant_ai_quota:' || $1 || ':' || $2, 0))",
-			uid.String(), "reflect_question",
-		); err != nil {
-			t.Fatalf("acquire advisory lock: %v", err)
-		}
-
-		svc := NewService(&ServiceConfig{
-			Pool:                   pool,
-			Provider:               prov,
-			Now:                    func() time.Time { return time.Unix(0, currentNow.Load()).UTC() },
-			QuotaLimits:            auth.QuotaLimits{FreeReflectQuestions: 1},
-			DailyAICostLimitMicros: 5_000_000,
-		})
-
-		var (
-			wg      sync.WaitGroup
-			callErr error
-			done    = make(chan struct{})
-		)
-		wg.Go(func() {
-			defer close(done)
-			_, callErr = svc.GenerateReflectQuestion(t.Context(), uid, &ReflectQuestionInput{
-				BookTitle: "The Culture Code",
-				Notes:     []NoteInput{{ID: "n1", Kind: "text", Content: "Write first."}},
-			})
-		})
-
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			var waiting bool
-			if err := pool.QueryRow(t.Context(), `
-				WITH k AS (SELECT hashtextextended('tenant_ai_quota:' || $1 || ':' || $2, 0) AS key)
-				SELECT EXISTS (
-					SELECT 1
-					FROM pg_locks, k
-					WHERE locktype = 'advisory'
-					  AND NOT granted
-					  AND objsubid = 1
-					  AND classid = ((k.key >> 32) & 4294967295::bigint)::oid
-					  AND objid = (k.key & 4294967295::bigint)::oid
-				)
-			`, uid.String(), "reflect_question").Scan(&waiting); err != nil {
-				t.Fatalf("query advisory lock waiter: %v", err)
-			}
-			if waiting {
-				break
-			}
-			select {
-			case <-done:
-				t.Fatalf("call exited before blocking on advisory lock: %v", callErr)
-			case <-time.After(10 * time.Millisecond):
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("timed out waiting for advisory lock contention")
-			}
-		}
-
-		currentNow.Store(postLockNow.UnixNano())
+	lockConn, err := pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatalf("acquire lock conn: %v", err)
+	}
+	lockTx, err := lockConn.Begin(t.Context())
+	if err != nil {
+		lockConn.Release()
+		t.Fatalf("begin lock tx: %v", err)
+	}
+	releaseLock := sync.OnceFunc(func() {
+		rbCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = lockTx.Rollback(rbCtx)
+		lockConn.Release()
+	})
+	var (
+		wg      sync.WaitGroup
+		callErr error
+		done    = make(chan struct{})
+	)
+	t.Cleanup(func() {
 		releaseLock()
-
-		select {
-		case <-prov.entered:
-		case <-done:
-			t.Fatalf("call exited before entering provider: %v", callErr)
-		case <-time.After(5 * time.Second):
-			t.Fatal("timed out waiting for provider entry")
-		}
-
-		var resCreatedAt, resExpiresAt time.Time
-		if err := db.WithTenantSnapshotTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
-			return tx.QueryRow(t.Context(),
-				`SELECT created_at, expires_at FROM usage_reservations WHERE user_id = $1 AND operation = 'reflect_question'`,
-				uid.String(),
-			).Scan(&resCreatedAt, &resExpiresAt)
-		}); err != nil {
-			t.Fatalf("read reservation timestamps: %v", err)
-		}
-		wantExpiresAt := postLockNow.Add(noteChatTimeout + reservationLeaseBuffer)
-		if !resCreatedAt.Equal(postLockNow) || !resExpiresAt.Equal(wantExpiresAt) {
-			t.Fatalf("reservation times = (created=%v, expires=%v), want (%v, %v)", resCreatedAt.UTC(), resExpiresAt.UTC(), postLockNow, wantExpiresAt)
-		}
-
 		release()
 		wg.Wait()
-		if callErr != nil {
-			t.Fatalf("GenerateReflectQuestion failed: %v", callErr)
-		}
-
-		var ledgerCreatedAt time.Time
-		if err := db.WithTenantSnapshotTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
-			return tx.QueryRow(t.Context(),
-				`SELECT created_at FROM usage_ledger WHERE user_id = $1 AND operation = 'reflect_question'`,
-				uid.String(),
-			).Scan(&ledgerCreatedAt)
-		}); err != nil {
-			t.Fatalf("read ledger created_at: %v", err)
-		}
-		if !ledgerCreatedAt.Equal(postLockNow) {
-			t.Fatalf("ledger created_at = %v, want %v", ledgerCreatedAt.UTC(), postLockNow)
-		}
 	})
+	if _, err := lockTx.Exec(t.Context(),
+		"SELECT pg_advisory_xact_lock(hashtextextended('tenant_ai_quota:' || $1 || ':' || $2, 0))",
+		uid.String(), "reflect_question",
+	); err != nil {
+		t.Fatalf("acquire advisory lock: %v", err)
+	}
+
+	svc := NewService(&ServiceConfig{
+		Pool:                   pool,
+		Provider:               prov,
+		Now:                    func() time.Time { return time.Unix(0, currentNow.Load()).UTC() },
+		QuotaLimits:            auth.QuotaLimits{FreeReflectQuestions: 1},
+		DailyAICostLimitMicros: 5_000_000,
+	})
+
+	wg.Go(func() {
+		defer close(done)
+		_, callErr = svc.GenerateReflectQuestion(t.Context(), uid, &ReflectQuestionInput{
+			BookTitle: "The Culture Code",
+			Notes:     []NoteInput{{ID: "n1", Kind: "text", Content: "Write first."}},
+		})
+	})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var waiting bool
+		if err := pool.QueryRow(t.Context(), `
+			WITH k AS (SELECT hashtextextended('tenant_ai_quota:' || $1 || ':' || $2, 0) AS key)
+			SELECT EXISTS (
+				SELECT 1
+				FROM pg_locks, k
+				WHERE locktype = 'advisory'
+				  AND NOT granted
+				  AND objsubid = 1
+				  AND classid = ((k.key >> 32) & 4294967295::bigint)::oid
+				  AND objid = (k.key & 4294967295::bigint)::oid
+			)
+		`, uid.String(), "reflect_question").Scan(&waiting); err != nil {
+			t.Fatalf("query advisory lock waiter: %v", err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case <-done:
+			t.Fatalf("call exited before blocking on advisory lock: %v", callErr)
+		case <-time.After(10 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for advisory lock contention")
+		}
+	}
+
+	currentNow.Store(postLockNow.UnixNano())
+	releaseLock()
+
+	select {
+	case <-prov.entered:
+	case <-done:
+		t.Fatalf("call exited before entering provider: %v", callErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for provider entry")
+	}
+
+	var resCreatedAt, resExpiresAt time.Time
+	if err := db.WithTenantSnapshotTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(t.Context(),
+			`SELECT created_at, expires_at FROM usage_reservations WHERE user_id = $1 AND operation = 'reflect_question'`,
+			uid.String(),
+		).Scan(&resCreatedAt, &resExpiresAt)
+	}); err != nil {
+		t.Fatalf("read reservation timestamps: %v", err)
+	}
+	wantExpiresAt := postLockNow.Add(noteChatTimeout + reservationLeaseBuffer)
+	if !resCreatedAt.Equal(postLockNow) || !resExpiresAt.Equal(wantExpiresAt) {
+		t.Fatalf("reservation times = (created=%v, expires=%v), want (%v, %v)", resCreatedAt.UTC(), resExpiresAt.UTC(), postLockNow, wantExpiresAt)
+	}
+
+	release()
+	wg.Wait()
+	if callErr != nil {
+		t.Fatalf("GenerateReflectQuestion failed: %v", callErr)
+	}
+
+	var ledgerCreatedAt time.Time
+	if err := db.WithTenantSnapshotTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(t.Context(),
+			`SELECT created_at FROM usage_ledger WHERE user_id = $1 AND operation = 'reflect_question'`,
+			uid.String(),
+		).Scan(&ledgerCreatedAt)
+	}); err != nil {
+		t.Fatalf("read ledger created_at: %v", err)
+	}
+	if !ledgerCreatedAt.Equal(postLockNow) {
+		t.Fatalf("ledger created_at = %v, want %v", ledgerCreatedAt.UTC(), postLockNow)
+	}
 }
 
 func TestIsRetryableUsageWriteError(t *testing.T) {
@@ -2843,26 +2843,51 @@ func TestFinalizeOrRecordUsageRetriesAfterAttemptTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire single connection: %v", err)
 	}
-	var releaseHeldOnce sync.Once
-	releaseHeld := func() {
-		releaseHeldOnce.Do(func() { heldConn.Release() })
-	}
-	t.Cleanup(releaseHeld)
-
-	timer := time.AfterFunc(5200*time.Millisecond, releaseHeld)
-	defer timer.Stop()
-
-	svc := NewService(&ServiceConfig{Pool: limitedPool})
-	svc.finalizeOrRecordUsage(
-		t.Context(),
-		uid,
-		reservationID,
-		"reflect_question",
-		DefaultAIModel,
-		0,
-		Usage{Model: DefaultAIModel, InputTokens: 100, OutputTokens: 50, CostMicros: 525},
-		now,
+	releaseHeld := sync.OnceFunc(func() { heldConn.Release() })
+	var (
+		wg   sync.WaitGroup
+		done = make(chan struct{})
 	)
+	t.Cleanup(func() {
+		releaseHeld()
+		wg.Wait()
+	})
+
+	beforeCanceled := limitedPool.Stat().CanceledAcquireCount()
+	svc := NewService(&ServiceConfig{Pool: limitedPool})
+	wg.Go(func() {
+		defer close(done)
+		svc.finalizeOrRecordUsage(
+			t.Context(),
+			uid,
+			reservationID,
+			"reflect_question",
+			DefaultAIModel,
+			0,
+			Usage{Model: DefaultAIModel, InputTokens: 100, OutputTokens: 50, CostMicros: 525},
+			now,
+		)
+	})
+
+	deadline := time.Now().Add(10 * time.Second)
+	for limitedPool.Stat().CanceledAcquireCount() <= beforeCanceled {
+		select {
+		case <-done:
+			t.Fatalf("finalizeOrRecordUsage exited before first acquire timed out (canceled delta = %d)",
+				limitedPool.Stat().CanceledAcquireCount()-beforeCanceled)
+		case <-time.After(10 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for first acquire cancellation")
+		}
+	}
+
+	releaseHeld()
+	wg.Wait()
+
+	if gotCanceled := limitedPool.Stat().CanceledAcquireCount() - beforeCanceled; gotCanceled != 1 {
+		t.Fatalf("canceled acquire delta = %d, want 1", gotCanceled)
+	}
 
 	var (
 		reservationCount int
