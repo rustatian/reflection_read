@@ -15,6 +15,3 @@ ALTER TABLE usage_ledger
         'reflect_question',
         'suggest_actions'
     )) NOT VALID;
-
-ALTER TABLE usage_ledger
-    VALIDATE CONSTRAINT usage_ledger_operation_check;
