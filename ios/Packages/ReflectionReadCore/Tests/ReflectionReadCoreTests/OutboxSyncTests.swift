@@ -1980,4 +1980,104 @@ struct OutboxSyncTests {
         #expect(fpOnlyDeletedRef.themes.map(\.id) == ["t-b-only"])
         #expect(fpOnlyDeletedRef.stale == true)
     }
+
+    @Test("PushRecords conflict with server note tombstone soft-deletes note and prunes themes locally only")
+    func pushConflictNoteTombstonePrunesThemesLocally() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000001301"
+        let noteID = "01950000-0000-7000-8000-000000001302"
+        let reflectionID = "01950000-0000-7000-8000-000000001303"
+        let seedTime = Self.fixedNow
+        let conflictTime = Self.fixedNow.addingTimeInterval(60)
+
+        let seedCtx = ModelContext(container)
+        seedCtx.insert(LocalBook(id: bookID, title: "Conflict", author: "Author", notesCount: 1))
+        seedCtx.insert(
+            LocalNote(
+                id: noteID,
+                userBookID: bookID,
+                kind: .text,
+                content: "Local note before conflict",
+                transcriptionStatus: .ready,
+                createdAt: seedTime,
+                updatedAt: seedTime,
+                syncSeq: 10,
+                recordVersion: 1
+            )
+        )
+        seedCtx.insert(
+            LocalReflection(
+                id: reflectionID,
+                userBookID: bookID,
+                version: 1,
+                status: .ready,
+                usesStructuredThemes: true,
+                themes: [
+                    ReflectionTheme(id: "t-drop", title: "Drop", headline: "H", sourceNoteIDs: [noteID])
+                ],
+                sourceNoteFingerprints: [
+                    noteID: ReflectionThemeDiff.noteFingerprint(for: "Local note before conflict")
+                ],
+                generatedAt: seedTime,
+                stale: false,
+                updatedAt: seedTime,
+                syncSeq: 11,
+                recordVersion: 1
+            )
+        )
+        try seedCtx.save()
+
+        let tombstoneEnvelope = EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: conflictTime)
+        let tombstoneCiphertext = try tombstoneEnvelope.encrypt(
+            masterKey: Self.masterKey,
+            userID: Self.userID,
+            recordID: noteID,
+            version: 2
+        )
+        let serverTombstone = EncryptedRecordDTO(
+            recordID: noteID,
+            version: 2,
+            ciphertext: tombstoneCiphertext,
+            updatedAt: conflictTime,
+            deletedAt: conflictTime,
+            syncSeq: 20
+        )
+
+        let apiClient = FakeAPIClient(
+            pushRecordsHandler: { _ in
+                PushRecordsResultDTO(
+                    nextCursor: 20,
+                    committed: [],
+                    conflicts: [RecordConflictDTO(recordID: noteID, serverRecord: serverTombstone)],
+                    serverTime: conflictTime
+                )
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { conflictTime }
+        )
+
+        try await engine.updateNoteLocally(noteID: noteID, content: "Edited locally after remote delete")
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        let readCtx = ModelContext(container)
+        let note = try #require(
+            try readCtx.fetch(FetchDescriptor<LocalNote>()).first(where: { $0.id == noteID })
+        )
+        #expect(note.deletedAt == conflictTime)
+
+        let reflection = try #require(
+            try readCtx.fetch(FetchDescriptor<LocalReflection>()).first(where: { $0.id == reflectionID })
+        )
+        #expect(reflection.themes.isEmpty)
+        #expect(reflection.stale == true)
+        #expect(reflection.updatedAt == seedTime)
+
+        let outbox = try readCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
+        #expect(outbox.filter { $0.entityTypeRaw == OutboxEntityType.reflection.rawValue }.isEmpty)
+    }
 }
