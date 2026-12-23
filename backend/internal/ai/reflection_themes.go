@@ -311,8 +311,10 @@ type reflectionPromptData struct {
 	noteRefToID        map[string]string
 	themeRefToExisting map[string]ExistingThemeInput
 	answerRefToID      map[string]string
+	preserved          []ReflectionTheme
+	preservedIDs       map[string]struct{}
+	seenTitles         map[string]struct{}
 	includeThemes      bool
-	preservedCount     int
 }
 
 func reflectionResponseSchema(skipSuggestedActions, includeThemes bool, noteCount, maxGeneratedThemes int) *genai.Schema {
@@ -474,15 +476,15 @@ func buildReflectionPrompt(in *ReflectInput) reflectionPromptData {
 
 	writeExistingActionsXML(&b, in.ExistingActions)
 
-	var preservedIDs map[string]struct{}
-	preservedCount := 0
+	var (
+		preserved    []ReflectionTheme
+		preservedIDs map[string]struct{}
+		seenTitles   map[string]struct{}
+	)
 	if len(noteRefToID) > 0 && len(in.ExistingThemes) > 0 {
-		validNoteIDs := validNoteIDSet(noteRefToID)
-		var preserved []ReflectionTheme
-		preserved, preservedIDs, _ = selectPreservedThemes(in.ExistingThemes, validNoteIDs)
-		preservedCount = len(preserved)
+		preserved, preservedIDs, seenTitles = selectPreservedThemes(in.ExistingThemes, validNoteIDSet(noteRefToID))
 	}
-	includeThemes := len(noteRefToID) > 0 && preservedCount < maxReflectionThemes
+	includeThemes := len(noteRefToID) > 0 && len(preserved) < maxReflectionThemes
 
 	themeRefToExisting := make(map[string]ExistingThemeInput, len(in.ExistingThemes))
 	if includeThemes && len(in.ExistingThemes) > 0 {
@@ -524,17 +526,17 @@ func buildReflectionPrompt(in *ReflectInput) reflectionPromptData {
 		noteRefToID:        noteRefToID,
 		themeRefToExisting: themeRefToExisting,
 		answerRefToID:      answerRefToID,
+		preserved:          preserved,
+		preservedIDs:       preservedIDs,
+		seenTitles:         seenTitles,
 		includeThemes:      includeThemes,
-		preservedCount:     preservedCount,
 	}
 }
 
 func normalizeReflectionResult(
 	parsed *structuredReflectionJSON,
 	in *ReflectInput,
-	noteRefToID map[string]string,
-	themeRefToExisting map[string]ExistingThemeInput,
-	answerRefToID map[string]string,
+	p *reflectionPromptData,
 	usage Usage,
 ) (*ReflectResult, error) {
 	whatStayed := truncateRunes(strings.TrimSpace(parsed.WhatStayed), maxSectionTextRunes)
@@ -557,21 +559,18 @@ func normalizeReflectionResult(
 
 	answerID := ""
 	if ref := strings.TrimSpace(parsed.PersonalConnectionsAnswerRef); ref != "" {
-		answerID = answerRefToID[ref]
+		answerID = p.answerRefToID[ref]
 	}
 
 	var themes []ReflectionTheme
-	if len(noteRefToID) > 0 {
-		var (
-			preservedIDs map[string]struct{}
-			seenTitles   = make(map[string]struct{}, maxReflectionThemes)
-		)
-		if len(in.ExistingThemes) > 0 {
-			themes, preservedIDs, seenTitles = selectPreservedThemes(in.ExistingThemes, validNoteIDSet(noteRefToID))
-		} else {
-			themes = make([]ReflectionTheme, 0, min(len(parsed.Themes), maxReflectionThemes))
+	if len(p.noteRefToID) > 0 {
+		themes = make([]ReflectionTheme, len(p.preserved), maxReflectionThemes)
+		copy(themes, p.preserved)
+		seenTitles := maps.Clone(p.seenTitles)
+		if seenTitles == nil {
+			seenTitles = make(map[string]struct{}, maxReflectionThemes)
 		}
-		usedThemeIDs := maps.Clone(preservedIDs)
+		usedThemeIDs := maps.Clone(p.preservedIDs)
 		if usedThemeIDs == nil {
 			usedThemeIDs = make(map[string]struct{}, maxReflectionThemes)
 		}
@@ -580,14 +579,14 @@ func normalizeReflectionResult(
 			if len(themes) == maxReflectionThemes {
 				break
 			}
-			existing, hasExisting := themeRefToExisting[strings.TrimSpace(raw.ExistingThemeRef)]
+			existing, hasExisting := p.themeRefToExisting[strings.TrimSpace(raw.ExistingThemeRef)]
 			if hasExisting {
-				if _, preserved := preservedIDs[existing.ID]; preserved {
+				if _, preserved := p.preservedIDs[existing.ID]; preserved {
 					continue
 				}
 			}
 
-			sourceIDs := mapUniqueRefs(raw.SourceNoteRefs, noteRefToID, maxNotesPerRequest)
+			sourceIDs := mapUniqueRefs(raw.SourceNoteRefs, p.noteRefToID, maxNotesPerRequest)
 			if len(sourceIDs) == 0 {
 				continue
 			}
@@ -617,6 +616,9 @@ func normalizeReflectionResult(
 				SourceNoteIDs: sourceIDs,
 			})
 		}
+		slices.SortStableFunc(themes, func(a, b ReflectionTheme) int {
+			return cmp.Compare(len(b.SourceNoteIDs), len(a.SourceNoteIDs))
+		})
 	}
 
 	return &ReflectResult{

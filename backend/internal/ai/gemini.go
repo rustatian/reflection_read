@@ -164,37 +164,67 @@ func usageFromError(err error) (Usage, bool) {
 	return ue.usage, ue.usage.hasBillableTokens()
 }
 
+type structuredJSONConfig struct {
+	model             string
+	inRate            int64
+	outRate           int64
+	maxOutputTokens   int32
+	thinkingConfig    *genai.ThinkingConfig
+	systemInstruction string
+	schema            *genai.Schema
+}
+
+func (g *GeminiClient) aiJSONConfig(systemInstruction string, schema *genai.Schema, maxOutputTokens int32) *structuredJSONConfig {
+	return &structuredJSONConfig{
+		model:             g.aiModel,
+		inRate:            defaultAIInputMicrosPerMillion,
+		outRate:           defaultAIOutputMicrosPerMillion,
+		maxOutputTokens:   maxOutputTokens,
+		thinkingConfig:    &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow},
+		systemInstruction: systemInstruction,
+		schema:            schema,
+	}
+}
+
+func (g *GeminiClient) skillJSONConfig(schema *genai.Schema) *structuredJSONConfig {
+	return &structuredJSONConfig{
+		model:           g.skillModel,
+		inRate:          defaultSkillInputMicrosPerMillion,
+		outRate:         defaultSkillOutputMicrosPerMillion,
+		maxOutputTokens: 256,
+		schema:          schema,
+	}
+}
+
 func (g *GeminiClient) generateStructuredJSON[T any](
 	ctx context.Context,
 	op string,
-	systemInstruction string,
 	prompt string,
-	schema *genai.Schema,
-	maxOutputTokens int32,
+	cfg *structuredJSONConfig,
 ) (T, Usage, error) {
 	var parsed T
 	genCfg := &genai.GenerateContentConfig{
-		MaxOutputTokens:  maxOutputTokens,
-		ThinkingConfig:   &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow},
+		MaxOutputTokens:  cfg.maxOutputTokens,
+		ThinkingConfig:   cfg.thinkingConfig,
 		ResponseMIMEType: "application/json",
-		ResponseSchema:   schema,
+		ResponseSchema:   cfg.schema,
 	}
-	if systemInstruction != "" {
+	if cfg.systemInstruction != "" {
 		genCfg.SystemInstruction = &genai.Content{
-			Parts: []*genai.Part{genai.NewPartFromText(systemInstruction)},
+			Parts: []*genai.Part{genai.NewPartFromText(cfg.systemInstruction)},
 		}
 	}
 
 	resp, err := g.client.Models.GenerateContent(
 		ctx,
-		g.aiModel,
+		cfg.model,
 		[]*genai.Content{genai.NewContentFromText(prompt, genai.RoleUser)},
 		genCfg,
 	)
 	if err != nil {
 		return parsed, Usage{}, fmt.Errorf("gemini %s: %w", op, err)
 	}
-	usage := usageFromResponse(g.aiModel, resp, defaultAIInputMicrosPerMillion, defaultAIOutputMicrosPerMillion)
+	usage := usageFromResponse(cfg.model, resp, cfg.inRate, cfg.outRate)
 	if err := json.Unmarshal([]byte(resp.Text()), &parsed); err != nil {
 		return parsed, usage, wrapUsageError(usage, fmt.Errorf("decode gemini %s output: %w", op, err))
 	}
@@ -256,16 +286,18 @@ func (g *GeminiClient) GenerateReflection(ctx context.Context, in *ReflectInput)
 	parsed, usage, err := g.generateStructuredJSON[structuredReflectionJSON](
 		ctx,
 		"generate reflection",
-		reflectionSystemInstruction(p.includeThemes),
 		p.prompt,
-		reflectionResponseSchema(in.SkipSuggestedActions, p.includeThemes, len(p.noteRefToID), maxReflectionThemes-p.preservedCount),
-		maxOutputTokens,
+		g.aiJSONConfig(
+			reflectionSystemInstruction(p.includeThemes),
+			reflectionResponseSchema(in.SkipSuggestedActions, p.includeThemes, len(p.noteRefToID), maxReflectionThemes-len(p.preserved)),
+			maxOutputTokens,
+		),
 	)
 	if err != nil {
 		return nil, err
 	}
 
-	res, err := normalizeReflectionResult(&parsed, in, p.noteRefToID, p.themeRefToExisting, p.answerRefToID, usage)
+	res, err := normalizeReflectionResult(&parsed, in, &p, usage)
 	if err != nil {
 		return nil, wrapUsageError(usage, err)
 	}
@@ -290,7 +322,7 @@ func (g *GeminiClient) GenerateInsight(ctx context.Context, in *InsightInput) (*
 		Required: []string{"key_insight"},
 	}
 
-	parsed, usage, err := g.generateStructuredJSON[structuredInsightJSON](ctx, "generate insight", "", prompt, schema, defaultAIMaxOutputTokens)
+	parsed, usage, err := g.generateStructuredJSON[structuredInsightJSON](ctx, "generate insight", prompt, g.aiJSONConfig("", schema, defaultAIMaxOutputTokens))
 	if err != nil {
 		return nil, err
 	}
@@ -321,38 +353,23 @@ func (g *GeminiClient) SuggestBookSkills(ctx context.Context, in *SkillsInput) (
 		fmt.Fprintf(&prompt, "\nSubjects: %s", strings.Join(in.Subjects, ", "))
 	}
 
-	genCfg := &genai.GenerateContentConfig{
-		MaxOutputTokens:  256,
-		ResponseMIMEType: "application/json",
-		ResponseSchema: &genai.Schema{
-			Type: genai.TypeObject,
-			Properties: map[string]*genai.Schema{
-				"skills": {
-					Type:        genai.TypeArray,
-					Description: "3 to 4 concise skill tags for the book.",
-					Items:       &genai.Schema{Type: genai.TypeString},
-					MinItems:    new(int64(minSuggestedSkillsCount)),
-					MaxItems:    new(int64(maxSuggestedSkillsCount)),
-				},
+	schema := &genai.Schema{
+		Type: genai.TypeObject,
+		Properties: map[string]*genai.Schema{
+			"skills": {
+				Type:        genai.TypeArray,
+				Description: "3 to 4 concise skill tags for the book.",
+				Items:       &genai.Schema{Type: genai.TypeString},
+				MinItems:    new(int64(minSuggestedSkillsCount)),
+				MaxItems:    new(int64(maxSuggestedSkillsCount)),
 			},
-			Required: []string{"skills"},
 		},
+		Required: []string{"skills"},
 	}
 
-	resp, err := g.client.Models.GenerateContent(
-		ctx,
-		g.skillModel,
-		[]*genai.Content{genai.NewContentFromText(prompt.String(), genai.RoleUser)},
-		genCfg,
-	)
+	parsed, usage, err := g.generateStructuredJSON[structuredSkillsJSON](ctx, "skills", prompt.String(), g.skillJSONConfig(schema))
 	if err != nil {
-		return nil, fmt.Errorf("gemini suggest skills: %w", err)
-	}
-
-	usage := usageFromResponse(g.skillModel, resp, defaultSkillInputMicrosPerMillion, defaultSkillOutputMicrosPerMillion)
-	var parsed structuredSkillsJSON
-	if err := json.Unmarshal([]byte(resp.Text()), &parsed); err != nil {
-		return nil, wrapUsageError(usage, fmt.Errorf("decode gemini skills output: %w", err))
+		return nil, err
 	}
 
 	skills := normalizeSkills(parsed.Skills)
@@ -384,35 +401,20 @@ func (g *GeminiClient) SummarizeNote(ctx context.Context, in *SummarizeNoteInput
 	}
 	fmt.Fprintf(&prompt, "\nNote:\n%s", in.Content)
 
-	genCfg := &genai.GenerateContentConfig{
-		MaxOutputTokens:  256,
-		ResponseMIMEType: "application/json",
-		ResponseSchema: &genai.Schema{
-			Type: genai.TypeObject,
-			Properties: map[string]*genai.Schema{
-				"summary": {
-					Type:        genai.TypeString,
-					Description: "One concise sentence summarizing the single main idea of the note in the same language.",
-				},
+	schema := &genai.Schema{
+		Type: genai.TypeObject,
+		Properties: map[string]*genai.Schema{
+			"summary": {
+				Type:        genai.TypeString,
+				Description: "One concise sentence summarizing the single main idea of the note in the same language.",
 			},
-			Required: []string{"summary"},
 		},
+		Required: []string{"summary"},
 	}
 
-	resp, err := g.client.Models.GenerateContent(
-		ctx,
-		g.skillModel,
-		[]*genai.Content{genai.NewContentFromText(prompt.String(), genai.RoleUser)},
-		genCfg,
-	)
+	parsed, usage, err := g.generateStructuredJSON[structuredNoteSummaryJSON](ctx, "note summary", prompt.String(), g.skillJSONConfig(schema))
 	if err != nil {
-		return nil, fmt.Errorf("gemini summarize note: %w", err)
-	}
-
-	usage := usageFromResponse(g.skillModel, resp, defaultSkillInputMicrosPerMillion, defaultSkillOutputMicrosPerMillion)
-	var parsed structuredNoteSummaryJSON
-	if err := json.Unmarshal([]byte(resp.Text()), &parsed); err != nil {
-		return nil, wrapUsageError(usage, fmt.Errorf("decode gemini note summary output: %w", err))
+		return nil, err
 	}
 
 	cleaned := normalizeNoteSummary(parsed.Summary)

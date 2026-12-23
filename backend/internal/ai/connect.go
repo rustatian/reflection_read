@@ -37,19 +37,28 @@ func RegisterConnectRoutes(
 	consentChecker me.ConsentChecker,
 	logger *slog.Logger,
 ) {
-	path, handler := reflectionreadv1connect.NewAiServiceHandler(
-		&connectHandler{svc: svc},
-		connect.WithInterceptors(
-			auth.NewAuthInterceptor(verifier),
-			me.NewAIConsentInterceptor(consentChecker, logger),
-		),
+	impl := &connectHandler{svc: svc}
+	interceptors := connect.WithInterceptors(
+		auth.NewAuthInterceptor(verifier),
+		me.NewAIConsentInterceptor(consentChecker, logger),
+	)
+	path, textHandler := reflectionreadv1connect.NewAiServiceHandler(
+		impl,
+		interceptors,
+		connect.WithReadMaxBytes(maxTextRPCMessageBytes),
+	)
+	_, transcribeHandler := reflectionreadv1connect.NewAiServiceHandler(
+		impl,
+		interceptors,
 		connect.WithReadMaxBytes(maxRPCMessageBytes),
 	)
 	mux.Handle(path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != reflectionreadv1connect.AiServiceTranscribeAudioProcedure {
-			r.Body = http.MaxBytesReader(w, r.Body, maxTextRPCMessageBytes)
+		if r.URL.Path == reflectionreadv1connect.AiServiceTranscribeAudioProcedure {
+			transcribeHandler.ServeHTTP(w, r)
+			return
 		}
-		handler.ServeHTTP(w, r)
+		r.Body = http.MaxBytesReader(w, r.Body, maxTextRPCMessageBytes)
+		textHandler.ServeHTTP(w, r)
 	}))
 }
 

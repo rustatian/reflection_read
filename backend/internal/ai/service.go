@@ -12,6 +12,7 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rustatian/reflection_read/backend/internal/auth"
@@ -184,12 +185,12 @@ func (s *Service) runStateless[T any](
 	defaultModel string,
 	audioSeconds int32,
 	timeout time.Duration,
-	reserve func(now time.Time) (uuid.UUID, error),
+	reserve func(now time.Time) (uuid.UUID, time.Time, error),
 	call func(context.Context) (T, Usage, error),
 ) (T, error) {
 	var zero T
 	now := s.now().UTC()
-	reservationID, err := reserve(now)
+	reservationID, usageAt, err := reserve(now)
 	if err != nil {
 		return zero, err
 	}
@@ -205,17 +206,18 @@ func (s *Service) runStateless[T any](
 
 	res, usage, err := call(callCtx)
 	if err != nil {
-		if errUsage, ok := usageFromError(err); ok {
-			s.finalizeOrRecordUsage(ctx, userID, reservationID, operation, defaultModel, audioSeconds, errUsage, now)
-		} else if reservationID != uuid.Nil() {
-			s.releaseQuotaReservation(ctx, userID, reservationID, operation)
+		errUsage, billable := usageFromError(err)
+		if !billable {
+			return zero, err
 		}
-		settled = true
-		return zero, err
+		usage = errUsage
 	}
 
-	s.finalizeOrRecordUsage(ctx, userID, reservationID, operation, defaultModel, audioSeconds, usage, now)
+	s.finalizeOrRecordUsage(ctx, userID, reservationID, operation, defaultModel, audioSeconds, usage, usageAt)
 	settled = true
+	if err != nil {
+		return zero, err
+	}
 	return res, nil
 }
 
@@ -235,7 +237,7 @@ func (s *Service) TranscribeAudio(ctx context.Context, userID uuid.UUID, in *Tra
 		DefaultAIModel,
 		validated.DurationSeconds,
 		transcribeCallTimeout,
-		func(now time.Time) (uuid.UUID, error) {
+		func(now time.Time) (uuid.UUID, time.Time, error) {
 			return s.reserveVoiceQuotaAndDailyCost(ctx, userID, validated.DurationSeconds, now, transcribeCallTimeout+reservationLeaseBuffer)
 		},
 		func(callCtx context.Context) (*TranscribeResult, Usage, error) {
@@ -264,7 +266,7 @@ func (s *Service) GenerateReflection(ctx context.Context, userID uuid.UUID, in *
 		DefaultAIModel,
 		0,
 		generateCallTimeout,
-		func(now time.Time) (uuid.UUID, error) {
+		func(now time.Time) (uuid.UUID, time.Time, error) {
 			return s.reserveOperationCountQuotaAndDailyCost(ctx, userID, now, "reflect", s.quotaLimits.FreeReflections, s.quotaLimits.ProReflections, generateCallTimeout+reservationLeaseBuffer, "monthly reflection quota reached")
 		},
 		func(callCtx context.Context) (*ReflectResult, Usage, error) {
@@ -293,7 +295,7 @@ func (s *Service) GenerateInsight(ctx context.Context, userID uuid.UUID, in *Ins
 		DefaultAIModel,
 		0,
 		generateCallTimeout,
-		func(now time.Time) (uuid.UUID, error) {
+		func(now time.Time) (uuid.UUID, time.Time, error) {
 			return s.reserveOperationCountQuotaAndDailyCost(ctx, userID, now, "insight", s.quotaLimits.FreeInsights, s.quotaLimits.ProInsights, generateCallTimeout+reservationLeaseBuffer, "monthly insight quota reached")
 		},
 		func(callCtx context.Context) (*InsightResult, Usage, error) {
@@ -322,8 +324,8 @@ func (s *Service) SuggestBookSkills(ctx context.Context, userID uuid.UUID, in *S
 		DefaultSkillModel,
 		0,
 		skillSuggestTimeout,
-		func(now time.Time) (uuid.UUID, error) {
-			return uuid.Nil(), s.checkDailyCostOnly(ctx, now)
+		func(now time.Time) (uuid.UUID, time.Time, error) {
+			return uuid.Nil(), now, s.checkDailyCostOnly(ctx, now)
 		},
 		func(callCtx context.Context) (*SkillsResult, Usage, error) {
 			res, err := s.provider.SuggestBookSkills(callCtx, validated)
@@ -351,7 +353,7 @@ func (s *Service) SummarizeNote(ctx context.Context, userID uuid.UUID, in *Summa
 		DefaultSkillModel,
 		0,
 		noteSummaryTimeout,
-		func(now time.Time) (uuid.UUID, error) {
+		func(now time.Time) (uuid.UUID, time.Time, error) {
 			return s.reserveOperationCountQuotaAndDailyCost(ctx, userID, now, "summarize_note", s.quotaLimits.FreeNoteSummaries, s.quotaLimits.ProNoteSummaries, noteSummaryTimeout+reservationLeaseBuffer, "monthly note summary quota reached")
 		},
 		func(callCtx context.Context) (*SummarizeNoteResult, Usage, error) {
@@ -364,6 +366,72 @@ func (s *Service) SummarizeNote(ctx context.Context, userID uuid.UUID, in *Summa
 	)
 }
 
+const (
+	reserveVoiceQuotaSQL = `
+		WITH expired AS (
+			DELETE FROM usage_reservations
+			WHERE user_id = $1 AND operation = $2 AND expires_at <= $3
+		),
+		usage AS (
+			SELECT
+				COALESCE((
+					SELECT SUM(audio_seconds)
+					FROM usage_ledger
+					WHERE user_id = $1 AND operation = $2 AND created_at >= $4 AND created_at < $5
+				), 0) +
+				COALESCE((
+					SELECT SUM(audio_seconds)
+					FROM usage_reservations
+					WHERE user_id = $1 AND operation = $2 AND created_at >= $4 AND created_at < $5 AND expires_at > $3
+				), 0) AS used
+		)
+		INSERT INTO usage_reservations (id, user_id, operation, audio_seconds, expires_at, created_at)
+		SELECT $6, $1, $2, $7::integer, $8, $3
+		FROM usage
+		WHERE usage.used + $7::integer <= $9::bigint
+		RETURNING id::text`
+
+	reserveCountQuotaSQL = `
+		WITH expired AS (
+			DELETE FROM usage_reservations
+			WHERE user_id = $1 AND operation = $2 AND expires_at <= $3
+		),
+		usage AS (
+			SELECT
+				(
+					SELECT COUNT(*)
+					FROM usage_ledger
+					WHERE user_id = $1 AND operation = $2 AND created_at >= $4 AND created_at < $5
+				) +
+				(
+					SELECT COUNT(*)
+					FROM usage_reservations
+					WHERE user_id = $1 AND operation = $2 AND created_at >= $4 AND created_at < $5 AND expires_at > $3
+				) AS used
+		)
+		INSERT INTO usage_reservations (id, user_id, operation, audio_seconds, expires_at, created_at)
+		SELECT $6, $1, $2, 0, $7, $3
+		FROM usage
+		WHERE usage.used < $8::bigint
+		RETURNING id::text`
+
+	finalizeUsageSQL = `
+		WITH released AS (
+			DELETE FROM usage_reservations
+			WHERE user_id = $1 AND id = $2
+		)
+		INSERT INTO usage_ledger (
+			id, user_id, idempotency_key, operation, model, audio_seconds, input_tokens, output_tokens, cost_micros, created_at
+		) VALUES ($2, $1, $3, $4, $5, $6, $7, $8, $9, $10)
+		ON CONFLICT (user_id, idempotency_key) DO NOTHING`
+
+	recordUsageSQL = `
+		INSERT INTO usage_ledger (
+			id, user_id, idempotency_key, operation, model, audio_seconds, input_tokens, output_tokens, cost_micros, created_at
+		) VALUES ($2, $1, $3, $4, $5, $6, $7, $8, $9, $10)
+		ON CONFLICT (user_id, idempotency_key) DO NOTHING`
+)
+
 func (s *Service) reserveMonthlyQuotaAndDailyCost(
 	ctx context.Context,
 	userID uuid.UUID,
@@ -372,26 +440,17 @@ func (s *Service) reserveMonthlyQuotaAndDailyCost(
 	audioSeconds int32,
 	freeLimit, proLimit int,
 	leaseDuration time.Duration,
-	checkUsage func(tx pgx.Tx, limit int, monthStart, monthEnd time.Time) error,
-) (uuid.UUID, error) {
+	exceededMsg string,
+) (uuid.UUID, time.Time, error) {
 	if s.pool == nil {
-		return uuid.Nil(), nil
+		return uuid.Nil(), now, nil
 	}
 	reservationID := uuid.NewV7()
+	leaseNow := now
 	err := db.WithTenantTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
-		// Check the global daily circuit breaker before taking the per-tenant advisory lock.
+		// Check the global daily circuit breaker and entitlement before taking the per-operation advisory lock.
 		if err := db.CheckDailyAICostLimit(ctx, tx, now, s.dailyAICostLimitMicros); err != nil {
 			return err
-		}
-		// Use a dedicated advisory lock namespace so AI quota reservations do not contend with sync pushes.
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('tenant_ai_quota:' || $1, 0))", userID.String()); err != nil {
-			return fmt.Errorf("lock tenant ai quota: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `
-			DELETE FROM usage_reservations
-			WHERE user_id = $1 AND operation = $2 AND expires_at <= $3
-		`, userID.String(), operation, now); err != nil {
-			return fmt.Errorf("reclaim expired %s reservations: %w", operation, err)
 		}
 		isPro, err := auth.HasActiveProTx(ctx, tx, userID, now)
 		if err != nil {
@@ -401,78 +460,44 @@ func (s *Service) reserveMonthlyQuotaAndDailyCost(
 		if isPro {
 			limit = proLimit
 		}
-		monthStart, monthEnd := utcMonthWindow(now)
-		if err := checkUsage(tx, limit, monthStart, monthEnd); err != nil {
-			return err
+		// Scope the advisory lock to (user_id, operation) so unrelated AI operations do not block each other.
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('tenant_ai_quota:' || $1 || ':' || $2, 0))", userID.String(), operation); err != nil {
+			return fmt.Errorf("lock tenant ai quota: %w", err)
 		}
-		_, err = tx.Exec(ctx, `
-			INSERT INTO usage_reservations (
-				id, user_id, operation, audio_seconds, expires_at, created_at
-			) VALUES ($1, $2, $3, $4, $5, $6)
-		`, reservationID.String(), userID.String(), operation, max(0, audioSeconds), now.Add(leaseDuration), now)
+		leaseNow = s.now().UTC()
+		monthStart, monthEnd := utcMonthWindow(leaseNow)
+		expiresAt := leaseNow.Add(leaseDuration)
+
+		var insertedID string
+		if audioSeconds > 0 {
+			err = tx.QueryRow(ctx, reserveVoiceQuotaSQL,
+				userID.String(), operation, leaseNow, monthStart, monthEnd, reservationID.String(), audioSeconds, expiresAt, int64(limit)*60,
+			).Scan(&insertedID)
+		} else {
+			err = tx.QueryRow(ctx, reserveCountQuotaSQL,
+				userID.String(), operation, leaseNow, monthStart, monthEnd, reservationID.String(), expiresAt, int64(limit),
+			).Scan(&insertedID)
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: %s", ErrQuotaExceeded, exceededMsg)
+		}
 		if err != nil {
 			return fmt.Errorf("reserve %s quota: %w", operation, err)
 		}
 		return nil
 	})
 	if err != nil {
-		return uuid.Nil(), err
+		return uuid.Nil(), time.Time{}, err
 	}
-	return reservationID, nil
+	return reservationID, leaseNow, nil
 }
 
-func (s *Service) reserveVoiceQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, requestedSec int32, now time.Time, leaseDuration time.Duration) (uuid.UUID, error) {
-	return s.reserveMonthlyQuotaAndDailyCost(ctx, userID, now, "transcribe", requestedSec, s.quotaLimits.FreeVoiceMinutes, s.quotaLimits.ProVoiceMinutes, leaseDuration,
-		func(tx pgx.Tx, limitMinutes int, monthStart, monthEnd time.Time) error {
-			var usedSec int64
-			if err := tx.QueryRow(ctx, `
-				SELECT
-					COALESCE((
-						SELECT SUM(audio_seconds)
-						FROM usage_ledger
-						WHERE user_id = $1 AND operation = 'transcribe' AND created_at >= $2 AND created_at < $3
-					), 0) +
-					COALESCE((
-						SELECT SUM(audio_seconds)
-						FROM usage_reservations
-						WHERE user_id = $1 AND operation = 'transcribe' AND created_at >= $2 AND created_at < $3 AND expires_at > $4
-					), 0)
-			`, userID.String(), monthStart, monthEnd, now).Scan(&usedSec); err != nil {
-				return fmt.Errorf("sum monthly voice usage: %w", err)
-			}
-			if usedSec+int64(requestedSec) > int64(limitMinutes)*60 {
-				return fmt.Errorf("%w: monthly voice transcription quota reached", ErrQuotaExceeded)
-			}
-			return nil
-		},
-	)
+func (s *Service) reserveVoiceQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, requestedSec int32, now time.Time, leaseDuration time.Duration) (uuid.UUID, time.Time, error) {
+	return s.reserveMonthlyQuotaAndDailyCost(ctx, userID, now, "transcribe", requestedSec, s.quotaLimits.FreeVoiceMinutes, s.quotaLimits.ProVoiceMinutes, leaseDuration, "monthly voice transcription quota reached")
 }
 
-func (s *Service) reserveOperationCountQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, now time.Time, operation string, freeLimit, proLimit int, leaseDuration time.Duration, exceededMsg string) (uuid.UUID, error) {
-	return s.reserveMonthlyQuotaAndDailyCost(ctx, userID, now, operation, 0, freeLimit, proLimit, leaseDuration,
-		func(tx pgx.Tx, limit int, monthStart, monthEnd time.Time) error {
-			var usedCount int64
-			if err := tx.QueryRow(ctx, `
-				SELECT
-					(
-						SELECT COUNT(*)
-						FROM usage_ledger
-						WHERE user_id = $1 AND operation = $2 AND created_at >= $3 AND created_at < $4
-					) +
-					(
-						SELECT COUNT(*)
-						FROM usage_reservations
-						WHERE user_id = $1 AND operation = $2 AND created_at >= $3 AND created_at < $4 AND expires_at > $5
-					)
-			`, userID.String(), operation, monthStart, monthEnd, now).Scan(&usedCount); err != nil {
-				return fmt.Errorf("count monthly %s usage: %w", operation, err)
-			}
-			if usedCount >= int64(limit) {
-				return fmt.Errorf("%w: %s", ErrQuotaExceeded, exceededMsg)
-			}
-			return nil
-		},
-	)
+func (s *Service) reserveOperationCountQuotaAndDailyCost(ctx context.Context, userID uuid.UUID, now time.Time, operation string, freeLimit, proLimit int, leaseDuration time.Duration, exceededMsg string) (uuid.UUID, time.Time, error) {
+	return s.reserveMonthlyQuotaAndDailyCost(ctx, userID, now, operation, 0, freeLimit, proLimit, leaseDuration, exceededMsg)
 }
 
 func (s *Service) checkDailyCostOnly(ctx context.Context, now time.Time) error {
@@ -486,11 +511,13 @@ func (s *Service) finalizeOrRecordUsage(ctx context.Context, userID, reservation
 	if s.pool == nil {
 		return
 	}
-	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
+	baseCtx := context.WithoutCancel(ctx)
 	model := cmp.Or(usage.Model, defaultModel, DefaultAIModel)
+	query := recordUsageSQL
 	ledgerID := reservationID
-	if ledgerID == uuid.Nil() {
+	if ledgerID != uuid.Nil() {
+		query = finalizeUsageSQL
+	} else {
 		ledgerID = uuid.NewV7()
 	}
 	inTok := max(0, usage.InputTokens)
@@ -501,35 +528,49 @@ func (s *Service) finalizeOrRecordUsage(ctx context.Context, userID, reservation
 	var err error
 	for attempt := range 2 {
 		if attempt > 0 {
-			time.Sleep(100 * time.Millisecond)
-		}
-		err = db.WithTenantTx(recordCtx, s.pool, userID, func(tx pgx.Tx) error {
-			if reservationID != uuid.Nil() {
-				if _, delErr := tx.Exec(recordCtx, `
-					DELETE FROM usage_reservations WHERE user_id = $1 AND id = $2
-				`, userID.String(), reservationID.String()); delErr != nil {
-					return delErr
-				}
+			timer := time.NewTimer(100 * time.Millisecond)
+			select {
+			case <-timer.C:
+			case <-baseCtx.Done():
+				timer.Stop()
 			}
-			_, insErr := tx.Exec(recordCtx, `
-				INSERT INTO usage_ledger (
-					id, user_id, idempotency_key, operation, model, audio_seconds, input_tokens, output_tokens, cost_micros, created_at
-				) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-				ON CONFLICT (user_id, idempotency_key) DO NOTHING
-			`, ledgerID.String(), userID.String(), ledgerID.String(), operation, model, sec, inTok, outTok, cost, now)
+		}
+		attemptCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
+		err = db.WithTenantTx(attemptCtx, s.pool, userID, func(tx pgx.Tx) error {
+			// Pass id (UUID) and idempotency_key (TEXT) as separate parameters to avoid PostgreSQL type conflicts.
+			_, insErr := tx.Exec(attemptCtx, query,
+				userID.String(), ledgerID.String(), ledgerID.String(), operation, model, sec, inTok, outTok, cost, now,
+			)
 			return insErr
 		})
+		cancel()
 		if err == nil {
 			return
 		}
+		if !isRetryableUsageWriteError(err) {
+			break
+		}
 	}
-	s.logger.ErrorContext(recordCtx, "record stateless ai usage failed",
+	s.logger.ErrorContext(baseCtx, "record stateless ai usage failed",
 		slog.String("operation", operation),
 		slog.Int("input_tokens", int(inTok)),
 		slog.Int("output_tokens", int(outTok)),
 		slog.Int64("cost_micros", cost),
 		slog.String("error", err.Error()),
 	)
+}
+
+func isRetryableUsageWriteError(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && len(pgErr.Code) >= 2 {
+		switch pgErr.Code[:2] {
+		case "22", "23", "42":
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Service) releaseQuotaReservation(ctx context.Context, userID, reservationID uuid.UUID, operation string) {

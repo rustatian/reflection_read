@@ -91,7 +91,7 @@ func (s *Service) AskBookNotes(ctx context.Context, userID uuid.UUID, in *AskBoo
 		DefaultAIModel,
 		0,
 		noteChatTimeout,
-		func(now time.Time) (uuid.UUID, error) {
+		func(now time.Time) (uuid.UUID, time.Time, error) {
 			return s.reserveOperationCountQuotaAndDailyCost(ctx, userID, now, "ask_notes", s.quotaLimits.FreeNoteQuestions, s.quotaLimits.ProNoteQuestions, noteChatTimeout+reservationLeaseBuffer, "monthly note chat quota reached")
 		},
 		func(callCtx context.Context) (*AskBookNotesResult, Usage, error) {
@@ -110,10 +110,8 @@ func (g *GeminiClient) AskBookNotes(ctx context.Context, in *AskBookNotesInput) 
 	parsed, usage, err := g.generateStructuredJSON[structuredAskNotesJSON](
 		ctx,
 		"ask book notes",
-		askBookNotesSystemInstruction(),
 		prompt,
-		askBookNotesResponseSchema(),
-		defaultAIMaxOutputTokens,
+		g.aiJSONConfig(askBookNotesSystemInstruction(), askBookNotesResponseSchema(), defaultAIMaxOutputTokens),
 	)
 	if err != nil {
 		return nil, err

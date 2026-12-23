@@ -83,49 +83,22 @@ func DefaultQuotaLimits() QuotaLimits {
 
 // Normalize replaces any non-positive limit with its default value.
 func (q QuotaLimits) Normalize() QuotaLimits {
-	if q.FreeVoiceMinutes <= 0 {
-		q.FreeVoiceMinutes = freeVoiceMinutesLimit
+	return QuotaLimits{
+		FreeVoiceMinutes:     cmp.Or(max(q.FreeVoiceMinutes, 0), freeVoiceMinutesLimit),
+		ProVoiceMinutes:      cmp.Or(max(q.ProVoiceMinutes, 0), proVoiceMinutesLimit),
+		FreeReflections:      cmp.Or(max(q.FreeReflections, 0), freeReflectionsLimit),
+		ProReflections:       cmp.Or(max(q.ProReflections, 0), proReflectionsLimit),
+		FreeInsights:         cmp.Or(max(q.FreeInsights, 0), freeInsightsLimit),
+		ProInsights:          cmp.Or(max(q.ProInsights, 0), proInsightsLimit),
+		FreeNoteSummaries:    cmp.Or(max(q.FreeNoteSummaries, 0), freeNoteSummariesLimit),
+		ProNoteSummaries:     cmp.Or(max(q.ProNoteSummaries, 0), proNoteSummariesLimit),
+		FreeNoteQuestions:    cmp.Or(max(q.FreeNoteQuestions, 0), freeNoteQuestionsLimit),
+		ProNoteQuestions:     cmp.Or(max(q.ProNoteQuestions, 0), proNoteQuestionsLimit),
+		FreeReflectQuestions: cmp.Or(max(q.FreeReflectQuestions, 0), freeReflectQuestionsLimit),
+		ProReflectQuestions:  cmp.Or(max(q.ProReflectQuestions, 0), proReflectQuestionsLimit),
+		FreeActionOptions:    cmp.Or(max(q.FreeActionOptions, 0), freeActionOptionsLimit),
+		ProActionOptions:     cmp.Or(max(q.ProActionOptions, 0), proActionOptionsLimit),
 	}
-	if q.ProVoiceMinutes <= 0 {
-		q.ProVoiceMinutes = proVoiceMinutesLimit
-	}
-	if q.FreeReflections <= 0 {
-		q.FreeReflections = freeReflectionsLimit
-	}
-	if q.ProReflections <= 0 {
-		q.ProReflections = proReflectionsLimit
-	}
-	if q.FreeInsights <= 0 {
-		q.FreeInsights = freeInsightsLimit
-	}
-	if q.ProInsights <= 0 {
-		q.ProInsights = proInsightsLimit
-	}
-	if q.FreeNoteSummaries <= 0 {
-		q.FreeNoteSummaries = freeNoteSummariesLimit
-	}
-	if q.ProNoteSummaries <= 0 {
-		q.ProNoteSummaries = proNoteSummariesLimit
-	}
-	if q.FreeNoteQuestions <= 0 {
-		q.FreeNoteQuestions = freeNoteQuestionsLimit
-	}
-	if q.ProNoteQuestions <= 0 {
-		q.ProNoteQuestions = proNoteQuestionsLimit
-	}
-	if q.FreeReflectQuestions <= 0 {
-		q.FreeReflectQuestions = freeReflectQuestionsLimit
-	}
-	if q.ProReflectQuestions <= 0 {
-		q.ProReflectQuestions = proReflectQuestionsLimit
-	}
-	if q.FreeActionOptions <= 0 {
-		q.FreeActionOptions = freeActionOptionsLimit
-	}
-	if q.ProActionOptions <= 0 {
-		q.ProActionOptions = proActionOptionsLimit
-	}
-	return q
 }
 
 // HasActiveProEntitlement reports whether an entitlement unlocks Pro caps and E2EE sync writes at now.
