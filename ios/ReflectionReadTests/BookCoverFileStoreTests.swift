@@ -1474,39 +1474,51 @@ struct BookCoverFileStoreTests {
         #expect(outcomeKind(activeWipeOutcome) == .aborted)
 
         // Completed wipe or local invalidation during a failing local decode skips remote fallback.
-        let expectedLocalPath = URL(fileURLWithPath: localPath).standardized.path
-        let localKey = "local:\(expectedLocalPath)"
-        let cases: [(prefix: String, invalidate: @Sendable (CoverImageMemoryCache) -> Void)] = [
-            ("local-fail-wipe", { simulateWipe($0) }),
-            ("local-fail-invalidate", { $0.removeImages(forSourceKey: localKey) }),
+        let cases: [(prefix: String, invalidate: @Sendable (CoverImageMemoryCache, String) -> Void)] = [
+            ("local-fail-wipe", { cache, _ in simulateWipe(cache) }),
+            ("local-fail-invalidate", { cache, key in cache.removeImages(forSourceKey: key) }),
         ]
         for testCase in cases {
+            let caseTempDir = makeTempDirectory()
+            defer { try? FileManager.default.removeItem(at: caseTempDir) }
+            let caseLocalPath = caseTempDir.appending(path: "Covers/failing-decode.jpg").path
+            let caseExpectedLocalPath = URL(fileURLWithPath: caseLocalPath).standardized.path
+            let caseLocalKey = "local:\(caseExpectedLocalPath)"
             try await withStubRemoteCover(prefix: testCase.prefix, data: jpegData) { remoteURL, requestCount in
                 let memoryCache = CoverImageMemoryCache()
                 let decodedPaths = Mutex<[String]>([])
                 let store = BookCoverFileStore(
-                    baseDirectory: tempDir,
+                    baseDirectory: caseTempDir,
                     urlSession: makeStubSession(),
                     memoryCache: memoryCache,
                     decodeThumbnailAtURL: { url, _ in
                         let standardizedPath = url.standardized.path
                         decodedPaths.withLock { $0.append(standardizedPath) }
-                        if standardizedPath == expectedLocalPath {
-                            testCase.invalidate(memoryCache)
+                        if standardizedPath == caseExpectedLocalPath {
+                            testCase.invalidate(memoryCache, caseLocalKey)
                         }
                         return nil
                     }
                 )
                 let outcome = await store.loadOrFetchCoverAssetOutcome(
-                    localPath: localPath,
+                    localPath: caseLocalPath,
                     remoteURL: remoteURL,
                     maxPixelSize: 162
                 )
                 #expect(outcomeKind(outcome) == .aborted, "Expected aborted for \(testCase.prefix)")
-                #expect(decodedPaths.withLock { $0 } == [expectedLocalPath])
-                #expect(requestCount() == 0)
-                #expect(store.cachedCoverAsset(localPath: localPath, remoteURL: remoteURL, maxPixelSize: 162) == nil)
-                #expect(FileManager.default.fileExists(atPath: tempDir.appending(path: "CoverCache").path) == false)
+                #expect(
+                    decodedPaths.withLock { $0 } == [caseExpectedLocalPath],
+                    "Expected only the local decode path for \(testCase.prefix)"
+                )
+                #expect(requestCount() == 0, "Expected zero remote requests for \(testCase.prefix)")
+                #expect(
+                    store.cachedCoverAsset(localPath: caseLocalPath, remoteURL: remoteURL, maxPixelSize: 162) == nil,
+                    "Expected empty memory cache for \(testCase.prefix)"
+                )
+                #expect(
+                    FileManager.default.fileExists(atPath: caseTempDir.appending(path: "CoverCache").path) == false,
+                    "Expected no CoverCache directory for \(testCase.prefix)"
+                )
             }
         }
     }
