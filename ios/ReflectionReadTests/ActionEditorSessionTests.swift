@@ -102,26 +102,6 @@ struct ActionEditorSessionTests {
         )
     }
 
-    private func waitUntilDictationIdle(_ dictation: VoiceDictationController) async throws {
-        while dictation.state == .transcribing {
-            try Task.checkCancellation()
-            let (stream, continuation) = AsyncStream<Void>.makeStream()
-            await withTaskCancellationHandler {
-                withObservationTracking {
-                    _ = dictation.state
-                } onChange: {
-                    continuation.finish()
-                }
-                if dictation.state != .transcribing || Task.isCancelled {
-                    continuation.finish()
-                }
-                for await _ in stream { break }
-            } onCancel: {
-                continuation.finish()
-            }
-        }
-    }
-
     @Test
     func createsEditsAndRetainsDraftOnReadOnlyStoreFailure() async throws {
         let tempDir = try makeTempDirectory("action-save")
@@ -332,5 +312,213 @@ struct ActionEditorSessionTests {
         try await waitUntilDictationIdle(deallocDictation)
         #expect(await aiClient.transcribeCalls == 0)
         #expect(FileManager.default.fileExists(atPath: deallocFile.path) == false)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func discardPromptsDictationCancelTranscriptRaceAndHandleDisappear() async throws {
+        let tempDir = try makeTempDirectory("action-discard")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (defaults, suiteName) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let aiClient = ActionEditorStubAiClient()
+        let speech = SuspendingOnDeviceSpeech()
+        defer { speech.release() }
+        let recorder = StubVoiceDictationRecorder()
+        let dictation = VoiceDictationController(recorder: recorder)
+        let coordinator = makeCoordinator(
+            container: container,
+            aiClient: aiClient,
+            tempDir: tempDir,
+            defaults: defaults,
+            speechTranscriber: speech
+        )
+        let session = makeSession(dir: tempDir, syncCoordinator: coordinator, dictation: dictation)
+
+        // Clean close succeeds immediately without confirmation dialog.
+        #expect(session.requestAction(.close) == true)
+        #expect(session.pendingDiscardAction == nil)
+        #expect(session.requestAction(.cancelDictation) == false)
+        #expect(session.pendingDiscardAction == nil)
+
+        // Modified text triggers close discard prompt.
+        session.text = "Draft action"
+        #expect(session.requestAction(.close) == false)
+        #expect(session.pendingDiscardAction == .close)
+        #expect(session.confirmPendingDiscard(.close) == true)
+        #expect(session.pendingDiscardAction == nil)
+
+        // Active recording disables Save, prompts cancelDictation, deletes file, and keeps typed text.
+        let recFile = tempDir.appending(path: "ae-cancel-rec.m4a")
+        try Data("aac".utf8).write(to: recFile)
+        recorder.stopResult = CompletedVoiceRecording(
+            noteID: "ae-cancel-rec", fileURL: recFile, durationSec: 2, sizeBytes: 3, waveformPeaks: [0.3],
+            createdAt: .now
+        )
+        await session.startVoiceDictation(preferOnDevice: true, hasAIConsent: true, isReadOnly: false)
+        try #require(dictation.state == .recording)
+        #expect(session.hasUnsavedWork == true)
+        #expect(session.canSave(isReadOnly: false) == false)
+        #expect(session.requestAction(.cancelDictation) == false)
+        #expect(session.pendingDiscardAction == .cancelDictation)
+        #expect(session.confirmPendingDiscard(.cancelDictation) == false)
+        #expect(dictation.state == .idle)
+        #expect(session.text == "Draft action")
+        #expect(session.inlineError == nil)
+
+        // Cancelling during transcription and confirming after transcript arrives discards transcript.
+        await session.startVoiceDictation(preferOnDevice: true, hasAIConsent: true, isReadOnly: false)
+        try #require(dictation.state == .recording)
+        session.stopVoiceDictation(isReadOnly: false)
+        #expect(dictation.state == .transcribing)
+        #expect(session.canSave(isReadOnly: false) == false)
+        #expect(session.requestAction(.cancelDictation) == false)
+        #expect(session.pendingDiscardAction == .cancelDictation)
+        session.handleDictationResult(.success("spoken discard"))
+        #expect(session.confirmPendingDiscard(.cancelDictation) == false)
+        #expect(session.text == "Draft action")
+        #expect(dictation.state == .idle)
+        #expect(FileManager.default.fileExists(atPath: recFile.path) == false)
+
+        // Dismissing cancel dialog with Keep recording preserves finished transcript.
+        let keepFile = tempDir.appending(path: "ae-keep-rec.m4a")
+        try Data("aac".utf8).write(to: keepFile)
+        recorder.stopResult = CompletedVoiceRecording(
+            noteID: "ae-keep-rec", fileURL: keepFile, durationSec: 2, sizeBytes: 3, waveformPeaks: [0.3],
+            createdAt: .now
+        )
+        await session.startVoiceDictation(preferOnDevice: true, hasAIConsent: true, isReadOnly: false)
+        try #require(dictation.state == .recording)
+        session.stopVoiceDictation(isReadOnly: false)
+        #expect(session.requestAction(.cancelDictation) == false)
+        session.handleDictationResult(.success("spoken keep"))
+        session.cancelPendingDiscard()
+        #expect(session.pendingDiscardAction == nil)
+        #expect(session.text == "Draft action spoken keep")
+        dictation.cancel()
+
+        // handleDisappear cancels active transcription and deletes temp audio file.
+        let disappearSpeech = SuspendingOnDeviceSpeech()
+        defer { disappearSpeech.release() }
+        let disappearRecorder = StubVoiceDictationRecorder()
+        let disappearDictation = VoiceDictationController(recorder: disappearRecorder)
+        let disappearCoordinator = makeCoordinator(
+            container: container,
+            aiClient: aiClient,
+            tempDir: tempDir,
+            defaults: defaults,
+            speechTranscriber: disappearSpeech
+        )
+        let disappearSession = makeSession(
+            dir: tempDir,
+            syncCoordinator: disappearCoordinator,
+            dictation: disappearDictation
+        )
+        let disappearFile = tempDir.appending(path: "ae-disappear.m4a")
+        try Data("aac".utf8).write(to: disappearFile)
+        disappearRecorder.stopResult = CompletedVoiceRecording(
+            noteID: "ae-disappear", fileURL: disappearFile, durationSec: 2, sizeBytes: 3, waveformPeaks: [0.3],
+            createdAt: .now
+        )
+        await disappearSession.startVoiceDictation(preferOnDevice: true, hasAIConsent: true, isReadOnly: false)
+        try #require(disappearDictation.state == .recording)
+        disappearSession.stopVoiceDictation(isReadOnly: false)
+        await disappearSpeech.waitUntilStarted()
+        disappearSession.handleDisappear()
+        #expect(disappearDictation.state == .idle)
+        #expect(FileManager.default.fileExists(atPath: disappearFile.path) == false)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func guardsQuotaFollowUpReadOnlyLiveAccessAndNilCoordinator() async throws {
+        let tempDir = try makeTempDirectory("action-guards")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (defaults, suiteName) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var upgradeMessage: String?
+        let nilSession = makeSession(dir: tempDir, syncCoordinator: nil, onUpgrade: { upgradeMessage = $0 })
+
+        // Quota failure routes to upgradeToPro follow-up after discard confirmation.
+        nilSession.text = "Keep draft"
+        nilSession.handleDictationResult(
+            .failure(.api(.resourceExhausted("monthly ai quota exceeded: monthly transcription quota reached")))
+        )
+        let expectedQuotaMessage = AppErrorMapper.message(
+            for: APIError.resourceExhausted("monthly ai quota exceeded: monthly transcription quota reached"),
+            context: .transcribeVoice
+        )
+        #expect(nilSession.inlineError?.followUp == .upgradeToPro(expectedQuotaMessage))
+        #expect(nilSession.requestAction(.followUp(.upgradeToPro(expectedQuotaMessage))) == false)
+        #expect(nilSession.confirmPendingDiscard(.followUp(.upgradeToPro(expectedQuotaMessage))) == false)
+        #expect(upgradeMessage == expectedQuotaMessage)
+
+        // Missing-consent cloud start sets requestAIConsent follow-up.
+        await nilSession.startVoiceDictation(preferOnDevice: false, hasAIConsent: false, isReadOnly: false)
+        #expect(nilSession.inlineError?.followUp == .requestAIConsent)
+
+        // Nil coordinator surfaces unavailable errors for dictation and save.
+        await nilSession.startVoiceDictation(preferOnDevice: false, hasAIConsent: true, isReadOnly: false)
+        #expect(
+            nilSession.inlineError?.message == "Transcription is unavailable right now. Type your action instead."
+        )
+        #expect(await nilSession.save(isReadOnly: false) == false)
+        #expect(
+            nilSession.inlineError?.message
+                == AppErrorMapper.message(for: APIError.unavailable("Sync unavailable."), context: .saveAction)
+        )
+
+        // Read-only guards block dictation, stop, and save, including live updateAccessState.
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let aiClient = ActionEditorStubAiClient()
+        let speech = SuspendingOnDeviceSpeech()
+        defer { speech.release() }
+        let recorder = StubVoiceDictationRecorder()
+        let dictation = VoiceDictationController(recorder: recorder)
+        let coordinator = makeCoordinator(
+            container: container,
+            aiClient: aiClient,
+            tempDir: tempDir,
+            defaults: defaults,
+            speechTranscriber: speech
+        )
+        let roSession = makeSession(dir: tempDir, syncCoordinator: coordinator, dictation: dictation)
+        roSession.text = "Blocked draft"
+        await roSession.startVoiceDictation(preferOnDevice: false, hasAIConsent: true, isReadOnly: true)
+        #expect(dictation.state == .idle)
+        #expect(await roSession.save(isReadOnly: true) == false)
+
+        // Live access state is respected by 1-arg startVoiceDictation and save(isReadOnly: false).
+        roSession.updateAccessState(hasAIConsent: false, isReadOnly: false)
+        await roSession.startVoiceDictation(preferOnDevice: false)
+        #expect(dictation.state == .idle)
+        #expect(roSession.inlineError?.followUp == .requestAIConsent)
+
+        roSession.updateAccessState(hasAIConsent: true, isReadOnly: true)
+        #expect(await roSession.save(isReadOnly: false) == false)
+        #expect(try ModelContext(container).fetchCount(FetchDescriptor<LocalReflectionAction>()) == 0)
+
+        // stopVoiceDictation ignores calls when read-only.
+        roSession.updateAccessState(hasAIConsent: true, isReadOnly: false)
+        let roFile = tempDir.appending(path: "ae-ro.m4a")
+        try Data("aac".utf8).write(to: roFile)
+        recorder.stopResult = CompletedVoiceRecording(
+            noteID: "ae-ro", fileURL: roFile, durationSec: 2, sizeBytes: 3, waveformPeaks: [0.3],
+            createdAt: .now
+        )
+        await roSession.startVoiceDictation(preferOnDevice: true)
+        try #require(dictation.state == .recording)
+        roSession.stopVoiceDictation(isReadOnly: true)
+        #expect(dictation.state == .recording)
+
+        // Flipping isReadOnly to true during suspended on-device speech blocks cloud fallback.
+        roSession.stopVoiceDictation(isReadOnly: false)
+        await speech.waitUntilStarted()
+        roSession.updateAccessState(hasAIConsent: true, isReadOnly: true)
+        speech.release()
+        try await waitUntilDictationIdle(dictation)
+        #expect(await aiClient.transcribeCalls == 0)
+        #expect(roSession.inlineError?.message.localizedStandardContains("read-only") == true)
     }
 }

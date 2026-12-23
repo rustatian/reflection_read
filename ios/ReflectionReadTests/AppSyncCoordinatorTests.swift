@@ -2884,7 +2884,12 @@ struct AppSyncCoordinatorTests {
             ).first
         )
         #expect(confirmedAction.confirmationState == .confirmed)
-        #expect(try checkCtx.fetchCount(FetchDescriptor<LocalOutboxEntry>()) >= 1)
+        let outboxEntries = try checkCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
+        #expect(
+            outboxEntries.contains {
+                $0.entityTypeRaw == OutboxEntityType.action.rawValue && $0.entityID == "ao-rev-0"
+            }
+        )
 
         // Pre-cancelled task skips RPC.
         let preCancelRecorder = RecordingSyncAndAiClient()

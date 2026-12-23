@@ -121,6 +121,16 @@ struct AppErrorMapperTests {
             expectedOpensPaywall: false
         ),
         APIMappingCase(
+            name: "suggestActionOptions localStorageFailed is marked retryable via isLikelyTransient",
+            error: .localStorageFailed("sqlite error"),
+            context: .suggestActionOptions,
+            expectedTitle: "Could Not Suggest Actions",
+            expectedMessageFragment: "still write your own action",
+            forbiddenFragment: "sqlite error",
+            expectedRetryable: true,
+            expectedOpensPaywall: false
+        ),
+        APIMappingCase(
             name: "monthly action suggestion quota maps to paywall-capable HIG copy",
             error: .resourceExhausted("monthly ai quota exceeded: monthly action suggestion quota reached"),
             context: .suggestActionOptions,

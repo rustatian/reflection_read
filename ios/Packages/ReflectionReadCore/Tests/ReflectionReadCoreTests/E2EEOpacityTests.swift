@@ -315,7 +315,10 @@ struct E2EEOpacityTests {
                 == ReflectionThemeDiff.noteFingerprint(for: sentinelPolishNote)
         )
 
-        let restoredAction = try #require(try readContext.fetch(FetchDescriptor<LocalReflectionAction>()).first)
+        let restoredActions = try readContext.fetch(FetchDescriptor<LocalReflectionAction>())
+        #expect(restoredActions.count == 1)
+        let restoredAction = try #require(restoredActions.first)
+        #expect(restoredAction.id == actionID)
         #expect(restoredAction.text == sentinelAction)
         #expect(restoredAction.confirmationStateRaw == ActionConfirmationState.needsReview.rawValue)
         #expect(restoredAction.confirmationState == .needsReview)

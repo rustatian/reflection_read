@@ -348,6 +348,12 @@ struct OutboxSyncTests {
             CreateBookActionMutation(id: customID, userBookID: bookID, text: "Custom user action", sortOrder: 1)
         )
 
+        let clearOutboxCtx = ModelContext(container)
+        for entry in try clearOutboxCtx.fetch(FetchDescriptor<LocalOutboxEntry>()) {
+            clearOutboxCtx.delete(entry)
+        }
+        try clearOutboxCtx.save()
+
         let firstResult = StatelessReflectionResult(
             whatStayed: "First summary",
             whereStuck: "Distractions",
@@ -373,14 +379,15 @@ struct OutboxSyncTests {
             FetchDescriptor<LocalReflection>(predicate: #Predicate { $0.deletedAt == nil }))
         #expect(reflections.map(\.version).sorted() == [1, 2])
 
-        let activeActions = try readContext.fetch(
-            FetchDescriptor<LocalReflectionAction>(
-                predicate: #Predicate { $0.deletedAt == nil },
-                sortBy: [SortDescriptor(\.sortOrder)]
-            )
+        let allActions = try readContext.fetch(
+            FetchDescriptor<LocalReflectionAction>(sortBy: [SortDescriptor(\.sortOrder)])
         )
-        #expect(activeActions.map(\.text) == ["Legacy unconfirmed suggestion", "Custom user action"])
-        #expect(activeActions.map(\.confirmationState) == [.needsReview, .confirmed])
+        #expect(allActions.allSatisfy { $0.deletedAt == nil })
+        #expect(allActions.map(\.text) == ["Legacy unconfirmed suggestion", "Custom user action"])
+        #expect(allActions.map(\.confirmationState) == [.needsReview, .confirmed])
+
+        let outboxEntries = try readContext.fetch(FetchDescriptor<LocalOutboxEntry>())
+        #expect(outboxEntries.filter { $0.entityTypeRaw == OutboxEntityType.action.rawValue }.isEmpty)
     }
 
     @Test(
@@ -1798,6 +1805,12 @@ struct OutboxSyncTests {
         let markEdited = try #require(actions.first(where: { $0.text == "Mark user edited" }))
         let explicitConfirm = try #require(actions.first(where: { $0.text == "Explicit confirm" }))
 
+        let clearOutboxCtx = ModelContext(container)
+        for entry in try clearOutboxCtx.fetch(FetchDescriptor<LocalOutboxEntry>()) {
+            clearOutboxCtx.delete(entry)
+        }
+        try clearOutboxCtx.save()
+
         try await engine.updateActionLocally(
             UpdateActionMutation(id: sortOnly.id, isCompleted: false, sortOrder: 9)
         )
@@ -1815,6 +1828,14 @@ struct OutboxSyncTests {
         #expect(updated.first(where: { $0.id == markDone.id })?.confirmationStateRaw == "confirmed")
         #expect(updated.first(where: { $0.id == markEdited.id })?.confirmationStateRaw == "confirmed")
         #expect(updated.first(where: { $0.id == explicitConfirm.id })?.confirmationStateRaw == "confirmed")
+
+        let actionOutboxIDs = Set(
+            try checkCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
+                .filter { $0.entityTypeRaw == OutboxEntityType.action.rawValue }
+                .map(\.entityID)
+        )
+        let expectedIDs: Set<String> = [sortOnly.id, editText.id, markDone.id, markEdited.id, explicitConfirm.id]
+        #expect(actionOutboxIDs == expectedIDs)
     }
 
     @Test("saveGeneratedReflectionLocally re-checks concurrent note deletes, edits, additions, and cleared text")
