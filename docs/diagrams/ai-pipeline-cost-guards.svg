@@ -137,8 +137,8 @@
   <path d="M 868 269 Q 868 260 877 260 L 1043 260 Q 1052 260 1052 269 L 1052 284 L 868 284 Z" fill="#e7f5ed"/>
   <text x="880" y="276" class="sans card-title" fill="#1b6e42">5. EU Vertex AI</text>
   <text x="880" y="300" class="mono code">gemini-4-hydrogen</text>
-  <text x="880" y="315" class="sans muted">Reflect: 8192 (4096 legacy)</text>
-  <text x="880" y="330" class="sans muted">Insight, Ask, RQ, Actions: 4096</text>
+  <text x="880" y="315" class="sans muted">Reflect: 8192 (4096 no themes)</text>
+  <text x="880" y="330" class="sans muted">Other JSON RPCs: 4096</text>
   <text x="880" y="345" class="sans muted">Transcribe: default output</text>
   <text x="880" y="364" class="mono code">3.5-flash-lite (256)</text>
   <text x="880" y="379" class="sans muted">SuggestSkills, SummarizeNote</text>
