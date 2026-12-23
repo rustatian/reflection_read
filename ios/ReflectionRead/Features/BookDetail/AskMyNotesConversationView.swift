@@ -5,6 +5,7 @@ struct AskMyNotesConversationView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.calendar) private var calendar
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     @Environment(\.libraryIsReadOnly) private var isReadOnly
 
     let userBookID: String
@@ -138,7 +139,7 @@ struct AskMyNotesConversationView: View {
     }
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
         let notesByID = Dictionary(
             notes.map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -391,7 +392,7 @@ struct AskMyNotesConversationView: View {
 
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.body)
-                            .foregroundStyle(palette.accent)
+                            .foregroundStyle(palette.accentText)
                             .accessibilityHidden(true)
                     }
                     .padding(.horizontal, 14)
@@ -428,7 +429,7 @@ struct AskMyNotesConversationView: View {
     private func loadingCard(palette: AppPalette) -> some View {
         HStack(spacing: 10) {
             ProgressView()
-                .tint(palette.accent)
+                .tint(palette.accentText)
             Text("Searching your notes...")
                 .font(AppTypography.subheadline)
                 .foregroundStyle(palette.textSecondary)

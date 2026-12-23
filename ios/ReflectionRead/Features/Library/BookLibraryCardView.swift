@@ -120,11 +120,12 @@ struct BookLibraryCardView: View {
 
 struct BookProgressBarView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     let percent: Int
     var isCompleted: Bool = false
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
         let clamped = min(100, max(0, percent))
 
         HStack(spacing: 10) {

@@ -5,6 +5,7 @@ import SwiftUI
 struct AskMyNotesSheetView: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.libraryIsReadOnly) private var isReadOnly
@@ -95,7 +96,7 @@ struct AskMyNotesSheetView: View {
     }
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
         let summaries = threadSummaries
 
         NavigationStack(path: $navigationPath) {
@@ -232,7 +233,11 @@ struct AskMyNotesSheetView: View {
                                         initialTitle: summary.title
                                     )
                                 }
-                                .tint(palette.accent)
+                                .tint(
+                                    colorScheme == .dark
+                                        ? palette.aiBadgeBackground
+                                        : palette.buttonBackground
+                                )
                                 .disabled(isMutatingThread)
                             }
                         }

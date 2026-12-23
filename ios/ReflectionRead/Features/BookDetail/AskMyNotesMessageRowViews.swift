@@ -51,7 +51,7 @@ struct AskMyNotesUserMessageView: View {
                     .textSelection(.enabled)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 11)
-                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .background(palette.buttonBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
                 Text(createdAt, format: .dateTime.hour().minute())
                     .font(.caption2)
@@ -72,22 +72,21 @@ struct AskMyNotesAssistantCardView: View {
 
     var body: some View {
         let resolvedRelatedNotes = message.relatedNoteIDs.compactMap { notesByID[$0] }
+        let badgeForeground = message.insufficientNotes ? palette.reflectionAhaIcon : palette.aiBadgeForeground
+        let badgeBackground = message.insufficientNotes ? palette.reflectionAha : palette.aiBadgeBackground
         let badge = HStack(spacing: 6) {
             Image(systemName: message.insufficientNotes ? "info.circle" : "sparkles")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(message.insufficientNotes ? palette.reflectionAhaIcon : palette.accent)
+                .foregroundStyle(badgeForeground)
                 .accessibilityHidden(true)
 
             Text(message.insufficientNotes ? "Not enough info in your notes" : "Grounded in your notes")
                 .font(AppTypography.chip)
-                .foregroundStyle(message.insufficientNotes ? palette.reflectionAhaIcon : palette.accent)
+                .foregroundStyle(badgeForeground)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(
-            message.insufficientNotes ? palette.reflectionAha : palette.chipBackground,
-            in: Capsule()
-        )
+        .background(badgeBackground, in: Capsule())
         let timeLabel = Text(message.createdAt, format: .dateTime.hour().minute())
             .font(.caption)
             .foregroundStyle(palette.textSecondary)
@@ -169,7 +168,7 @@ struct AskMyNotesAssistantCardView: View {
 
         return HStack(alignment: .top, spacing: 10) {
             RoundedRectangle(cornerRadius: 2, style: .continuous)
-                .fill(palette.accent)
+                .fill(palette.accentText)
                 .frame(width: 3)
                 .accessibilityHidden(true)
 
@@ -200,7 +199,7 @@ struct AskMyNotesAssistantCardView: View {
             HStack(alignment: .center, spacing: 10) {
                 Image(systemName: note.kind == .voice ? "waveform.badge.mic" : "doc.text")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.accentText)
                     .frame(width: 28, height: 28)
                     .background(palette.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .accessibilityHidden(true)

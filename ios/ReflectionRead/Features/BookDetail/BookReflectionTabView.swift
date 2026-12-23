@@ -16,6 +16,7 @@ private enum ReflectionSheet: Identifiable {
 
 struct BookReflectionTabView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     @Environment(\.libraryIsReadOnly) private var isReadOnly
     @Environment(\.modelContext) private var modelContext
 
@@ -85,7 +86,7 @@ struct BookReflectionTabView: View {
     }
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
 
         VStack(alignment: .leading, spacing: 14) {
             if isReadOnly && latestReflection?.status != .ready && latestReflection?.status != .unspecified {
@@ -118,36 +119,32 @@ struct BookReflectionTabView: View {
             }
         }
         .sheet(item: $activeSheet) { sheet in
-            switch sheet {
-            case .addAction:
-                TextEditorSheetView(
-                    title: "New action",
-                    placeholder: "Turn an insight into one concrete step...",
-                    accessibilityLabel: "Action text",
-                    savingAccessibilityLabel: "Saving action",
-                    lineLimit: 3...8,
-                    saveButtonTitle: "Add action",
-                    validate: ActionFormValidator.validate(text:)
-                ) { text in
-                    await addAction(text: text)
+            let (title, initialText, saveButtonTitle): (String, String, String) =
+                switch sheet {
+                case .addAction:
+                    ("New action", "", "Add action")
+                case let .editAction(action):
+                    ("Edit action", action.text, "Save changes")
                 }
-                .presentationDetents([.medium, .large])
-
-            case let .editAction(action):
-                TextEditorSheetView(
-                    title: "Edit action",
-                    placeholder: "Turn an insight into one concrete step...",
-                    accessibilityLabel: "Action text",
-                    savingAccessibilityLabel: "Saving action",
-                    initialText: action.text,
-                    lineLimit: 3...8,
-                    saveButtonTitle: "Save changes",
-                    validate: ActionFormValidator.validate(text:)
-                ) { text in
+            TextEditorSheetView(
+                title: title,
+                placeholder: "Turn an insight into one concrete step...",
+                accessibilityLabel: "Action text",
+                savingAccessibilityLabel: "Saving action",
+                initialText: initialText,
+                lineLimit: 3...8,
+                saveButtonTitle: saveButtonTitle,
+                validate: ActionFormValidator.validate(text:)
+            ) { text in
+                switch sheet {
+                case .addAction:
+                    await addAction(text: text)
+                case let .editAction(action):
                     await editAction(action, newText: text)
                 }
-                .presentationDetents([.medium, .large])
             }
+            .presentationDetents([.medium, .large])
+            .environment(\.bookPaletteOverride, bookPaletteOverride)
         }
         .onDisappear {
             generationTask?.cancel()
@@ -179,7 +176,7 @@ struct BookReflectionTabView: View {
                 title: "What stayed with you",
                 bodyText: text,
                 systemImage: "leaf",
-                iconColor: palette.accent,
+                iconColor: palette.reflectionStayIcon,
                 cardBackground: palette.reflectionStay
             )
         }
@@ -220,7 +217,7 @@ struct BookReflectionTabView: View {
             HStack(spacing: 10) {
                 Image(systemName: "target")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.reflectionActionIcon)
                     .accessibilityHidden(true)
 
                 Text("From reflection to action")
@@ -234,7 +231,7 @@ struct BookReflectionTabView: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(palette.accent)
+                        .foregroundStyle(palette.reflectionActionIcon)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(.rect)
                 }
@@ -258,7 +255,9 @@ struct BookReflectionTabView: View {
                             } label: {
                                 Image(systemName: action.isCompleted ? "checkmark.square.fill" : "square")
                                     .font(.system(size: 19, weight: .medium))
-                                    .foregroundStyle(action.isCompleted ? palette.accent : palette.textSecondary)
+                                    .foregroundStyle(
+                                        action.isCompleted ? palette.reflectionActionIcon : palette.textSecondary
+                                    )
                                     .frame(minWidth: 44, minHeight: 44)
                                     .contentShape(.rect)
                             }
@@ -319,12 +318,8 @@ struct BookReflectionTabView: View {
             Button(action: startReflectionGeneration) {
                 Text("Refresh")
                     .font(.system(.footnote, design: .default, weight: .semibold))
-                    .foregroundStyle(palette.onAccent)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 44)
             }
-            .background(palette.accentGradient, in: Capsule())
-            .buttonStyle(.plain)
+            .buttonStyle(AccentCapsuleButtonStyle(horizontalPadding: 14, minHeight: 44))
         }
         .padding(14)
         .editorialCard(cornerRadius: 16)
@@ -333,7 +328,7 @@ struct BookReflectionTabView: View {
     private func generatingCard(palette: AppPalette) -> some View {
         HStack(spacing: 12) {
             ProgressView()
-                .tint(palette.accent)
+                .tint(palette.reflectionStayIcon)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Generating your reflection")
                     .font(AppTypography.cardTitle)
@@ -355,7 +350,7 @@ struct BookReflectionTabView: View {
                 systemImage: hasAIConsent ? "exclamationmark.triangle.fill" : "sparkles"
             )
             .font(AppTypography.cardTitle)
-            .foregroundStyle(hasAIConsent ? palette.destructive : palette.accent)
+            .foregroundStyle(hasAIConsent ? palette.destructive : palette.accentText)
             Text(
                 hasAIConsent
                     ? "The AI service could not generate your book reflection. Your notes stay saved on this device."
@@ -377,7 +372,7 @@ struct BookReflectionTabView: View {
             HStack(spacing: 8) {
                 Image(systemName: "sparkles")
                     .font(.headline)
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.reflectionStayIcon)
                     .accessibilityHidden(true)
 
                 Text("Structured AI Reflection")
@@ -541,6 +536,7 @@ struct BookReflectionTabView: View {
 
 private struct ReflectionSectionCardView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     let title: String
     let bodyText: String
     let systemImage: String
@@ -548,7 +544,7 @@ private struct ReflectionSectionCardView: View {
     let cardBackground: Color
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
 
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: systemImage)

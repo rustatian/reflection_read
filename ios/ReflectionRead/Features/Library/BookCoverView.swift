@@ -1,5 +1,28 @@
 import SwiftUI
-import UIKit
+
+struct CoverImageLoadReporter<Key: Equatable>: Equatable {
+    private(set) var lastKey: Key?
+    private(set) var lastImageID: ObjectIdentifier?
+    private(set) var lastSource: LoadedCoverSource?
+
+    mutating func shouldReport(image: UIImage?, source: LoadedCoverSource, for key: Key) -> Bool {
+        let imageID = image.map(ObjectIdentifier.init)
+        guard lastKey != key || lastImageID != imageID || lastSource != source else {
+            return false
+        }
+        lastKey = key
+        lastImageID = imageID
+        lastSource = source
+        return true
+    }
+}
+
+struct LoadedCoverReport {
+    let image: UIImage?
+    let source: LoadedCoverSource
+    let coverVersionKey: String?
+    let generation: BookCoverPaletteCache.GenerationToken?
+}
 
 struct BookCoverView: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -15,6 +38,11 @@ struct BookCoverView: View {
     let width: CGFloat
     let height: CGFloat
     var cornerRadius: CGFloat = 10
+    let paletteBookID: String?
+    let reloadNonce: Int
+    let fileStore: BookCoverFileStore
+    let paletteCache: BookCoverPaletteCache
+    let onImageLoaded: (@MainActor (LoadedCoverReport) -> Void)?
 
     private struct CoverLoadKey: Equatable, Sendable {
         let localPath: String?
@@ -24,10 +52,11 @@ struct BookCoverView: View {
         let allowEncryptedDownload: Bool
         let maxPixelSize: Int
         let inlineImageData: Data?
+        let reloadNonce: Int
     }
 
     @State private var loadedImage: UIImage?
-    @State private var loadedTaskKey: CoverLoadKey?
+    @State private var loadReporter = CoverImageLoadReporter<CoverLoadKey>()
 
     nonisolated init(
         title: String,
@@ -39,7 +68,12 @@ struct BookCoverView: View {
         inlineImageData: Data? = nil,
         width: CGFloat = 76,
         height: CGFloat = 112,
-        cornerRadius: CGFloat = 10
+        cornerRadius: CGFloat = 10,
+        paletteBookID: String? = nil,
+        reloadNonce: Int = 0,
+        fileStore: BookCoverFileStore = .shared,
+        paletteCache: BookCoverPaletteCache = .shared,
+        onImageLoaded: (@MainActor (LoadedCoverReport) -> Void)? = nil
     ) {
         self.title = title
         self.author = author
@@ -51,6 +85,18 @@ struct BookCoverView: View {
         self.width = width
         self.height = height
         self.cornerRadius = cornerRadius
+        self.paletteBookID = paletteBookID
+        self.reloadNonce = reloadNonce
+        self.fileStore = fileStore
+        self.paletteCache = paletteCache
+        self.onImageLoaded = onImageLoaded
+    }
+
+    private nonisolated static func normalizedBlobID(_ blobID: String?) -> String? {
+        guard let trimmed = blobID?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 
     private var targetMaxPixelSize: Int {
@@ -59,14 +105,16 @@ struct BookCoverView: View {
     }
 
     private var loadTaskKey: CoverLoadKey {
-        CoverLoadKey(
+        let normalizedBlob = Self.normalizedBlobID(encryptedBlobID)
+        return CoverLoadKey(
             localPath: localPath,
-            encryptedBlobID: encryptedBlobID,
+            encryptedBlobID: normalizedBlob,
             remoteURL: remoteURL,
             allowCatalogDownload: remoteURL != nil && !isReadOnly,
-            allowEncryptedDownload: encryptedBlobID != nil && transfersEnabled,
+            allowEncryptedDownload: normalizedBlob != nil && transfersEnabled,
             maxPixelSize: targetMaxPixelSize,
-            inlineImageData: inlineImageData
+            inlineImageData: inlineImageData,
+            reloadNonce: reloadNonce
         )
     }
 
@@ -77,20 +125,50 @@ struct BookCoverView: View {
         maxPixelSize: Int,
         store: BookCoverFileStore = .shared
     ) -> UIImage? {
-        let hasLocalPath = !(localPath?.isEmpty ?? true)
-        let hasEncryptedFallback = !(encryptedBlobID?.isEmpty ?? true)
-        return store.cachedCoverImage(
+        synchronousCachedCover(
             localPath: localPath,
-            remoteURL: (hasLocalPath || hasEncryptedFallback) ? nil : remoteURL,
-            maxPixelSize: maxPixelSize
-        )
+            remoteURL: remoteURL,
+            encryptedBlobID: encryptedBlobID,
+            maxPixelSize: maxPixelSize,
+            store: store
+        )?.asset.image
+    }
+
+    private nonisolated static func synchronousCachedCover(
+        localPath: String?,
+        remoteURL: URL?,
+        encryptedBlobID: String?,
+        maxPixelSize: Int,
+        store: BookCoverFileStore = .shared
+    ) -> (asset: LoadedCoverAsset, source: LoadedCoverSource)? {
+        if let localPath, !localPath.isEmpty,
+            let localAsset = store.cachedCoverAsset(
+                localPath: localPath,
+                remoteURL: nil,
+                maxPixelSize: maxPixelSize
+            )
+        {
+            return (localAsset, .local(path: localPath))
+        }
+        let hasLocalPath = !(localPath?.isEmpty ?? true)
+        let hasEncryptedFallback = normalizedBlobID(encryptedBlobID) != nil
+        if !hasLocalPath, !hasEncryptedFallback, let remoteURL,
+            let remoteAsset = store.cachedCoverAsset(
+                localPath: nil,
+                remoteURL: remoteURL,
+                maxPixelSize: maxPixelSize
+            )
+        {
+            return (remoteAsset, .remote(url: remoteURL))
+        }
+        return nil
     }
 
     private func resolvedDisplayImage(
         currentTaskKey: CoverLoadKey,
         pixelSize: Int
     ) -> UIImage? {
-        if loadedTaskKey == currentTaskKey {
+        if loadReporter.lastKey == currentTaskKey {
             return loadedImage
         }
         guard inlineImageData == nil else {
@@ -100,7 +178,8 @@ struct BookCoverView: View {
             localPath: localPath,
             remoteURL: remoteURL,
             encryptedBlobID: encryptedBlobID,
-            maxPixelSize: pixelSize
+            maxPixelSize: pixelSize,
+            store: fileStore
         )
     }
 
@@ -134,62 +213,153 @@ struct BookCoverView: View {
         }
         .task(id: currentTaskKey) {
             if let inlineImageData {
-                let decoded = await Task.detached(priority: .userInitiated) {
-                    BookCoverFileStore.decodeThumbnail(from: inlineImageData, maxPixelSize: pixelSize)
-                }.value
+                let decoded = await BookCoverFileStore.decodeThumbnailAsync(
+                    from: inlineImageData,
+                    maxPixelSize: pixelSize
+                )
                 guard !Task.isCancelled else { return }
-                loadedImage = decoded
-                loadedTaskKey = currentTaskKey
+                recordLoaded(image: decoded, source: decoded == nil ? .none : .inline, for: currentTaskKey)
                 return
             }
 
-            if let cached = Self.synchronousCachedCoverImage(
+            let initialGeneration = currentPaletteGeneration()
+            if let cached = Self.synchronousCachedCover(
                 localPath: localPath,
                 remoteURL: remoteURL,
                 encryptedBlobID: encryptedBlobID,
-                maxPixelSize: pixelSize
+                maxPixelSize: pixelSize,
+                store: fileStore
             ) {
                 guard !Task.isCancelled else { return }
-                loadedImage = cached
-                loadedTaskKey = currentTaskKey
+                recordLoaded(
+                    image: cached.asset.image,
+                    source: cached.source,
+                    fileStamp: cached.asset.fileStamp,
+                    generation: initialGeneration,
+                    for: currentTaskKey
+                )
                 return
             }
 
-            if let localPath, !localPath.isEmpty,
-                let localImage = await BookCoverFileStore.shared.loadOrFetchCoverImage(
-                    localPath: localPath,
-                    remoteURL: nil,
-                    maxPixelSize: pixelSize
-                )
-            {
-                guard !Task.isCancelled else { return }
-                loadedImage = localImage
-                loadedTaskKey = currentTaskKey
-                return
+            if let localPath, !localPath.isEmpty {
+                if await attemptLoad(
+                    source: .local(path: localPath),
+                    generation: initialGeneration,
+                    pixelSize: pixelSize,
+                    for: currentTaskKey
+                ) {
+                    return
+                }
             }
             guard !Task.isCancelled else { return }
 
-            var resolvedLocalPath: String?
             if currentTaskKey.allowEncryptedDownload,
-                let encryptedBlobID,
-                !encryptedBlobID.isEmpty,
+                let encryptedBlobID = currentTaskKey.encryptedBlobID,
                 let resolveEncryptedCover,
                 let decryptedPath = await resolveEncryptedCover()
             {
-                resolvedLocalPath = decryptedPath
+                guard !Task.isCancelled else { return }
+                let encryptedGeneration = currentPaletteGeneration()
+                if await attemptLoad(
+                    source: .encryptedBlob(blobID: encryptedBlobID, localPath: decryptedPath),
+                    generation: encryptedGeneration,
+                    pixelSize: pixelSize,
+                    for: currentTaskKey
+                ) {
+                    return
+                }
             }
             guard !Task.isCancelled else { return }
 
-            let image = await BookCoverFileStore.shared.loadOrFetchCoverImage(
-                localPath: resolvedLocalPath,
-                remoteURL: remoteURL,
-                maxPixelSize: pixelSize,
-                allowDownload: currentTaskKey.allowCatalogDownload
-            )
+            if let remoteURL {
+                let remoteGeneration = currentPaletteGeneration()
+                if await attemptLoad(
+                    allowDownload: currentTaskKey.allowCatalogDownload,
+                    source: .remote(url: remoteURL),
+                    generation: remoteGeneration,
+                    pixelSize: pixelSize,
+                    for: currentTaskKey
+                ) {
+                    return
+                }
+            }
             guard !Task.isCancelled else { return }
-            loadedImage = image
-            loadedTaskKey = currentTaskKey
+            recordLoaded(image: nil, source: .none, for: currentTaskKey)
         }
+    }
+
+    private func attemptLoad(
+        allowDownload: Bool = true,
+        source: LoadedCoverSource,
+        generation: BookCoverPaletteCache.GenerationToken?,
+        pixelSize: Int,
+        for key: CoverLoadKey
+    ) async -> Bool {
+        let localPath: String?
+        let remoteURL: URL?
+        switch source {
+        case let .local(path), let .encryptedBlob(_, path):
+            localPath = path
+            remoteURL = nil
+        case let .remote(url):
+            localPath = nil
+            remoteURL = url
+        case .inline, .none:
+            return false
+        }
+        switch await fileStore.loadOrFetchCoverAssetOutcome(
+            localPath: localPath,
+            remoteURL: remoteURL,
+            maxPixelSize: pixelSize,
+            allowDownload: allowDownload
+        ) {
+        case let .loaded(asset):
+            guard !Task.isCancelled else { return true }
+            recordLoaded(
+                image: asset.image,
+                source: source,
+                fileStamp: asset.fileStamp,
+                generation: generation,
+                for: key
+            )
+            return true
+        case .aborted:
+            return true
+        case .missingOrUnreadable:
+            return false
+        }
+    }
+
+    private func currentPaletteGeneration() -> BookCoverPaletteCache.GenerationToken? {
+        guard onImageLoaded != nil, let paletteBookID else { return nil }
+        return paletteCache.generationToken(forBookID: paletteBookID)
+    }
+
+    private func recordLoaded(
+        image: UIImage?,
+        source: LoadedCoverSource,
+        fileStamp: String? = nil,
+        generation: BookCoverPaletteCache.GenerationToken? = nil,
+        for key: CoverLoadKey
+    ) {
+        let shouldReport = loadReporter.shouldReport(image: image, source: source, for: key)
+        loadedImage = image
+        guard shouldReport, let onImageLoaded else { return }
+        let versionKey: String? =
+            switch source {
+            case .inline, .none:
+                nil
+            case .local, .encryptedBlob, .remote:
+                BookCoverPaletteCache.coverVersionKey(for: source, fileStamp: fileStamp)
+            }
+        onImageLoaded(
+            LoadedCoverReport(
+                image: image,
+                source: source,
+                coverVersionKey: versionKey,
+                generation: generation
+            )
+        )
     }
 }
 

@@ -18,6 +18,14 @@ struct AskMyNotesComposerBar: View {
         hasAIConsent && hasNotesWithText && !isBusy
     }
 
+    private var hasNonEmptyDraft: Bool {
+        !draftQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var canSend: Bool {
+        canSubmit && hasNonEmptyDraft
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let errorMessage {
@@ -31,7 +39,7 @@ struct AskMyNotesComposerBar: View {
                     if canRetryLastQuestion, !isBusy {
                         Button("Try again", action: onRetry)
                             .font(AppTypography.footnote.weight(.semibold))
-                            .foregroundStyle(palette.accent)
+                            .foregroundStyle(palette.accentText)
                             .frame(minHeight: 44)
                             .contentShape(.rect)
                             .buttonStyle(.plain)
@@ -63,22 +71,10 @@ struct AskMyNotesComposerBar: View {
                 } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(canSubmit ? palette.onAccent : palette.textSecondary)
                         .frame(width: 44, height: 44)
-                        .background(
-                            canSubmit
-                                ? palette.accentGradient
-                                : LinearGradient(
-                                    colors: [palette.surfaceSecondary, palette.surfaceSecondary],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                            in: Circle()
-                        )
-                        .contentShape(.circle)
                 }
-                .buttonStyle(.plain)
-                .disabled(!canSubmit)
+                .buttonStyle(AccentCapsuleButtonStyle(horizontalPadding: 0, verticalPadding: 0, minHeight: 44))
+                .disabled(!canSend)
                 .accessibilityLabel("Send question")
             }
         }

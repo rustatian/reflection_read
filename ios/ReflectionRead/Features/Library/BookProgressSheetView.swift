@@ -8,6 +8,7 @@ struct BookProgressSheetView: View {
     }
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     @Environment(\.dismiss) private var dismiss
 
     let book: LocalBook
@@ -64,7 +65,7 @@ struct BookProgressSheetView: View {
     }
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
 
         NavigationStack {
             ScrollView {
@@ -124,7 +125,7 @@ struct BookProgressSheetView: View {
                             in: 0...Double(total),
                             step: 1
                         )
-                        .tint(palette.accent)
+                        .tint(palette.accentText)
                         .accessibilityLabel("Reading progress")
                         .accessibilityValue("\(previewPercent) percent")
                     }
@@ -145,7 +146,6 @@ struct BookProgressSheetView: View {
                     } label: {
                         if isSaving {
                             ProgressView()
-                                .tint(palette.onAccent)
                                 .accessibilityLabel("Saving progress")
                         } else {
                             Text("Save progress")

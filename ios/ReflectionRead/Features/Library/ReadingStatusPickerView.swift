@@ -13,6 +13,7 @@ extension ReadingStatusValue {
 
 struct ReadingStatusPickerView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let selection: ReadingStatusValue
@@ -21,7 +22,7 @@ struct ReadingStatusPickerView: View {
     private static let options: [ReadingStatusValue] = [.reading, .read, .wantToRead]
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
         let layout =
             dynamicTypeSize >= .xxLarge
             ? AnyLayout(VStackLayout(spacing: 8))
@@ -43,10 +44,7 @@ struct ReadingStatusPickerView: View {
                         .frame(minHeight: 44)
                         .background {
                             Capsule()
-                                .fill(
-                                    isSelected
-                                        ? AnyShapeStyle(palette.accentGradient)
-                                        : AnyShapeStyle(palette.surfaceSecondary))
+                                .fill(isSelected ? palette.buttonBackground : palette.surfaceSecondary)
                         }
                 }
                 .buttonStyle(.plain)

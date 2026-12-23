@@ -2,18 +2,19 @@ import SwiftUI
 
 struct ProportionalFillBarView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     let fraction: Double
     var height: CGFloat = 6
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
 
         ProportionalFillLayout(fraction: fraction, defaultHeight: height) {
             Capsule()
                 .fill(palette.surfaceSecondary)
 
             Capsule()
-                .fill(palette.accentGradient)
+                .fill(palette.accentText)
         }
         .frame(height: height)
     }

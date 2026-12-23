@@ -167,9 +167,7 @@ struct LibraryShellView: View {
                             initialTab: initialTab,
                             onRequestAIConsent: onRequestAIConsent,
                             onUpgradeToPro: onUpgradeToPro,
-                            onUpdateProgress: {
-                                progressSheetBook = book
-                            }
+                            onSaveProgress: applyBookUpdate
                         )
                     }
                 #if DEBUG
@@ -183,9 +181,7 @@ struct LibraryShellView: View {
                                 initialShowAskMyNotes: true,
                                 onRequestAIConsent: onRequestAIConsent,
                                 onUpgradeToPro: onUpgradeToPro,
-                                onUpdateProgress: {
-                                    progressSheetBook = book
-                                }
+                                onSaveProgress: applyBookUpdate
                             )
                         }
                 #endif

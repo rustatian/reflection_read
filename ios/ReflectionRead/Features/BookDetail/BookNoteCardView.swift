@@ -3,6 +3,7 @@ import SwiftUI
 
 struct BookNoteCardView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.libraryIsReadOnly) private var isReadOnly
 
@@ -57,7 +58,7 @@ struct BookNoteCardView: View {
     }
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
 
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 6) {
@@ -171,7 +172,7 @@ struct BookNoteCardView: View {
                 if !isReadOnly && !hasAIConsent && note.transcriptionStatus != .ready {
                     Button("Enable AI transcription", systemImage: "sparkles", action: onRequestConsent)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(palette.accent)
+                        .foregroundStyle(palette.accentText)
                         .frame(minHeight: 44, alignment: .leading)
                         .contentShape(.rect)
                         .buttonStyle(.plain)
@@ -203,7 +204,7 @@ struct BookNoteCardView: View {
         .editorialCard(cornerRadius: 16)
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(palette.accent.opacity(isHighlighted ? 1 : 0), lineWidth: 2)
+                .strokeBorder(palette.accentText.opacity(isHighlighted ? 1 : 0), lineWidth: 2)
         }
         .onChange(of: hasSummary) { _, newValue in
             if !newValue {
@@ -232,7 +233,7 @@ struct BookNoteCardView: View {
                         onUpgradeToPro(errorText)
                     }
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.accentText)
                     .frame(minHeight: 44, alignment: .leading)
                     .contentShape(.rect)
                     .buttonStyle(.plain)
@@ -288,13 +289,13 @@ private struct VoiceNotePlaybackRow: View {
                     if isLoadingAudio {
                         ProgressView()
                             .controlSize(.small)
-                            .tint(palette.accent)
+                            .tint(palette.accentText)
                     } else {
                         Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.onAccent)
                             .frame(width: 30, height: 30)
-                            .background(palette.accent, in: Circle())
+                            .background(palette.buttonBackground, in: Circle())
                     }
                 }
                 .frame(minWidth: 44, minHeight: 44)
@@ -306,7 +307,7 @@ private struct VoiceNotePlaybackRow: View {
             WaveformBarsView(
                 peaks: displayedPeaks,
                 progress: playbackProgress,
-                activeColor: palette.accent,
+                activeColor: palette.accentText,
                 inactiveColor: palette.textSecondary.opacity(0.68),
                 barWidth: 2.2,
                 barSpacing: 2.0,
@@ -365,7 +366,7 @@ private struct VoiceNotePlaybackRow: View {
             HStack(spacing: 5) {
                 ProgressView()
                     .controlSize(.mini)
-                    .tint(palette.accent)
+                    .tint(palette.accentText)
                 Text("Transcribing")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(palette.textSecondary)
@@ -407,7 +408,7 @@ private struct NoteSummaryStatusBadge: View {
             HStack(spacing: 5) {
                 ProgressView()
                     .controlSize(.mini)
-                    .tint(palette.accent)
+                    .tint(palette.accentText)
                 Text("Summarizing")
                     .font(AppTypography.chip)
                     .foregroundStyle(palette.textSecondary)
@@ -420,12 +421,12 @@ private struct NoteSummaryStatusBadge: View {
         } else if hasSummary {
             Text("AI summary")
                 .font(AppTypography.chip)
-                .foregroundStyle(palette.chipForeground)
+                .foregroundStyle(palette.aiBadgeForeground)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .background {
                     Capsule()
-                        .fill(palette.reflectionStay)
+                        .fill(palette.aiBadgeBackground)
                         .stroke(palette.border.opacity(0.6), lineWidth: 1)
                 }
                 .lineLimit(lineLimit)

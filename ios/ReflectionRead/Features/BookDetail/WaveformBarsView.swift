@@ -2,6 +2,7 @@ import SwiftUI
 
 struct WaveformBarsView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     let peaks: [Float]
     var progress: Double = 0
     var activeColor: Color?
@@ -18,8 +19,8 @@ struct WaveformBarsView: View {
     }
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
-        let playedColor = activeColor ?? palette.accent
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
+        let playedColor = activeColor ?? palette.accentText
         let unplayedColor = inactiveColor ?? palette.textSecondary.opacity(0.45)
         let bars = displayPeaks
         let clampedProgress = min(1, max(0, progress))

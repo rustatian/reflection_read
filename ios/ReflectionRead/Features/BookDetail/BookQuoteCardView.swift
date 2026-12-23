@@ -3,6 +3,7 @@ import SwiftUI
 
 struct BookQuoteCardView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.libraryIsReadOnly) private var isReadOnly
 
@@ -14,14 +15,14 @@ struct BookQuoteCardView: View {
     let onDelete: () -> Void
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
         let metadataLineLimit: Int? = dynamicTypeSize.isAccessibilitySize ? nil : 1
 
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "quote.opening")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.accentText)
                     .accessibilityHidden(true)
 
                 Spacer()

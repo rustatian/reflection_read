@@ -5,28 +5,70 @@ import Synchronization
 import UIKit
 import UniformTypeIdentifiers
 
+final class LoadedCoverAsset: Sendable {
+    let image: UIImage
+    let fileStamp: String?
+
+    init(image: UIImage, fileStamp: String?) {
+        self.image = image
+        self.fileStamp = fileStamp
+    }
+}
+
+enum CoverAssetLoadOutcome: Sendable {
+    case loaded(LoadedCoverAsset)
+    case missingOrUnreadable
+    case aborted
+}
+
 struct BookCoverFileStore: Sendable {
     static let maxCoverBytes = 5 * 1024 * 1024
     static let shared = BookCoverFileStore()
 
     private let baseDirectoryOverride: URL?
     private let urlSession: URLSession
-    private let memoryCache = CoverImageMemoryCache()
-    private let remoteDownloadCoordinator = RemoteCoverDownloadCoordinator()
+    private let paletteCache: BookCoverPaletteCache
+    private let applyFileProtection: @Sendable (URL) throws -> Void
+    private let memoryCache: CoverImageMemoryCache
+    private let fileStampProvider: @Sendable (String) -> String?
+    private let decodeThumbnailAtURL: @Sendable (URL, Int) async -> UIImage?
+    private let decodeThumbnailFromData: @Sendable (Data, Int) -> UIImage?
+    private let remoteDownloadCoordinator: RemoteCoverDownloadCoordinator
 
     init(
         baseDirectory: URL? = nil,
-        urlSession: URLSession = .shared
+        urlSession: URLSession = .shared,
+        paletteCache: BookCoverPaletteCache = .shared,
+        applyFileProtection: @escaping @Sendable (URL) throws -> Void = LocalMediaFileProtection.apply(to:),
+        memoryCache: CoverImageMemoryCache = CoverImageMemoryCache(),
+        fileStampProvider: @escaping @Sendable (String) -> String? = BookCoverPaletteCache.localFileStamp(forPath:),
+        decodeThumbnailAtURL: @escaping @Sendable (URL, Int) async -> UIImage? = {
+            BookCoverFileStore.decodeThumbnail(at: $0, maxPixelSize: $1)
+        },
+        decodeThumbnailFromData: @escaping @Sendable (Data, Int) -> UIImage? = BookCoverFileStore.decodeThumbnail(
+            from:maxPixelSize:
+        ),
+        remoteDownloadCoordinator: RemoteCoverDownloadCoordinator = RemoteCoverDownloadCoordinator()
     ) {
         self.baseDirectoryOverride = baseDirectory
         self.urlSession = urlSession
+        self.paletteCache = paletteCache
+        self.applyFileProtection = applyFileProtection
+        self.memoryCache = memoryCache
+        self.fileStampProvider = fileStampProvider
+        self.decodeThumbnailAtURL = decodeThumbnailAtURL
+        self.decodeThumbnailFromData = decodeThumbnailFromData
+        self.remoteDownloadCoordinator = remoteDownloadCoordinator
     }
 
     func saveCustomCover(bookID: String, jpegData: Data) throws -> URL {
         let fileURL = try customCoverFileURL(bookID: bookID)
         try jpegData.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        try LocalMediaFileProtection.apply(to: fileURL)
-        invalidateCache(forLocalPath: fileURL.path)
+        defer {
+            invalidateCache(forLocalPath: fileURL.path)
+            paletteCache.invalidate(bookID: bookID)
+        }
+        try applyFileProtection(fileURL)
         return fileURL
     }
 
@@ -53,16 +95,22 @@ struct BookCoverFileStore: Sendable {
     }
 
     nonisolated func wipeAllStoredCovers() async {
-        await remoteDownloadCoordinator.cancelAllDownloads()
-        let fileManager = FileManager.default
-        for directory in [
-            try? customCoversDirectory(create: false),
-            try? remoteCacheDirectory(create: false),
-            try? avatarsDirectory(create: false),
-        ].compactMap({ $0 }) {
-            try? fileManager.removeItem(at: directory)
+        memoryCache.beginWipe()
+        paletteCache.removeAll()
+        defer {
+            memoryCache.endWipe()
+            paletteCache.removeAll()
         }
-        memoryCache.removeAll()
+        await remoteDownloadCoordinator.performWipe {
+            let fileManager = FileManager.default
+            for directory in [
+                try? customCoversDirectory(create: false),
+                try? remoteCacheDirectory(),
+                try? avatarsDirectory(create: false),
+            ].compactMap({ $0 }) {
+                try? fileManager.removeItem(at: directory)
+            }
+        }
     }
 
     nonisolated func cachedCoverImage(
@@ -70,17 +118,25 @@ struct BookCoverFileStore: Sendable {
         remoteURL: URL?,
         maxPixelSize: Int = 420
     ) -> UIImage? {
+        cachedCoverAsset(localPath: localPath, remoteURL: remoteURL, maxPixelSize: maxPixelSize)?.image
+    }
+
+    nonisolated func cachedCoverAsset(
+        localPath: String?,
+        remoteURL: URL?,
+        maxPixelSize: Int = 420
+    ) -> LoadedCoverAsset? {
         let boundedPixelSize = max(1, maxPixelSize)
         if let localPath, !localPath.isEmpty {
             let sourceKey = Self.localSourceKey(forPath: localPath)
-            if let image = memoryCache.image(forSourceKey: sourceKey, maxPixelSize: boundedPixelSize) {
-                return image
+            if let asset = memoryCache.asset(forSourceKey: sourceKey, maxPixelSize: boundedPixelSize) {
+                return asset
             }
         }
         if let remoteURL {
             let sourceKey = Self.remoteSourceKey(for: remoteURL)
-            if let image = memoryCache.image(forSourceKey: sourceKey, maxPixelSize: boundedPixelSize) {
-                return image
+            if let asset = memoryCache.asset(forSourceKey: sourceKey, maxPixelSize: boundedPixelSize) {
+                return asset
             }
         }
         return nil
@@ -135,55 +191,141 @@ struct BookCoverFileStore: Sendable {
         maxPixelSize: Int = 420,
         allowDownload: Bool = true
     ) async -> UIImage? {
+        if case let .loaded(asset) = await loadOrFetchCoverAssetOutcome(
+            localPath: localPath,
+            remoteURL: remoteURL,
+            maxPixelSize: maxPixelSize,
+            allowDownload: allowDownload
+        ) {
+            return asset.image
+        }
+        return nil
+    }
+
+    @concurrent
+    func loadOrFetchCoverAssetOutcome(
+        localPath: String?,
+        remoteURL: URL?,
+        maxPixelSize: Int = 420,
+        allowDownload: Bool = true
+    ) async -> CoverAssetLoadOutcome {
         let boundedPixelSize = max(1, maxPixelSize)
 
         if let localPath, !localPath.isEmpty {
             let localKey = Self.localSourceKey(forPath: localPath)
-            if let cached = memoryCache.image(forSourceKey: localKey, maxPixelSize: boundedPixelSize) {
-                return cached
-            }
             let localURL = URL(fileURLWithPath: localPath)
-            if let image = Self.decodeThumbnail(at: localURL, maxPixelSize: boundedPixelSize) {
-                memoryCache.insert(image, forSourceKey: localKey, maxPixelSize: boundedPixelSize)
-                return image
+            var localDecodeSucceeded = false
+            for _ in 0..<2 {
+                guard !Task.isCancelled else { return .aborted }
+                let lookup = memoryCache.lookup(forSourceKey: localKey, maxPixelSize: boundedPixelSize)
+                guard !lookup.isWiping else { return .aborted }
+                if let cached = lookup.asset {
+                    return .loaded(cached)
+                }
+                let stampBefore = fileStampProvider(localURL.path)
+                guard let image = await decodeThumbnailAtURL(localURL, boundedPixelSize) else {
+                    let postLookup = memoryCache.lookup(forSourceKey: localKey, maxPixelSize: boundedPixelSize)
+                    if postLookup.isWiping || postLookup.generation != lookup.generation {
+                        return .aborted
+                    }
+                    break
+                }
+                localDecodeSucceeded = true
+                guard !Task.isCancelled else { return .aborted }
+                let stampAfter = fileStampProvider(localURL.path)
+                if let stampBefore, stampBefore == stampAfter {
+                    let asset = LoadedCoverAsset(image: image, fileStamp: stampBefore)
+                    if memoryCache.insert(
+                        asset,
+                        forSourceKey: localKey,
+                        maxPixelSize: boundedPixelSize,
+                        expectedGeneration: lookup.generation
+                    ) {
+                        return .loaded(asset)
+                    }
+                }
+            }
+            if localDecodeSucceeded {
+                return .aborted
             }
         }
 
-        guard !Task.isCancelled, let remoteURL else { return nil }
+        guard !Task.isCancelled else { return .aborted }
+        guard let remoteURL else { return .missingOrUnreadable }
         let remoteKey = Self.remoteSourceKey(for: remoteURL)
-        if let cached = memoryCache.image(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize) {
-            return cached
+        let remoteLookup = memoryCache.lookup(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize)
+        guard !remoteLookup.isWiping else { return .aborted }
+        if let cached = remoteLookup.asset {
+            return .loaded(cached)
         }
 
         let cachedURL = cachedFileURL(for: remoteURL)
         if let cachedURL,
-            let image = Self.decodeThumbnail(at: cachedURL, maxPixelSize: boundedPixelSize)
+            let image = await decodeThumbnailAtURL(cachedURL, boundedPixelSize)
         {
-            memoryCache.insert(image, forSourceKey: remoteKey, maxPixelSize: boundedPixelSize)
-            return image
+            guard !Task.isCancelled else { return .aborted }
+            let asset = LoadedCoverAsset(image: image, fileStamp: nil)
+            guard
+                memoryCache.insert(
+                    asset,
+                    forSourceKey: remoteKey,
+                    maxPixelSize: boundedPixelSize,
+                    expectedGeneration: remoteLookup.generation
+                )
+            else {
+                return .aborted
+            }
+            return .loaded(asset)
         }
 
-        guard allowDownload, !Task.isCancelled else { return nil }
+        guard !Task.isCancelled else { return .aborted }
+        let preDownloadLookup = memoryCache.lookup(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize)
+        guard !preDownloadLookup.isWiping, preDownloadLookup.generation == remoteLookup.generation else {
+            return .aborted
+        }
+        guard allowDownload else { return .missingOrUnreadable }
+        let downloadResult = await remoteDownloadCoordinator.download(
+            remoteURL: remoteURL,
+            cacheKey: remoteKey,
+            destinationURL: cachedURL,
+            session: urlSession,
+            expectedWipeGeneration: remoteLookup.generation.wipe,
+            memoryCache: memoryCache
+        )
+
+        guard !Task.isCancelled else { return .aborted }
+        let postDownloadLookup = memoryCache.lookup(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize)
+        guard !postDownloadLookup.isWiping, postDownloadLookup.generation == remoteLookup.generation else {
+            return .aborted
+        }
+        let data: Data
+        switch downloadResult {
+        case let .data(downloaded):
+            data = downloaded
+        case .aborted:
+            return .aborted
+        case .missingOrFailed:
+            return .missingOrUnreadable
+        }
+        if let cached = postDownloadLookup.asset {
+            return .loaded(cached)
+        }
+        guard let image = decodeThumbnailFromData(data, boundedPixelSize) else {
+            return .missingOrUnreadable
+        }
+        guard !Task.isCancelled else { return .aborted }
+        let asset = LoadedCoverAsset(image: image, fileStamp: nil)
         guard
-            let data = await remoteDownloadCoordinator.download(
-                remoteURL: remoteURL,
-                cacheKey: remoteKey,
-                destinationURL: cachedURL,
-                session: urlSession
+            memoryCache.insert(
+                asset,
+                forSourceKey: remoteKey,
+                maxPixelSize: boundedPixelSize,
+                expectedGeneration: remoteLookup.generation
             )
         else {
-            return nil
+            return .aborted
         }
-
-        guard !Task.isCancelled else { return nil }
-        if let cached = memoryCache.image(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize) {
-            return cached
-        }
-        guard let image = Self.decodeThumbnail(from: data, maxPixelSize: boundedPixelSize) else {
-            return nil
-        }
-        memoryCache.insert(image, forSourceKey: remoteKey, maxPixelSize: boundedPixelSize)
-        return image
+        return .loaded(asset)
     }
 
     nonisolated static func decodeThumbnail(from data: Data, maxPixelSize: Int = 420) -> UIImage? {
@@ -193,7 +335,12 @@ struct BookCoverFileStore: Sendable {
         return createThumbnail(from: source, maxPixelSize: maxPixelSize)
     }
 
-    private nonisolated static func decodeThumbnail(at fileURL: URL, maxPixelSize: Int) -> UIImage? {
+    @concurrent
+    static func decodeThumbnailAsync(from data: Data, maxPixelSize: Int = 420) async -> UIImage? {
+        decodeThumbnail(from: data, maxPixelSize: maxPixelSize)
+    }
+
+    nonisolated static func decodeThumbnail(at fileURL: URL, maxPixelSize: Int) -> UIImage? {
         guard FileManager.default.fileExists(atPath: fileURL.path),
             let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil)
         else {
@@ -238,7 +385,7 @@ struct BookCoverFileStore: Sendable {
         "remote:\(normalizedRemoteCacheKey(for: remoteURL))"
     }
 
-    private nonisolated static func normalizedRemoteCacheKey(for remoteURL: URL) -> String {
+    nonisolated static func normalizedRemoteCacheKey(for remoteURL: URL) -> String {
         // Exclude rotating signed URL query parameters so renewed signed GET URLs reuse the same cached cover.
         if var components = URLComponents(url: remoteURL, resolvingAgainstBaseURL: false) {
             components.query = nil
@@ -264,11 +411,11 @@ struct BookCoverFileStore: Sendable {
         )
     }
 
-    private nonisolated func remoteCacheDirectory(create: Bool) throws -> URL {
+    private nonisolated func remoteCacheDirectory() throws -> URL {
         try resolveDirectory(
             subdirectory: "CoverCache",
             searchPath: .cachesDirectory,
-            create: create
+            create: false
         )
     }
 
@@ -296,7 +443,7 @@ struct BookCoverFileStore: Sendable {
     }
 
     private nonisolated func cachedFileURL(for remoteURL: URL) -> URL? {
-        guard let directory = try? remoteCacheDirectory(create: true) else { return nil }
+        guard let directory = try? remoteCacheDirectory() else { return nil }
         let cacheKey = Self.normalizedRemoteCacheKey(for: remoteURL)
         let digest = SHA256.hash(data: Data(cacheKey.utf8))
         let name = digest.map { String(format: "%02x", $0) }.joined()
@@ -304,35 +451,75 @@ struct BookCoverFileStore: Sendable {
     }
 }
 
-private final class CoverImageMemoryCache: @unchecked Sendable {
+final class CoverImageMemoryCache: @unchecked Sendable {
+    struct GenerationToken: Sendable, Equatable {
+        let wipe: UInt64
+        let source: UInt64
+    }
+
     private struct State: Sendable {
         var keysBySource: [String: Set<String>] = [:]
         var sourceInsertionOrder: [String] = []
+        var wipeGeneration: UInt64 = 0
+        var activeWipeCount = 0
+        var sourceGenerations: [String: UInt64] = [:]
     }
 
     private static let maxTrackedSources = 512
+    static let maxTrackedSourceGenerations = 1024
 
-    private let cache: NSCache<NSString, UIImage>
+    private let cache: NSCache<NSString, LoadedCoverAsset>
     private let state = Mutex(State())
 
     init() {
-        let cache = NSCache<NSString, UIImage>()
+        let cache = NSCache<NSString, LoadedCoverAsset>()
         cache.countLimit = 256
         cache.totalCostLimit = 48 * 1024 * 1024
         self.cache = cache
     }
 
-    func image(forSourceKey sourceKey: String, maxPixelSize: Int) -> UIImage? {
+    var wipeGeneration: UInt64 {
+        state.withLock(\.wipeGeneration)
+    }
+
+    var isWipeActive: Bool {
+        state.withLock { $0.activeWipeCount > 0 }
+    }
+
+    func lookup(
+        forSourceKey sourceKey: String,
+        maxPixelSize: Int
+    ) -> (asset: LoadedCoverAsset?, generation: GenerationToken, isWiping: Bool) {
         let key = Self.cacheKey(sourceKey: sourceKey, maxPixelSize: maxPixelSize) as NSString
-        return state.withLock { _ in
-            cache.object(forKey: key)
+        return state.withLock { state in
+            let token = GenerationToken(
+                wipe: state.wipeGeneration,
+                source: state.sourceGenerations[sourceKey, default: 0]
+            )
+            return (cache.object(forKey: key), token, state.activeWipeCount > 0)
         }
     }
 
-    func insert(_ image: UIImage, forSourceKey sourceKey: String, maxPixelSize: Int) {
+    func asset(forSourceKey sourceKey: String, maxPixelSize: Int) -> LoadedCoverAsset? {
+        lookup(forSourceKey: sourceKey, maxPixelSize: maxPixelSize).asset
+    }
+
+    func insert(
+        _ asset: LoadedCoverAsset,
+        forSourceKey sourceKey: String,
+        maxPixelSize: Int,
+        expectedGeneration: GenerationToken
+    ) -> Bool {
         let key = Self.cacheKey(sourceKey: sourceKey, maxPixelSize: maxPixelSize)
-        let cost = Self.decodedByteCost(for: image)
-        state.withLock { state in
+        let cost = Self.decodedByteCost(for: asset.image)
+        return state.withLock { state in
+            let current = GenerationToken(
+                wipe: state.wipeGeneration,
+                source: state.sourceGenerations[sourceKey, default: 0]
+            )
+            guard state.activeWipeCount == 0, expectedGeneration == current else {
+                return false
+            }
             if state.keysBySource[sourceKey] == nil {
                 state.sourceInsertionOrder.append(sourceKey)
                 while state.sourceInsertionOrder.count > Self.maxTrackedSources {
@@ -345,12 +532,20 @@ private final class CoverImageMemoryCache: @unchecked Sendable {
                 }
             }
             state.keysBySource[sourceKey, default: []].insert(key)
-            cache.setObject(image, forKey: key as NSString, cost: cost)
+            cache.setObject(asset, forKey: key as NSString, cost: cost)
+            return true
         }
     }
 
     func removeImages(forSourceKey sourceKey: String) {
         state.withLock { state in
+            if state.sourceGenerations[sourceKey] == nil,
+                state.sourceGenerations.count >= Self.maxTrackedSourceGenerations
+            {
+                state.wipeGeneration &+= 1
+                state.sourceGenerations.removeAll()
+            }
+            state.sourceGenerations[sourceKey, default: 0] &+= 1
             if let keys = state.keysBySource.removeValue(forKey: sourceKey) {
                 for key in keys {
                     cache.removeObject(forKey: key as NSString)
@@ -360,12 +555,26 @@ private final class CoverImageMemoryCache: @unchecked Sendable {
         }
     }
 
-    func removeAll() {
+    func beginWipe() {
         state.withLock { state in
-            state.keysBySource.removeAll()
-            state.sourceInsertionOrder.removeAll()
-            cache.removeAllObjects()
+            state.activeWipeCount += 1
+            resetLocked(&state)
         }
+    }
+
+    func endWipe() {
+        state.withLock { state in
+            resetLocked(&state)
+            state.activeWipeCount = max(0, state.activeWipeCount - 1)
+        }
+    }
+
+    private func resetLocked(_ state: inout State) {
+        state.wipeGeneration &+= 1
+        state.sourceGenerations.removeAll()
+        state.keysBySource.removeAll()
+        state.sourceInsertionOrder.removeAll()
+        cache.removeAllObjects()
     }
 
     private static func cacheKey(sourceKey: String, maxPixelSize: Int) -> String {
@@ -382,153 +591,214 @@ private final class CoverImageMemoryCache: @unchecked Sendable {
     }
 }
 
-private actor RemoteCoverDownloadCoordinator {
+actor RemoteCoverDownloadCoordinator {
+    enum DownloadResult: Sendable, Equatable {
+        case data(Data)
+        case missingOrFailed
+        case aborted
+    }
+
+    private struct InFlightKey: Hashable {
+        let cacheKey: String
+        let wipeGeneration: UInt64
+    }
+
     private struct InFlightEntry {
         let attemptID: UUID
         let task: Task<Void, Never>
-        var waiters: [UUID: CheckedContinuation<Data?, Never>]
+        var waiters: [UUID: CheckedContinuation<DownloadResult, Never>]
     }
 
-    private var inFlight: [String: InFlightEntry] = [:]
+    private let fetchData: @Sendable (URLRequest, URLSession) async throws -> (Data, URLResponse)
+    private var inFlight: [InFlightKey: InFlightEntry] = [:]
+    private var drainingTasks: [UUID: Task<Void, Never>] = [:]
+    private(set) var activeWipeCount = 0
+
+    init(
+        fetchData: @escaping @Sendable (URLRequest, URLSession) async throws -> (Data, URLResponse) = {
+            try await $1.data(for: $0)
+        }
+    ) {
+        self.fetchData = fetchData
+    }
 
     func download(
         remoteURL: URL,
         cacheKey: String,
         destinationURL: URL?,
-        session: URLSession
-    ) async -> Data? {
-        if Task.isCancelled { return nil }
+        session: URLSession,
+        expectedWipeGeneration: UInt64,
+        memoryCache: CoverImageMemoryCache
+    ) async -> DownloadResult {
+        if Task.isCancelled { return .aborted }
 
+        let key = InFlightKey(cacheKey: cacheKey, wipeGeneration: expectedWipeGeneration)
         let waiterID = UUID()
-        let attemptID = ensureEntry(
-            remoteURL: remoteURL,
-            cacheKey: cacheKey,
-            destinationURL: destinationURL,
-            session: session
-        )
+        guard
+            let attemptID = ensureEntry(
+                remoteURL: remoteURL,
+                key: key,
+                destinationURL: destinationURL,
+                session: session,
+                memoryCache: memoryCache
+            )
+        else {
+            return .aborted
+        }
 
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 registerWaiter(
                     waiterID,
                     continuation: continuation,
-                    cacheKey: cacheKey,
+                    key: key,
                     attemptID: attemptID
                 )
             }
         } onCancel: {
             Task {
-                await self.cancelWaiter(waiterID, for: cacheKey, attemptID: attemptID)
+                await self.cancelWaiter(waiterID, for: key, attemptID: attemptID)
             }
         }
     }
 
     private func ensureEntry(
         remoteURL: URL,
-        cacheKey: String,
+        key: InFlightKey,
         destinationURL: URL?,
-        session: URLSession
-    ) -> UUID {
-        if let existing = inFlight[cacheKey] {
+        session: URLSession,
+        memoryCache: CoverImageMemoryCache
+    ) -> UUID? {
+        guard activeWipeCount == 0, !memoryCache.isWipeActive, key.wipeGeneration == memoryCache.wipeGeneration else {
+            return nil
+        }
+        if let existing = inFlight[key] {
             return existing.attemptID
         }
         let attemptID = UUID()
+        let fetchData = self.fetchData
         let task = Task<Void, Never> {
-            let data = await Self.fetchAndPersist(
+            let result = await Self.fetchAndPersist(
                 remoteURL: remoteURL,
                 destinationURL: destinationURL,
-                session: session
+                session: session,
+                expectedWipeGeneration: key.wipeGeneration,
+                memoryCache: memoryCache,
+                fetchData: fetchData
             )
-            self.finishAttempt(cacheKey: cacheKey, attemptID: attemptID, data: data)
+            self.finishAttempt(key: key, attemptID: attemptID, result: result)
         }
-        inFlight[cacheKey] = InFlightEntry(attemptID: attemptID, task: task, waiters: [:])
+        inFlight[key] = InFlightEntry(attemptID: attemptID, task: task, waiters: [:])
         return attemptID
     }
 
     private func registerWaiter(
         _ waiterID: UUID,
-        continuation: CheckedContinuation<Data?, Never>,
-        cacheKey: String,
+        continuation: CheckedContinuation<DownloadResult, Never>,
+        key: InFlightKey,
         attemptID: UUID
     ) {
         if Task.isCancelled {
-            continuation.resume(returning: nil)
-            cancelWaiter(waiterID, for: cacheKey, attemptID: attemptID)
+            continuation.resume(returning: .aborted)
+            cancelWaiter(waiterID, for: key, attemptID: attemptID)
             return
         }
-        guard var entry = inFlight[cacheKey], entry.attemptID == attemptID else {
-            continuation.resume(returning: nil)
+        guard var entry = inFlight[key], entry.attemptID == attemptID else {
+            continuation.resume(returning: .aborted)
             return
         }
         entry.waiters[waiterID] = continuation
-        inFlight[cacheKey] = entry
+        inFlight[key] = entry
     }
 
-    private func cancelWaiter(_ waiterID: UUID, for cacheKey: String, attemptID: UUID) {
-        guard var entry = inFlight[cacheKey], entry.attemptID == attemptID else {
+    private func cancelWaiter(_ waiterID: UUID, for key: InFlightKey, attemptID: UUID) {
+        guard var entry = inFlight[key], entry.attemptID == attemptID else {
             return
         }
         if let continuation = entry.waiters.removeValue(forKey: waiterID) {
-            continuation.resume(returning: nil)
+            continuation.resume(returning: .aborted)
         }
         if entry.waiters.isEmpty {
-            inFlight.removeValue(forKey: cacheKey)
+            inFlight.removeValue(forKey: key)
+            drainingTasks[entry.attemptID] = entry.task
             entry.task.cancel()
         } else {
-            inFlight[cacheKey] = entry
+            inFlight[key] = entry
         }
     }
 
-    func cancelAllDownloads() async {
+    func performWipe(_ operation: @Sendable () async -> Void) async {
+        activeWipeCount += 1
+        defer { activeWipeCount -= 1 }
         let entries = Array(inFlight.values)
         inFlight.removeAll()
         for entry in entries {
+            drainingTasks[entry.attemptID] = entry.task
             entry.task.cancel()
             for continuation in entry.waiters.values {
-                continuation.resume(returning: nil)
+                continuation.resume(returning: .aborted)
             }
         }
-        for entry in entries {
-            _ = await entry.task.value
+        for task in Array(drainingTasks.values) {
+            await task.value
         }
+        await operation()
     }
 
-    private func finishAttempt(cacheKey: String, attemptID: UUID, data: Data?) {
-        guard let entry = inFlight[cacheKey], entry.attemptID == attemptID else {
+    private func finishAttempt(key: InFlightKey, attemptID: UUID, result: DownloadResult) {
+        drainingTasks.removeValue(forKey: attemptID)
+        guard let entry = inFlight[key], entry.attemptID == attemptID else {
             return
         }
-        inFlight.removeValue(forKey: cacheKey)
+        inFlight.removeValue(forKey: key)
         for continuation in entry.waiters.values {
-            continuation.resume(returning: data)
+            continuation.resume(returning: result)
         }
     }
 
     private nonisolated static func fetchAndPersist(
         remoteURL: URL,
         destinationURL: URL?,
-        session: URLSession
-    ) async -> Data? {
+        session: URLSession,
+        expectedWipeGeneration: UInt64,
+        memoryCache: CoverImageMemoryCache,
+        fetchData: @Sendable (URLRequest, URLSession) async throws -> (Data, URLResponse)
+    ) async -> DownloadResult {
         do {
             var request = URLRequest(url: remoteURL)
             request.timeoutInterval = 15
-            let (data, response) = try await session.data(for: request)
-            guard !Task.isCancelled,
-                let http = response as? HTTPURLResponse,
+            let (data, response) = try await fetchData(request, session)
+            guard !Task.isCancelled, !memoryCache.isWipeActive, memoryCache.wipeGeneration == expectedWipeGeneration
+            else {
+                return .aborted
+            }
+            guard let http = response as? HTTPURLResponse,
                 (200...299).contains(http.statusCode),
                 let source = CGImageSourceCreateWithData(data as CFData, nil),
                 CGImageSourceGetCount(source) > 0,
                 CGImageSourceCopyPropertiesAtIndex(source, 0, nil) != nil
             else {
-                return nil
+                return .missingOrFailed
+            }
+            guard !Task.isCancelled, !memoryCache.isWipeActive, memoryCache.wipeGeneration == expectedWipeGeneration
+            else {
+                return .aborted
             }
             if let destinationURL {
+                try? FileManager.default.createDirectory(
+                    at: destinationURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
                 try? data.write(
                     to: destinationURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                 try? LocalMediaFileProtection.apply(to: destinationURL)
             }
-            return data
+            return .data(data)
         } catch {
-            return nil
+            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                return .aborted
+            }
+            return .missingOrFailed
         }
     }
 }

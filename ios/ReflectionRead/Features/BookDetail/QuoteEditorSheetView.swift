@@ -2,6 +2,7 @@ import SwiftUI
 
 struct QuoteEditorSheetView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     @Environment(\.dismiss) private var dismiss
 
     private enum FocusedField: Hashable {
@@ -38,7 +39,7 @@ struct QuoteEditorSheetView: View {
     }
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
 
         NavigationStack {
             ScrollView {
@@ -108,7 +109,6 @@ struct QuoteEditorSheetView: View {
                     Button(action: startSubmit) {
                         if isSaving {
                             ProgressView()
-                                .tint(palette.onAccent)
                                 .accessibilityLabel("Saving quote")
                         } else {
                             Text(saveButtonTitle)

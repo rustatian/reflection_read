@@ -2,6 +2,7 @@ import SwiftUI
 
 struct VoiceRecorderDockView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.bookPaletteOverride) private var bookPaletteOverride
 
     let recorder: VoiceRecorderController
     let onStartRecording: () -> Void
@@ -9,11 +10,10 @@ struct VoiceRecorderDockView: View {
     let onCancelRecording: () -> Void
     let onWriteTextNote: () -> Void
 
-    private static let voiceButtonForeground = Color(red: 0.980, green: 0.969, blue: 0.941)
     private static let idleSidePeaks: [Float] = [0.22, 0.42, 0.78, 0.48, 0.92, 0.56, 0.32]
 
     var body: some View {
-        let palette = AppPalette.forColorScheme(colorScheme)
+        let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
 
         Group {
             if recorder.isRecording {
@@ -65,16 +65,14 @@ struct VoiceRecorderDockView: View {
                             .lineLimit(1)
                     }
                 }
-                .foregroundStyle(Self.voiceButtonForeground)
-                .padding(.horizontal, 20)
-                .frame(minHeight: 46)
-                .frame(maxWidth: .infinity)
-                .background {
-                    Capsule()
-                        .fill(palette.voiceAccent)
-                }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(
+                AccentCapsuleButtonStyle(
+                    horizontalPadding: 20,
+                    minHeight: 46,
+                    fillsWidth: true
+                )
+            )
             .accessibilityLabel("Record a thought")
 
             Button("Write text note", systemImage: "square.and.pencil", action: onWriteTextNote)
@@ -151,12 +149,13 @@ private struct VoiceRecorderActiveControlsView: View {
                     Text("Save")
                         .font(.system(.subheadline, design: .default, weight: .semibold))
                 }
-                .foregroundStyle(palette.onAccent)
-                .padding(.horizontal, 16)
-                .frame(minHeight: 44)
-                .background(palette.accentGradient, in: Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(
+                AccentCapsuleButtonStyle(
+                    horizontalPadding: 16,
+                    minHeight: 44
+                )
+            )
         }
     }
 }
