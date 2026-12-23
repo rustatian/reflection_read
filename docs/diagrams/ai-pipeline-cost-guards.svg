@@ -117,7 +117,7 @@
   <text x="460" y="334" class="sans muted">Notes: 60/600, Ask: 15/200</text>
   <text x="460" y="351" class="sans muted">Reflect Q: 15 Free / 200 Pro</text>
   <text x="460" y="368" class="sans muted">Actions: 10 Free / 100 Pro</text>
-  <text x="460" y="390" class="sans body">Read-only MVCC query</text>
+  <text x="460" y="390" class="sans body">Tx lock + reservation row</text>
 
   <line x1="634" y1="338" x2="654" y2="338" stroke="#4a5552" stroke-width="1.6" marker-end="url(#arr-slate)"/>
 
@@ -136,12 +136,13 @@
   <rect x="868" y="260" width="184" height="156" rx="9" fill="#ffffff" stroke="#1b6e42" stroke-width="1.75"/>
   <path d="M 868 269 Q 868 260 877 260 L 1043 260 Q 1052 260 1052 269 L 1052 284 L 868 284 Z" fill="#e7f5ed"/>
   <text x="880" y="276" class="sans card-title" fill="#1b6e42">5. EU Vertex AI</text>
-  <text x="880" y="301" class="mono code">gemini-4-hydrogen (4096)</text>
-  <text x="880" y="317" class="sans muted">Transcribe, Reflect, Insight</text>
-  <text x="880" y="333" class="sans muted">Ask, ReflectQ, ActionOpts</text>
-  <text x="880" y="354" class="mono code">3.5-flash-lite (256)</text>
-  <text x="880" y="370" class="sans muted">SuggestSkills, SummarizeNote</text>
-  <text x="880" y="390" class="sans muted">EU RAM JSON -&gt; iOS encrypts</text>
+  <text x="880" y="300" class="mono code">gemini-4-hydrogen</text>
+  <text x="880" y="315" class="sans muted">Reflect: 8192 (4096 legacy)</text>
+  <text x="880" y="330" class="sans muted">Insight, Ask, RQ, Actions: 4096</text>
+  <text x="880" y="345" class="sans muted">Transcribe: default output</text>
+  <text x="880" y="364" class="mono code">3.5-flash-lite (256)</text>
+  <text x="880" y="379" class="sans muted">SuggestSkills, SummarizeNote</text>
+  <text x="880" y="396" class="sans muted">EU RAM JSON -&gt; iOS encrypts</text>
 
   <!-- ================= OUTCOME DROP-DOWN ROW ================= -->
   <line x1="331" y1="416" x2="331" y2="436" stroke="#a83c24" stroke-width="1.4" marker-end="url(#arr-red)"/>

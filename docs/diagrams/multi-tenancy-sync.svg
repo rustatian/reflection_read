@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 510" width="1080" height="510" role="img" aria-labelledby="sync-title sync-desc">
   <title id="sync-title">Multi-Tenant Row-Level Security and Zero-Knowledge E2EE Sync</title>
-  <desc id="sync-desc">Two-track architecture diagram: Track A shows JWT authentication, per-tenant advisory locks, and PostgreSQL 18 FORCE ROW LEVEL SECURITY isolation across 10 tenant tables under NOBYPASSRLS app_user; Track B shows client-side CryptoKit AES-256-GCM encryption, optimistic-concurrency PushRecords, monotonic sync_seq triggers, and REPEATABLE READ PullRecords pagination.</desc>
+  <desc id="sync-desc">Two-track architecture diagram: Track A shows JWT authentication, per-tenant advisory locks, and PostgreSQL 18 FORCE ROW LEVEL SECURITY isolation across 11 tenant tables under NOBYPASSRLS app_user; Track B shows client-side CryptoKit AES-256-GCM encryption, optimistic-concurrency PushRecords, monotonic sync_seq triggers, and REPEATABLE READ PullRecords pagination.</desc>
   <defs>
     <style>
       .sans { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; }
@@ -66,7 +66,7 @@
   <text x="568" y="122" class="sans card-title" fill="#1c559c">3. FORCE RLS Policies</text>
   <text x="568" y="149" class="mono code">app_user (NOBYPASSRLS)</text>
   <text x="568" y="167" class="mono code">user_id = app_current_user()</text>
-  <text x="568" y="185" class="sans body">10 tenant tables fail closed</text>
+  <text x="568" y="185" class="sans body">11 tenant tables fail closed</text>
   <text x="568" y="203" class="sans muted">user_vaults + encrypted_*</text>
   <text x="568" y="218" class="sans muted">Cross-tenant write -&gt; 42501</text>
 

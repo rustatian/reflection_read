@@ -124,7 +124,7 @@
   <path d="M 392 476 Q 392 466 402 466 L 678 466 Q 688 466 688 476 L 688 492 L 392 492 Z" fill="#e7f0fb"/>
   <text x="406" y="483" class="sans card-title" fill="#1c559c">Migration Job (cmd/migrate)</text>
   <text x="674" y="483" text-anchor="end" class="mono" font-size="9.5" fill="#1c559c">Goose SQL</text>
-  <text x="406" y="508" class="sans muted">Separate migrator role, 00001..00014, advisory lock</text>
+  <text x="406" y="508" class="sans muted">Separate migrator role, 00001..00015, advisory lock</text>
 
   <!-- ================= COLUMN 3: GCP DATA, STORAGE & EXTERNAL ================= -->
   <rect x="756" y="78" width="212" height="20" rx="10" fill="#e7f0fb" stroke="#9bbbe6" stroke-width="1"/>
@@ -137,7 +137,7 @@
   <text x="1038" y="124" text-anchor="end" class="mono" font-size="9.5" fill="#1c559c">Private IP</text>
   <text x="770" y="152" class="mono code">Direct VPC Egress (10.10.0.0/24 -&gt; .3)</text>
   <text x="770" y="170" class="mono code">app_user (NOBYPASSRLS) + FORCE RLS</text>
-  <text x="770" y="188" class="mono code">10 tenant tables + 2 catalog (pg_trgm)</text>
+  <text x="770" y="188" class="mono code">11 tenant tables + 2 catalog (pg_trgm)</text>
   <text x="770" y="206" class="mono code">user_vaults, encrypted_records, blobs</text>
   <text x="770" y="224" class="mono code">entitlements, iap_events, usage_ledger</text>
   <text x="770" y="246" class="sans muted">Opaque ciphertext only; client-managed keys</text>
