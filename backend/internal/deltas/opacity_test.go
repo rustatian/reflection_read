@@ -219,6 +219,21 @@ func (p opacityAIProvider) AskBookNotes(_ context.Context, _ *ai.AskBookNotesInp
 	}, nil
 }
 
+func (p opacityAIProvider) GenerateReflectQuestion(_ context.Context, _ *ai.ReflectQuestionInput) (*ai.ReflectQuestionResult, error) {
+	return &ai.ReflectQuestionResult{
+		Question:       p.reflection.WhatStayed,
+		RelatedNoteIDs: []string{"n1"},
+		Usage:          ai.Usage{Model: ai.DefaultAIModel, InputTokens: 95, OutputTokens: 28, CostMicros: 36},
+	}, nil
+}
+
+func (p opacityAIProvider) SuggestActionOptions(_ context.Context, _ *ai.ActionOptionsInput) (*ai.ActionOptionsResult, error) {
+	return &ai.ActionOptionsResult{
+		Options: []string{p.reflection.WhatStayed},
+		Usage:   ai.Usage{Model: ai.DefaultAIModel, InputTokens: 105, OutputTokens: 30, CostMicros: 40},
+	}, nil
+}
+
 func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 	pool := openAppPool(t)
 	now := time.Date(2026, 12, 5, 19, 30, 0, 0, time.UTC)
@@ -441,7 +456,13 @@ func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 		Profile:    &reflectionreadv1.StatelessReaderProfile{DisplayName: sentinelProfile},
 		BookTitle:  sentinelBookTitle,
 		BookAuthor: sentinelAuthor,
-		Notes:      []*reflectionreadv1.StatelessBookNote{{Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: sentinelPolishNote}},
+		Notes:      []*reflectionreadv1.StatelessBookNote{{Id: "n1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: sentinelPolishNote}},
+		ExistingThemes: []*reflectionreadv1.ExistingReflectionTheme{
+			{Id: "t1", Title: sentinelBookTitle, Headline: sentinelReflection, Explanation: sentinelTranscript, SourceNoteIds: []string{"n1"}},
+		},
+		ReflectAnswers: []*reflectionreadv1.StatelessReflectAnswer{
+			{Id: "a1", Question: sentinelBookTitle, Answer: sentinelPolishNote},
+		},
 	})
 	withAuth(refReq)
 	if _, err := aiCli.GenerateReflection(t.Context(), refReq); err != nil {
@@ -492,6 +513,39 @@ func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 	withAuth(askReq)
 	if _, err := aiCli.AskBookNotes(t.Context(), askReq); err != nil {
 		t.Fatalf("AskBookNotes: %v", err)
+	}
+
+	rqReq := connect.NewRequest(&reflectionreadv1.GenerateReflectQuestionRequest{
+		BookTitle:  sentinelBookTitle,
+		BookAuthor: sentinelAuthor,
+		Notes: []*reflectionreadv1.StatelessBookNote{
+			{Id: "n1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: sentinelPolishNote},
+		},
+		PreviousQuestions: []string{sentinelReflection},
+		PriorAnswers: []*reflectionreadv1.StatelessReflectAnswer{
+			{Id: "a1", Question: sentinelBookTitle, Answer: sentinelPolishNote},
+		},
+	})
+	withAuth(rqReq)
+	if _, err := aiCli.GenerateReflectQuestion(t.Context(), rqReq); err != nil {
+		t.Fatalf("GenerateReflectQuestion: %v", err)
+	}
+
+	aoReq := connect.NewRequest(&reflectionreadv1.SuggestActionOptionsRequest{
+		Profile:    &reflectionreadv1.StatelessReaderProfile{DisplayName: sentinelProfile},
+		BookTitle:  sentinelBookTitle,
+		BookAuthor: sentinelAuthor,
+		Notes: []*reflectionreadv1.StatelessBookNote{
+			{Id: "n1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: sentinelPolishNote},
+		},
+		ReflectAnswers: []*reflectionreadv1.StatelessReflectAnswer{
+			{Id: "a1", Question: sentinelBookTitle, Answer: sentinelPolishNote},
+		},
+		ExistingActions: []string{sentinelTranscript},
+	})
+	withAuth(aoReq)
+	if _, err := aiCli.SuggestActionOptions(t.Context(), aoReq); err != nil {
+		t.Fatalf("SuggestActionOptions: %v", err)
 	}
 
 	// 5. Inspect raw PostgreSQL bytes, GCS object bytes, and server logs for zero plaintext or raw media leakage.
@@ -569,12 +623,34 @@ func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 			t.Fatalf("encrypted_blobs row count = %d, want 1", blobCount)
 		}
 
-		var usageCount int
-		if err := tx.QueryRow(t.Context(), "SELECT count(*) FROM usage_ledger WHERE user_id = $1", uid.String()).Scan(&usageCount); err != nil {
-			return fmt.Errorf("count usage_ledger: %w", err)
+		usageRows, err := tx.Query(t.Context(), "SELECT operation FROM usage_ledger WHERE user_id = $1 ORDER BY operation", uid.String())
+		if err != nil {
+			return fmt.Errorf("select usage_ledger operations: %w", err)
 		}
-		if usageCount != 6 {
-			t.Fatalf("usage_ledger row count = %d, want 6 (transcribe + reflect + insight + suggest_skills + summarize_note + ask_notes)", usageCount)
+		defer usageRows.Close()
+		var gotOps []string
+		for usageRows.Next() {
+			var op string
+			if err := usageRows.Scan(&op); err != nil {
+				return err
+			}
+			gotOps = append(gotOps, op)
+		}
+		if err := usageRows.Err(); err != nil {
+			return err
+		}
+		wantOps := []string{
+			"ask_notes",
+			"insight",
+			"reflect",
+			"reflect_question",
+			"suggest_actions",
+			"suggest_skills",
+			"summarize_note",
+			"transcribe",
+		}
+		if !slices.Equal(gotOps, wantOps) {
+			t.Fatalf("usage_ledger operations = %v, want %v", gotOps, wantOps)
 		}
 		return nil
 	}); err != nil {
@@ -691,7 +767,7 @@ func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 		})
 	}
 
-	// Retry DeleteMe with all dependencies healthy and verify complete purge across GCS and all 10 tenant tables.
+	// Retry DeleteMe with all dependencies healthy and verify complete purge across GCS and all 11 tenant tables.
 	delFinalReq := connect.NewRequest(&reflectionreadv1.DeleteMeRequest{})
 	withAuth(delFinalReq)
 	if _, err := meCli.DeleteMe(t.Context(), delFinalReq); err != nil {
@@ -719,6 +795,7 @@ func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 		"entitlements",
 		"iap_events",
 		"usage_ledger",
+		"usage_reservations",
 		"user_consent_events",
 	}
 	if err := db.WithTenantSnapshotTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
@@ -733,7 +810,7 @@ func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("verify all 10 tenant tables wiped: %v", err)
+		t.Fatalf("verify all 11 tenant tables wiped: %v", err)
 	}
 }
 

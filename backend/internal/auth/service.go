@@ -25,83 +25,80 @@ const (
 	providerApple  = "apple"
 	providerGoogle = "google"
 
-	freeVoiceMinutesLimit  = 5
-	freeReflectionsLimit   = 2
-	freeInsightsLimit      = 2
-	freeNoteSummariesLimit = 60
-	freeNoteQuestionsLimit = 15
-	proVoiceMinutesLimit   = 120
-	proReflectionsLimit    = 30
-	proInsightsLimit       = 30
-	proNoteSummariesLimit  = 600
-	proNoteQuestionsLimit  = 200
+	freeVoiceMinutesLimit     = 5
+	freeReflectionsLimit      = 2
+	freeInsightsLimit         = 2
+	freeNoteSummariesLimit    = 60
+	freeNoteQuestionsLimit    = 15
+	freeReflectQuestionsLimit = 15
+	freeActionOptionsLimit    = 10
+	proVoiceMinutesLimit      = 120
+	proReflectionsLimit       = 30
+	proInsightsLimit          = 30
+	proNoteSummariesLimit     = 600
+	proNoteQuestionsLimit     = 200
+	proReflectQuestionsLimit  = 200
+	proActionOptionsLimit     = 100
 
 	pgUniqueViolationCode = "23505"
 )
 
 // QuotaLimits holds configurable monthly AI caps for Free and Pro subscription tiers.
 type QuotaLimits struct {
-	FreeVoiceMinutes  int
-	ProVoiceMinutes   int
-	FreeReflections   int
-	ProReflections    int
-	FreeInsights      int
-	ProInsights       int
-	FreeNoteSummaries int
-	ProNoteSummaries  int
-	FreeNoteQuestions int
-	ProNoteQuestions  int
+	FreeVoiceMinutes     int
+	ProVoiceMinutes      int
+	FreeReflections      int
+	ProReflections       int
+	FreeInsights         int
+	ProInsights          int
+	FreeNoteSummaries    int
+	ProNoteSummaries     int
+	FreeNoteQuestions    int
+	ProNoteQuestions     int
+	FreeReflectQuestions int
+	ProReflectQuestions  int
+	FreeActionOptions    int
+	ProActionOptions     int
 }
 
 // DefaultQuotaLimits returns the default monthly Free and Pro AI feature limits.
 func DefaultQuotaLimits() QuotaLimits {
 	return QuotaLimits{
-		FreeVoiceMinutes:  freeVoiceMinutesLimit,
-		ProVoiceMinutes:   proVoiceMinutesLimit,
-		FreeReflections:   freeReflectionsLimit,
-		ProReflections:    proReflectionsLimit,
-		FreeInsights:      freeInsightsLimit,
-		ProInsights:       proInsightsLimit,
-		FreeNoteSummaries: freeNoteSummariesLimit,
-		ProNoteSummaries:  proNoteSummariesLimit,
-		FreeNoteQuestions: freeNoteQuestionsLimit,
-		ProNoteQuestions:  proNoteQuestionsLimit,
+		FreeVoiceMinutes:     freeVoiceMinutesLimit,
+		ProVoiceMinutes:      proVoiceMinutesLimit,
+		FreeReflections:      freeReflectionsLimit,
+		ProReflections:       proReflectionsLimit,
+		FreeInsights:         freeInsightsLimit,
+		ProInsights:          proInsightsLimit,
+		FreeNoteSummaries:    freeNoteSummariesLimit,
+		ProNoteSummaries:     proNoteSummariesLimit,
+		FreeNoteQuestions:    freeNoteQuestionsLimit,
+		ProNoteQuestions:     proNoteQuestionsLimit,
+		FreeReflectQuestions: freeReflectQuestionsLimit,
+		ProReflectQuestions:  proReflectQuestionsLimit,
+		FreeActionOptions:    freeActionOptionsLimit,
+		ProActionOptions:     proActionOptionsLimit,
 	}
 }
 
 // Normalize replaces any non-positive limit with its default value.
 func (q QuotaLimits) Normalize() QuotaLimits {
-	if q.FreeVoiceMinutes <= 0 {
-		q.FreeVoiceMinutes = freeVoiceMinutesLimit
+	return QuotaLimits{
+		FreeVoiceMinutes:     cmp.Or(max(q.FreeVoiceMinutes, 0), freeVoiceMinutesLimit),
+		ProVoiceMinutes:      cmp.Or(max(q.ProVoiceMinutes, 0), proVoiceMinutesLimit),
+		FreeReflections:      cmp.Or(max(q.FreeReflections, 0), freeReflectionsLimit),
+		ProReflections:       cmp.Or(max(q.ProReflections, 0), proReflectionsLimit),
+		FreeInsights:         cmp.Or(max(q.FreeInsights, 0), freeInsightsLimit),
+		ProInsights:          cmp.Or(max(q.ProInsights, 0), proInsightsLimit),
+		FreeNoteSummaries:    cmp.Or(max(q.FreeNoteSummaries, 0), freeNoteSummariesLimit),
+		ProNoteSummaries:     cmp.Or(max(q.ProNoteSummaries, 0), proNoteSummariesLimit),
+		FreeNoteQuestions:    cmp.Or(max(q.FreeNoteQuestions, 0), freeNoteQuestionsLimit),
+		ProNoteQuestions:     cmp.Or(max(q.ProNoteQuestions, 0), proNoteQuestionsLimit),
+		FreeReflectQuestions: cmp.Or(max(q.FreeReflectQuestions, 0), freeReflectQuestionsLimit),
+		ProReflectQuestions:  cmp.Or(max(q.ProReflectQuestions, 0), proReflectQuestionsLimit),
+		FreeActionOptions:    cmp.Or(max(q.FreeActionOptions, 0), freeActionOptionsLimit),
+		ProActionOptions:     cmp.Or(max(q.ProActionOptions, 0), proActionOptionsLimit),
 	}
-	if q.ProVoiceMinutes <= 0 {
-		q.ProVoiceMinutes = proVoiceMinutesLimit
-	}
-	if q.FreeReflections <= 0 {
-		q.FreeReflections = freeReflectionsLimit
-	}
-	if q.ProReflections <= 0 {
-		q.ProReflections = proReflectionsLimit
-	}
-	if q.FreeInsights <= 0 {
-		q.FreeInsights = freeInsightsLimit
-	}
-	if q.ProInsights <= 0 {
-		q.ProInsights = proInsightsLimit
-	}
-	if q.FreeNoteSummaries <= 0 {
-		q.FreeNoteSummaries = freeNoteSummariesLimit
-	}
-	if q.ProNoteSummaries <= 0 {
-		q.ProNoteSummaries = proNoteSummariesLimit
-	}
-	if q.FreeNoteQuestions <= 0 {
-		q.FreeNoteQuestions = freeNoteQuestionsLimit
-	}
-	if q.ProNoteQuestions <= 0 {
-		q.ProNoteQuestions = proNoteQuestionsLimit
-	}
-	return q
 }
 
 // HasActiveProEntitlement reports whether an entitlement unlocks Pro caps and E2EE sync writes at now.

@@ -47,6 +47,8 @@ type Provider interface {
 	SuggestBookSkills(ctx context.Context, in *SkillsInput) (*SkillsResult, error)
 	SummarizeNote(ctx context.Context, in *SummarizeNoteInput) (*SummarizeNoteResult, error)
 	AskBookNotes(ctx context.Context, in *AskBookNotesInput) (*AskBookNotesResult, error)
+	GenerateReflectQuestion(ctx context.Context, in *ReflectQuestionInput) (*ReflectQuestionResult, error)
+	SuggestActionOptions(ctx context.Context, in *ActionOptionsInput) (*ActionOptionsResult, error)
 }
 
 // GeminiConfig configures the Vertex AI Gemini client for stateless AiService RPCs.
@@ -71,15 +73,17 @@ type TranscribeResult struct {
 	Usage      Usage
 }
 
-// ReflectResult holds a structured book reflection and its token usage.
+// ReflectResult holds a structured book reflection, clickable themes, and token usage.
 type ReflectResult struct {
-	WhatStayed          string
-	WhereStuck          string
-	AhaMoments          string
-	PersonalConnections string
-	SuggestedActions    []string
-	SummaryShort        string
-	Usage               Usage
+	WhatStayed                  string
+	WhereStuck                  string
+	AhaMoments                  string
+	PersonalConnections         string
+	SuggestedActions            []string
+	SummaryShort                string
+	Themes                      []ReflectionTheme
+	PersonalConnectionsAnswerID string
+	Usage                       Usage
 }
 
 // InsightResult holds a synthesized period insight and its token usage.
@@ -133,6 +137,100 @@ func NewGeminiClient(ctx context.Context, cfg *GeminiConfig) (*GeminiClient, err
 	}, nil
 }
 
+type usageError struct {
+	usage Usage
+	err   error
+}
+
+func (e *usageError) Error() string { return e.err.Error() }
+func (e *usageError) Unwrap() error { return e.err }
+
+func (u Usage) hasBillableTokens() bool {
+	return u.InputTokens > 0 || u.OutputTokens > 0 || u.CostMicros > 0
+}
+
+func wrapUsageError(usage Usage, err error) error {
+	if err == nil || !usage.hasBillableTokens() {
+		return err
+	}
+	return &usageError{usage: usage, err: err}
+}
+
+func usageFromError(err error) (Usage, bool) {
+	ue, ok := errors.AsType[*usageError](err)
+	if !ok {
+		return Usage{}, false
+	}
+	return ue.usage, ue.usage.hasBillableTokens()
+}
+
+type structuredJSONConfig struct {
+	model             string
+	inRate            int64
+	outRate           int64
+	maxOutputTokens   int32
+	thinkingConfig    *genai.ThinkingConfig
+	systemInstruction string
+	schema            *genai.Schema
+}
+
+func (g *GeminiClient) aiJSONConfig(systemInstruction string, schema *genai.Schema, maxOutputTokens int32) *structuredJSONConfig {
+	return &structuredJSONConfig{
+		model:             g.aiModel,
+		inRate:            defaultAIInputMicrosPerMillion,
+		outRate:           defaultAIOutputMicrosPerMillion,
+		maxOutputTokens:   maxOutputTokens,
+		thinkingConfig:    &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow},
+		systemInstruction: systemInstruction,
+		schema:            schema,
+	}
+}
+
+func (g *GeminiClient) skillJSONConfig(schema *genai.Schema) *structuredJSONConfig {
+	return &structuredJSONConfig{
+		model:           g.skillModel,
+		inRate:          defaultSkillInputMicrosPerMillion,
+		outRate:         defaultSkillOutputMicrosPerMillion,
+		maxOutputTokens: 256,
+		schema:          schema,
+	}
+}
+
+func (g *GeminiClient) generateStructuredJSON[T any](
+	ctx context.Context,
+	op string,
+	prompt string,
+	cfg *structuredJSONConfig,
+) (T, Usage, error) {
+	var parsed T
+	genCfg := &genai.GenerateContentConfig{
+		MaxOutputTokens:  cfg.maxOutputTokens,
+		ThinkingConfig:   cfg.thinkingConfig,
+		ResponseMIMEType: "application/json",
+		ResponseSchema:   cfg.schema,
+	}
+	if cfg.systemInstruction != "" {
+		genCfg.SystemInstruction = &genai.Content{
+			Parts: []*genai.Part{genai.NewPartFromText(cfg.systemInstruction)},
+		}
+	}
+
+	resp, err := g.client.Models.GenerateContent(
+		ctx,
+		cfg.model,
+		[]*genai.Content{genai.NewContentFromText(prompt, genai.RoleUser)},
+		genCfg,
+	)
+	if err != nil {
+		return parsed, Usage{}, fmt.Errorf("gemini %s: %w", op, err)
+	}
+	usage := usageFromResponse(cfg.model, resp, cfg.inRate, cfg.outRate)
+	if err := json.Unmarshal([]byte(resp.Text()), &parsed); err != nil {
+		return parsed, usage, wrapUsageError(usage, fmt.Errorf("decode gemini %s output: %w", op, err))
+	}
+	return parsed, usage, nil
+}
+
 // TranscribeAudio sends inline audio bytes to Vertex AI with LOW thinking level and returns the transcript.
 func (g *GeminiClient) TranscribeAudio(ctx context.Context, in *TranscribeInput) (*TranscribeResult, error) {
 	var prompt strings.Builder
@@ -165,74 +263,45 @@ func (g *GeminiClient) TranscribeAudio(ctx context.Context, in *TranscribeInput)
 		return nil, fmt.Errorf("gemini transcribe audio: %w", err)
 	}
 
+	usage := usageFromResponse(g.aiModel, resp, defaultAIInputMicrosPerMillion, defaultAIOutputMicrosPerMillion)
 	transcript := truncateRunes(strings.TrimSpace(resp.Text()), maxTranscriptRunes)
 	if transcript == "" {
-		return nil, errors.New("gemini returned empty transcript")
+		return nil, wrapUsageError(usage, errors.New("gemini returned empty transcript"))
 	}
 
 	return &TranscribeResult{
 		Transcript: transcript,
-		Usage:      usageFromResponse(g.aiModel, resp, defaultAIInputMicrosPerMillion, defaultAIOutputMicrosPerMillion),
+		Usage:      usage,
 	}, nil
 }
 
-type structuredReflectionJSON struct {
-	WhatStayed          string   `json:"what_stayed"`
-	WhereStuck          string   `json:"where_stuck"`
-	AhaMoments          string   `json:"aha_moments"`
-	PersonalConnections string   `json:"personal_connections"`
-	SuggestedActions    []string `json:"suggested_actions"`
-	SummaryShort        string   `json:"summary_short"`
-}
-
-// GenerateReflection synthesizes a structured book reflection with MaxOutputTokens=4096 and LOW thinking level.
+// GenerateReflection synthesizes a structured book reflection with LOW thinking level using 8192 output tokens when generating themes and 4096 when theme generation is omitted.
 func (g *GeminiClient) GenerateReflection(ctx context.Context, in *ReflectInput) (*ReflectResult, error) {
-	prompt := buildReflectionPrompt(in)
-	genCfg := &genai.GenerateContentConfig{
-		MaxOutputTokens:  4096,
-		ThinkingConfig:   &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow},
-		ResponseMIMEType: "application/json",
-		ResponseSchema:   reflectionResponseSchema(),
+	p := buildReflectionPrompt(in)
+	maxOutputTokens := int32(defaultAIMaxOutputTokens)
+	if p.includeThemes {
+		maxOutputTokens = themedReflectionMaxOutputTokens
 	}
 
-	resp, err := g.client.Models.GenerateContent(
+	parsed, usage, err := g.generateStructuredJSON[structuredReflectionJSON](
 		ctx,
-		g.aiModel,
-		[]*genai.Content{genai.NewContentFromText(prompt, genai.RoleUser)},
-		genCfg,
+		"generate reflection",
+		p.prompt,
+		g.aiJSONConfig(
+			reflectionSystemInstruction(p.includeThemes),
+			reflectionResponseSchema(in.SkipSuggestedActions, p.includeThemes, len(p.noteRefToID), maxReflectionThemes-len(p.preserved)),
+			maxOutputTokens,
+		),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("gemini generate reflection: %w", err)
+		return nil, err
 	}
 
-	var parsed structuredReflectionJSON
-	if err := json.Unmarshal([]byte(resp.Text()), &parsed); err != nil {
-		return nil, fmt.Errorf("decode gemini reflection output: %w", err)
+	res, err := normalizeReflectionResult(&parsed, in, &p, usage)
+	if err != nil {
+		return nil, wrapUsageError(usage, err)
 	}
-
-	whatStayed := truncateRunes(strings.TrimSpace(parsed.WhatStayed), maxSectionTextRunes)
-	whereStuck := truncateRunes(strings.TrimSpace(parsed.WhereStuck), maxSectionTextRunes)
-	ahaMoments := truncateRunes(strings.TrimSpace(parsed.AhaMoments), maxSectionTextRunes)
-	personalConnections := truncateRunes(strings.TrimSpace(parsed.PersonalConnections), maxSectionTextRunes)
-	summaryShort := truncateRunes(strings.TrimSpace(parsed.SummaryShort), maxSummaryShortRunes)
-	actions := normalizeActions(parsed.SuggestedActions)
-
-	if whatStayed == "" || whereStuck == "" || ahaMoments == "" || personalConnections == "" || summaryShort == "" {
-		return nil, errors.New("gemini returned incomplete reflection sections")
-	}
-	if len(actions) < minSuggestedActionsCount {
-		return nil, errors.New("gemini returned no valid suggested actions")
-	}
-
-	return &ReflectResult{
-		WhatStayed:          whatStayed,
-		WhereStuck:          whereStuck,
-		AhaMoments:          ahaMoments,
-		PersonalConnections: personalConnections,
-		SuggestedActions:    actions,
-		SummaryShort:        summaryShort,
-		Usage:               usageFromResponse(g.aiModel, resp, defaultAIInputMicrosPerMillion, defaultAIOutputMicrosPerMillion),
-	}, nil
+	return res, nil
 }
 
 type structuredInsightJSON struct {
@@ -242,45 +311,30 @@ type structuredInsightJSON struct {
 // GenerateInsight synthesizes a period reading insight with MaxOutputTokens=4096 and LOW thinking level.
 func (g *GeminiClient) GenerateInsight(ctx context.Context, in *InsightInput) (*InsightResult, error) {
 	prompt := buildInsightPrompt(in)
-	genCfg := &genai.GenerateContentConfig{
-		MaxOutputTokens:  4096,
-		ThinkingConfig:   &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow},
-		ResponseMIMEType: "application/json",
-		ResponseSchema: &genai.Schema{
-			Type: genai.TypeObject,
-			Properties: map[string]*genai.Schema{
-				"key_insight": {
-					Type:        genai.TypeString,
-					Description: "2 to 3 concise sentences synthesizing patterns across the reader's books, themes, actions, and reflections.",
-				},
+	schema := &genai.Schema{
+		Type: genai.TypeObject,
+		Properties: map[string]*genai.Schema{
+			"key_insight": {
+				Type:        genai.TypeString,
+				Description: "2 to 3 concise sentences synthesizing patterns across the reader's books, themes, actions, and reflections.",
 			},
-			Required: []string{"key_insight"},
 		},
+		Required: []string{"key_insight"},
 	}
 
-	resp, err := g.client.Models.GenerateContent(
-		ctx,
-		g.aiModel,
-		[]*genai.Content{genai.NewContentFromText(prompt, genai.RoleUser)},
-		genCfg,
-	)
+	parsed, usage, err := g.generateStructuredJSON[structuredInsightJSON](ctx, "generate insight", prompt, g.aiJSONConfig("", schema, defaultAIMaxOutputTokens))
 	if err != nil {
-		return nil, fmt.Errorf("gemini generate insight: %w", err)
-	}
-
-	var parsed structuredInsightJSON
-	if err := json.Unmarshal([]byte(resp.Text()), &parsed); err != nil {
-		return nil, fmt.Errorf("decode gemini insight output: %w", err)
+		return nil, err
 	}
 
 	keyInsight := truncateRunes(strings.TrimSpace(parsed.KeyInsight), maxKeyInsightRunes)
 	if keyInsight == "" {
-		return nil, errors.New("gemini returned empty key insight")
+		return nil, wrapUsageError(usage, errors.New("gemini returned empty key insight"))
 	}
 
 	return &InsightResult{
 		KeyInsight: keyInsight,
-		Usage:      usageFromResponse(g.aiModel, resp, defaultAIInputMicrosPerMillion, defaultAIOutputMicrosPerMillion),
+		Usage:      usage,
 	}, nil
 }
 
@@ -299,47 +353,33 @@ func (g *GeminiClient) SuggestBookSkills(ctx context.Context, in *SkillsInput) (
 		fmt.Fprintf(&prompt, "\nSubjects: %s", strings.Join(in.Subjects, ", "))
 	}
 
-	genCfg := &genai.GenerateContentConfig{
-		MaxOutputTokens:  256,
-		ResponseMIMEType: "application/json",
-		ResponseSchema: &genai.Schema{
-			Type: genai.TypeObject,
-			Properties: map[string]*genai.Schema{
-				"skills": {
-					Type:        genai.TypeArray,
-					Description: "3 to 4 concise skill tags for the book.",
-					Items:       &genai.Schema{Type: genai.TypeString},
-					MinItems:    new(int64(minSuggestedSkillsCount)),
-					MaxItems:    new(int64(maxSuggestedSkillsCount)),
-				},
+	schema := &genai.Schema{
+		Type: genai.TypeObject,
+		Properties: map[string]*genai.Schema{
+			"skills": {
+				Type:        genai.TypeArray,
+				Description: "3 to 4 concise skill tags for the book.",
+				Items:       &genai.Schema{Type: genai.TypeString},
+				MinItems:    new(int64(minSuggestedSkillsCount)),
+				MaxItems:    new(int64(maxSuggestedSkillsCount)),
 			},
-			Required: []string{"skills"},
 		},
+		Required: []string{"skills"},
 	}
 
-	resp, err := g.client.Models.GenerateContent(
-		ctx,
-		g.skillModel,
-		[]*genai.Content{genai.NewContentFromText(prompt.String(), genai.RoleUser)},
-		genCfg,
-	)
+	parsed, usage, err := g.generateStructuredJSON[structuredSkillsJSON](ctx, "skills", prompt.String(), g.skillJSONConfig(schema))
 	if err != nil {
-		return nil, fmt.Errorf("gemini suggest skills: %w", err)
-	}
-
-	var parsed structuredSkillsJSON
-	if err := json.Unmarshal([]byte(resp.Text()), &parsed); err != nil {
-		return nil, fmt.Errorf("decode gemini skills output: %w", err)
+		return nil, err
 	}
 
 	skills := normalizeSkills(parsed.Skills)
 	if len(skills) == 0 {
-		return nil, errors.New("gemini returned no valid skills")
+		return nil, wrapUsageError(usage, errors.New("gemini returned no valid skills"))
 	}
 
 	return &SkillsResult{
 		Skills: skills,
-		Usage:  usageFromResponse(g.skillModel, resp, defaultSkillInputMicrosPerMillion, defaultSkillOutputMicrosPerMillion),
+		Usage:  usage,
 	}, nil
 }
 
@@ -361,136 +401,31 @@ func (g *GeminiClient) SummarizeNote(ctx context.Context, in *SummarizeNoteInput
 	}
 	fmt.Fprintf(&prompt, "\nNote:\n%s", in.Content)
 
-	genCfg := &genai.GenerateContentConfig{
-		MaxOutputTokens:  256,
-		ResponseMIMEType: "application/json",
-		ResponseSchema: &genai.Schema{
-			Type: genai.TypeObject,
-			Properties: map[string]*genai.Schema{
-				"summary": {
-					Type:        genai.TypeString,
-					Description: "One concise sentence summarizing the single main idea of the note in the same language.",
-				},
+	schema := &genai.Schema{
+		Type: genai.TypeObject,
+		Properties: map[string]*genai.Schema{
+			"summary": {
+				Type:        genai.TypeString,
+				Description: "One concise sentence summarizing the single main idea of the note in the same language.",
 			},
-			Required: []string{"summary"},
 		},
+		Required: []string{"summary"},
 	}
 
-	resp, err := g.client.Models.GenerateContent(
-		ctx,
-		g.skillModel,
-		[]*genai.Content{genai.NewContentFromText(prompt.String(), genai.RoleUser)},
-		genCfg,
-	)
+	parsed, usage, err := g.generateStructuredJSON[structuredNoteSummaryJSON](ctx, "note summary", prompt.String(), g.skillJSONConfig(schema))
 	if err != nil {
-		return nil, fmt.Errorf("gemini summarize note: %w", err)
-	}
-
-	var parsed structuredNoteSummaryJSON
-	if err := json.Unmarshal([]byte(resp.Text()), &parsed); err != nil {
-		return nil, fmt.Errorf("decode gemini note summary output: %w", err)
+		return nil, err
 	}
 
 	cleaned := normalizeNoteSummary(parsed.Summary)
 	if cleaned == "" {
-		return nil, errors.New("gemini returned empty note summary")
+		return nil, wrapUsageError(usage, errors.New("gemini returned empty note summary"))
 	}
 
 	return &SummarizeNoteResult{
 		Summary: cleaned,
-		Usage:   usageFromResponse(g.skillModel, resp, defaultSkillInputMicrosPerMillion, defaultSkillOutputMicrosPerMillion),
+		Usage:   usage,
 	}, nil
-}
-
-func reflectionResponseSchema() *genai.Schema {
-	return &genai.Schema{
-		Type: genai.TypeObject,
-		Properties: map[string]*genai.Schema{
-			"what_stayed": {
-				Type:        genai.TypeString,
-				Description: "Core ideas from the reader's notes that clearly resonated.",
-			},
-			"where_stuck": {
-				Type:        genai.TypeString,
-				Description: "Questions, tensions, or friction points reflected in the notes.",
-			},
-			"aha_moments": {
-				Type:        genai.TypeString,
-				Description: "Key realizations or shifts in perspective from the notes.",
-			},
-			"personal_connections": {
-				Type:        genai.TypeString,
-				Description: "Connections to the reader's profile, focus skills, and prior book reflections.",
-			},
-			"suggested_actions": {
-				Type:        genai.TypeArray,
-				Description: "1 to 3 concrete, actionable next steps grounded in the reader's notes.",
-				Items:       &genai.Schema{Type: genai.TypeString},
-				MinItems:    new(int64(minSuggestedActionsCount)),
-				MaxItems:    new(int64(maxSuggestedActionsCount)),
-			},
-			"summary_short": {
-				Type:        genai.TypeString,
-				Description: "2 to 3 concise sentences summarizing this book reflection for cross-book memory.",
-			},
-		},
-		Required: []string{
-			"what_stayed",
-			"where_stuck",
-			"aha_moments",
-			"personal_connections",
-			"suggested_actions",
-			"summary_short",
-		},
-	}
-}
-
-func buildReflectionPrompt(in *ReflectInput) string {
-	var b strings.Builder
-	b.WriteString("You are a thoughtful reading reflection assistant. Synthesize the reader's own notes into a structured reflection.\n")
-	b.WriteString("Stay strictly grounded in the reader's notes and context. Match the primary language of the notes.\n")
-	b.WriteString("Produce concise prose for each section, 1 to 3 concrete suggested_actions (do not repeat existing actions), and a 2 to 3 sentence summary_short.\n\n")
-
-	b.WriteString("Reader Profile:\n")
-	if in.Profile.DisplayName != "" {
-		fmt.Fprintf(&b, "- Name: %s\n", in.Profile.DisplayName)
-	}
-	if in.Profile.RoleHeadline != "" {
-		fmt.Fprintf(&b, "- Role: %s\n", in.Profile.RoleHeadline)
-	}
-	if in.Profile.Bio != "" {
-		fmt.Fprintf(&b, "- Bio: %s\n", in.Profile.Bio)
-	}
-	if len(in.Profile.FocusSkills) > 0 {
-		fmt.Fprintf(&b, "- Focus skills: %s\n", strings.Join(in.Profile.FocusSkills, ", "))
-	}
-
-	b.WriteString("\nBook:\n")
-	fmt.Fprintf(&b, "- Title: %s\n", in.BookTitle)
-	fmt.Fprintf(&b, "- Author: %s\n", in.BookAuthor)
-	if len(in.BookSkills) > 0 {
-		fmt.Fprintf(&b, "- Book skills: %s\n", strings.Join(in.BookSkills, ", "))
-	}
-
-	b.WriteString("\nReader Notes for This Book:\n")
-	for i, n := range in.Notes {
-		fmt.Fprintf(&b, "%d. [%s] %s\n", i+1, n.Kind, n.Content)
-	}
-
-	if len(in.PriorReflections) > 0 {
-		b.WriteString("\nRecent Reflections from Other Books (Cross-Book Memory):\n")
-		for _, pr := range in.PriorReflections {
-			fmt.Fprintf(&b, "- %s by %s: %s\n", pr.BookTitle, pr.BookAuthor, pr.SummaryShort)
-		}
-	}
-
-	if len(in.ExistingActions) > 0 {
-		b.WriteString("\nExisting Preserved Actions (Avoid Repeating):\n")
-		for _, act := range in.ExistingActions {
-			fmt.Fprintf(&b, "- %s\n", act)
-		}
-	}
-	return b.String()
 }
 
 func buildInsightPrompt(in *InsightInput) string {
@@ -553,14 +488,23 @@ func estimateCostMicros(inputTokens, outputTokens int32, inRatePerMillion, outRa
 	return total
 }
 
-func normalizeActions(raw []string) []string {
+func normalizeActionsExcluding(raw, existingActions []string) ([]string, bool) {
+	capExisting := min(len(existingActions), maxExistingActionsForDedup)
+	seen := make(map[string]struct{}, capExisting+maxSuggestedActionsCount)
+	for _, act := range existingActions[:capExisting] {
+		if key := strings.ToLower(truncateRunes(strings.TrimSpace(act), maxActionTextRunes)); key != "" {
+			seen[key] = struct{}{}
+		}
+	}
+
+	hadNonEmpty := false
 	out := make([]string, 0, min(len(raw), maxSuggestedActionsCount))
-	seen := make(map[string]struct{}, maxSuggestedActionsCount)
 	for _, item := range raw {
 		trimmed := truncateRunes(strings.TrimSpace(item), maxActionTextRunes)
 		if trimmed == "" {
 			continue
 		}
+		hadNonEmpty = true
 		key := strings.ToLower(trimmed)
 		if _, exists := seen[key]; exists {
 			continue
@@ -571,7 +515,7 @@ func normalizeActions(raw []string) []string {
 			break
 		}
 	}
-	return out
+	return out, hadNonEmpty
 }
 
 func normalizeSkills(raw []string) []string {

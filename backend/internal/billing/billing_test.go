@@ -891,6 +891,14 @@ func (stubAIProvider) AskBookNotes(context.Context, *ai.AskBookNotesInput) (*ai.
 	return &ai.AskBookNotesResult{Answer: "Grounded answer", Usage: ai.Usage{Model: ai.DefaultAIModel}}, nil
 }
 
+func (stubAIProvider) GenerateReflectQuestion(context.Context, *ai.ReflectQuestionInput) (*ai.ReflectQuestionResult, error) {
+	return &ai.ReflectQuestionResult{Question: "Reflect question?", Usage: ai.Usage{Model: ai.DefaultAIModel}}, nil
+}
+
+func (stubAIProvider) SuggestActionOptions(context.Context, *ai.ActionOptionsInput) (*ai.ActionOptionsResult, error) {
+	return &ai.ActionOptionsResult{Options: []string{"Action option."}, Usage: ai.Usage{Model: ai.DefaultAIModel}}, nil
+}
+
 type billingTestHarness struct {
 	pool          *pgxpool.Pool
 	rc            *fakeSubscriberClient

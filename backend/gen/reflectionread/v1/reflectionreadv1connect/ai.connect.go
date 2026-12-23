@@ -49,6 +49,12 @@ const (
 	AiServiceSummarizeNoteProcedure = "/reflectionread.v1.AiService/SummarizeNote"
 	// AiServiceAskBookNotesProcedure is the fully-qualified name of the AiService's AskBookNotes RPC.
 	AiServiceAskBookNotesProcedure = "/reflectionread.v1.AiService/AskBookNotes"
+	// AiServiceGenerateReflectQuestionProcedure is the fully-qualified name of the AiService's
+	// GenerateReflectQuestion RPC.
+	AiServiceGenerateReflectQuestionProcedure = "/reflectionread.v1.AiService/GenerateReflectQuestion"
+	// AiServiceSuggestActionOptionsProcedure is the fully-qualified name of the AiService's
+	// SuggestActionOptions RPC.
+	AiServiceSuggestActionOptionsProcedure = "/reflectionread.v1.AiService/SuggestActionOptions"
 )
 
 // AiServiceClient is a client for the reflectionread.v1.AiService service.
@@ -59,6 +65,8 @@ type AiServiceClient interface {
 	SuggestBookSkills(context.Context, *connect.Request[v1.SuggestBookSkillsRequest]) (*connect.Response[v1.SuggestBookSkillsResponse], error)
 	SummarizeNote(context.Context, *connect.Request[v1.SummarizeNoteRequest]) (*connect.Response[v1.SummarizeNoteResponse], error)
 	AskBookNotes(context.Context, *connect.Request[v1.AskBookNotesRequest]) (*connect.Response[v1.AskBookNotesResponse], error)
+	GenerateReflectQuestion(context.Context, *connect.Request[v1.GenerateReflectQuestionRequest]) (*connect.Response[v1.GenerateReflectQuestionResponse], error)
+	SuggestActionOptions(context.Context, *connect.Request[v1.SuggestActionOptionsRequest]) (*connect.Response[v1.SuggestActionOptionsResponse], error)
 }
 
 // NewAiServiceClient constructs a client for the reflectionread.v1.AiService service. By default,
@@ -108,17 +116,31 @@ func NewAiServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...c
 			connect.WithSchema(aiServiceMethods.ByName("AskBookNotes")),
 			connect.WithClientOptions(opts...),
 		),
+		generateReflectQuestion: connect.NewClient[v1.GenerateReflectQuestionRequest, v1.GenerateReflectQuestionResponse](
+			httpClient,
+			baseURL+AiServiceGenerateReflectQuestionProcedure,
+			connect.WithSchema(aiServiceMethods.ByName("GenerateReflectQuestion")),
+			connect.WithClientOptions(opts...),
+		),
+		suggestActionOptions: connect.NewClient[v1.SuggestActionOptionsRequest, v1.SuggestActionOptionsResponse](
+			httpClient,
+			baseURL+AiServiceSuggestActionOptionsProcedure,
+			connect.WithSchema(aiServiceMethods.ByName("SuggestActionOptions")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // aiServiceClient implements AiServiceClient.
 type aiServiceClient struct {
-	transcribeAudio    *connect.Client[v1.TranscribeAudioRequest, v1.TranscribeAudioResponse]
-	generateReflection *connect.Client[v1.GenerateReflectionRequest, v1.GenerateReflectionResponse]
-	generateInsight    *connect.Client[v1.GenerateInsightRequest, v1.GenerateInsightResponse]
-	suggestBookSkills  *connect.Client[v1.SuggestBookSkillsRequest, v1.SuggestBookSkillsResponse]
-	summarizeNote      *connect.Client[v1.SummarizeNoteRequest, v1.SummarizeNoteResponse]
-	askBookNotes       *connect.Client[v1.AskBookNotesRequest, v1.AskBookNotesResponse]
+	transcribeAudio         *connect.Client[v1.TranscribeAudioRequest, v1.TranscribeAudioResponse]
+	generateReflection      *connect.Client[v1.GenerateReflectionRequest, v1.GenerateReflectionResponse]
+	generateInsight         *connect.Client[v1.GenerateInsightRequest, v1.GenerateInsightResponse]
+	suggestBookSkills       *connect.Client[v1.SuggestBookSkillsRequest, v1.SuggestBookSkillsResponse]
+	summarizeNote           *connect.Client[v1.SummarizeNoteRequest, v1.SummarizeNoteResponse]
+	askBookNotes            *connect.Client[v1.AskBookNotesRequest, v1.AskBookNotesResponse]
+	generateReflectQuestion *connect.Client[v1.GenerateReflectQuestionRequest, v1.GenerateReflectQuestionResponse]
+	suggestActionOptions    *connect.Client[v1.SuggestActionOptionsRequest, v1.SuggestActionOptionsResponse]
 }
 
 // TranscribeAudio calls reflectionread.v1.AiService.TranscribeAudio.
@@ -151,6 +173,16 @@ func (c *aiServiceClient) AskBookNotes(ctx context.Context, req *connect.Request
 	return c.askBookNotes.CallUnary(ctx, req)
 }
 
+// GenerateReflectQuestion calls reflectionread.v1.AiService.GenerateReflectQuestion.
+func (c *aiServiceClient) GenerateReflectQuestion(ctx context.Context, req *connect.Request[v1.GenerateReflectQuestionRequest]) (*connect.Response[v1.GenerateReflectQuestionResponse], error) {
+	return c.generateReflectQuestion.CallUnary(ctx, req)
+}
+
+// SuggestActionOptions calls reflectionread.v1.AiService.SuggestActionOptions.
+func (c *aiServiceClient) SuggestActionOptions(ctx context.Context, req *connect.Request[v1.SuggestActionOptionsRequest]) (*connect.Response[v1.SuggestActionOptionsResponse], error) {
+	return c.suggestActionOptions.CallUnary(ctx, req)
+}
+
 // AiServiceHandler is an implementation of the reflectionread.v1.AiService service.
 type AiServiceHandler interface {
 	TranscribeAudio(context.Context, *connect.Request[v1.TranscribeAudioRequest]) (*connect.Response[v1.TranscribeAudioResponse], error)
@@ -159,6 +191,8 @@ type AiServiceHandler interface {
 	SuggestBookSkills(context.Context, *connect.Request[v1.SuggestBookSkillsRequest]) (*connect.Response[v1.SuggestBookSkillsResponse], error)
 	SummarizeNote(context.Context, *connect.Request[v1.SummarizeNoteRequest]) (*connect.Response[v1.SummarizeNoteResponse], error)
 	AskBookNotes(context.Context, *connect.Request[v1.AskBookNotesRequest]) (*connect.Response[v1.AskBookNotesResponse], error)
+	GenerateReflectQuestion(context.Context, *connect.Request[v1.GenerateReflectQuestionRequest]) (*connect.Response[v1.GenerateReflectQuestionResponse], error)
+	SuggestActionOptions(context.Context, *connect.Request[v1.SuggestActionOptionsRequest]) (*connect.Response[v1.SuggestActionOptionsResponse], error)
 }
 
 // NewAiServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -204,6 +238,18 @@ func NewAiServiceHandler(svc AiServiceHandler, opts ...connect.HandlerOption) (s
 		connect.WithSchema(aiServiceMethods.ByName("AskBookNotes")),
 		connect.WithHandlerOptions(opts...),
 	)
+	aiServiceGenerateReflectQuestionHandler := connect.NewUnaryHandler(
+		AiServiceGenerateReflectQuestionProcedure,
+		svc.GenerateReflectQuestion,
+		connect.WithSchema(aiServiceMethods.ByName("GenerateReflectQuestion")),
+		connect.WithHandlerOptions(opts...),
+	)
+	aiServiceSuggestActionOptionsHandler := connect.NewUnaryHandler(
+		AiServiceSuggestActionOptionsProcedure,
+		svc.SuggestActionOptions,
+		connect.WithSchema(aiServiceMethods.ByName("SuggestActionOptions")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/reflectionread.v1.AiService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AiServiceTranscribeAudioProcedure:
@@ -218,6 +264,10 @@ func NewAiServiceHandler(svc AiServiceHandler, opts ...connect.HandlerOption) (s
 			aiServiceSummarizeNoteHandler.ServeHTTP(w, r)
 		case AiServiceAskBookNotesProcedure:
 			aiServiceAskBookNotesHandler.ServeHTTP(w, r)
+		case AiServiceGenerateReflectQuestionProcedure:
+			aiServiceGenerateReflectQuestionHandler.ServeHTTP(w, r)
+		case AiServiceSuggestActionOptionsProcedure:
+			aiServiceSuggestActionOptionsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -249,4 +299,12 @@ func (UnimplementedAiServiceHandler) SummarizeNote(context.Context, *connect.Req
 
 func (UnimplementedAiServiceHandler) AskBookNotes(context.Context, *connect.Request[v1.AskBookNotesRequest]) (*connect.Response[v1.AskBookNotesResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("reflectionread.v1.AiService.AskBookNotes is not implemented"))
+}
+
+func (UnimplementedAiServiceHandler) GenerateReflectQuestion(context.Context, *connect.Request[v1.GenerateReflectQuestionRequest]) (*connect.Response[v1.GenerateReflectQuestionResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("reflectionread.v1.AiService.GenerateReflectQuestion is not implemented"))
+}
+
+func (UnimplementedAiServiceHandler) SuggestActionOptions(context.Context, *connect.Request[v1.SuggestActionOptionsRequest]) (*connect.Response[v1.SuggestActionOptionsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("reflectionread.v1.AiService.SuggestActionOptions is not implemented"))
 }

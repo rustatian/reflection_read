@@ -283,6 +283,10 @@ func seedTenantFixture(t *testing.T, pool *pgxpool.Pool, label string) tenantFix
 				args: []any{uuid.NewV7().String(), f.userID.String(), "ledger-" + f.userID.String()},
 			},
 			{
+				sql:  "INSERT INTO usage_reservations (id, user_id, operation, expires_at) VALUES ($1, $2, 'reflect', $3)",
+				args: []any{uuid.NewV7().String(), f.userID.String(), time.Now().Add(time.Minute)},
+			},
+			{
 				sql:  "INSERT INTO user_consent_events (id, user_id, consent_type, action, consent_version) VALUES ($1, $2, 'ai_processing', 'granted', '2026-12-v1')",
 				args: []any{uuid.NewV7().String(), f.userID.String()},
 			},
@@ -340,6 +344,16 @@ func TestRowLevelSecurityIsolation(t *testing.T) {
 			unfilteredDelete:   "DELETE FROM user_consent_events",
 			checkTenantBIntact: "SELECT consent_version FROM user_consent_events",
 			wantBValue:         "2026-12-v1",
+		},
+		{
+			name:               "usage_reservations",
+			table:              "usage_reservations",
+			crossInsertSQL:     "INSERT INTO usage_reservations (id, user_id, operation, expires_at) VALUES ($1, $2, 'reflect', now())",
+			crossInsertArgs:    []any{uuid.NewV7().String(), tenantB.userID.String()},
+			unfilteredUpdate:   "UPDATE usage_reservations SET operation = 'insight'",
+			unfilteredDelete:   "DELETE FROM usage_reservations",
+			checkTenantBIntact: "SELECT operation FROM usage_reservations",
+			wantBValue:         "reflect",
 		},
 		{
 			name:               "usage_ledger",
@@ -579,6 +593,39 @@ func TestSyncSequenceAndSchemaConstraints(t *testing.T) {
 		assertPGCode(t, err, "23514")
 	})
 
+	t.Run("validates usage_ledger operation check and usage_reservations CHECK constraints", func(t *testing.T) {
+		f := seedTenantFixture(t, appPool, "usage-checks")
+		ctx := t.Context()
+
+		var validated bool
+		if err := appPool.QueryRow(ctx,
+			"SELECT convalidated FROM pg_constraint WHERE conname = 'usage_ledger_operation_check'",
+		).Scan(&validated); err != nil {
+			t.Fatalf("query usage_ledger_operation_check convalidated: %v", err)
+		}
+		if !validated {
+			t.Fatal("usage_ledger_operation_check convalidated = false, want true")
+		}
+
+		err := db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
+			_, execErr := tx.Exec(ctx,
+				"INSERT INTO usage_reservations (id, user_id, operation, audio_seconds, expires_at) VALUES ($1, $2, 'transcribe', -1, now() + interval '1 minute')",
+				uuid.NewV7().String(), f.userID.String(),
+			)
+			return execErr
+		})
+		assertPGCode(t, err, "23514")
+
+		err = db.WithTenantTx(ctx, appPool, f.userID, func(tx pgx.Tx) error {
+			_, execErr := tx.Exec(ctx,
+				"INSERT INTO usage_reservations (id, user_id, operation, expires_at) VALUES ($1, $2, 'suggest_skills', now() + interval '1 minute')",
+				uuid.NewV7().String(), f.userID.String(),
+			)
+			return execErr
+		})
+		assertPGCode(t, err, "23514")
+	})
+
 	t.Run("supports pg_trgm search on shared books_catalog", func(t *testing.T) {
 		ctx := t.Context()
 		catalogID := uuid.NewV7()
@@ -626,6 +673,7 @@ func TestSyncSequenceAndSchemaConstraints(t *testing.T) {
 				"entitlements",
 				"iap_events",
 				"usage_ledger",
+				"usage_reservations",
 				"user_consent_events",
 			} {
 				var n int

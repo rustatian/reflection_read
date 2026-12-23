@@ -1,9 +1,7 @@
 package ai
 
 import (
-	"cmp"
 	"context"
-	"encoding/json/v2"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -25,7 +23,6 @@ const (
 	maxDirectQuoteRunes      = 600
 	maxDirectQuotesCount     = 4
 	maxRelatedNoteIDsCount   = 8
-	askBookNotesMaxTokens    = 4096
 )
 
 // AskBookNoteInput carries one client note or transcript scoped to a single book.
@@ -78,7 +75,7 @@ type structuredAskNotesJSON struct {
 	InsufficientNotes bool                     `json:"insufficient_notes"`
 }
 
-// AskBookNotes validates book-scoped note context, enforces the monthly note chat quota and daily cost cap, and answers statelessly in memory.
+// AskBookNotes validates book-scoped note context, reserves a monthly note chat quota unit and daily cost cap, and answers statelessly in memory.
 func (s *Service) AskBookNotes(ctx context.Context, userID uuid.UUID, in *AskBookNotesInput) (*AskBookNotesResult, error) {
 	if s.provider == nil {
 		return nil, errors.New("ai provider is not configured")
@@ -91,10 +88,11 @@ func (s *Service) AskBookNotes(ctx context.Context, userID uuid.UUID, in *AskBoo
 		ctx,
 		userID,
 		"ask_notes",
+		DefaultAIModel,
 		0,
 		noteChatTimeout,
-		func(now time.Time) error {
-			return s.checkOperationCountQuotaAndDailyCost(ctx, userID, now, "ask_notes", s.quotaLimits.FreeNoteQuestions, s.quotaLimits.ProNoteQuestions, "monthly note chat quota reached")
+		func(now time.Time) (uuid.UUID, time.Time, error) {
+			return s.reserveOperationCountQuotaAndDailyCost(ctx, userID, now, "ask_notes", s.quotaLimits.FreeNoteQuestions, s.quotaLimits.ProNoteQuestions, noteChatTimeout+reservationLeaseBuffer, "monthly note chat quota reached")
 		},
 		func(callCtx context.Context) (*AskBookNotesResult, Usage, error) {
 			res, err := s.provider.AskBookNotes(callCtx, validated)
@@ -109,36 +107,21 @@ func (s *Service) AskBookNotes(ctx context.Context, userID uuid.UUID, in *AskBoo
 // AskBookNotes answers a reader question strictly from the provided book notes using Vertex AI with LOW thinking level.
 func (g *GeminiClient) AskBookNotes(ctx context.Context, in *AskBookNotesInput) (*AskBookNotesResult, error) {
 	prompt, refToID := buildAskBookNotesPrompt(in)
-	genCfg := &genai.GenerateContentConfig{
-		SystemInstruction: &genai.Content{
-			Parts: []*genai.Part{genai.NewPartFromText(askBookNotesSystemInstruction())},
-		},
-		MaxOutputTokens:  askBookNotesMaxTokens,
-		ThinkingConfig:   &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow},
-		ResponseMIMEType: "application/json",
-		ResponseSchema:   askBookNotesResponseSchema(),
-	}
-
-	resp, err := g.client.Models.GenerateContent(
+	parsed, usage, err := g.generateStructuredJSON[structuredAskNotesJSON](
 		ctx,
-		g.aiModel,
-		[]*genai.Content{genai.NewContentFromText(prompt, genai.RoleUser)},
-		genCfg,
+		"ask book notes",
+		prompt,
+		g.aiJSONConfig(askBookNotesSystemInstruction(), askBookNotesResponseSchema(), defaultAIMaxOutputTokens),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("gemini ask book notes: %w", err)
+		return nil, err
 	}
 
-	var parsed structuredAskNotesJSON
-	if err := json.Unmarshal([]byte(resp.Text()), &parsed); err != nil {
-		return nil, fmt.Errorf("decode gemini ask book notes output: %w", err)
+	res, err := normalizeAskBookNotesResult(&parsed, refToID, usage)
+	if err != nil {
+		return nil, wrapUsageError(usage, err)
 	}
-
-	return normalizeAskBookNotesResult(
-		&parsed,
-		refToID,
-		usageFromResponse(g.aiModel, resp, defaultAIInputMicrosPerMillion, defaultAIOutputMicrosPerMillion),
-	)
+	return res, nil
 }
 
 func validateAskBookNotesInput(in *AskBookNotesInput) (*AskBookNotesInput, error) {
@@ -146,16 +129,11 @@ func validateAskBookNotesInput(in *AskBookNotesInput) (*AskBookNotesInput, error
 		return nil, fmt.Errorf("%w: input is required", ErrInvalidInput)
 	}
 
-	title := strings.TrimSpace(in.BookTitle)
-	author := strings.TrimSpace(in.BookAuthor)
+	title, author, err := validateBookMeta(in.BookTitle, in.BookAuthor, false)
+	if err != nil {
+		return nil, err
+	}
 	question := strings.TrimSpace(in.Question)
-
-	if title == "" || utf8.RuneCountInString(title) > maxTitleRunes {
-		return nil, fmt.Errorf("%w: book_title must be 1 to %d characters", ErrInvalidInput, maxTitleRunes)
-	}
-	if utf8.RuneCountInString(author) > maxAuthorRunes {
-		return nil, fmt.Errorf("%w: book_author must be at most %d characters", ErrInvalidInput, maxAuthorRunes)
-	}
 	if question == "" || utf8.RuneCountInString(question) > maxQuestionRunes {
 		return nil, fmt.Errorf("%w: question must be 1 to %d characters", ErrInvalidInput, maxQuestionRunes)
 	}
@@ -291,27 +269,13 @@ func buildAskBookNotesPrompt(in *AskBookNotesInput) (string, map[string]string) 
 	refToID := make(map[string]string, len(in.Notes))
 	var b strings.Builder
 
-	b.WriteString("<book title=\"")
-	writeEscapedXMLText(&b, in.BookTitle)
-	b.WriteString("\" author=\"")
-	writeEscapedXMLText(&b, cmp.Or(in.BookAuthor, "Unknown author"))
-	b.WriteString("\"/>\n\n<reader_notes>\n")
+	writeBookXML(&b, in.BookTitle, in.BookAuthor, nil)
+	b.WriteString("<reader_notes>\n")
 
 	for i, n := range in.Notes {
 		ref := fmt.Sprintf("N%d", i+1)
 		refToID[ref] = n.ID
-
-		b.WriteString("<note ref=\"")
-		b.WriteString(ref)
-		b.WriteString("\" kind=\"")
-		writeEscapedXMLText(&b, cmp.Or(n.Kind, "text"))
-		if !n.CreatedAt.IsZero() {
-			b.WriteString("\" created_at=\"")
-			b.WriteString(n.CreatedAt.UTC().Format(time.RFC3339))
-		}
-		b.WriteString("\">")
-		writeEscapedXMLText(&b, n.Content)
-		b.WriteString("</note>\n")
+		writeNoteXML(&b, ref, n.Kind, n.CreatedAt, n.Content)
 	}
 	b.WriteString("</reader_notes>\n")
 
