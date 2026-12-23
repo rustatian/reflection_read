@@ -45,13 +45,15 @@ var runMigrations = sync.OnceValue(func() error {
 })
 
 type stubProvider struct {
-	mu           sync.Mutex
-	transcribeIn *TranscribeInput
-	reflectIn    *ReflectInput
-	insightIn    *InsightInput
-	skillsIn     *SkillsInput
-	summaryIn    *SummarizeNoteInput
-	askNotesIn   *AskBookNotesInput
+	mu              sync.Mutex
+	transcribeIn    *TranscribeInput
+	reflectIn       *ReflectInput
+	insightIn       *InsightInput
+	skillsIn        *SkillsInput
+	summaryIn       *SummarizeNoteInput
+	askNotesIn      *AskBookNotesInput
+	reflectQIn      *ReflectQuestionInput
+	actionOptionsIn *ActionOptionsInput
 }
 
 func (p *stubProvider) TranscribeAudio(_ context.Context, in *TranscribeInput) (*TranscribeResult, error) {
@@ -73,13 +75,41 @@ func (p *stubProvider) GenerateReflection(_ context.Context, in *ReflectInput) (
 	p.mu.Lock()
 	p.reflectIn = in
 	p.mu.Unlock()
+	var actions []string
+	if !in.SkipSuggestedActions {
+		actions = []string{"Add an outbox migration plan."}
+	}
+	var themes []ReflectionTheme
+	var noteIDs []string
+	for _, n := range in.Notes {
+		if n.ID != "" {
+			noteIDs = append(noteIDs, n.ID)
+		}
+	}
+	if len(noteIDs) > 0 {
+		themes = []ReflectionTheme{
+			{
+				ID:            "theme-1",
+				Title:         "Reliability",
+				Headline:      "Durability depends on atomic writes.",
+				Explanation:   "Your notes link write-ahead logs with the transactional outbox.",
+				SourceNoteIDs: noteIDs,
+			},
+		}
+	}
+	answerID := ""
+	if len(in.ReflectAnswers) > 0 {
+		answerID = in.ReflectAnswers[0].ID
+	}
 	return &ReflectResult{
-		WhatStayed:          "Core systems stayed.",
-		WhereStuck:          "Friction on dual writes.",
-		AhaMoments:          "Transactional outbox removes drift.",
-		PersonalConnections: "Connects to distributed systems focus.",
-		SuggestedActions:    []string{"Add an outbox migration plan."},
-		SummaryShort:        "Grounded synthesis of storage and reliability takeaways.",
+		WhatStayed:                  "Core systems stayed.",
+		WhereStuck:                  "Friction on dual writes.",
+		AhaMoments:                  "Transactional outbox removes drift.",
+		PersonalConnections:         "Connects to distributed systems focus.",
+		SuggestedActions:            actions,
+		SummaryShort:                "Grounded synthesis of storage and reliability takeaways.",
+		Themes:                      themes,
+		PersonalConnectionsAnswerID: answerID,
 		Usage: Usage{
 			Model:        DefaultAIModel,
 			InputTokens:  900,
@@ -154,6 +184,43 @@ func (p *stubProvider) AskBookNotes(_ context.Context, in *AskBookNotesInput) (*
 			InputTokens:  420,
 			OutputTokens: 90,
 			CostMicros:   1305,
+		},
+	}, nil
+}
+
+func (p *stubProvider) GenerateReflectQuestion(_ context.Context, in *ReflectQuestionInput) (*ReflectQuestionResult, error) {
+	p.mu.Lock()
+	p.reflectQIn = in
+	p.mu.Unlock()
+	var related []string
+	if len(in.Notes) > 0 && in.Notes[0].ID != "" {
+		related = []string{in.Notes[0].ID}
+	}
+	return &ReflectQuestionResult{
+		Question:          "When a leader speaks first, how do you tell real agreement from politeness?",
+		RelatedNoteIDs:    related,
+		InsufficientNotes: false,
+		Usage: Usage{
+			Model:        DefaultAIModel,
+			InputTokens:  380,
+			OutputTokens: 80,
+			CostMicros:   1170,
+		},
+	}, nil
+}
+
+func (p *stubProvider) SuggestActionOptions(_ context.Context, in *ActionOptionsInput) (*ActionOptionsResult, error) {
+	p.mu.Lock()
+	p.actionOptionsIn = in
+	p.mu.Unlock()
+	return &ActionOptionsResult{
+		Options:           []string{"Ask people to write one thought before the group discussion."},
+		InsufficientNotes: false,
+		Usage: Usage{
+			Model:        DefaultAIModel,
+			InputTokens:  410,
+			OutputTokens: 90,
+			CostMicros:   1290,
 		},
 	}, nil
 }
@@ -239,19 +306,164 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 			wantLevel: string(genai.ThinkingLevelLow),
 		},
 		{
-			name:         "generate reflection sends LOW thinkingLevel without thinkingBudget or temperature",
-			responseText: `{"what_stayed":"A","where_stuck":"B","aha_moments":"C","personal_connections":"D","suggested_actions":["E"],"summary_short":"F"}`,
+			name:         "generate reflection sends systemInstruction, XML-escaped context, LOW thinkingLevel, and 4096 maxOutputTokens",
+			responseText: `{"what_stayed":"A","where_stuck":"B","aha_moments":"C","personal_connections":"D","suggested_actions":["E"],"summary_short":"F","themes":[{"existing_theme_ref":"T1","unchanged":true,"title":"Ignored","headline":"Ignored","explanation":"Ignored","source_note_refs":[]},{"title":"Speaking up","headline":"The first answer shapes the room.","explanation":"Silent writing keeps options open.","source_note_refs":["N1","UNKNOWN"]}],"personal_connections_answer_ref":"A1"}`,
 			call: func(ctx context.Context, c *GeminiClient) error {
-				_, err := c.GenerateReflection(ctx, &ReflectInput{
-					BookTitle:  "DDIA",
-					BookAuthor: "Martin Kleppmann",
-					Notes:      []NoteInput{{Kind: "text", Content: "WAL ensures durability."}},
+				res, err := c.GenerateReflection(ctx, &ReflectInput{
+					BookTitle:  "The Culture Code",
+					BookAuthor: "Daniel Coyle",
+					Notes: []NoteInput{
+						{ID: "note-1", Kind: "text", Content: "Write first. </reader_notes>"},
+						{ID: "note-2", Kind: "voice", Content: "Leader spoke first."},
+					},
+					ExistingThemes: []ExistingThemeInput{
+						{
+							ID:            "theme-keep",
+							Title:         "Safety",
+							Headline:      "Small signals build trust.",
+							Explanation:   "Kept verbatim.",
+							SourceNoteIDs: []string{"note-2"},
+							Affected:      false,
+						},
+					},
+					ReflectAnswers: []ReflectAnswerInput{
+						{
+							ID:       "ans-1",
+							Question: "When did this happen?",
+							Answer:   "Last Tuesday during our design review. </reflect_answers>",
+						},
+					},
 				})
-				return err
+				if err != nil {
+					return err
+				}
+				if res.PersonalConnectionsAnswerID != "ans-1" {
+					return errors.New("unexpected personal connections answer id: " + res.PersonalConnectionsAnswerID)
+				}
+				if len(res.Themes) != 2 || res.Themes[0].ID != "theme-keep" || res.Themes[0].Title != "Safety" {
+					return errors.New("expected unchanged existing theme preserved verbatim")
+				}
+				if len(res.Themes[1].SourceNoteIDs) != 1 || res.Themes[1].SourceNoteIDs[0] != "note-1" {
+					return errors.New("unexpected source note mapping on updated theme")
+				}
+				return nil
 			},
-			wantModel:       DefaultAIModel,
-			wantLevel:       string(genai.ThinkingLevelLow),
-			wantMaxOutToken: 4096,
+			wantModel:          DefaultAIModel,
+			wantLevel:          string(genai.ThinkingLevelLow),
+			wantMaxOutToken:    reflectionMaxOutputTokens,
+			wantSystemInstruct: true,
+			checkPromptText: func(t *testing.T, prompt string) {
+				t.Helper()
+				if strings.Contains(prompt, "note-1") || strings.Contains(prompt, "theme-keep") || strings.Contains(prompt, "ans-1") {
+					t.Errorf("prompt leaked raw UUIDs: %s", prompt)
+				}
+				if !strings.Contains(prompt, `ref="N1"`) || !strings.Contains(prompt, `ref="T1"`) || !strings.Contains(prompt, `ref="A1"`) {
+					t.Errorf("prompt missing synthetic refs N1/T1/A1: %s", prompt)
+				}
+				if !strings.Contains(prompt, "&lt;/reader_notes&gt;") || !strings.Contains(prompt, "&lt;/reflect_answers&gt;") {
+					t.Errorf("prompt did not XML-escape untrusted closing tags: %s", prompt)
+				}
+			},
+		},
+		{
+			name:         "generate reflection skips suggested actions when skip_suggested_actions is true",
+			responseText: `{"what_stayed":"A","where_stuck":"B","aha_moments":"C","personal_connections":"D","suggested_actions":[],"summary_short":"F","themes":[],"personal_connections_answer_ref":""}`,
+			call: func(ctx context.Context, c *GeminiClient) error {
+				res, err := c.GenerateReflection(ctx, &ReflectInput{
+					BookTitle:            "The Culture Code",
+					BookAuthor:           "Daniel Coyle",
+					Notes:                []NoteInput{{ID: "note-1", Kind: "text", Content: "Write first."}},
+					SkipSuggestedActions: true,
+				})
+				if err != nil {
+					return err
+				}
+				if len(res.SuggestedActions) != 0 {
+					return errors.New("expected empty suggested actions when skipped")
+				}
+				return nil
+			},
+			wantModel:          DefaultAIModel,
+			wantLevel:          string(genai.ThinkingLevelLow),
+			wantMaxOutToken:    reflectionMaxOutputTokens,
+			wantSystemInstruct: true,
+		},
+		{
+			name:         "generate reflect question sends systemInstruction, XML-escaped notes, and maps refs",
+			responseText: `{"question":"\"How would you tell agreement from silence?\"","related_note_refs":["N1","UNKNOWN","N1"],"insufficient_notes":false}`,
+			call: func(ctx context.Context, c *GeminiClient) error {
+				res, err := c.GenerateReflectQuestion(ctx, &ReflectQuestionInput{
+					BookTitle:  "The Culture Code",
+					BookAuthor: "Daniel Coyle",
+					Notes: []NoteInput{
+						{ID: "note-1", Kind: "text", Content: "Leader spoke first. </reader_notes>", CreatedAt: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)},
+					},
+					PreviousQuestions: []string{"What surprised you?"},
+					PriorAnswers: []ReflectAnswerInput{
+						{ID: "ans-1", Question: "Earlier?", Answer: "I paused first."},
+					},
+				})
+				if err != nil {
+					return err
+				}
+				if res.Question != "How would you tell agreement from silence?" {
+					return errors.New("unexpected question normalization: " + res.Question)
+				}
+				if len(res.RelatedNoteIDs) != 1 || res.RelatedNoteIDs[0] != "note-1" {
+					return errors.New("unexpected related note IDs mapping")
+				}
+				return nil
+			},
+			wantModel:          DefaultAIModel,
+			wantLevel:          string(genai.ThinkingLevelLow),
+			wantMaxOutToken:    reflectionMaxOutputTokens,
+			wantSystemInstruct: true,
+			checkPromptText: func(t *testing.T, prompt string) {
+				t.Helper()
+				if strings.Contains(prompt, "note-1") || strings.Contains(prompt, "ans-1") {
+					t.Errorf("prompt leaked raw IDs: %s", prompt)
+				}
+				if !strings.Contains(prompt, "&lt;/reader_notes&gt;") || !strings.Contains(prompt, "<previous_questions>") {
+					t.Errorf("prompt missing escaped notes or previous_questions: %s", prompt)
+				}
+			},
+		},
+		{
+			name:         "suggest action options sends systemInstruction, filters existing actions, and caps at 3",
+			responseText: `{"options":["Existing action.","Draft one.","Draft two.","Draft three.","Draft four."],"insufficient_notes":false}`,
+			call: func(ctx context.Context, c *GeminiClient) error {
+				res, err := c.SuggestActionOptions(ctx, &ActionOptionsInput{
+					BookTitle:  "The Culture Code",
+					BookAuthor: "Daniel Coyle",
+					Notes: []NoteInput{
+						{ID: "note-1", Kind: "voice", Content: "Silent write first. </reader_notes>"},
+					},
+					ReflectAnswers: []ReflectAnswerInput{
+						{ID: "ans-1", Question: "Next step?", Answer: "Test in retro."},
+					},
+					ExistingActions: []string{"existing action."},
+				})
+				if err != nil {
+					return err
+				}
+				if len(res.Options) != 3 || res.Options[0] != "Draft one." || res.Options[2] != "Draft three." {
+					return errors.New("unexpected action option filtering or cap")
+				}
+				return nil
+			},
+			wantModel:          DefaultAIModel,
+			wantLevel:          string(genai.ThinkingLevelLow),
+			wantMaxOutToken:    reflectionMaxOutputTokens,
+			wantSystemInstruct: true,
+			checkPromptText: func(t *testing.T, prompt string) {
+				t.Helper()
+				if strings.Contains(prompt, "note-1") || strings.Contains(prompt, "ans-1") {
+					t.Errorf("prompt leaked raw IDs: %s", prompt)
+				}
+				if !strings.Contains(prompt, "&lt;/reader_notes&gt;") || !strings.Contains(prompt, "<existing_actions>") {
+					t.Errorf("prompt missing escaped notes or existing_actions: %s", prompt)
+				}
+			},
 		},
 		{
 			name:         "generate insight sends LOW thinkingLevel without thinkingBudget or temperature",
@@ -474,6 +686,13 @@ func TestValidationRejectsInvalidInputs(t *testing.T) {
 		{name: "empty notes", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: nil}},
 		{name: "blank notes only", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: []NoteInput{{Kind: "text", Content: "   "}}}},
 		{name: "oversized combined notes", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: []NoteInput{{Kind: "text", Content: strings.Repeat("a", maxTotalNoteRunes+1)}}}},
+		{name: "duplicate note ids", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: []NoteInput{{ID: "n1", Kind: "text", Content: "One"}, {ID: "n1", Kind: "text", Content: "Two"}}}},
+		{name: "oversized note id", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: []NoteInput{{ID: strings.Repeat("i", maxNoteIDRunes+1), Kind: "text", Content: "One"}}}},
+		{name: "too many existing themes", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: []NoteInput{{Kind: "text", Content: "One"}}, ExistingThemes: make([]ExistingThemeInput, maxExistingThemes+1)}},
+		{name: "blank existing theme id", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: []NoteInput{{Kind: "text", Content: "One"}}, ExistingThemes: []ExistingThemeInput{{ID: " ", Title: "T", Headline: "H"}}}},
+		{name: "duplicate existing theme ids", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: []NoteInput{{Kind: "text", Content: "One"}}, ExistingThemes: []ExistingThemeInput{{ID: "t1", Title: "T1", Headline: "H1"}, {ID: "t1", Title: "T2", Headline: "H2"}}}},
+		{name: "too many reflect answers", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: []NoteInput{{Kind: "text", Content: "One"}}, ReflectAnswers: make([]ReflectAnswerInput, maxReflectAnswersPerRequest+1)}},
+		{name: "blank reflect answer body", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: []NoteInput{{Kind: "text", Content: "One"}}, ReflectAnswers: []ReflectAnswerInput{{ID: "a1", Question: "Q", Answer: " "}}}},
 	}
 	for _, tc := range reflectCases {
 		t.Run("reflect_"+tc.name, func(t *testing.T) {
@@ -579,6 +798,56 @@ func TestValidationRejectsInvalidInputs(t *testing.T) {
 			}
 		})
 	}
+
+	reflectQCases := []struct {
+		name string
+		in   *ReflectQuestionInput
+	}{
+		{name: "nil input", in: nil},
+		{name: "missing book title", in: &ReflectQuestionInput{Notes: []NoteInput{{ID: "n1", Kind: "text", Content: "One"}}}},
+		{name: "oversized book author", in: &ReflectQuestionInput{BookTitle: "Book", BookAuthor: strings.Repeat("a", maxAuthorRunes+1), Notes: []NoteInput{{ID: "n1", Kind: "text", Content: "One"}}}},
+		{name: "empty notes", in: &ReflectQuestionInput{BookTitle: "Book"}},
+		{name: "too many previous questions", in: &ReflectQuestionInput{BookTitle: "Book", Notes: []NoteInput{{Kind: "text", Content: "One"}}, PreviousQuestions: make([]string, maxPreviousQuestions+1)}},
+		{name: "duplicate prior answer id", in: &ReflectQuestionInput{BookTitle: "Book", Notes: []NoteInput{{Kind: "text", Content: "One"}}, PriorAnswers: []ReflectAnswerInput{{ID: "a1", Question: "Q1", Answer: "A1"}, {ID: "a1", Question: "Q2", Answer: "A2"}}}},
+	}
+	for _, tc := range reflectQCases {
+		t.Run("reflect_question_"+tc.name, func(t *testing.T) {
+			if _, err := svc.GenerateReflectQuestion(t.Context(), uid, tc.in); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("GenerateReflectQuestion(%s) error = %v, want ErrInvalidInput", tc.name, err)
+			}
+		})
+	}
+
+	actionCases := []struct {
+		name string
+		in   *ActionOptionsInput
+	}{
+		{name: "nil input", in: nil},
+		{name: "missing book title", in: &ActionOptionsInput{Notes: []NoteInput{{Kind: "text", Content: "One"}}}},
+		{name: "neither notes nor answers", in: &ActionOptionsInput{BookTitle: "Book"}},
+		{name: "too many notes", in: &ActionOptionsInput{BookTitle: "Book", Notes: make([]NoteInput, maxNotesPerRequest+1)}},
+		{name: "oversized combined answers", in: &ActionOptionsInput{
+			BookTitle: "Book",
+			ReflectAnswers: func() []ReflectAnswerInput {
+				out := make([]ReflectAnswerInput, 9)
+				for i := range out {
+					out[i] = ReflectAnswerInput{
+						ID:       uuid.NewV7().String(),
+						Question: "Q",
+						Answer:   strings.Repeat("a", maxReflectAnswerRunes),
+					}
+				}
+				return out
+			}(),
+		}},
+	}
+	for _, tc := range actionCases {
+		t.Run("action_options_"+tc.name, func(t *testing.T) {
+			if _, err := svc.SuggestActionOptions(t.Context(), uid, tc.in); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("SuggestActionOptions(%s) error = %v, want ErrInvalidInput", tc.name, err)
+			}
+		})
+	}
 }
 
 func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
@@ -672,6 +941,32 @@ func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
 				})
 				req.Header().Set("Authorization", "Bearer "+tok)
 				_, err := noConsentClient.AskBookNotes(ctx, req)
+				return err
+			},
+		},
+		{
+			name: "GenerateReflectQuestion",
+			call: func(ctx context.Context) error {
+				req := connect.NewRequest(&reflectionreadv1.GenerateReflectQuestionRequest{
+					BookTitle:  "The Culture Code",
+					BookAuthor: "Daniel Coyle",
+					Notes:      []*reflectionreadv1.StatelessBookNote{{Id: "note-1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: "Write first."}},
+				})
+				req.Header().Set("Authorization", "Bearer "+tok)
+				_, err := noConsentClient.GenerateReflectQuestion(ctx, req)
+				return err
+			},
+		},
+		{
+			name: "SuggestActionOptions",
+			call: func(ctx context.Context) error {
+				req := connect.NewRequest(&reflectionreadv1.SuggestActionOptionsRequest{
+					BookTitle:  "The Culture Code",
+					BookAuthor: "Daniel Coyle",
+					Notes:      []*reflectionreadv1.StatelessBookNote{{Id: "note-1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: "Write first."}},
+				})
+				req.Header().Set("Authorization", "Bearer "+tok)
+				_, err := noConsentClient.SuggestActionOptions(ctx, req)
 				return err
 			},
 		},
@@ -810,6 +1105,156 @@ func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
 	if provider.askNotesIn == nil || len(provider.askNotesIn.History) != 2 || provider.askNotesIn.Notes[0].Kind != "voice" {
 		t.Fatalf("unexpected captured AskBookNotes input: %+v", provider.askNotesIn)
 	}
+
+	rqReq := connect.NewRequest(&reflectionreadv1.GenerateReflectQuestionRequest{
+		BookTitle:         "The Culture Code",
+		BookAuthor:        "Daniel Coyle",
+		Notes:             []*reflectionreadv1.StatelessBookNote{{Id: "note-1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: "Write first."}},
+		PreviousQuestions: []string{"Earlier question?"},
+		PriorAnswers:      []*reflectionreadv1.StatelessReflectAnswer{{Id: "ans-1", Question: "Q", Answer: "A"}},
+	})
+	rqReq.Header().Set("Authorization", "Bearer "+tok)
+	rqResp, err := client.GenerateReflectQuestion(t.Context(), rqReq)
+	if err != nil {
+		t.Fatalf("GenerateReflectQuestion: %v", err)
+	}
+	if rqResp.Msg.GetQuestion() == "" || len(rqResp.Msg.GetRelatedNoteIds()) != 1 {
+		t.Fatalf("unexpected GenerateReflectQuestion response: %+v", rqResp.Msg)
+	}
+
+	aoReq := connect.NewRequest(&reflectionreadv1.SuggestActionOptionsRequest{
+		BookTitle:       "The Culture Code",
+		BookAuthor:      "Daniel Coyle",
+		Notes:           []*reflectionreadv1.StatelessBookNote{{Id: "note-1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: "Write first."}},
+		ReflectAnswers:  []*reflectionreadv1.StatelessReflectAnswer{{Id: "ans-1", Question: "Q", Answer: "A"}},
+		ExistingActions: []string{"Already saved."},
+	})
+	aoReq.Header().Set("Authorization", "Bearer "+tok)
+	aoResp, err := client.SuggestActionOptions(t.Context(), aoReq)
+	if err != nil {
+		t.Fatalf("SuggestActionOptions: %v", err)
+	}
+	if len(aoResp.Msg.GetOptions()) != 1 {
+		t.Fatalf("unexpected SuggestActionOptions response: %+v", aoResp.Msg)
+	}
+
+	rSkipReq := connect.NewRequest(&reflectionreadv1.GenerateReflectionRequest{
+		BookTitle:            "The Culture Code",
+		BookAuthor:           "Daniel Coyle",
+		Notes:                []*reflectionreadv1.StatelessBookNote{{Id: "note-1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: "Write first."}},
+		ReflectAnswers:       []*reflectionreadv1.StatelessReflectAnswer{{Id: "ans-1", Question: "Q", Answer: "A"}},
+		SkipSuggestedActions: true,
+	})
+	rSkipReq.Header().Set("Authorization", "Bearer "+tok)
+	rSkipResp, err := client.GenerateReflection(t.Context(), rSkipReq)
+	if err != nil {
+		t.Fatalf("GenerateReflection(skip_suggested_actions): %v", err)
+	}
+	if len(rSkipResp.Msg.GetSuggestedActions()) != 0 || len(rSkipResp.Msg.GetThemes()) != 1 || rSkipResp.Msg.GetPersonalConnectionsAnswerId() != "ans-1" {
+		t.Fatalf("unexpected GenerateReflection(skip_suggested_actions) response: %+v", rSkipResp.Msg)
+	}
+}
+
+func TestNormalizeReflectionThemesAndSkipActions(t *testing.T) {
+	t.Parallel()
+
+	existing := ExistingThemeInput{
+		ID:            "existing-id",
+		Title:         "Trust signals",
+		Headline:      "Small cues build safety.",
+		Explanation:   "Preserved explanation.",
+		SourceNoteIDs: []string{"n1"},
+		Affected:      false,
+	}
+	noteRefToID := map[string]string{"N1": "n1", "N2": "n2"}
+	themeRefToExisting := map[string]ExistingThemeInput{"T1": existing}
+	answerRefToID := map[string]string{"A1": "a1"}
+
+	parsed := &structuredReflectionJSON{
+		WhatStayed:                   "Stayed.",
+		WhereStuck:                   "Stuck.",
+		AhaMoments:                   "Aha.",
+		PersonalConnections:          "Connection.",
+		SummaryShort:                 "Summary.",
+		PersonalConnectionsAnswerRef: "A1",
+		Themes: []structuredReflectionThemeJSON{
+			{ExistingThemeRef: "T1", Unchanged: true, Title: "Ignored", Headline: "Ignored"},
+			{Title: "Group discussion", Headline: "First answer steers the room.", Explanation: "Silent notes help.", SourceNoteRefs: []string{"N2", "BAD", "N2"}},
+			{Title: "Hallucinated", Headline: "No valid source.", SourceNoteRefs: []string{"BAD"}},
+			{Title: "Group discussion", Headline: "Duplicate title.", SourceNoteRefs: []string{"N1"}},
+		},
+	}
+
+	res, err := normalizeReflectionResult(parsed, &ReflectInput{SkipSuggestedActions: true}, noteRefToID, themeRefToExisting, answerRefToID, Usage{})
+	if err != nil {
+		t.Fatalf("normalizeReflectionResult: %v", err)
+	}
+	if len(res.SuggestedActions) != 0 {
+		t.Fatalf("expected nil suggested actions, got %v", res.SuggestedActions)
+	}
+	if res.PersonalConnectionsAnswerID != "a1" {
+		t.Fatalf("answer id = %q, want a1", res.PersonalConnectionsAnswerID)
+	}
+	if len(res.Themes) != 2 {
+		t.Fatalf("themes count = %d, want 2 (%+v)", len(res.Themes), res.Themes)
+	}
+	if res.Themes[0].ID != "existing-id" || res.Themes[0].Title != "Trust signals" {
+		t.Fatalf("existing theme not preserved verbatim: %+v", res.Themes[0])
+	}
+	if len(res.Themes[1].SourceNoteIDs) != 1 || res.Themes[1].SourceNoteIDs[0] != "n2" || res.Themes[1].ID == "" {
+		t.Fatalf("updated theme normalized poorly: %+v", res.Themes[1])
+	}
+
+	// Deleted source note blocks unchanged preservation and drops unknown answer ref.
+	deletedParsed := &structuredReflectionJSON{
+		WhatStayed:                   "Stayed.",
+		WhereStuck:                   "Stuck.",
+		AhaMoments:                   "Aha.",
+		PersonalConnections:          "Connection.",
+		SummaryShort:                 "Summary.",
+		SuggestedActions:             []string{"Try silent writing."},
+		PersonalConnectionsAnswerRef: "UNKNOWN",
+		Themes: []structuredReflectionThemeJSON{
+			{ExistingThemeRef: "T1", Unchanged: true, Title: "Trust", Headline: "Updated.", SourceNoteRefs: []string{"N2"}},
+		},
+	}
+	resDeleted, err := normalizeReflectionResult(deletedParsed, &ReflectInput{}, map[string]string{"N2": "n2"}, themeRefToExisting, answerRefToID, Usage{})
+	if err != nil {
+		t.Fatalf("normalizeReflectionResult deleted source: %v", err)
+	}
+	if resDeleted.PersonalConnectionsAnswerID != "" {
+		t.Fatalf("unknown answer ref should normalize to empty, got %q", resDeleted.PersonalConnectionsAnswerID)
+	}
+	if resDeleted.Themes[0].Headline != "Updated." || resDeleted.Themes[0].ID != "existing-id" || resDeleted.Themes[0].SourceNoteIDs[0] != "n2" {
+		t.Fatalf("expected affected update reusing existing id: %+v", resDeleted.Themes[0])
+	}
+}
+
+func TestNormalizeReflectQuestionAndActionOptions(t *testing.T) {
+	t.Parallel()
+
+	insufficientQ, err := normalizeReflectQuestionResult(
+		&structuredReflectQuestionJSON{Question: "Ignored?", RelatedNoteRefs: []string{"N1"}, InsufficientNotes: true},
+		map[string]string{"N1": "n1"},
+		Usage{},
+	)
+	if err != nil || !insufficientQ.InsufficientNotes || insufficientQ.Question != "" || len(insufficientQ.RelatedNoteIDs) != 0 {
+		t.Fatalf("unexpected insufficient reflect question: res=%+v err=%v", insufficientQ, err)
+	}
+
+	allFilteredActions, err := normalizeActionOptionsResult(
+		&structuredActionOptionsJSON{Options: []string{"Existing one"}, InsufficientNotes: false},
+		[]string{"existing one"},
+		Usage{},
+	)
+	if err != nil || !allFilteredActions.InsufficientNotes || len(allFilteredActions.Options) != 0 {
+		t.Fatalf("expected insufficient_notes when all options match existing_actions: res=%+v err=%v", allFilteredActions, err)
+	}
+
+	_, emptyErr := normalizeActionOptionsResult(&structuredActionOptionsJSON{Options: nil, InsufficientNotes: false}, nil, Usage{})
+	if emptyErr == nil {
+		t.Fatal("expected error when model returns zero options with insufficient_notes=false")
+	}
 }
 
 func TestNormalizeNoteSummaryTrimsQuotesAndTruncates(t *testing.T) {
@@ -936,11 +1381,13 @@ func TestStatelessQuotaEnforcementAndNonContentLedger(t *testing.T) {
 		Pool:     pool,
 		Provider: &stubProvider{},
 		QuotaLimits: auth.QuotaLimits{
-			FreeVoiceMinutes:  1,
-			FreeReflections:   1,
-			FreeInsights:      1,
-			FreeNoteSummaries: 1,
-			FreeNoteQuestions: 1,
+			FreeVoiceMinutes:     1,
+			FreeReflections:      1,
+			FreeInsights:         1,
+			FreeNoteSummaries:    1,
+			FreeNoteQuestions:    1,
+			FreeReflectQuestions: 1,
+			FreeActionOptions:    1,
 		},
 		DailyAICostLimitMicros: 5_000_000,
 	})
@@ -1015,7 +1462,33 @@ func TestStatelessQuotaEnforcementAndNonContentLedger(t *testing.T) {
 		t.Fatalf("second AskBookNotes error = %v, want ErrQuotaExceeded", err)
 	}
 
-	// Verify zero rows were written to encrypted_records and non-content usage_ledger recorded 5 rows.
+	// First reflect question succeeds; second exceeds 1-question free quota.
+	rqIn := &ReflectQuestionInput{
+		BookTitle:  "The Culture Code",
+		BookAuthor: "Daniel Coyle",
+		Notes:      []NoteInput{{ID: "note-1", Kind: "text", Content: "Write first before discussing."}},
+	}
+	if _, err := svc.GenerateReflectQuestion(t.Context(), uid, rqIn); err != nil {
+		t.Fatalf("first GenerateReflectQuestion: %v", err)
+	}
+	if _, err := svc.GenerateReflectQuestion(t.Context(), uid, rqIn); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("second GenerateReflectQuestion error = %v, want ErrQuotaExceeded", err)
+	}
+
+	// First action suggestion succeeds; second exceeds 1-request free quota.
+	aoIn := &ActionOptionsInput{
+		BookTitle:  "The Culture Code",
+		BookAuthor: "Daniel Coyle",
+		Notes:      []NoteInput{{ID: "note-1", Kind: "text", Content: "Write first before discussing."}},
+	}
+	if _, err := svc.SuggestActionOptions(t.Context(), uid, aoIn); err != nil {
+		t.Fatalf("first SuggestActionOptions: %v", err)
+	}
+	if _, err := svc.SuggestActionOptions(t.Context(), uid, aoIn); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("second SuggestActionOptions error = %v, want ErrQuotaExceeded", err)
+	}
+
+	// Verify zero rows were written to encrypted_records and non-content usage_ledger recorded 7 rows.
 	err := db.WithTenantTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
 		var recordsCount, ledgerCount int
 		if err := tx.QueryRow(t.Context(), `SELECT COUNT(*) FROM encrypted_records WHERE user_id = $1`, uid.String()).Scan(&recordsCount); err != nil {
@@ -1027,8 +1500,8 @@ func TestStatelessQuotaEnforcementAndNonContentLedger(t *testing.T) {
 		if recordsCount != 0 {
 			t.Fatalf("expected 0 encrypted_records persisted by stateless AiService, got %d", recordsCount)
 		}
-		if ledgerCount != 5 {
-			t.Fatalf("usage_ledger count = %d, want 5", ledgerCount)
+		if ledgerCount != 7 {
+			t.Fatalf("usage_ledger count = %d, want 7", ledgerCount)
 		}
 		return nil
 	})

@@ -47,6 +47,8 @@ type Provider interface {
 	SuggestBookSkills(ctx context.Context, in *SkillsInput) (*SkillsResult, error)
 	SummarizeNote(ctx context.Context, in *SummarizeNoteInput) (*SummarizeNoteResult, error)
 	AskBookNotes(ctx context.Context, in *AskBookNotesInput) (*AskBookNotesResult, error)
+	GenerateReflectQuestion(ctx context.Context, in *ReflectQuestionInput) (*ReflectQuestionResult, error)
+	SuggestActionOptions(ctx context.Context, in *ActionOptionsInput) (*ActionOptionsResult, error)
 }
 
 // GeminiConfig configures the Vertex AI Gemini client for stateless AiService RPCs.
@@ -71,15 +73,17 @@ type TranscribeResult struct {
 	Usage      Usage
 }
 
-// ReflectResult holds a structured book reflection and its token usage.
+// ReflectResult holds a structured book reflection, clickable themes, and token usage.
 type ReflectResult struct {
-	WhatStayed          string
-	WhereStuck          string
-	AhaMoments          string
-	PersonalConnections string
-	SuggestedActions    []string
-	SummaryShort        string
-	Usage               Usage
+	WhatStayed                  string
+	WhereStuck                  string
+	AhaMoments                  string
+	PersonalConnections         string
+	SuggestedActions            []string
+	SummaryShort                string
+	Themes                      []ReflectionTheme
+	PersonalConnectionsAnswerID string
+	Usage                       Usage
 }
 
 // InsightResult holds a synthesized period insight and its token usage.
@@ -176,23 +180,17 @@ func (g *GeminiClient) TranscribeAudio(ctx context.Context, in *TranscribeInput)
 	}, nil
 }
 
-type structuredReflectionJSON struct {
-	WhatStayed          string   `json:"what_stayed"`
-	WhereStuck          string   `json:"where_stuck"`
-	AhaMoments          string   `json:"aha_moments"`
-	PersonalConnections string   `json:"personal_connections"`
-	SuggestedActions    []string `json:"suggested_actions"`
-	SummaryShort        string   `json:"summary_short"`
-}
-
 // GenerateReflection synthesizes a structured book reflection with MaxOutputTokens=4096 and LOW thinking level.
 func (g *GeminiClient) GenerateReflection(ctx context.Context, in *ReflectInput) (*ReflectResult, error) {
-	prompt := buildReflectionPrompt(in)
+	prompt, noteRefToID, themeRefToExisting, answerRefToID := buildReflectionPrompt(in)
 	genCfg := &genai.GenerateContentConfig{
-		MaxOutputTokens:  4096,
+		SystemInstruction: &genai.Content{
+			Parts: []*genai.Part{genai.NewPartFromText(reflectionSystemInstruction())},
+		},
+		MaxOutputTokens:  reflectionMaxOutputTokens,
 		ThinkingConfig:   &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow},
 		ResponseMIMEType: "application/json",
-		ResponseSchema:   reflectionResponseSchema(),
+		ResponseSchema:   reflectionResponseSchema(in.SkipSuggestedActions),
 	}
 
 	resp, err := g.client.Models.GenerateContent(
@@ -210,29 +208,14 @@ func (g *GeminiClient) GenerateReflection(ctx context.Context, in *ReflectInput)
 		return nil, fmt.Errorf("decode gemini reflection output: %w", err)
 	}
 
-	whatStayed := truncateRunes(strings.TrimSpace(parsed.WhatStayed), maxSectionTextRunes)
-	whereStuck := truncateRunes(strings.TrimSpace(parsed.WhereStuck), maxSectionTextRunes)
-	ahaMoments := truncateRunes(strings.TrimSpace(parsed.AhaMoments), maxSectionTextRunes)
-	personalConnections := truncateRunes(strings.TrimSpace(parsed.PersonalConnections), maxSectionTextRunes)
-	summaryShort := truncateRunes(strings.TrimSpace(parsed.SummaryShort), maxSummaryShortRunes)
-	actions := normalizeActions(parsed.SuggestedActions)
-
-	if whatStayed == "" || whereStuck == "" || ahaMoments == "" || personalConnections == "" || summaryShort == "" {
-		return nil, errors.New("gemini returned incomplete reflection sections")
-	}
-	if len(actions) < minSuggestedActionsCount {
-		return nil, errors.New("gemini returned no valid suggested actions")
-	}
-
-	return &ReflectResult{
-		WhatStayed:          whatStayed,
-		WhereStuck:          whereStuck,
-		AhaMoments:          ahaMoments,
-		PersonalConnections: personalConnections,
-		SuggestedActions:    actions,
-		SummaryShort:        summaryShort,
-		Usage:               usageFromResponse(g.aiModel, resp, defaultAIInputMicrosPerMillion, defaultAIOutputMicrosPerMillion),
-	}, nil
+	return normalizeReflectionResult(
+		&parsed,
+		in,
+		noteRefToID,
+		themeRefToExisting,
+		answerRefToID,
+		usageFromResponse(g.aiModel, resp, defaultAIInputMicrosPerMillion, defaultAIOutputMicrosPerMillion),
+	)
 }
 
 type structuredInsightJSON struct {
@@ -400,97 +383,6 @@ func (g *GeminiClient) SummarizeNote(ctx context.Context, in *SummarizeNoteInput
 		Summary: cleaned,
 		Usage:   usageFromResponse(g.skillModel, resp, defaultSkillInputMicrosPerMillion, defaultSkillOutputMicrosPerMillion),
 	}, nil
-}
-
-func reflectionResponseSchema() *genai.Schema {
-	return &genai.Schema{
-		Type: genai.TypeObject,
-		Properties: map[string]*genai.Schema{
-			"what_stayed": {
-				Type:        genai.TypeString,
-				Description: "Core ideas from the reader's notes that clearly resonated.",
-			},
-			"where_stuck": {
-				Type:        genai.TypeString,
-				Description: "Questions, tensions, or friction points reflected in the notes.",
-			},
-			"aha_moments": {
-				Type:        genai.TypeString,
-				Description: "Key realizations or shifts in perspective from the notes.",
-			},
-			"personal_connections": {
-				Type:        genai.TypeString,
-				Description: "Connections to the reader's profile, focus skills, and prior book reflections.",
-			},
-			"suggested_actions": {
-				Type:        genai.TypeArray,
-				Description: "1 to 3 concrete, actionable next steps grounded in the reader's notes.",
-				Items:       &genai.Schema{Type: genai.TypeString},
-				MinItems:    new(int64(minSuggestedActionsCount)),
-				MaxItems:    new(int64(maxSuggestedActionsCount)),
-			},
-			"summary_short": {
-				Type:        genai.TypeString,
-				Description: "2 to 3 concise sentences summarizing this book reflection for cross-book memory.",
-			},
-		},
-		Required: []string{
-			"what_stayed",
-			"where_stuck",
-			"aha_moments",
-			"personal_connections",
-			"suggested_actions",
-			"summary_short",
-		},
-	}
-}
-
-func buildReflectionPrompt(in *ReflectInput) string {
-	var b strings.Builder
-	b.WriteString("You are a thoughtful reading reflection assistant. Synthesize the reader's own notes into a structured reflection.\n")
-	b.WriteString("Stay strictly grounded in the reader's notes and context. Match the primary language of the notes.\n")
-	b.WriteString("Produce concise prose for each section, 1 to 3 concrete suggested_actions (do not repeat existing actions), and a 2 to 3 sentence summary_short.\n\n")
-
-	b.WriteString("Reader Profile:\n")
-	if in.Profile.DisplayName != "" {
-		fmt.Fprintf(&b, "- Name: %s\n", in.Profile.DisplayName)
-	}
-	if in.Profile.RoleHeadline != "" {
-		fmt.Fprintf(&b, "- Role: %s\n", in.Profile.RoleHeadline)
-	}
-	if in.Profile.Bio != "" {
-		fmt.Fprintf(&b, "- Bio: %s\n", in.Profile.Bio)
-	}
-	if len(in.Profile.FocusSkills) > 0 {
-		fmt.Fprintf(&b, "- Focus skills: %s\n", strings.Join(in.Profile.FocusSkills, ", "))
-	}
-
-	b.WriteString("\nBook:\n")
-	fmt.Fprintf(&b, "- Title: %s\n", in.BookTitle)
-	fmt.Fprintf(&b, "- Author: %s\n", in.BookAuthor)
-	if len(in.BookSkills) > 0 {
-		fmt.Fprintf(&b, "- Book skills: %s\n", strings.Join(in.BookSkills, ", "))
-	}
-
-	b.WriteString("\nReader Notes for This Book:\n")
-	for i, n := range in.Notes {
-		fmt.Fprintf(&b, "%d. [%s] %s\n", i+1, n.Kind, n.Content)
-	}
-
-	if len(in.PriorReflections) > 0 {
-		b.WriteString("\nRecent Reflections from Other Books (Cross-Book Memory):\n")
-		for _, pr := range in.PriorReflections {
-			fmt.Fprintf(&b, "- %s by %s: %s\n", pr.BookTitle, pr.BookAuthor, pr.SummaryShort)
-		}
-	}
-
-	if len(in.ExistingActions) > 0 {
-		b.WriteString("\nExisting Preserved Actions (Avoid Repeating):\n")
-		for _, act := range in.ExistingActions {
-			fmt.Fprintf(&b, "- %s\n", act)
-		}
-	}
-	return b.String()
 }
 
 func buildInsightPrompt(in *InsightInput) string {

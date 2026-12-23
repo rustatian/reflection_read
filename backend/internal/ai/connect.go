@@ -76,14 +76,7 @@ func (h *connectHandler) GenerateReflection(
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
 	}
 
-	notes := make([]NoteInput, 0, len(req.Msg.GetNotes()))
-	for _, n := range req.Msg.GetNotes() {
-		kind := "text"
-		if n.GetKind() == reflectionreadv1.NoteKind_NOTE_KIND_VOICE {
-			kind = "voice"
-		}
-		notes = append(notes, NoteInput{Kind: kind, Content: n.GetContent()})
-	}
+	notes := fromProtoStatelessNotes(req.Msg.GetNotes())
 
 	priors := make([]PriorReflectionInput, 0, len(req.Msg.GetPriorReflections()))
 	for _, pr := range req.Msg.GetPriorReflections() {
@@ -94,31 +87,55 @@ func (h *connectHandler) GenerateReflection(
 		})
 	}
 
+	existingThemes := make([]ExistingThemeInput, 0, len(req.Msg.GetExistingThemes()))
+	for _, th := range req.Msg.GetExistingThemes() {
+		existingThemes = append(existingThemes, ExistingThemeInput{
+			ID:            th.GetId(),
+			Title:         th.GetTitle(),
+			Headline:      th.GetHeadline(),
+			Explanation:   th.GetExplanation(),
+			SourceNoteIDs: th.GetSourceNoteIds(),
+			Affected:      th.GetAffected(),
+		})
+	}
+
 	prof := req.Msg.GetProfile()
 	res, err := h.svc.GenerateReflection(ctx, userID, &ReflectInput{
-		Profile: ReaderProfileInput{
-			DisplayName:  prof.GetDisplayName(),
-			RoleHeadline: prof.GetRoleHeadline(),
-			Bio:          prof.GetBio(),
-			FocusSkills:  prof.GetFocusSkills(),
-		},
-		BookTitle:        req.Msg.GetBookTitle(),
-		BookAuthor:       req.Msg.GetBookAuthor(),
-		BookSkills:       req.Msg.GetBookSkills(),
-		Notes:            notes,
-		PriorReflections: priors,
-		ExistingActions:  req.Msg.GetExistingActions(),
+		Profile:              fromProtoReaderProfile(prof),
+		BookTitle:            req.Msg.GetBookTitle(),
+		BookAuthor:           req.Msg.GetBookAuthor(),
+		BookSkills:           req.Msg.GetBookSkills(),
+		Notes:                notes,
+		PriorReflections:     priors,
+		ExistingActions:      req.Msg.GetExistingActions(),
+		ExistingThemes:       existingThemes,
+		ReflectAnswers:       fromProtoReflectAnswers(req.Msg.GetReflectAnswers()),
+		SkipSuggestedActions: req.Msg.GetSkipSuggestedActions(),
 	})
 	if err != nil {
 		return nil, h.mapError(ctx, "generate reflection", err)
 	}
+
+	themes := make([]*reflectionreadv1.ReflectionTheme, 0, len(res.Themes))
+	for _, th := range res.Themes {
+		themes = append(themes, &reflectionreadv1.ReflectionTheme{
+			Id:            th.ID,
+			Title:         th.Title,
+			Headline:      th.Headline,
+			Explanation:   th.Explanation,
+			SourceNoteIds: th.SourceNoteIDs,
+		})
+	}
+
 	return connect.NewResponse(&reflectionreadv1.GenerateReflectionResponse{
-		WhatStayed:          res.WhatStayed,
-		WhereStuck:          res.WhereStuck,
-		AhaMoments:          res.AhaMoments,
-		PersonalConnections: res.PersonalConnections,
-		SuggestedActions:    res.SuggestedActions,
-		SummaryShort:        res.SummaryShort,
+		WhatStayed:                  res.WhatStayed,
+		WhereStuck:                  res.WhereStuck,
+		AhaMoments:                  res.AhaMoments,
+		PersonalConnections:         res.PersonalConnections,
+		SuggestedActions:            res.SuggestedActions,
+		SummaryShort:                res.SummaryShort,
+		Themes:                      themes,
+		PersonalConnectionsAnswerId: res.PersonalConnectionsAnswerID,
 	}), nil
 }
 
@@ -272,6 +289,105 @@ func (h *connectHandler) AskBookNotes(
 		RelatedNoteIds:    res.RelatedNoteIDs,
 		InsufficientNotes: res.InsufficientNotes,
 	}), nil
+}
+
+func (h *connectHandler) GenerateReflectQuestion(
+	ctx context.Context,
+	req *connect.Request[reflectionreadv1.GenerateReflectQuestionRequest],
+) (*connect.Response[reflectionreadv1.GenerateReflectQuestionResponse], error) {
+	userID, ok := auth.UserIDFromContext(ctx)
+	if !ok {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
+	}
+
+	res, err := h.svc.GenerateReflectQuestion(ctx, userID, &ReflectQuestionInput{
+		BookTitle:         req.Msg.GetBookTitle(),
+		BookAuthor:        req.Msg.GetBookAuthor(),
+		Notes:             fromProtoStatelessNotes(req.Msg.GetNotes()),
+		PreviousQuestions: req.Msg.GetPreviousQuestions(),
+		PriorAnswers:      fromProtoReflectAnswers(req.Msg.GetPriorAnswers()),
+	})
+	if err != nil {
+		return nil, h.mapError(ctx, "generate reflect question", err)
+	}
+	return connect.NewResponse(&reflectionreadv1.GenerateReflectQuestionResponse{
+		Question:          res.Question,
+		RelatedNoteIds:    res.RelatedNoteIDs,
+		InsufficientNotes: res.InsufficientNotes,
+	}), nil
+}
+
+func (h *connectHandler) SuggestActionOptions(
+	ctx context.Context,
+	req *connect.Request[reflectionreadv1.SuggestActionOptionsRequest],
+) (*connect.Response[reflectionreadv1.SuggestActionOptionsResponse], error) {
+	userID, ok := auth.UserIDFromContext(ctx)
+	if !ok {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
+	}
+
+	res, err := h.svc.SuggestActionOptions(ctx, userID, &ActionOptionsInput{
+		Profile:         fromProtoReaderProfile(req.Msg.GetProfile()),
+		BookTitle:       req.Msg.GetBookTitle(),
+		BookAuthor:      req.Msg.GetBookAuthor(),
+		Notes:           fromProtoStatelessNotes(req.Msg.GetNotes()),
+		ReflectAnswers:  fromProtoReflectAnswers(req.Msg.GetReflectAnswers()),
+		ExistingActions: req.Msg.GetExistingActions(),
+	})
+	if err != nil {
+		return nil, h.mapError(ctx, "suggest action options", err)
+	}
+	return connect.NewResponse(&reflectionreadv1.SuggestActionOptionsResponse{
+		Options:           res.Options,
+		InsufficientNotes: res.InsufficientNotes,
+	}), nil
+}
+
+func fromProtoReaderProfile(prof *reflectionreadv1.StatelessReaderProfile) ReaderProfileInput {
+	return ReaderProfileInput{
+		DisplayName:  prof.GetDisplayName(),
+		RoleHeadline: prof.GetRoleHeadline(),
+		Bio:          prof.GetBio(),
+		FocusSkills:  prof.GetFocusSkills(),
+	}
+}
+
+func fromProtoStatelessNotes(protoNotes []*reflectionreadv1.StatelessBookNote) []NoteInput {
+	notes := make([]NoteInput, 0, len(protoNotes))
+	for _, n := range protoNotes {
+		kind := "text"
+		if n.GetKind() == reflectionreadv1.NoteKind_NOTE_KIND_VOICE {
+			kind = "voice"
+		}
+		var createdAt time.Time
+		if ts := n.GetCreatedAt(); ts != nil && ts.IsValid() {
+			createdAt = ts.AsTime()
+		}
+		notes = append(notes, NoteInput{
+			ID:        n.GetId(),
+			Kind:      kind,
+			Content:   n.GetContent(),
+			CreatedAt: createdAt,
+		})
+	}
+	return notes
+}
+
+func fromProtoReflectAnswers(protoAnswers []*reflectionreadv1.StatelessReflectAnswer) []ReflectAnswerInput {
+	answers := make([]ReflectAnswerInput, 0, len(protoAnswers))
+	for _, a := range protoAnswers {
+		var answeredAt time.Time
+		if ts := a.GetAnsweredAt(); ts != nil && ts.IsValid() {
+			answeredAt = ts.AsTime()
+		}
+		answers = append(answers, ReflectAnswerInput{
+			ID:         a.GetId(),
+			Question:   a.GetQuestion(),
+			Answer:     a.GetAnswer(),
+			AnsweredAt: answeredAt,
+		})
+	}
+	return answers
 }
 
 func (h *connectHandler) mapError(ctx context.Context, op string, err error) error {

@@ -219,6 +219,21 @@ func (p opacityAIProvider) AskBookNotes(_ context.Context, _ *ai.AskBookNotesInp
 	}, nil
 }
 
+func (p opacityAIProvider) GenerateReflectQuestion(_ context.Context, _ *ai.ReflectQuestionInput) (*ai.ReflectQuestionResult, error) {
+	return &ai.ReflectQuestionResult{
+		Question:       p.reflection.WhatStayed,
+		RelatedNoteIDs: []string{"n1"},
+		Usage:          ai.Usage{Model: ai.DefaultAIModel, InputTokens: 95, OutputTokens: 28, CostMicros: 36},
+	}, nil
+}
+
+func (p opacityAIProvider) SuggestActionOptions(_ context.Context, _ *ai.ActionOptionsInput) (*ai.ActionOptionsResult, error) {
+	return &ai.ActionOptionsResult{
+		Options: []string{p.reflection.WhatStayed},
+		Usage:   ai.Usage{Model: ai.DefaultAIModel, InputTokens: 105, OutputTokens: 30, CostMicros: 40},
+	}, nil
+}
+
 func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 	pool := openAppPool(t)
 	now := time.Date(2026, 12, 5, 19, 30, 0, 0, time.UTC)
@@ -494,6 +509,30 @@ func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 		t.Fatalf("AskBookNotes: %v", err)
 	}
 
+	rqReq := connect.NewRequest(&reflectionreadv1.GenerateReflectQuestionRequest{
+		BookTitle:  sentinelBookTitle,
+		BookAuthor: sentinelAuthor,
+		Notes: []*reflectionreadv1.StatelessBookNote{
+			{Id: "n1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: sentinelPolishNote},
+		},
+	})
+	withAuth(rqReq)
+	if _, err := aiCli.GenerateReflectQuestion(t.Context(), rqReq); err != nil {
+		t.Fatalf("GenerateReflectQuestion: %v", err)
+	}
+
+	aoReq := connect.NewRequest(&reflectionreadv1.SuggestActionOptionsRequest{
+		BookTitle:  sentinelBookTitle,
+		BookAuthor: sentinelAuthor,
+		Notes: []*reflectionreadv1.StatelessBookNote{
+			{Id: "n1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: sentinelPolishNote},
+		},
+	})
+	withAuth(aoReq)
+	if _, err := aiCli.SuggestActionOptions(t.Context(), aoReq); err != nil {
+		t.Fatalf("SuggestActionOptions: %v", err)
+	}
+
 	// 5. Inspect raw PostgreSQL bytes, GCS object bytes, and server logs for zero plaintext or raw media leakage.
 	forbidden := [][]byte{
 		[]byte(sentinelBookTitle),
@@ -573,8 +612,8 @@ func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 		if err := tx.QueryRow(t.Context(), "SELECT count(*) FROM usage_ledger WHERE user_id = $1", uid.String()).Scan(&usageCount); err != nil {
 			return fmt.Errorf("count usage_ledger: %w", err)
 		}
-		if usageCount != 6 {
-			t.Fatalf("usage_ledger row count = %d, want 6 (transcribe + reflect + insight + suggest_skills + summarize_note + ask_notes)", usageCount)
+		if usageCount != 8 {
+			t.Fatalf("usage_ledger row count = %d, want 8 (transcribe + reflect + insight + suggest_skills + summarize_note + ask_notes + reflect_question + suggest_actions)", usageCount)
 		}
 		return nil
 	}); err != nil {

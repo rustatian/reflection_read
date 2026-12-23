@@ -82,8 +82,10 @@ type ReaderProfileInput struct {
 
 // NoteInput carries one transient text or voice note for reflection prompts.
 type NoteInput struct {
-	Kind    string
-	Content string
+	ID        string
+	Kind      string
+	Content   string
+	CreatedAt time.Time
 }
 
 // PriorReflectionInput carries one compact prior reflection summary for cross-book memory.
@@ -111,13 +113,16 @@ type TranscribeInput struct {
 
 // ReflectInput carries transient book context and notes for stateless reflection synthesis.
 type ReflectInput struct {
-	Profile          ReaderProfileInput
-	BookTitle        string
-	BookAuthor       string
-	BookSkills       []string
-	Notes            []NoteInput
-	PriorReflections []PriorReflectionInput
-	ExistingActions  []string
+	Profile              ReaderProfileInput
+	BookTitle            string
+	BookAuthor           string
+	BookSkills           []string
+	Notes                []NoteInput
+	PriorReflections     []PriorReflectionInput
+	ExistingActions      []string
+	ExistingThemes       []ExistingThemeInput
+	ReflectAnswers       []ReflectAnswerInput
+	SkipSuggestedActions bool
 }
 
 // InsightInput carries transient period totals and summaries for stateless insight synthesis.
@@ -487,29 +492,17 @@ func validateReflectInput(in *ReflectInput) (*ReflectInput, error) {
 	if author == "" || utf8.RuneCountInString(author) > maxAuthorRunes {
 		return nil, fmt.Errorf("%w: book_author must be 1 to %d characters", ErrInvalidInput, maxAuthorRunes)
 	}
-	if len(in.Notes) == 0 || len(in.Notes) > maxNotesPerRequest {
-		return nil, fmt.Errorf("%w: notes must contain 1 to %d items", ErrInvalidInput, maxNotesPerRequest)
+	notes, err := validateStatelessNotes(in.Notes, true)
+	if err != nil {
+		return nil, err
 	}
-
-	notes := make([]NoteInput, 0, len(in.Notes))
-	totalRunes := 0
-	for _, n := range in.Notes {
-		content := strings.TrimSpace(n.Content)
-		if content == "" {
-			continue
-		}
-		totalRunes += utf8.RuneCountInString(content)
-		if totalRunes > maxTotalNoteRunes {
-			return nil, fmt.Errorf("%w: combined note text exceeds %d characters", ErrInvalidInput, maxTotalNoteRunes)
-		}
-		kind := "text"
-		if strings.EqualFold(strings.TrimSpace(n.Kind), "voice") {
-			kind = "voice"
-		}
-		notes = append(notes, NoteInput{Kind: kind, Content: content})
+	existingThemes, err := validateExistingThemes(in.ExistingThemes)
+	if err != nil {
+		return nil, err
 	}
-	if len(notes) == 0 {
-		return nil, fmt.Errorf("%w: at least one non-empty note is required", ErrInvalidInput)
+	reflectAnswers, err := validateReflectAnswers(in.ReflectAnswers)
+	if err != nil {
+		return nil, err
 	}
 
 	priors := make([]PriorReflectionInput, 0, min(len(in.PriorReflections), maxPriorReflections))
@@ -535,12 +528,15 @@ func validateReflectInput(in *ReflectInput) (*ReflectInput, error) {
 			Bio:          truncateRunes(strings.TrimSpace(in.Profile.Bio), maxProfileFieldRunes),
 			FocusSkills:  trimList(in.Profile.FocusSkills, maxFocusSkills, maxSkillNameRunes),
 		},
-		BookTitle:        title,
-		BookAuthor:       author,
-		BookSkills:       trimList(in.BookSkills, maxBookSkills, maxSkillNameRunes),
-		Notes:            notes,
-		PriorReflections: priors,
-		ExistingActions:  trimList(in.ExistingActions, maxExistingActions, maxActionTextRunes),
+		BookTitle:            title,
+		BookAuthor:           author,
+		BookSkills:           trimList(in.BookSkills, maxBookSkills, maxSkillNameRunes),
+		Notes:                notes,
+		PriorReflections:     priors,
+		ExistingActions:      trimList(in.ExistingActions, maxExistingActions, maxActionTextRunes),
+		ExistingThemes:       existingThemes,
+		ReflectAnswers:       reflectAnswers,
+		SkipSuggestedActions: in.SkipSuggestedActions,
 	}, nil
 }
 
