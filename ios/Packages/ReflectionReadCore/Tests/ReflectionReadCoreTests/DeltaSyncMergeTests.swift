@@ -1182,4 +1182,310 @@ struct DeltaSyncMergeTests {
         #expect(revivedThread.deletedAt == nil)
         #expect(revivedThread.title == "Revived thread")
     }
+
+    @Test("Remote note tombstone prunes reflection themes locally without enqueuing a reflection upsert")
+    func remoteNoteTombstonePrunesThemesLocallyOnly() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000950"
+        let noteDeleteID = "01950000-0000-7000-8000-000000000951"
+        let noteKeepID = "01950000-0000-7000-8000-000000000952"
+        let reflectionID = "01950000-0000-7000-8000-000000000953"
+        let reflectionTime = Self.baseTime
+        let tombstoneTime = Self.baseTime.addingTimeInterval(60)
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "The Culture Code", author: "Daniel Coyle"))
+        seedContext.insert(
+            LocalNote(
+                id: noteDeleteID,
+                userBookID: bookID,
+                kind: .text,
+                content: "Deleted note.",
+                transcriptionStatus: .ready,
+                createdAt: reflectionTime,
+                updatedAt: reflectionTime,
+                syncSeq: 700,
+                recordVersion: 1
+            )
+        )
+        seedContext.insert(
+            LocalNote(
+                id: noteKeepID,
+                userBookID: bookID,
+                kind: .text,
+                content: "Kept note.",
+                transcriptionStatus: .ready,
+                createdAt: reflectionTime,
+                updatedAt: reflectionTime,
+                syncSeq: 701,
+                recordVersion: 1
+            )
+        )
+        seedContext.insert(
+            LocalReflection(
+                id: reflectionID,
+                userBookID: bookID,
+                version: 1,
+                status: .ready,
+                whatStayed: "Summary",
+                usesStructuredThemes: true,
+                themes: [
+                    ReflectionTheme(
+                        id: "theme-drop",
+                        title: "Single deleted source",
+                        headline: "Should disappear.",
+                        sourceNoteIDs: [noteDeleteID]
+                    ),
+                    ReflectionTheme(
+                        id: "theme-keep",
+                        title: "Shared source",
+                        headline: "Should stay.",
+                        sourceNoteIDs: [noteDeleteID, noteKeepID]
+                    ),
+                ],
+                generatedAt: reflectionTime,
+                stale: false,
+                updatedAt: reflectionTime,
+                syncSeq: 702,
+                recordVersion: 1
+            )
+        )
+        try seedContext.save()
+
+        let remoteNoteTombstone = try Self.encrypt(
+            EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: tombstoneTime),
+            recordID: noteDeleteID,
+            version: 2,
+            syncSeq: 703,
+            deletedAt: tombstoneTime
+        )
+        let apiClient = FakeAPIClient(
+            pullRecordsHandler: { cursor, _ in
+                guard cursor < 703 else {
+                    return PullRecordsPageDTO(nextCursor: cursor, hasMore: false, serverTime: tombstoneTime)
+                }
+                return PullRecordsPageDTO(
+                    nextCursor: 703,
+                    hasMore: false,
+                    serverTime: tombstoneTime,
+                    records: [remoteNoteTombstone]
+                )
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { tombstoneTime }
+        )
+
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        let readContext = ModelContext(container)
+        let updatedReflection = try #require(
+            try readContext.fetch(FetchDescriptor<LocalReflection>()).first(where: { $0.id == reflectionID })
+        )
+        #expect(updatedReflection.themes.map(\.id) == ["theme-keep"])
+        #expect(updatedReflection.stale == true)
+        #expect(updatedReflection.updatedAt == reflectionTime)
+        let outboxEntries = try readContext.fetch(FetchDescriptor<LocalOutboxEntry>())
+        #expect(outboxEntries.filter { $0.entityTypeRaw == OutboxEntityType.reflection.rawValue }.isEmpty)
+    }
+
+    @Test(
+        "Remote reflect_answer syncs LWW, book tombstone cascades, and out-of-order reflection keeps unpulled note themes"
+    )
+    func remoteReflectAnswerAndOutOfOrderReflection() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookA = "01950000-0000-7000-8000-000000000960"
+        let bookB = "01950000-0000-7000-8000-000000000961"
+        let answerKeepLocal = "01950000-0000-7000-8000-000000000962"
+        let answerRemoteNew = "01950000-0000-7000-8000-000000000963"
+        let answerCascaded = "01950000-0000-7000-8000-000000000964"
+        let tombstonedNoteID = "01950000-0000-7000-8000-000000000965"
+        let unpulledNoteID = "01950000-0000-7000-8000-000000000966"
+        let reflectionID = "01950000-0000-7000-8000-000000000967"
+
+        let localTime = Self.baseTime.addingTimeInterval(30)
+        let olderRemoteTime = Self.baseTime.addingTimeInterval(10)
+        let newerRemoteTime = Self.baseTime.addingTimeInterval(90)
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookA, title: "Book A", author: "Author A"))
+        seedContext.insert(LocalBook(id: bookB, title: "Book B", author: "Author B"))
+        seedContext.insert(
+            LocalNote(
+                id: tombstonedNoteID,
+                userBookID: bookA,
+                kind: .text,
+                content: "Removed note",
+                transcriptionStatus: .ready,
+                createdAt: Self.baseTime,
+                updatedAt: localTime,
+                deletedAt: localTime,
+                syncSeq: 800,
+                recordVersion: 2
+            )
+        )
+        seedContext.insert(
+            LocalReflectAnswer(
+                id: answerKeepLocal,
+                userBookID: bookA,
+                question: "Local Q",
+                answer: "Local newer answer",
+                answeredAt: localTime,
+                updatedAt: localTime,
+                syncSeq: 801,
+                recordVersion: 1
+            )
+        )
+        let pendingOpData = try JSONEncoder().encode(
+            OutboxOperation.upsertRecord(entityType: .reflectAnswer, recordID: answerKeepLocal)
+        )
+        seedContext.insert(
+            LocalOutboxEntry(
+                id: "01950000-0000-7000-8000-000000000999",
+                sequenceOrder: 1,
+                idempotencyKey: "reflect-answer-keep-local",
+                entityType: .reflectAnswer,
+                entityID: answerKeepLocal,
+                operationData: pendingOpData,
+                createdAt: localTime,
+                updatedAt: localTime
+            )
+        )
+        seedContext.insert(
+            LocalReflectAnswer(
+                id: answerCascaded,
+                userBookID: bookB,
+                question: "Book B Q",
+                answer: "Book B A",
+                answeredAt: Self.baseTime,
+                updatedAt: Self.baseTime,
+                syncSeq: 802,
+                recordVersion: 1
+            )
+        )
+        try seedContext.save()
+
+        let remoteOlderAnswer = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .reflectAnswer,
+                updatedAt: olderRemoteTime,
+                payload: .reflectAnswer(
+                    ReflectAnswerRecordPayload(
+                        id: answerKeepLocal,
+                        userBookID: bookA,
+                        question: "Old Q",
+                        answer: "Stale remote answer",
+                        answeredAt: olderRemoteTime
+                    )
+                )
+            ),
+            recordID: answerKeepLocal,
+            version: 2,
+            syncSeq: 803
+        )
+        let remoteNewAnswer = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .reflectAnswer,
+                updatedAt: newerRemoteTime,
+                payload: .reflectAnswer(
+                    ReflectAnswerRecordPayload(
+                        id: answerRemoteNew,
+                        userBookID: bookA,
+                        question: "New Q",
+                        answer: "Authoritative remote answer",
+                        relatedNoteIDs: [unpulledNoteID],
+                        answeredAt: newerRemoteTime
+                    )
+                )
+            ),
+            recordID: answerRemoteNew,
+            version: 2,
+            syncSeq: 804
+        )
+        let remoteBookBTombstone = try Self.encrypt(
+            EncryptedRecordEnvelope.tombstone(entityType: .book, deletedAt: newerRemoteTime),
+            recordID: bookB,
+            version: 2,
+            syncSeq: 805,
+            deletedAt: newerRemoteTime
+        )
+        let remoteReflection = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .reflection,
+                updatedAt: newerRemoteTime,
+                payload: .reflection(
+                    ReflectionRecordPayload(
+                        id: reflectionID,
+                        userBookID: bookA,
+                        version: 2,
+                        statusRaw: ReflectionStatusValue.ready.rawValue,
+                        whatStayed: "Summary",
+                        usesStructuredThemes: true,
+                        themes: [
+                            ReflectionTheme(
+                                id: "theme-tombstoned",
+                                title: "All sources deleted",
+                                headline: "Dropped.",
+                                sourceNoteIDs: [tombstonedNoteID]
+                            ),
+                            ReflectionTheme(
+                                id: "theme-unpulled",
+                                title: "Note not yet pulled",
+                                headline: "Kept.",
+                                sourceNoteIDs: [unpulledNoteID]
+                            ),
+                        ],
+                        personalConnectionsAnswerID: answerRemoteNew,
+                        generatedAt: newerRemoteTime
+                    )
+                )
+            ),
+            recordID: reflectionID,
+            version: 2,
+            syncSeq: 806
+        )
+
+        let apiClient = FakeAPIClient(
+            pushRecordsHandler: { _ throws(APIError) in
+                throw .unavailable("offline during push")
+            },
+            pullRecordsHandler: { cursor, _ in
+                guard cursor < 806 else {
+                    return PullRecordsPageDTO(nextCursor: cursor, hasMore: false, serverTime: newerRemoteTime)
+                }
+                return PullRecordsPageDTO(
+                    nextCursor: 806,
+                    hasMore: false,
+                    serverTime: newerRemoteTime,
+                    records: [remoteOlderAnswer, remoteNewAnswer, remoteBookBTombstone, remoteReflection]
+                )
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { newerRemoteTime }
+        )
+
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        let readContext = ModelContext(container)
+        let answers = try readContext.fetch(FetchDescriptor<LocalReflectAnswer>())
+        #expect(answers.first(where: { $0.id == answerKeepLocal })?.answer == "Local newer answer")
+        #expect(answers.first(where: { $0.id == answerRemoteNew })?.answer == "Authoritative remote answer")
+        #expect(answers.first(where: { $0.id == answerCascaded })?.deletedAt == newerRemoteTime)
+
+        let pulledReflection = try #require(
+            try readContext.fetch(FetchDescriptor<LocalReflection>()).first(where: { $0.id == reflectionID })
+        )
+        #expect(pulledReflection.themes.map(\.id) == ["theme-unpulled"])
+        #expect(pulledReflection.stale == true)
+        #expect(pulledReflection.personalConnectionsAnswerID == answerRemoteNew)
+    }
 }

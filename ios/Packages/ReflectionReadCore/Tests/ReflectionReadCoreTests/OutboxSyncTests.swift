@@ -517,6 +517,7 @@ struct OutboxSyncTests {
         #expect(try readContext.fetch(FetchDescriptor<LocalQuote>()).isEmpty)
         #expect(try readContext.fetch(FetchDescriptor<LocalAskNoteThread>()).isEmpty)
         #expect(try readContext.fetch(FetchDescriptor<LocalAskNoteMessage>()).isEmpty)
+        #expect(try readContext.fetch(FetchDescriptor<LocalReflectAnswer>()).isEmpty)
         #expect(try readContext.fetch(FetchDescriptor<LocalReaderProfile>()).isEmpty)
         #expect(try readContext.fetch(FetchDescriptor<LocalOutboxEntry>()).isEmpty)
     }
@@ -1354,6 +1355,151 @@ struct OutboxSyncTests {
         let unownedMessageEngine = SyncEngine(modelContainer: unownedMessageContainer)
         await #expect(throws: AuthError.invalidRequest("The app cannot verify who owns the saved library.")) {
             try await unownedMessageEngine.prepareLocalStore(for: Self.userID, allowLegacyOwnership: false)
+        }
+    }
+
+    @Test(
+        "deleteNoteLocally prunes single-source themes and enqueues reflection upsert while keeping multi-source themes"
+    )
+    func deleteNoteLocallyPrunesThemesAndEnqueuesUpsert() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: FakeAPIClient(),
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { Self.fixedNow }
+        )
+
+        let bookID = "01950000-0000-7000-8000-000000001001"
+        let noteDeleteID = "01950000-0000-7000-8000-000000001002"
+        let noteKeepID = "01950000-0000-7000-8000-000000001003"
+        try await engine.addBookLocally(AddBookMutation(id: bookID, title: "The Culture Code", author: "Daniel Coyle"))
+        try await engine.createTextNoteLocally(
+            CreateTextNoteMutation(
+                id: noteDeleteID, userBookID: bookID, content: "Note to delete.", createdAt: Self.fixedNow)
+        )
+        try await engine.createTextNoteLocally(
+            CreateTextNoteMutation(
+                id: noteKeepID, userBookID: bookID, content: "Note to keep.", createdAt: Self.fixedNow)
+        )
+        let reflectionID = try await engine.saveGeneratedReflectionLocally(
+            userBookID: bookID,
+            result: StatelessReflectionResult(
+                whatStayed: "Summary",
+                whereStuck: "Stuck",
+                ahaMoments: "Aha",
+                personalConnections: "Conn",
+                suggestedActions: [],
+                summaryShort: "Short",
+                themes: [
+                    ReflectionTheme(
+                        id: "theme-drop",
+                        title: "Drop me",
+                        headline: "Single source.",
+                        sourceNoteIDs: [noteDeleteID]
+                    ),
+                    ReflectionTheme(
+                        id: "theme-keep",
+                        title: "Keep me",
+                        headline: "Two sources.",
+                        sourceNoteIDs: [noteDeleteID, noteKeepID]
+                    ),
+                ]
+            ),
+            sourceNoteFingerprints: [
+                noteDeleteID: ReflectionThemeDiff.noteFingerprint(for: "Note to delete."),
+                noteKeepID: ReflectionThemeDiff.noteFingerprint(for: "Note to keep."),
+            ],
+            usesStructuredThemes: true
+        )
+
+        let seedOutbox = try ModelContext(container).fetch(FetchDescriptor<LocalOutboxEntry>())
+        let deleteCtx = ModelContext(container)
+        for entry in seedOutbox {
+            deleteCtx.delete(entry)
+        }
+        try deleteCtx.save()
+
+        try await engine.deleteNoteLocally(noteID: noteDeleteID)
+
+        let readContext = ModelContext(container)
+        let reflection = try #require(
+            try readContext.fetch(FetchDescriptor<LocalReflection>()).first(where: { $0.id == reflectionID })
+        )
+        #expect(reflection.themes.map(\.id) == ["theme-keep"])
+        #expect(reflection.stale == true)
+
+        let outbox = try readContext.fetch(FetchDescriptor<LocalOutboxEntry>())
+        #expect(
+            outbox.contains {
+                $0.entityTypeRaw == OutboxEntityType.reflection.rawValue && $0.entityID == reflectionID
+            }
+        )
+    }
+
+    @Test("Reflect answer lifecycle syncs upserts, deletes, book cascade, and unowned guard")
+    func reflectAnswerLifecycleAndGuards() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let apiClient = FakeAPIClient()
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { Self.fixedNow }
+        )
+
+        let bookID = "01950000-0000-7000-8000-000000001010"
+        let answerDeleteID = "01950000-0000-7000-8000-000000001011"
+        let answerCascadeID = "01950000-0000-7000-8000-000000001012"
+        try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Deep Work", author: "Cal Newport"))
+        try await engine.saveReflectAnswerLocally(
+            SaveReflectAnswerMutation(
+                id: answerDeleteID,
+                userBookID: bookID,
+                question: "Q1?",
+                answer: "A1",
+                relatedNoteIDs: ["n1"],
+                answeredAt: Self.fixedNow
+            )
+        )
+        try await engine.saveReflectAnswerLocally(
+            SaveReflectAnswerMutation(
+                id: answerCascadeID,
+                userBookID: bookID,
+                question: "Q2?",
+                answer: "A2",
+                answeredAt: Self.fixedNow
+            )
+        )
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        try await engine.deleteReflectAnswerLocally(answerID: answerDeleteID)
+        try await engine.deleteBookLocally(bookID: bookID)
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        let pushed = await apiClient.pushedBatches.flatMap { $0 }
+        let deletedIDs = Set(pushed.filter(\.deleted).map(\.recordID))
+        #expect(deletedIDs.contains(answerDeleteID))
+        #expect(deletedIDs.contains(answerCascadeID))
+
+        let unownedContainer = try ModelContainerFactory.makeInMemoryContainer()
+        let unownedContext = ModelContext(unownedContainer)
+        unownedContext.insert(
+            LocalReflectAnswer(
+                id: "01950000-0000-7000-8000-000000001013",
+                userBookID: bookID,
+                question: "Unowned Q?",
+                answer: "Unowned A",
+                answeredAt: Self.fixedNow,
+                updatedAt: Self.fixedNow
+            )
+        )
+        try unownedContext.save()
+        let unownedEngine = SyncEngine(modelContainer: unownedContainer)
+        await #expect(throws: AuthError.invalidRequest("The app cannot verify who owns the saved library.")) {
+            try await unownedEngine.prepareLocalStore(for: Self.userID, allowLegacyOwnership: false)
         }
     }
 }

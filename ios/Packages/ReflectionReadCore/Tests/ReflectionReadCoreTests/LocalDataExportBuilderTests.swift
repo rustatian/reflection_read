@@ -108,6 +108,17 @@ struct LocalDataExportBuilderTests {
             ahaMoments: "Tożsamość buduje nawyk.",
             personalConnections: "Poranna kawa i czytanie.",
             summaryShort: "Krótkie podsumowanie.",
+            usesStructuredThemes: true,
+            themes: [
+                ReflectionTheme(
+                    id: "theme-1",
+                    title: "Systemy",
+                    headline: "Codzienne nawyki wygrywają z celami.",
+                    explanation: "Skup się na środowisku.",
+                    sourceNoteIDs: ["note-1"]
+                )
+            ],
+            personalConnectionsAnswerID: "ans-1",
             generatedAt: fixedDate,
             updatedAt: fixedDate
         )
@@ -119,7 +130,17 @@ struct LocalDataExportBuilderTests {
             isCompleted: true,
             completedAt: fixedDate,
             isUserEdited: false,
+            confirmationState: .confirmed,
             sortOrder: 0,
+            updatedAt: fixedDate
+        )
+        let reflectAnswer = LocalReflectAnswer(
+            id: "ans-1",
+            userBookID: "book-1",
+            question: "Co pomaga utrzymać rytm?",
+            answer: "Odkładam książkę przy ekspresie.",
+            relatedNoteIDs: ["note-1"],
+            answeredAt: fixedDate,
             updatedAt: fixedDate
         )
         let insight = LocalInsightSnapshot(
@@ -142,6 +163,7 @@ struct LocalDataExportBuilderTests {
         context.insert(askAnswer)
         context.insert(reflection)
         context.insert(action)
+        context.insert(reflectAnswer)
         context.insert(insight)
         try context.save()
 
@@ -200,10 +222,24 @@ struct LocalDataExportBuilderTests {
         #expect(exportedDirectQuotes[0]["quote"] as? String == "Reguła dwóch minut działa codziennie.")
 
         let exportedReflections = try #require(decoded["reflections"] as? [[String: Any]])
-        #expect(exportedReflections.count == 1)
+        try #require(exportedReflections.count == 1)
+        #expect(exportedReflections[0]["uses_structured_themes"] as? Bool == true)
+        #expect(exportedReflections[0]["personal_connections_answer_id"] as? String == "ans-1")
+        let exportedThemes = try #require(exportedReflections[0]["themes"] as? [[String: Any]])
+        try #require(exportedThemes.count == 1)
+        #expect(exportedThemes[0]["id"] as? String == "theme-1")
+        #expect(exportedThemes[0]["source_note_ids"] as? [String] == ["note-1"])
 
         let exportedActions = try #require(decoded["reflection_actions"] as? [[String: Any]])
-        #expect(exportedActions.count == 1)
+        try #require(exportedActions.count == 1)
+        #expect(exportedActions[0]["confirmation_state"] as? String == "confirmed")
+
+        let exportedAnswers = try #require(decoded["reflect_answers"] as? [[String: Any]])
+        try #require(exportedAnswers.count == 1)
+        #expect(exportedAnswers[0]["id"] as? String == "ans-1")
+        #expect(exportedAnswers[0]["book_id"] as? String == "book-1")
+        #expect(exportedAnswers[0]["question"] as? String == "Co pomaga utrzymać rytm?")
+        #expect(exportedAnswers[0]["related_note_ids"] as? [String] == ["note-1"])
 
         let exportedInsights = try #require(decoded["insights"] as? [[String: Any]])
         #expect(exportedInsights.count == 1)

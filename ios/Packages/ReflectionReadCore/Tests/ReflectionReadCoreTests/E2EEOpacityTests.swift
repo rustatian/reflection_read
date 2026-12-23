@@ -25,6 +25,11 @@ struct E2EEOpacityTests {
         let sentinelAskQuestion = "ConfidentialAskQuestion_8a2d"
         let sentinelAskAnswer = "ConfidentialAskAnswer_6f1c"
         let sentinelAskQuote = "ConfidentialAskQuote_3e9b"
+        let sentinelThemeTitle = "ConfidentialThemeTitle_2a4f"
+        let sentinelThemeHeadline = "ConfidentialThemeHeadline_8d1c"
+        let sentinelThemeExplanation = "ConfidentialThemeExplanation_5e7b"
+        let sentinelReflectQuestion = "ConfidentialReflectQuestion_9c3d"
+        let sentinelReflectAnswer = "ConfidentialReflectAnswer_4f8a"
         let sentinelAudioBody = "SecretVoiceBytes_5a8e"
 
         // Realistic ISO BMFF .m4a and JPEG JFIF magic headers + sentinel bodies.
@@ -112,6 +117,18 @@ struct E2EEOpacityTests {
                 localTranscript: sentinelVoiceTranscript
             )
         )
+        let reflectAnswerID = "01950000-0000-7000-8000-000000000999"
+        let themeID = "01950000-0000-7000-8000-000000000998"
+        try await deviceAEngine.saveReflectAnswerLocally(
+            SaveReflectAnswerMutation(
+                id: reflectAnswerID,
+                userBookID: bookID,
+                question: sentinelReflectQuestion,
+                answer: sentinelReflectAnswer,
+                relatedNoteIDs: [textNoteID],
+                answeredAt: Self.fixedNow
+            )
+        )
         try await deviceAEngine.saveGeneratedReflectionLocally(
             userBookID: bookID,
             result: StatelessReflectionResult(
@@ -120,8 +137,20 @@ struct E2EEOpacityTests {
                 ahaMoments: sentinelReflection,
                 personalConnections: sentinelProfileName,
                 suggestedActions: [sentinelAction],
-                summaryShort: sentinelReflection
-            )
+                summaryShort: sentinelReflection,
+                themes: [
+                    ReflectionTheme(
+                        id: themeID,
+                        title: sentinelThemeTitle,
+                        headline: sentinelThemeHeadline,
+                        explanation: sentinelThemeExplanation,
+                        sourceNoteIDs: [textNoteID]
+                    )
+                ],
+                personalConnectionsAnswerID: reflectAnswerID
+            ),
+            sourceNoteFingerprints: [textNoteID: ReflectionThemeDiff.noteFingerprint(for: sentinelPolishNote)],
+            usesStructuredThemes: true
         )
         try await deviceAEngine.saveGeneratedInsightLocally(period: .year, keyInsight: sentinelInsight)
         try await deviceAEngine.createQuoteLocally(
@@ -172,6 +201,11 @@ struct E2EEOpacityTests {
             Data(sentinelAskQuestion.utf8),
             Data(sentinelAskAnswer.utf8),
             Data(sentinelAskQuote.utf8),
+            Data(sentinelThemeTitle.utf8),
+            Data(sentinelThemeHeadline.utf8),
+            Data(sentinelThemeExplanation.utf8),
+            Data(sentinelReflectQuestion.utf8),
+            Data(sentinelReflectAnswer.utf8),
             Data(sentinelAudioBody.utf8),
             Data("ftypM4A".utf8),
             Data("JFIF".utf8),
@@ -262,9 +296,27 @@ struct E2EEOpacityTests {
 
         let restoredReflection = try #require(try readContext.fetch(FetchDescriptor<LocalReflection>()).first)
         #expect(restoredReflection.whatStayed == sentinelReflection)
+        #expect(restoredReflection.usesStructuredThemes == true)
+        #expect(restoredReflection.personalConnectionsAnswerID == reflectAnswerID)
+        #expect(restoredReflection.themes.count == 1)
+        #expect(restoredReflection.themes.first?.id == themeID)
+        #expect(restoredReflection.themes.first?.title == sentinelThemeTitle)
+        #expect(restoredReflection.themes.first?.headline == sentinelThemeHeadline)
+        #expect(restoredReflection.themes.first?.explanation == sentinelThemeExplanation)
+        #expect(
+            restoredReflection.sourceNoteFingerprints[textNoteID]
+                == ReflectionThemeDiff.noteFingerprint(for: sentinelPolishNote)
+        )
 
         let restoredAction = try #require(try readContext.fetch(FetchDescriptor<LocalReflectionAction>()).first)
         #expect(restoredAction.text == sentinelAction)
+        #expect(restoredAction.confirmationState == .needsReview)
+
+        let restoredReflectAnswer = try #require(try readContext.fetch(FetchDescriptor<LocalReflectAnswer>()).first)
+        #expect(restoredReflectAnswer.id == reflectAnswerID)
+        #expect(restoredReflectAnswer.question == sentinelReflectQuestion)
+        #expect(restoredReflectAnswer.answer == sentinelReflectAnswer)
+        #expect(restoredReflectAnswer.relatedNoteIDs == [textNoteID])
 
         let restoredInsight = try #require(try readContext.fetch(FetchDescriptor<LocalInsightSnapshot>()).first)
         #expect(restoredInsight.keyInsight == sentinelInsight)

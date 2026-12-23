@@ -156,6 +156,18 @@ struct EncryptedRecordCodecTests {
                         ahaMoments: "Identity drives repetition.",
                         personalConnections: "Morning coffee routine.",
                         summaryShort: "Build systems, not goals.",
+                        usesStructuredThemes: true,
+                        themes: [
+                            ReflectionTheme(
+                                id: "01950000-0000-7000-8000-000000000030",
+                                title: "Systems",
+                                headline: "Daily systems outlast goals.",
+                                explanation: "Focus on cues and friction.",
+                                sourceNoteIDs: ["01950000-0000-7000-8000-000000000040"]
+                            )
+                        ],
+                        personalConnectionsAnswerID: "01950000-0000-7000-8000-000000000050",
+                        sourceNoteFingerprints: ["01950000-0000-7000-8000-000000000040": "abc123"],
                         generatedAt: timestamp
                     )
                 )
@@ -175,7 +187,25 @@ struct EncryptedRecordCodecTests {
                         isCompleted: true,
                         completedAt: timestamp,
                         isUserEdited: true,
+                        confirmationStateRaw: ActionConfirmationState.confirmed.rawValue,
                         sortOrder: 1
+                    )
+                )
+            )
+        ),
+        RoundTripCase(
+            name: "reflect answer payload",
+            envelope: EncryptedRecordEnvelope(
+                entityType: .reflectAnswer,
+                updatedAt: timestamp,
+                payload: .reflectAnswer(
+                    ReflectAnswerRecordPayload(
+                        id: recordID,
+                        userBookID: "01950000-0000-7000-8000-000000000010",
+                        question: "How do you invite dissent?",
+                        answer: "Ask everyone to write notes first.",
+                        relatedNoteIDs: ["01950000-0000-7000-8000-000000000040"],
+                        answeredAt: timestamp
                     )
                 )
             )
@@ -393,5 +423,58 @@ struct EncryptedRecordCodecTests {
         }
         #expect(payload.text == "Legacy question")
         #expect(payload.threadID == nil)
+    }
+
+    @Test("Decodes legacy V6 reflection and action payloads lacking V7 optional fields as nil")
+    func decodesLegacyV6ReflectionAndActionPayloads() throws {
+        let legacyReflectionJSON = Data(
+            #"{"schema_version":1,"entity_type":"reflection","updated_at":"2026-12-16T10:00:00.000Z","payload":{"id":"01950000-0000-7000-8000-000000000005","user_book_id":"01950000-0000-7000-8000-000000000010","version":1,"status":"ready","what_stayed":"Legacy theme text","summary_short":"Summary"}}"#
+                .utf8)
+        let reflectionCiphertext = try VaultCrypto.encryptRecord(
+            legacyReflectionJSON,
+            masterKey: Self.masterKey,
+            userID: Self.userID,
+            recordID: Self.recordID,
+            version: 1
+        )
+        let decodedReflection = try EncryptedRecordEnvelope.decrypt(
+            reflectionCiphertext,
+            masterKey: Self.masterKey,
+            userID: Self.userID,
+            recordID: Self.recordID,
+            version: 1
+        )
+        guard case let .reflection(reflectionPayload) = decodedReflection.payload else {
+            Issue.record("Expected reflection payload")
+            return
+        }
+        #expect(reflectionPayload.usesStructuredThemes == nil)
+        #expect(reflectionPayload.themes == nil)
+        #expect(reflectionPayload.personalConnectionsAnswerID == nil)
+        #expect(reflectionPayload.sourceNoteFingerprints == nil)
+
+        let legacyActionJSON = Data(
+            #"{"schema_version":1,"entity_type":"action","updated_at":"2026-12-16T10:00:00.000Z","payload":{"id":"01950000-0000-7000-8000-000000000006","user_book_id":"01950000-0000-7000-8000-000000000010","text":"Legacy task","is_completed":false,"is_user_edited":false,"sort_order":0}}"#
+                .utf8)
+        let actionCiphertext = try VaultCrypto.encryptRecord(
+            legacyActionJSON,
+            masterKey: Self.masterKey,
+            userID: Self.userID,
+            recordID: Self.recordID,
+            version: 1
+        )
+        let decodedAction = try EncryptedRecordEnvelope.decrypt(
+            actionCiphertext,
+            masterKey: Self.masterKey,
+            userID: Self.userID,
+            recordID: Self.recordID,
+            version: 1
+        )
+        guard case let .action(actionPayload) = decodedAction.payload else {
+            Issue.record("Expected action payload")
+            return
+        }
+        #expect(actionPayload.text == "Legacy task")
+        #expect(actionPayload.confirmationStateRaw == nil)
     }
 }

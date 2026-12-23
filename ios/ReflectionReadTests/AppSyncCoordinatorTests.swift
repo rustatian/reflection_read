@@ -599,7 +599,11 @@ struct AppSyncCoordinatorTests {
     func generateBookReflectionCallsStatelessAiServiceAndPersistsReflectionLocally() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let bookID = "01950000-0000-7000-8000-000000000911"
-        let noteID = "01950000-0000-7000-8000-000000000912"
+        let note1ID = "01950000-0000-7000-8000-000000000912"
+        let note2ID = "01950000-0000-7000-8000-000000000913"
+        let answerID = "01950000-0000-7000-8000-000000000914"
+        let noteDate = Date(timeIntervalSince1970: 1_800_100_000)
+        let answerDate = Date(timeIntervalSince1970: 1_800_200_000)
         let recorder = RecordingSyncAndAiClient()
 
         let seedContext = ModelContext(container)
@@ -607,11 +611,65 @@ struct AppSyncCoordinatorTests {
         seedContext.insert(LocalBook(id: bookID, title: "Deep Work", author: "Cal Newport", skillNames: ["Focus"]))
         seedContext.insert(
             LocalNote(
-                id: noteID,
+                id: note1ID,
                 userBookID: bookID,
                 kind: .text,
                 content: "Deep focus creates value.",
-                transcriptionStatus: .ready
+                transcriptionStatus: .ready,
+                createdAt: noteDate,
+                updatedAt: noteDate
+            )
+        )
+        seedContext.insert(
+            LocalNote(
+                id: note2ID,
+                userBookID: bookID,
+                kind: .text,
+                content: "Batch email checks twice daily.",
+                transcriptionStatus: .ready,
+                createdAt: noteDate.addingTimeInterval(60),
+                updatedAt: noteDate.addingTimeInterval(60)
+            )
+        )
+        seedContext.insert(
+            LocalReflectAnswer(
+                id: answerID,
+                userBookID: bookID,
+                question: "When do you protect focus?",
+                answer: "Before 11 AM.",
+                relatedNoteIDs: [note1ID],
+                answeredAt: answerDate,
+                updatedAt: answerDate
+            )
+        )
+        seedContext.insert(
+            LocalReflection(
+                id: "01950000-0000-7000-8000-000000000915",
+                userBookID: bookID,
+                version: 1,
+                status: .ready,
+                whatStayed: "Focus",
+                usesStructuredThemes: true,
+                themes: [
+                    ReflectionTheme(
+                        id: "theme-keep",
+                        title: "Focus blocks",
+                        headline: "Protect mornings.",
+                        sourceNoteIDs: [note1ID]
+                    ),
+                    ReflectionTheme(
+                        id: "theme-update",
+                        title: "Email habits",
+                        headline: "Old headline.",
+                        sourceNoteIDs: [note2ID]
+                    ),
+                ],
+                sourceNoteFingerprints: [
+                    note1ID: ReflectionThemeDiff.noteFingerprint(for: "Deep focus creates value."),
+                    note2ID: ReflectionThemeDiff.noteFingerprint(for: "Old email note."),
+                ],
+                generatedAt: noteDate,
+                updatedAt: noteDate
             )
         )
         try seedContext.save()
@@ -634,13 +692,29 @@ struct AppSyncCoordinatorTests {
         let capturedInput = try #require(await recorder.lastReflectionInput)
         #expect(capturedInput.bookTitle == "Deep Work")
         #expect(capturedInput.profile.displayName == "Olga")
-        #expect(capturedInput.notes.map(\.content) == ["Deep focus creates value."])
+        #expect(capturedInput.notes.map(\.id) == [note1ID, note2ID])
+        #expect(capturedInput.notes.first?.createdAt == noteDate)
+        #expect(capturedInput.notes.map(\.content) == ["Deep focus creates value.", "Batch email checks twice daily."])
+        #expect(capturedInput.existingThemes.count == 2)
+        #expect(capturedInput.existingThemes.first(where: { $0.id == "theme-keep" })?.affected == false)
+        #expect(capturedInput.existingThemes.first(where: { $0.id == "theme-update" })?.affected == true)
+        #expect(capturedInput.reflectAnswers.count == 1)
+        #expect(capturedInput.reflectAnswers.first?.id == answerID)
+        #expect(capturedInput.reflectAnswers.first?.answeredAt == answerDate)
 
         let readContext = ModelContext(container)
         let savedReflections = try readContext.fetch(FetchDescriptor<LocalReflection>())
         let saved = try #require(savedReflections.first(where: { $0.id == reflectionID }))
         #expect(saved.whatStayed == "Focus compounds.")
         #expect(saved.status == .ready)
+        #expect(saved.usesStructuredThemes == true)
+        #expect(saved.themes.count == 1)
+        #expect(saved.themes.first?.id == "theme-keep")
+        #expect(saved.personalConnectionsAnswerID == answerID)
+        #expect(
+            saved.sourceNoteFingerprints[note1ID]
+                == ReflectionThemeDiff.noteFingerprint(for: "Deep focus creates value.")
+        )
 
         let savedActions = try readContext.fetch(FetchDescriptor<LocalReflectionAction>())
         #expect(savedActions.map(\.text) == ["Block 90 minutes each morning"])
@@ -1962,7 +2036,16 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
             ahaMoments: "Deep blocks protect attention.",
             personalConnections: "Applies to morning planning.",
             suggestedActions: ["Block 90 minutes each morning"],
-            summaryShort: "Protect deep work blocks."
+            summaryShort: "Protect deep work blocks.",
+            themes: [
+                ReflectionTheme(
+                    id: "theme-keep",
+                    title: "Focus blocks",
+                    headline: "Protect mornings.",
+                    sourceNoteIDs: input.notes.first.map { [$0.id] } ?? []
+                )
+            ],
+            personalConnectionsAnswerID: input.reflectAnswers.first?.id
         )
     }
 
