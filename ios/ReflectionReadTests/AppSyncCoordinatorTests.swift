@@ -533,7 +533,8 @@ struct AppSyncCoordinatorTests {
             vaultKeyStore: keyStore,
             initialUserID: Self.testUserID,
             coverFileStore: coverStore,
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         await coordinator.syncNow(ignoreBackoff: true)
@@ -572,7 +573,8 @@ struct AppSyncCoordinatorTests {
             vaultKeyStore: keyStore,
             initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
         let profile = ReaderProfile(id: Self.testUserID)
         let sessionStore = AuthSessionStore(
@@ -853,7 +855,7 @@ struct AppSyncCoordinatorTests {
         )
         #expect(savedRef.sourceNoteFingerprints.keys.sorted() == [noteValidID])
 
-        // Scalar budget boundary: exact 30,000 fits; next larger entry stops scanning older smaller entries.
+        // Scalar budget boundary: exact 30,000 fits with valid per-field limits; overflow stops scanning older answers.
         let budgetContainer = try ModelContainerFactory.makeInMemoryContainer()
         let budgetBookID = "01950000-0000-7000-8000-000000000944"
         let budgetCtx = ModelContext(budgetContainer)
@@ -864,12 +866,22 @@ struct AppSyncCoordinatorTests {
                 transcriptionStatus: .ready, createdAt: baseDate, updatedAt: baseDate
             )
         )
+        for index in 0..<7 {
+            budgetCtx.insert(
+                LocalReflectAnswer(
+                    id: "a-fit-\(index)", userBookID: budgetBookID,
+                    question: String(repeating: "q", count: 200),
+                    answer: String(repeating: "a", count: 3_800),
+                    answeredAt: baseDate.addingTimeInterval(Double(100 - index)), updatedAt: baseDate
+                )
+            )
+        }
         budgetCtx.insert(
             LocalReflectAnswer(
-                id: "a-fits-exact", userBookID: budgetBookID,
-                question: String(repeating: "q", count: 10_000),
-                answer: String(repeating: "a", count: 20_000),
-                answeredAt: baseDate.addingTimeInterval(30), updatedAt: baseDate
+                id: "a-fit-exact-last", userBookID: budgetBookID,
+                question: String(repeating: "q", count: 200),
+                answer: String(repeating: "a", count: 1_800),
+                answeredAt: baseDate.addingTimeInterval(50), updatedAt: baseDate
             )
         )
         budgetCtx.insert(
@@ -889,9 +901,10 @@ struct AppSyncCoordinatorTests {
         )
         _ = try await budgetCoordinator.generateBookReflection(userBookID: budgetBookID)
         let budgetInput = try #require(await budgetRecorder.lastReflectionInput)
-        #expect(budgetInput.reflectAnswers.map(\.id) == ["a-fits-exact"])
+        #expect(budgetInput.reflectAnswers.count == 8)
+        #expect(budgetInput.reflectAnswers.last?.id == "a-fit-exact-last")
 
-        // Overflow on a second newer answer stops scanning an older smaller answer.
+        // Oversized per-field values are clipped to 400 / 4,000, and overflow stops scanning older smaller answers.
         let overflowContainer = try ModelContainerFactory.makeInMemoryContainer()
         let overflowBookID = "01950000-0000-7000-8000-000000000945"
         let overflowCtx = ModelContext(overflowContainer)
@@ -902,27 +915,29 @@ struct AppSyncCoordinatorTests {
                 transcriptionStatus: .ready, createdAt: baseDate, updatedAt: baseDate
             )
         )
-        overflowCtx.insert(
-            LocalReflectAnswer(
-                id: "a-first-20k", userBookID: overflowBookID,
-                question: String(repeating: "q", count: 10_000),
-                answer: String(repeating: "a", count: 10_000),
-                answeredAt: baseDate.addingTimeInterval(30), updatedAt: baseDate
+        for index in 0..<6 {
+            overflowCtx.insert(
+                LocalReflectAnswer(
+                    id: "a-clip-\(index)", userBookID: overflowBookID,
+                    question: String(repeating: "q", count: 500),
+                    answer: String(repeating: "a", count: 4_500),
+                    answeredAt: baseDate.addingTimeInterval(Double(100 - index)), updatedAt: baseDate
+                )
             )
-        )
+        }
         overflowCtx.insert(
             LocalReflectAnswer(
-                id: "a-second-15k", userBookID: overflowBookID,
-                question: String(repeating: "q", count: 7_500),
-                answer: String(repeating: "a", count: 7_500),
+                id: "a-overflow-next", userBookID: overflowBookID,
+                question: String(repeating: "q", count: 400),
+                answer: String(repeating: "a", count: 3_500),
                 answeredAt: baseDate.addingTimeInterval(20), updatedAt: baseDate
             )
         )
         overflowCtx.insert(
             LocalReflectAnswer(
-                id: "a-third-100", userBookID: overflowBookID,
-                question: String(repeating: "q", count: 50),
-                answer: String(repeating: "a", count: 50),
+                id: "a-smaller-older", userBookID: overflowBookID,
+                question: "q",
+                answer: "a",
                 answeredAt: baseDate.addingTimeInterval(10), updatedAt: baseDate
             )
         )
@@ -937,7 +952,9 @@ struct AppSyncCoordinatorTests {
         )
         _ = try await overflowCoordinator.generateBookReflection(userBookID: overflowBookID)
         let overflowInput = try #require(await overflowRecorder.lastReflectionInput)
-        #expect(overflowInput.reflectAnswers.map(\.id) == ["a-first-20k"])
+        #expect(overflowInput.reflectAnswers.count == 6)
+        #expect(overflowInput.reflectAnswers.first?.question.unicodeScalars.count == 400)
+        #expect(overflowInput.reflectAnswers.first?.answer.unicodeScalars.count == 4_000)
     }
 
     @Test
@@ -979,7 +996,8 @@ struct AppSyncCoordinatorTests {
             modelContainer: container, apiClient: staleRecorder, aiClient: staleRecorder,
             mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         let task = Task {
@@ -1104,7 +1122,8 @@ struct AppSyncCoordinatorTests {
             vaultKeyStore: keyStore,
             initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
         var receivedProfile: ReaderProfile?
         coordinator.onProfileSynced = { profile in
@@ -1144,7 +1163,8 @@ struct AppSyncCoordinatorTests {
             vaultKeyStore: nil,
             initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
         var receivedProfile: ReaderProfile?
         coordinator.onProfileSynced = { profile in
@@ -1181,7 +1201,8 @@ struct AppSyncCoordinatorTests {
             vaultKeyStore: nil,
             initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
         coordinator.onUnauthenticated = {
             unauthenticatedCalls += 1
@@ -1229,7 +1250,8 @@ struct AppSyncCoordinatorTests {
             aiClient: recorder,
             mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         let initialBooks = try container.mainContext.fetch(
@@ -1619,7 +1641,8 @@ struct AppSyncCoordinatorTests {
             aiClient: recorder,
             mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         let createdID = try await coordinator.createQuote(
@@ -1745,7 +1768,8 @@ struct AppSyncCoordinatorTests {
             aiClient: recorder,
             mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         let questionID = "01950000-0000-7000-8000-0000000009e0"
@@ -1866,7 +1890,8 @@ struct AppSyncCoordinatorTests {
             aiClient: recorder,
             mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         let threadA1 = "01950000-0000-7000-8000-0000000009d1"
@@ -1943,7 +1968,8 @@ struct AppSyncCoordinatorTests {
             mediaClient: AppStubMediaClient(),
             initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         await #expect(throws: APIError.unavailable("Upstream temporary outage")) {
@@ -1992,7 +2018,8 @@ struct AppSyncCoordinatorTests {
             mediaClient: AppStubMediaClient(),
             initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         let inFlight = Task {
@@ -2055,7 +2082,8 @@ struct AppSyncCoordinatorTests {
             aiClient: recorder,
             mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         await #expect(
@@ -2119,7 +2147,8 @@ struct AppSyncCoordinatorTests {
             aiClient: recorder,
             mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         await #expect(throws: APIError.unauthenticated) {
@@ -2223,7 +2252,8 @@ struct AppSyncCoordinatorTests {
             vaultKeyStore: keyStore,
             initialUserID: Self.testUserID,
             coverFileStore: coverStore,
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         let overwrittenCoverURL = try await coordinator.downloadCustomCover(
@@ -2261,6 +2291,456 @@ struct AppSyncCoordinatorTests {
         )
         #expect(storedFreshBook.customCoverLocalPath == freshCoverURL.path)
     }
+
+    @Test
+    func generateReflectQuestionBuildsBoundedPayloadAndSaveDeleteReflectAnswersSync() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let suiteName = "sync-coord-reflect-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let bookID = "01950000-0000-7000-8000-000000000970"
+        let otherBookID = "01950000-0000-7000-8000-000000000971"
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let seedCtx = ModelContext(container)
+        seedCtx.insert(
+            LocalBook(
+                id: bookID,
+                title: String(repeating: "T", count: 350),
+                author: String(repeating: "A", count: 250)
+            )
+        )
+        seedCtx.insert(LocalBook(id: otherBookID, title: "Other", author: "Author"))
+        seedCtx.insert(
+            LocalNote(
+                id: "n-early", userBookID: bookID, kind: .text, content: "Early thought",
+                transcriptionStatus: .ready, createdAt: baseDate, updatedAt: baseDate
+            )
+        )
+        seedCtx.insert(
+            LocalNote(
+                id: "n-late", userBookID: bookID, kind: .voice, content: "Late thought",
+                transcriptionStatus: .ready, createdAt: baseDate.addingTimeInterval(60), updatedAt: baseDate
+            )
+        )
+        seedCtx.insert(
+            LocalNote(
+                id: "n-deleted", userBookID: bookID, kind: .text, content: "Removed",
+                transcriptionStatus: .ready, createdAt: baseDate.addingTimeInterval(10), updatedAt: baseDate,
+                deletedAt: baseDate
+            )
+        )
+        try seedCtx.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-reflect-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let dictationDir = tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
+
+        let recorder = RecordingSyncAndAiClient()
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            aiClient: recorder,
+            mediaClient: AppStubMediaClient(),
+            initialUserID: "user-reflect",
+            syncPreferences: defaults,
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: dictationDir
+        )
+
+        coordinator.recordDismissedReflectQuestion("Dismissed Q?", for: bookID)
+        coordinator.recordDismissedReflectQuestion("Other book Q?", for: otherBookID)
+        coordinator.recordDismissedReflectQuestion(
+            "Wrong generation Q?",
+            for: bookID,
+            expectedSessionGeneration: coordinator.sessionGeneration &+ 1
+        )
+        #expect(coordinator.dismissedReflectQuestions(for: bookID) == ["Dismissed Q?"])
+
+        let savedAnsweredAt = baseDate.addingTimeInterval(120)
+        let savedID = try await coordinator.saveReflectAnswer(
+            SaveReflectAnswerMutation(
+                id: "ans-1",
+                userBookID: bookID,
+                question: "Saved Q?",
+                answer: "My personal example.",
+                relatedNoteIDs: ["n-early"],
+                answeredAt: savedAnsweredAt
+            )
+        )
+        #expect(savedID == "ans-1")
+
+        let readCtx = ModelContext(container)
+        let storedAnswer = try #require(
+            try readCtx.fetch(FetchDescriptor<LocalReflectAnswer>(predicate: #Predicate { $0.id == savedID })).first
+        )
+        #expect(storedAnswer.question == "Saved Q?")
+        #expect(storedAnswer.answer == "My personal example.")
+        #expect(storedAnswer.relatedNoteIDs == ["n-early"])
+        #expect(storedAnswer.answeredAt == savedAnsweredAt)
+        #expect(try readCtx.fetchCount(FetchDescriptor<LocalOutboxEntry>()) == 1)
+
+        let generated = try await coordinator.generateReflectQuestion(
+            userBookID: bookID,
+            sessionExcludedQuestions: ["Session Q?", "  dismissed   q?  "]
+        )
+        #expect(generated.insufficientNotes == false)
+        #expect(generated.question == "How did this idea show up this week?")
+
+        let input = try #require(await recorder.lastReflectQuestionInput)
+        #expect(input.bookTitle.unicodeScalars.count == 300)
+        #expect(input.bookAuthor.unicodeScalars.count == 200)
+        #expect(input.notes.map(\.id) == ["n-early", "n-late"])
+        #expect(input.priorAnswers.map(\.id) == ["ans-1"])
+        #expect(input.previousQuestions == ["dismissed   q?", "Session Q?", "Saved Q?"])
+
+        try await coordinator.deleteReflectAnswer(answerID: savedID)
+        let postDeleteCtx = ModelContext(container)
+        let deletedAnswer = try #require(
+            try postDeleteCtx.fetch(
+                FetchDescriptor<LocalReflectAnswer>(predicate: #Predicate { $0.id == savedID })
+            ).first
+        )
+        #expect(deletedAnswer.deletedAt != nil)
+        // Deleting an unsynced local answer prunes its pending upsert instead of enqueueing a tombstone.
+        #expect(try postDeleteCtx.fetchCount(FetchDescriptor<LocalOutboxEntry>()) == 0)
+
+        _ = try await coordinator.generateReflectQuestion(userBookID: bookID)
+        let postDeleteInput = try #require(await recorder.lastReflectQuestionInput)
+        #expect(postDeleteInput.priorAnswers.isEmpty)
+        #expect(postDeleteInput.previousQuestions.contains("Saved Q?") == false)
+
+        try await coordinator.deleteBook(bookID: bookID)
+        #expect(coordinator.dismissedReflectQuestions(for: bookID).isEmpty)
+        #expect(coordinator.dismissedReflectQuestions(for: otherBookID) == ["Other book Q?"])
+
+        try FileManager.default.createDirectory(at: dictationDir, withIntermediateDirectories: true)
+        let strayDictation = dictationDir.appending(path: "stray.m4a")
+        try Data("stray".utf8).write(to: strayDictation)
+
+        await coordinator.wipeLocalData()
+        #expect(coordinator.dismissedReflectQuestions(for: otherBookID).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: strayDictation.path) == false)
+
+        coordinator.recordDismissedReflectQuestion("Late after wipe?", for: otherBookID)
+        #expect(coordinator.dismissedReflectQuestions(for: otherBookID).isEmpty)
+    }
+
+    @Test
+    func generateReflectQuestionEnforcesGuards50QuestionCapAndAnswerIDRules() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let suiteName = "sync-coord-reflect-edge-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-reflect-edge-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let deletedBookID = "01950000-0000-7000-8000-000000000980"
+        let blankTitleBookID = "01950000-0000-7000-8000-000000000981"
+        let emptyNotesBookID = "01950000-0000-7000-8000-000000000982"
+        let capBookID = "01950000-0000-7000-8000-000000000983"
+
+        let seedCtx = ModelContext(container)
+        seedCtx.insert(LocalBook(id: deletedBookID, title: "Deleted", author: "A", deletedAt: baseDate))
+        seedCtx.insert(LocalBook(id: blankTitleBookID, title: "   ", author: "A"))
+        seedCtx.insert(LocalBook(id: emptyNotesBookID, title: "Empty", author: "A"))
+        seedCtx.insert(
+            LocalNote(
+                id: "n-whitespace", userBookID: emptyNotesBookID, kind: .text, content: "   \n ",
+                transcriptionStatus: .ready, createdAt: baseDate, updatedAt: baseDate
+            )
+        )
+        seedCtx.insert(LocalBook(id: capBookID, title: "Cap Book", author: "Author"))
+        seedCtx.insert(
+            LocalNote(
+                id: "n-cap", userBookID: capBookID, kind: .text, content: "Usable note",
+                transcriptionStatus: .ready, createdAt: baseDate, updatedAt: baseDate
+            )
+        )
+        // Seed blank ID, >64-scalar colliding IDs, and multi-scalar Unicode answer content.
+        let longIDPrefix = String(repeating: "a", count: 64)
+        seedCtx.insert(
+            LocalReflectAnswer(
+                id: "   ", userBookID: capBookID, question: "Blank ID Q?", answer: "Skip me",
+                answeredAt: baseDate.addingTimeInterval(200), updatedAt: baseDate
+            )
+        )
+        seedCtx.insert(
+            LocalReflectAnswer(
+                id: "\(longIDPrefix)-newer", userBookID: capBookID,
+                question: "Newer colliding Q?", answer: String(repeating: "e\u{0301}", count: 5),
+                answeredAt: baseDate.addingTimeInterval(150), updatedAt: baseDate
+            )
+        )
+        seedCtx.insert(
+            LocalReflectAnswer(
+                id: "\(longIDPrefix)-older", userBookID: capBookID,
+                question: "Older colliding Q?", answer: "Duplicate clipped ID",
+                answeredAt: baseDate.addingTimeInterval(140), updatedAt: baseDate
+            )
+        )
+        for index in 1...25 {
+            seedCtx.insert(
+                LocalReflectAnswer(
+                    id: "prior-\(index)", userBookID: capBookID,
+                    question: "Prior Q \(index)?", answer: "Answer \(index)",
+                    answeredAt: baseDate.addingTimeInterval(Double(100 - index)), updatedAt: baseDate
+                )
+            )
+        }
+        try seedCtx.save()
+
+        let noAICoordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: AppStubAPIClient(),
+            aiClient: nil,
+            mediaClient: AppStubMediaClient(),
+            initialUserID: "user-edge",
+            syncPreferences: defaults,
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
+        )
+        let nilAIError = await #expect(throws: APIError.self) {
+            _ = try await noAICoordinator.generateReflectQuestion(userBookID: capBookID)
+        }
+        #expect(nilAIError == .unavailable("AI reflection service is not available."))
+
+        let recorder = RecordingSyncAndAiClient()
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            aiClient: recorder,
+            mediaClient: AppStubMediaClient(),
+            initialUserID: "user-edge",
+            syncPreferences: defaults,
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
+        )
+
+        let missingError = await #expect(throws: APIError.self) {
+            _ = try await coordinator.generateReflectQuestion(userBookID: deletedBookID)
+        }
+        #expect(missingError == .notFound("Book not found locally."))
+
+        let blankTitleError = await #expect(throws: APIError.self) {
+            _ = try await coordinator.generateReflectQuestion(userBookID: blankTitleBookID)
+        }
+        #expect(blankTitleError == .failedPrecondition("Add a book title before requesting a reflection question."))
+
+        let emptyNotesError = await #expect(throws: APIError.self) {
+            _ = try await coordinator.generateReflectQuestion(userBookID: emptyNotesBookID)
+        }
+        #expect(
+            emptyNotesError == .failedPrecondition("Add at least one note before requesting a reflection question."))
+
+        // Dismissed questions are recorded oldest-to-newest and prioritized newest-first after sessionExcluded.
+        for index in 1...15 {
+            coordinator.recordDismissedReflectQuestion("Dismissed \(index)?", for: capBookID)
+        }
+        let sessionCompact = String(repeating: "ą", count: 398) + " end"
+        let sessionSpaced = "  " + String(repeating: "ą", count: 398) + "    END  "
+        var sessionExcluded: [String] = ["   ", sessionCompact, sessionSpaced]
+        for index in 1...20 {
+            sessionExcluded.append("Session \(index)?")
+        }
+
+        _ = try await coordinator.generateReflectQuestion(
+            userBookID: capBookID,
+            sessionExcludedQuestions: sessionExcluded
+        )
+        let capInput = try #require(await recorder.lastReflectQuestionInput)
+        #expect(capInput.previousQuestions.count == ReflectAnswerValidator.maxPreviousQuestions)
+        #expect(capInput.previousQuestions.first == "Session 20?")
+        #expect(capInput.previousQuestions.contains { $0.hasPrefix(String(repeating: "ą", count: 398)) })
+        #expect(
+            capInput.previousQuestions.count(where: { $0.hasPrefix(String(repeating: "ą", count: 398)) }) == 1
+        )
+        #expect(capInput.previousQuestions.contains("Dismissed 15?"))
+        #expect(capInput.priorAnswers.count == ReflectAnswerValidator.maxPriorAnswers)
+        #expect(capInput.priorAnswers.first?.id == longIDPrefix)
+        #expect(capInput.priorAnswers.first?.question == "Newer colliding Q?")
+        #expect(capInput.priorAnswers.contains(where: { $0.question == "Older colliding Q?" }) == false)
+
+        // Pre-cancelled task does not invoke aiClient.generateReflectQuestion.
+        let cancelledRecorder = RecordingSyncAndAiClient()
+        let cancelledCoordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: cancelledRecorder,
+            aiClient: cancelledRecorder,
+            mediaClient: AppStubMediaClient(),
+            initialUserID: "user-edge",
+            syncPreferences: defaults,
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
+        )
+        let preCancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await cancelledCoordinator.generateReflectQuestion(userBookID: capBookID)
+        }
+        await #expect(throws: APIError.cancelled) {
+            _ = try await preCancelled.value
+        }
+        #expect(await cancelledRecorder.calls.contains("GenerateReflectQuestion") == false)
+    }
+
+    @Test
+    func generateReflectQuestionCancelsOnStaleSession() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000975"
+        let seedCtx = ModelContext(container)
+        seedCtx.insert(LocalBook(id: bookID, title: "Stale Q", author: "Author"))
+        seedCtx.insert(
+            LocalNote(
+                id: "n-stale-q", userBookID: bookID, kind: .text, content: "Thought",
+                transcriptionStatus: .ready
+            )
+        )
+        try seedCtx.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-stale-q-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let (enteredStream, enteredCont) = AsyncStream<Void>.makeStream()
+        let (releaseStream, releaseCont) = AsyncStream<Void>.makeStream()
+        defer {
+            releaseCont.yield()
+            releaseCont.finish()
+        }
+        let recorder = RecordingSyncAndAiClient(
+            reflectQuestionHandler: { _ in
+                enteredCont.yield()
+                enteredCont.finish()
+                for await _ in releaseStream { break }
+                return ReflectQuestionResult(question: "Late question?", relatedNoteIDs: ["n-stale-q"])
+            }
+        )
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            aiClient: recorder,
+            mediaClient: AppStubMediaClient(),
+            initialUserID: "user-a",
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
+        )
+
+        let task = Task {
+            defer { enteredCont.finish() }
+            return try await coordinator.generateReflectQuestion(userBookID: bookID)
+        }
+        var didEnter = false
+        for await _ in enteredStream {
+            didEnter = true
+            break
+        }
+        try #require(didEnter)
+
+        coordinator.setActiveUserID("user-b")
+        releaseCont.yield()
+        releaseCont.finish()
+
+        await #expect(throws: APIError.cancelled) {
+            _ = try await task.value
+        }
+
+        // Non-unauthenticated error thrown after session switch converts to .cancelled.
+        let (errEntered, errEnteredCont) = AsyncStream<Void>.makeStream()
+        let (errRelease, errReleaseCont) = AsyncStream<Void>.makeStream()
+        defer {
+            errReleaseCont.yield()
+            errReleaseCont.finish()
+        }
+        let errorRecorder = RecordingSyncAndAiClient(
+            reflectQuestionHandler: { _ throws(APIError) in
+                errEnteredCont.yield()
+                errEnteredCont.finish()
+                for await _ in errRelease { break }
+                throw .consentRequired
+            }
+        )
+        let errorCoordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: errorRecorder,
+            aiClient: errorRecorder,
+            mediaClient: AppStubMediaClient(),
+            initialUserID: "user-a",
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
+        )
+        let errorTask = Task {
+            defer { errEnteredCont.finish() }
+            return try await errorCoordinator.generateReflectQuestion(userBookID: bookID)
+        }
+        var didEnterError = false
+        for await _ in errEntered {
+            didEnterError = true
+            break
+        }
+        try #require(didEnterError)
+
+        errorCoordinator.setActiveUserID("user-b")
+        errReleaseCont.yield()
+        errReleaseCont.finish()
+
+        await #expect(throws: APIError.cancelled) {
+            _ = try await errorTask.value
+        }
+
+        // Post-RPC Task cancellation without switching activeUserID returns .cancelled.
+        let (cancelEntered, cancelEnteredCont) = AsyncStream<Void>.makeStream()
+        let (cancelRelease, cancelReleaseCont) = AsyncStream<Void>.makeStream()
+        defer {
+            cancelReleaseCont.yield()
+            cancelReleaseCont.finish()
+        }
+        let cancelRecorder = RecordingSyncAndAiClient(
+            reflectQuestionHandler: { _ in
+                cancelEnteredCont.yield()
+                cancelEnteredCont.finish()
+                for await _ in cancelRelease { break }
+                return ReflectQuestionResult(question: "Cancelled late?", relatedNoteIDs: ["n-stale-q"])
+            }
+        )
+        let cancelCoordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: cancelRecorder,
+            aiClient: cancelRecorder,
+            mediaClient: AppStubMediaClient(),
+            initialUserID: "user-same",
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
+        )
+        let cancelTask = Task {
+            defer { cancelEnteredCont.finish() }
+            return try await cancelCoordinator.generateReflectQuestion(userBookID: bookID)
+        }
+        var didEnterCancel = false
+        for await _ in cancelEntered {
+            didEnterCancel = true
+            break
+        }
+        try #require(didEnterCancel)
+
+        cancelTask.cancel()
+        cancelReleaseCont.yield()
+        cancelReleaseCont.finish()
+
+        await #expect(throws: APIError.cancelled) {
+            _ = try await cancelTask.value
+        }
+    }
 }
 
 private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
@@ -2269,6 +2749,7 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
     private(set) var lastInsightInput: GenerateInsightInput?
     private(set) var lastSummarizeInput: SummarizeNoteInput?
     private(set) var lastAskNotesInput: AskBookNotesInput?
+    private(set) var lastReflectQuestionInput: GenerateReflectQuestionInput?
     private let pullGate: TestAsyncGate?
     private let pulledProfile: ReaderProfile?
     private let blobDownloadURLHandler: (@Sendable (String) async throws(APIError) -> SignedBlobDownloadURL)?
@@ -2276,6 +2757,8 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
     private let reflectionHandler:
         (@Sendable (GenerateReflectionInput) async throws(APIError) -> StatelessReflectionResult)?
     private let askNotesHandler: (@Sendable (AskBookNotesInput) async throws(APIError) -> AskBookNotesResult)?
+    private let reflectQuestionHandler:
+        (@Sendable (GenerateReflectQuestionInput) async throws(APIError) -> ReflectQuestionResult)?
 
     init(
         pullGate: TestAsyncGate? = nil,
@@ -2284,6 +2767,8 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
         reflectionHandler: (@Sendable (GenerateReflectionInput) async throws(APIError) -> StatelessReflectionResult)? =
             nil,
         askNotesHandler: (@Sendable (AskBookNotesInput) async throws(APIError) -> AskBookNotesResult)? = nil,
+        reflectQuestionHandler:
+            (@Sendable (GenerateReflectQuestionInput) async throws(APIError) -> ReflectQuestionResult)? = nil,
         blobDownloadURLHandler: (@Sendable (String) async throws(APIError) -> SignedBlobDownloadURL)? = nil
     ) {
         self.pullGate = pullGate
@@ -2291,6 +2776,7 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
         self.summarizeHandler = summarizeHandler
         self.reflectionHandler = reflectionHandler
         self.askNotesHandler = askNotesHandler
+        self.reflectQuestionHandler = reflectQuestionHandler
         self.blobDownloadURLHandler = blobDownloadURLHandler
     }
 
@@ -2409,6 +2895,21 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
                     AskBookNotesQuote(noteID: citedID, quote: "Boundaries protect givers from burnout.")
                 ],
             relatedNoteIDs: citedID.isEmpty ? [] : [citedID],
+            insufficientNotes: false
+        )
+    }
+
+    func generateReflectQuestion(
+        _ input: GenerateReflectQuestionInput
+    ) async throws(APIError) -> ReflectQuestionResult {
+        calls.append("GenerateReflectQuestion")
+        lastReflectQuestionInput = input
+        if let reflectQuestionHandler {
+            return try await reflectQuestionHandler(input)
+        }
+        return ReflectQuestionResult(
+            question: "How did this idea show up this week?",
+            relatedNoteIDs: input.notes.first.map { [$0.id] } ?? [],
             insufficientNotes: false
         )
     }

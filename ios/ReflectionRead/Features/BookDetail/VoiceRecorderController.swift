@@ -309,3 +309,5 @@ private final class RecorderDelegate: NSObject, AVAudioRecorderDelegate, Sendabl
         }
     }
 }
+
+extension VoiceRecorderController: VoiceDictationRecording {}

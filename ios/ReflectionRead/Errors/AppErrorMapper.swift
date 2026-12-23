@@ -265,6 +265,12 @@ enum AppErrorMapper {
         switch context {
         case .generateReflection:
             "The AI service is unavailable right now. Your notes stay saved on this device. Try again in a moment."
+        case .generateReflectQuestion:
+            "The AI service is unavailable right now. Your notes stay saved on this device. Try again in a moment."
+        case .saveReflectAnswer:
+            "Could not save your answer on this device. Try again."
+        case .deleteReflectAnswer:
+            "Could not delete your answer on this device. Try again."
         case .generateInsight:
             "The AI service is unavailable right now. Your reading totals stay up to date. Try again in a moment."
         case .summarizeNote:
@@ -294,6 +300,7 @@ enum AppErrorMapper {
         let limitName =
             switch context {
             case .generateReflection: "reflection"
+            case .generateReflectQuestion: "Reflect with me"
             case .generateInsight: "insight"
             case .summarizeNote: "note summary"
             case .askBookNotes: "Ask My Notes"
@@ -333,8 +340,8 @@ enum AppErrorMapper {
 
     private static func isLikelyTransient(context: AppErrorContext) -> Bool {
         switch context {
-        case .generateReflection, .generateInsight, .summarizeNote, .askBookNotes, .transcribeVoice, .searchBooks,
-            .updateConsent, .billing, .vault, .exportData:
+        case .generateReflection, .generateReflectQuestion, .generateInsight, .summarizeNote, .askBookNotes,
+            .transcribeVoice, .searchBooks, .updateConsent, .billing, .vault, .exportData:
             true
         default:
             false

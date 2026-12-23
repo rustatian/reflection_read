@@ -73,6 +73,11 @@ private final class StubCloudAI: AiAPIClientProtocol, Sendable {
     func askBookNotes(_ input: AskBookNotesInput) async throws(APIError) -> AskBookNotesResult {
         throw .unavailable("unused in test")
     }
+
+    func generateReflectQuestion(_ input: GenerateReflectQuestionInput) async throws(APIError) -> ReflectQuestionResult
+    {
+        throw .unavailable("unused in test")
+    }
 }
 
 @Suite("VoiceTranscriptionRouter Privacy Toggle and Fallback Routing")
@@ -320,5 +325,115 @@ struct VoiceTranscriptionRouterTests {
             allowCloudAI: true
         )
         #expect(cloud.lastInput?.durationSeconds == 300)
+    }
+
+    @Test("Rechecks beforeCloudFallback and task cancellation before cloud fallback", .timeLimit(.minutes(1)))
+    func rechecksFallbackGuardAndCancellationAfterLocalSpeech() async throws {
+        let audioURL = try makeTempAudioFile()
+        defer { try? FileManager.default.removeItem(at: audioURL) }
+
+        // 1. Permissive beforeCloudFallback allows cloud fallback once.
+        let allowedCloud = StubCloudAI(transcribeResult: .success("Cloud fallback."))
+        let allowedRouter = VoiceTranscriptionRouter(
+            onDeviceSpeech: StubOnDeviceSpeech(result: .success(nil)),
+            cloudAI: allowedCloud
+        )
+        let allowedOutcome = await allowedRouter.transcribe(
+            audioURL: audioURL,
+            durationSeconds: 10,
+            bookTitle: "DDIA",
+            bookAuthor: "Martin Kleppmann",
+            preferOnDevice: true,
+            allowCloudAI: true,
+            beforeCloudFallback: { nil }
+        )
+        #expect(allowedOutcome == .transcribed("Cloud fallback.", source: .statelessCloud))
+        #expect(allowedCloud.invocations == 1)
+
+        // 2. Blocking beforeCloudFallback after nil local result blocks cloud fallback.
+        let blockedSpeech = SuspendingOnDeviceSpeech()
+        defer { blockedSpeech.release() }
+        let cloud = StubCloudAI(transcribeResult: .success("Should not be called"))
+        let blockedRouter = VoiceTranscriptionRouter(onDeviceSpeech: blockedSpeech, cloudAI: cloud)
+        let allowFallback = Mutex(true)
+        let blockedTask = Task {
+            await blockedRouter.transcribe(
+                audioURL: audioURL,
+                durationSeconds: 10,
+                bookTitle: "DDIA",
+                bookAuthor: "Martin Kleppmann",
+                preferOnDevice: true,
+                allowCloudAI: true,
+                beforeCloudFallback: {
+                    allowFallback.withLock { $0 } ? nil : .localOnlyNoCloud
+                }
+            )
+        }
+        await blockedSpeech.waitUntilStarted()
+        allowFallback.withLock { $0 = false }
+        blockedSpeech.release()
+        #expect(await blockedTask.value == .localOnlyNoCloud)
+        #expect(cloud.invocations == 0)
+
+        // 3. Blocking beforeCloudFallback after non-CancellationError throw blocks cloud fallback.
+        let throwBlockedRouter = VoiceTranscriptionRouter(
+            onDeviceSpeech: StubOnDeviceSpeech(result: .failure(URLError(.cannotDecodeContentData))),
+            cloudAI: cloud
+        )
+        let throwBlockedOutcome = await throwBlockedRouter.transcribe(
+            audioURL: audioURL,
+            durationSeconds: 10,
+            bookTitle: "DDIA",
+            bookAuthor: "Martin Kleppmann",
+            preferOnDevice: true,
+            allowCloudAI: true,
+            beforeCloudFallback: { .localOnlyNoCloud }
+        )
+        #expect(throwBlockedOutcome == .localOnlyNoCloud)
+        #expect(cloud.invocations == 0)
+
+        // 4. Outer task cancellation while suspended returns deferredToOutbox for nil and non-cancellation throws.
+        for outcome: Result<String?, any Error> in [.success(nil), .failure(URLError(.cannotDecodeContentData))] {
+            let cancelSpeech = SuspendingOnDeviceSpeech(outcome: outcome)
+            defer { cancelSpeech.release() }
+            let cancelRouter = VoiceTranscriptionRouter(onDeviceSpeech: cancelSpeech, cloudAI: cloud)
+            let cancelTask = Task {
+                await cancelRouter.transcribe(
+                    audioURL: audioURL,
+                    durationSeconds: 10,
+                    bookTitle: "DDIA",
+                    bookAuthor: "Martin Kleppmann",
+                    preferOnDevice: true,
+                    allowCloudAI: true
+                )
+            }
+            await cancelSpeech.waitUntilStarted()
+            cancelTask.cancel()
+            cancelSpeech.release()
+            #expect(await cancelTask.value == .deferredToOutbox)
+            #expect(cloud.invocations == 0)
+        }
+
+        // 5. Cancellation inside beforeCloudFallback returns deferredToOutbox without calling cloud.
+        let postCallbackRouter = VoiceTranscriptionRouter(
+            onDeviceSpeech: StubOnDeviceSpeech(result: .success(nil)),
+            cloudAI: cloud
+        )
+        let postCallbackTask = Task {
+            await postCallbackRouter.transcribe(
+                audioURL: audioURL,
+                durationSeconds: 10,
+                bookTitle: "DDIA",
+                bookAuthor: "Martin Kleppmann",
+                preferOnDevice: true,
+                allowCloudAI: true,
+                beforeCloudFallback: {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return nil
+                }
+            )
+        }
+        #expect(await postCallbackTask.value == .deferredToOutbox)
+        #expect(cloud.invocations == 0)
     }
 }

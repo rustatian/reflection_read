@@ -106,4 +106,59 @@ public enum SyncProtoMapper: Sendable {
         case .all: .all
         }
     }
+
+    public static func toProtoStatelessBookNote(
+        _ note: StatelessBookNoteInput
+    ) -> Reflectionread_V1_StatelessBookNote {
+        Reflectionread_V1_StatelessBookNote.with { n in
+            n.id = note.id
+            n.kind = note.kind == .voice ? .voice : .text
+            n.content = note.content
+            if let createdAt = note.createdAt {
+                n.createdAt = Google_Protobuf_Timestamp(date: createdAt)
+            }
+        }
+    }
+
+    public static func toProtoStatelessReflectAnswer(
+        _ answer: StatelessReflectAnswerInput
+    ) -> Reflectionread_V1_StatelessReflectAnswer {
+        Reflectionread_V1_StatelessReflectAnswer.with { ra in
+            ra.id = answer.id
+            ra.question = answer.question
+            ra.answer = answer.answer
+            if let answeredAt = answer.answeredAt {
+                ra.answeredAt = Google_Protobuf_Timestamp(date: answeredAt)
+            }
+        }
+    }
+
+    public static func toProtoGenerateReflectQuestionRequest(
+        _ input: GenerateReflectQuestionInput
+    ) -> Reflectionread_V1_GenerateReflectQuestionRequest {
+        Reflectionread_V1_GenerateReflectQuestionRequest.with {
+            $0.bookTitle = input.bookTitle
+            $0.bookAuthor = input.bookAuthor
+            $0.notes = input.notes.map(toProtoStatelessBookNote)
+            $0.previousQuestions = input.previousQuestions
+            $0.priorAnswers = input.priorAnswers.map(toProtoStatelessReflectAnswer)
+        }
+    }
+
+    public static func mapGenerateReflectQuestionResponse(
+        _ response: Reflectionread_V1_GenerateReflectQuestionResponse
+    ) throws(APIError) -> ReflectQuestionResult {
+        if response.insufficientNotes {
+            return ReflectQuestionResult(question: "", relatedNoteIDs: [], insufficientNotes: true)
+        }
+        let trimmed = response.question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw .unavailable("Received an empty reflection question from the server.")
+        }
+        return ReflectQuestionResult(
+            question: trimmed,
+            relatedNoteIDs: response.relatedNoteIds,
+            insufficientNotes: false
+        )
+    }
 }

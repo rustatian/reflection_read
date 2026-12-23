@@ -6,14 +6,23 @@ private enum ReflectionSheet: Identifiable {
     case addAction
     case editAction(LocalReflectionAction)
     case viewTheme(ReflectionTheme)
+    case reflectWithMe(ReflectWithMeSession)
+    case myAnswers(highlightedAnswerID: String?)
 
     var id: String {
         switch self {
         case .addAction: "add-action"
         case let .editAction(action): "edit-action-\(action.id)"
         case let .viewTheme(theme): "view-theme-\(theme.id)"
+        case .reflectWithMe: "reflect-with-me"
+        case let .myAnswers(answerID): "my-answers-\(answerID ?? "all")"
         }
     }
+}
+
+private enum PendingReflectionSheetAction {
+    case requestAIConsent
+    case upgradeToPro(String?)
 }
 
 struct BookReflectionTabView: View {
@@ -24,6 +33,7 @@ struct BookReflectionTabView: View {
 
     @Query private var reflections: [LocalReflection]
     @Query private var actions: [LocalReflectionAction]
+    @Query private var reflectAnswers: [LocalReflectAnswer]
 
     let book: LocalBook
     let bookNotes: [LocalNote]
@@ -36,6 +46,7 @@ struct BookReflectionTabView: View {
     @State private var generationTask: Task<Void, Never>?
     @State private var activeError: AppErrorPresentation?
     @State private var activeSheet: ReflectionSheet?
+    @State private var pendingSheetAction: PendingReflectionSheetAction?
     @State private var actionPendingDeletion: LocalReflectionAction?
     @State private var showDeleteActionDialog = false
 
@@ -63,6 +74,22 @@ struct BookReflectionTabView: View {
             filter: #Predicate<LocalReflectionAction> { $0.userBookID == targetBookID && $0.deletedAt == nil },
             sort: [SortDescriptor(\LocalReflectionAction.sortOrder, order: .forward)]
         )
+        _reflectAnswers = Query(
+            filter: #Predicate<LocalReflectAnswer> { $0.userBookID == targetBookID && $0.deletedAt == nil },
+            sort: [SortDescriptor(\LocalReflectAnswer.answeredAt, order: .reverse)]
+        )
+    }
+
+    private var canReflectWithMe: Bool {
+        !isReadOnly && hasUsableNotes
+    }
+
+    private var shouldShowReflectWithMeSection: Bool {
+        canReflectWithMe || !reflectAnswers.isEmpty
+    }
+
+    private var hasReadyReflection: Bool {
+        !isGenerating && (latestReflection?.status == .ready || latestReflection?.status == .unspecified)
     }
 
     private var latestReflection: LocalReflection? {
@@ -115,16 +142,37 @@ struct BookReflectionTabView: View {
                 emptyReflectionCard(palette: palette)
             }
 
+            if !hasReadyReflection && shouldShowReflectWithMeSection {
+                ReflectWithMeSectionView(
+                    canReflect: canReflectWithMe,
+                    hasSavedAnswers: !reflectAnswers.isEmpty,
+                    onStartReflect: openReflectWithMe,
+                    onOpenMyAnswers: { activeSheet = .myAnswers(highlightedAnswerID: nil) }
+                )
+            }
+
             if !actions.isEmpty || (!isReadOnly && latestReflection != nil) {
                 actionsCard(palette: palette)
                     .disabled(isReadOnly)
             }
         }
-        .sheet(item: $activeSheet) { sheet in
+        .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
             Group {
                 switch sheet {
                 case let .viewTheme(theme):
                     ReflectionThemeSheetView(theme: theme)
+                case let .reflectWithMe(session):
+                    ReflectWithMeSheetView(
+                        session: session,
+                        hasAIConsent: hasAIConsent
+                    )
+                case let .myAnswers(highlightedAnswerID):
+                    MyAnswersSheetView(
+                        bookID: book.id,
+                        bookTitle: book.title,
+                        highlightedAnswerID: highlightedAnswerID,
+                        syncCoordinator: syncCoordinator
+                    )
                 case .addAction:
                     actionEditorSheet(editing: nil)
                 case let .editAction(action):
@@ -176,6 +224,39 @@ struct BookReflectionTabView: View {
         .presentationDetents([.medium, .large])
     }
 
+    private func openReflectWithMe() {
+        guard canReflectWithMe else { return }
+        if !hasAIConsent {
+            onRequestAIConsent()
+            return
+        }
+        let session = ReflectWithMeSession(
+            bookID: book.id,
+            bookTitle: book.title,
+            bookAuthor: book.author,
+            syncCoordinator: syncCoordinator,
+            onRequestAIConsent: { queueSheetAction(.requestAIConsent) },
+            onUpgradeToPro: { message in queueSheetAction(.upgradeToPro(message)) }
+        )
+        activeSheet = .reflectWithMe(session)
+    }
+
+    private func queueSheetAction(_ action: PendingReflectionSheetAction) {
+        pendingSheetAction = action
+        activeSheet = nil
+    }
+
+    private func handleSheetDismiss() {
+        guard let action = pendingSheetAction else { return }
+        pendingSheetAction = nil
+        switch action {
+        case .requestAIConsent:
+            onRequestAIConsent()
+        case let .upgradeToPro(message):
+            onUpgradeToPro(message)
+        }
+    }
+
     @ViewBuilder
     private func structuredSections(reflection: LocalReflection, palette: AppPalette) -> some View {
         if reflection.usesStructuredThemes {
@@ -191,6 +272,15 @@ struct BookReflectionTabView: View {
                 systemImage: "heart",
                 iconColor: palette.reflectionStayIcon,
                 cardBackground: palette.reflectionStay
+            )
+        }
+
+        if shouldShowReflectWithMeSection {
+            ReflectWithMeSectionView(
+                canReflect: canReflectWithMe,
+                hasSavedAnswers: !reflectAnswers.isEmpty,
+                onStartReflect: openReflectWithMe,
+                onOpenMyAnswers: { activeSheet = .myAnswers(highlightedAnswerID: nil) }
             )
         }
 
@@ -215,12 +305,19 @@ struct BookReflectionTabView: View {
         }
 
         if let text = reflection.personalConnections, !text.isEmpty {
+            let linkedAnswerID = reflection.personalConnectionsAnswerID.flatMap { answerID in
+                reflectAnswers.contains(where: { $0.id == answerID }) ? answerID : nil
+            }
             ReflectionSectionCardView(
                 title: "Personal connections",
                 bodyText: text,
                 systemImage: "link",
                 iconColor: palette.reflectionConnectionIcon,
-                cardBackground: palette.reflectionConnection
+                cardBackground: palette.reflectionConnection,
+                linkTitle: linkedAnswerID == nil ? nil : "View my answer",
+                onTapLink: linkedAnswerID.map { answerID in
+                    { activeSheet = .myAnswers(highlightedAnswerID: answerID) }
+                }
             )
         }
     }
@@ -559,6 +656,8 @@ private struct ReflectionSectionCardView: View {
     let systemImage: String
     let iconColor: Color
     let cardBackground: Color
+    var linkTitle: String?
+    var onTapLink: (() -> Void)?
 
     var body: some View {
         let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
@@ -580,6 +679,23 @@ private struct ReflectionSectionCardView: View {
                     .font(AppTypography.subheadline)
                     .foregroundStyle(palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
+
+                if let linkTitle, let onTapLink {
+                    Button(action: onTapLink) {
+                        HStack(spacing: 4) {
+                            Text(linkTitle)
+                                .font(.system(.footnote, design: .default, weight: .semibold))
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .accessibilityHidden(true)
+                        }
+                        .foregroundStyle(palette.accentText)
+                        .frame(minHeight: 44, alignment: .leading)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 2)
+                }
             }
         }
         .padding(16)

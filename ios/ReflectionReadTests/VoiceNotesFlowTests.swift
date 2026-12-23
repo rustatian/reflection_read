@@ -127,7 +127,8 @@ struct VoiceNotesFlowTests {
             vaultKeyStore: keyStore,
             initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: audioStore
+            voiceAudioFileStore: audioStore,
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         let cachedURL = try await coordinator.downloadVoiceNoteAudio(noteID: noteID)
@@ -277,7 +278,8 @@ struct VoiceNotesFlowTests {
             vaultKeyStore: keyStore,
             initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: audioStore
+            voiceAudioFileStore: audioStore,
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         await #expect(throws: APIError.self) {

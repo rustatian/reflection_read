@@ -71,6 +71,46 @@ struct AppErrorMapperTests {
             expectedOpensPaywall: true
         ),
         APIMappingCase(
+            name: "monthly reflect question quota maps to paywall-capable HIG copy",
+            error: .resourceExhausted("monthly ai quota exceeded: monthly reflect question quota reached"),
+            context: .generateReflectQuestion,
+            expectedTitle: "Monthly AI Limit Reached",
+            expectedMessageFragment: "monthly Reflect with me limit",
+            forbiddenFragment: "monthly reflect question quota reached",
+            expectedRetryable: false,
+            expectedOpensPaywall: true
+        ),
+        APIMappingCase(
+            name: "raw lowercase ai unavailable maps to generateReflectQuestion HIG copy",
+            error: .unavailable("ai service is temporarily unavailable"),
+            context: .generateReflectQuestion,
+            expectedTitle: "Could Not Generate Question",
+            expectedMessageFragment: "Your notes stay saved on this device",
+            forbiddenFragment: "ai service is temporarily unavailable",
+            expectedRetryable: true,
+            expectedOpensPaywall: false
+        ),
+        APIMappingCase(
+            name: "saveReflectAnswer localStorageFailed uses save fallback copy",
+            error: .localStorageFailed("sqlite error"),
+            context: .saveReflectAnswer,
+            expectedTitle: "Could Not Save Answer",
+            expectedMessageFragment: "Could not save your answer on this device",
+            forbiddenFragment: "sqlite error",
+            expectedRetryable: false,
+            expectedOpensPaywall: false
+        ),
+        APIMappingCase(
+            name: "deleteReflectAnswer localStorageFailed uses delete fallback copy",
+            error: .localStorageFailed("sqlite error"),
+            context: .deleteReflectAnswer,
+            expectedTitle: "Could Not Delete Answer",
+            expectedMessageFragment: "Could not delete your answer on this device",
+            forbiddenFragment: "sqlite error",
+            expectedRetryable: false,
+            expectedOpensPaywall: false
+        ),
+        APIMappingCase(
             name: "monthly ask book notes quota maps to paywall-capable HIG copy",
             error: .resourceExhausted("monthly ai quota exceeded: monthly note chat quota reached"),
             context: .askBookNotes,

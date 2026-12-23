@@ -128,4 +128,72 @@ struct ProtoMapperTests {
         }
         #expect(error == .unavailable("Received an invalid download URL from the server."))
     }
+
+    @Test
+    func mapsGenerateReflectQuestionRequestResponseAndTimeoutFloor() throws {
+        let noteDate = Date(timeIntervalSince1970: 1_800_000_500)
+        let answerDate = Date(timeIntervalSince1970: 1_800_000_600)
+
+        let input = GenerateReflectQuestionInput(
+            bookTitle: "The Culture Code",
+            bookAuthor: "Daniel Coyle",
+            notes: [
+                StatelessBookNoteInput(id: "n-voice", kind: .voice, content: "Voice note", createdAt: noteDate),
+                StatelessBookNoteInput(id: "n-text", kind: .text, content: "Text note", createdAt: nil),
+            ],
+            previousQuestions: ["Old Q?"],
+            priorAnswers: [
+                StatelessReflectAnswerInput(id: "a-1", question: "Q1?", answer: "A1", answeredAt: answerDate),
+                StatelessReflectAnswerInput(id: "a-2", question: "Q2?", answer: "A2", answeredAt: nil),
+            ]
+        )
+
+        let req = SyncProtoMapper.toProtoGenerateReflectQuestionRequest(input)
+        #expect(req.bookTitle == "The Culture Code")
+        #expect(req.bookAuthor == "Daniel Coyle")
+        #expect(req.notes.count == 2)
+        #expect(req.notes[0].kind == .voice)
+        #expect(req.notes[0].hasCreatedAt == true)
+        #expect(req.notes[0].createdAt.date == noteDate)
+        #expect(req.notes[1].kind == .text)
+        #expect(req.notes[1].hasCreatedAt == false)
+        #expect(req.previousQuestions == ["Old Q?"])
+        #expect(req.priorAnswers.count == 2)
+        #expect(req.priorAnswers[0].hasAnsweredAt == true)
+        #expect(req.priorAnswers[0].answeredAt.date == answerDate)
+        #expect(req.priorAnswers[1].hasAnsweredAt == false)
+
+        var insufficient = Reflectionread_V1_GenerateReflectQuestionResponse()
+        insufficient.insufficientNotes = true
+        insufficient.question = "Ignored"
+        insufficient.relatedNoteIds = ["n-voice"]
+        let mappedInsufficient = try SyncProtoMapper.mapGenerateReflectQuestionResponse(insufficient)
+        #expect(
+            mappedInsufficient == ReflectQuestionResult(question: "", relatedNoteIDs: [], insufficientNotes: true)
+        )
+
+        var blank = Reflectionread_V1_GenerateReflectQuestionResponse()
+        blank.insufficientNotes = false
+        blank.question = "   \n "
+        let blankError = #expect(throws: APIError.self) {
+            _ = try SyncProtoMapper.mapGenerateReflectQuestionResponse(blank)
+        }
+        #expect(blankError == .unavailable("Received an empty reflection question from the server."))
+
+        var valid = Reflectionread_V1_GenerateReflectQuestionResponse()
+        valid.question = "  What changed your mind?  "
+        valid.relatedNoteIds = ["n-voice"]
+        let mappedValid = try SyncProtoMapper.mapGenerateReflectQuestionResponse(valid)
+        #expect(
+            mappedValid
+                == ReflectQuestionResult(
+                    question: "What changed your mind?",
+                    relatedNoteIDs: ["n-voice"],
+                    insufficientNotes: false
+                )
+        )
+
+        #expect(GRPCAPIClient.reflectQuestionTimeout(base: .seconds(15)) == .seconds(50))
+        #expect(GRPCAPIClient.reflectQuestionTimeout(base: .seconds(75)) == .seconds(75))
+    }
 }

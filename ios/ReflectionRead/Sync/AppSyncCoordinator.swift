@@ -27,6 +27,8 @@ final class AppSyncCoordinator {
     let speechTranscriber: any OnDeviceSpeechTranscribing
     let coverFileStore: BookCoverFileStore
     let voiceAudioFileStore: VoiceAudioFileStore
+    private let dismissedReflectQuestionStore: DismissedReflectQuestionStore
+    private let dictationDirectory: URL
 
     private let vaultKeyStore: (any VaultKeyStore)?
     private let syncPreferences: UserDefaults
@@ -52,7 +54,8 @@ final class AppSyncCoordinator {
         syncPreferences: UserDefaults = .standard,
         speechTranscriber: any OnDeviceSpeechTranscribing = AppleSpeechAnalyzerTranscriber.shared,
         coverFileStore: BookCoverFileStore = .shared,
-        voiceAudioFileStore: VoiceAudioFileStore = .shared
+        voiceAudioFileStore: VoiceAudioFileStore = .shared,
+        dictationDirectory: URL = VoiceDictationController.temporaryDirectoryURL
     ) {
         self.modelContainer = modelContainer
         self.apiClient = apiClient
@@ -63,6 +66,8 @@ final class AppSyncCoordinator {
         self.speechTranscriber = speechTranscriber
         self.coverFileStore = coverFileStore
         self.voiceAudioFileStore = voiceAudioFileStore
+        self.dictationDirectory = dictationDirectory
+        self.dismissedReflectQuestionStore = DismissedReflectQuestionStore(userDefaults: syncPreferences)
         if let initialUserID { setActiveUserID(initialUserID) }
     }
 
@@ -222,6 +227,7 @@ final class AppSyncCoordinator {
         try await performLocalMutation { syncEngine throws(APIError) in
             try await syncEngine.deleteBookLocally(bookID: bookID)
         }
+        dismissedReflectQuestionStore.clear(bookID: bookID)
     }
 
     @discardableResult
@@ -282,6 +288,35 @@ final class AppSyncCoordinator {
         try await performLocalMutation { syncEngine throws(APIError) in
             try await syncEngine.deleteActionLocally(actionID: actionID)
         }
+    }
+
+    @discardableResult
+    func saveReflectAnswer(_ mutation: SaveReflectAnswerMutation) async throws(APIError) -> String {
+        try await performLocalMutation { syncEngine throws(APIError) in
+            try await syncEngine.saveReflectAnswerLocally(mutation)
+        }
+    }
+
+    func deleteReflectAnswer(answerID: String) async throws(APIError) {
+        try await performLocalMutation { syncEngine throws(APIError) in
+            try await syncEngine.deleteReflectAnswerLocally(answerID: answerID)
+        }
+    }
+
+    func recordDismissedReflectQuestion(
+        _ question: String,
+        for userBookID: String,
+        expectedSessionGeneration: UInt64? = nil
+    ) {
+        guard hasActiveUser else { return }
+        if let expectedSessionGeneration, sessionGeneration != expectedSessionGeneration {
+            return
+        }
+        dismissedReflectQuestionStore.record(question, for: userBookID)
+    }
+
+    func dismissedReflectQuestions(for userBookID: String) -> [String] {
+        dismissedReflectQuestionStore.questions(for: userBookID)
     }
 
     @discardableResult
@@ -474,7 +509,9 @@ final class AppSyncCoordinator {
         }
         await coverFileStore.wipeAllStoredCovers()
         voiceAudioFileStore.wipeAllStoredAudio()
+        VoiceDictationController.wipeAllTemporaryDictationFiles(in: dictationDirectory)
         DataExportFileWriter.wipeAllTemporaryExports()
+        dismissedReflectQuestionStore.clearAll()
     }
 
     func performLocalMutation<T>(
