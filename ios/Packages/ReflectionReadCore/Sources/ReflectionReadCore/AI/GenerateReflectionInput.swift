@@ -8,6 +8,9 @@ public struct GenerateReflectionInput: Sendable, Equatable {
     public let notes: [StatelessBookNoteInput]
     public let priorReflections: [StatelessPriorReflectionInput]
     public let existingActions: [String]
+    public let existingThemes: [ExistingReflectionThemeInput]
+    public let reflectAnswers: [StatelessReflectAnswerInput]
+    public let skipSuggestedActions: Bool
 
     public init(
         profile: StatelessReaderProfileInput,
@@ -16,7 +19,10 @@ public struct GenerateReflectionInput: Sendable, Equatable {
         bookSkills: [String] = [],
         notes: [StatelessBookNoteInput],
         priorReflections: [StatelessPriorReflectionInput] = [],
-        existingActions: [String] = []
+        existingActions: [String] = [],
+        existingThemes: [ExistingReflectionThemeInput] = [],
+        reflectAnswers: [StatelessReflectAnswerInput] = [],
+        skipSuggestedActions: Bool = false
     ) {
         self.profile = profile
         self.bookTitle = bookTitle
@@ -25,5 +31,8 @@ public struct GenerateReflectionInput: Sendable, Equatable {
         self.notes = notes
         self.priorReflections = priorReflections
         self.existingActions = existingActions
+        self.existingThemes = existingThemes
+        self.reflectAnswers = reflectAnswers
+        self.skipSuggestedActions = skipSuggestedActions
     }
 }

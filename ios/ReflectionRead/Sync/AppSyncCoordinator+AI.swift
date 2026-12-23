@@ -131,9 +131,9 @@ extension AppSyncCoordinator {
         }
 
         let startSessionGeneration = sessionGeneration
-        let input = try await buildReflectionInput(userBookID: userBookID)
+        let prepared = try await buildReflectionInput(userBookID: userBookID)
         let result = try await runAPICall { () async throws(APIError) in
-            try await aiClient.generateReflection(input)
+            try await aiClient.generateReflection(prepared.input)
         }
 
         guard sessionGeneration == startSessionGeneration else {
@@ -143,7 +143,9 @@ extension AppSyncCoordinator {
         return try await performLocalMutation { syncEngine throws(APIError) in
             try await syncEngine.saveGeneratedReflectionLocally(
                 userBookID: userBookID,
-                result: result
+                result: result,
+                sourceNoteFingerprints: prepared.sourceNoteFingerprints,
+                usesStructuredThemes: true
             )
         }
     }
@@ -237,11 +239,13 @@ extension AppSyncCoordinator {
         }
     }
 
-    private func buildReflectionInput(userBookID: String) async throws(APIError) -> GenerateReflectionInput {
+    private func buildReflectionInput(
+        userBookID: String
+    ) async throws(APIError) -> (input: GenerateReflectionInput, sourceNoteFingerprints: [String: String]) {
         let container = modelContainer
         return try await runDetachedStorageRead(
             failureMessage: "Could not read book notes for reflection."
-        ) { () throws(APIError) -> GenerateReflectionInput in
+        ) { () throws(APIError) -> (input: GenerateReflectionInput, sourceNoteFingerprints: [String: String]) in
             let context = ModelContext(container)
             let targetBookID = userBookID
 
@@ -250,6 +254,7 @@ extension AppSyncCoordinator {
             let allBooks: [LocalBook]
             let allReflections: [LocalReflection]
             let bookActions: [LocalReflectionAction]
+            let reflectAnswers: [LocalReflectAnswer]
             let localProfile: LocalReaderProfile?
             do {
                 guard
@@ -282,6 +287,12 @@ extension AppSyncCoordinator {
                         sortBy: [SortDescriptor(\.sortOrder, order: .forward)]
                     )
                 )
+                reflectAnswers = try context.fetch(
+                    FetchDescriptor<LocalReflectAnswer>(
+                        predicate: #Predicate { $0.userBookID == targetBookID && $0.deletedAt == nil },
+                        sortBy: [SortDescriptor(\.answeredAt, order: .reverse)]
+                    )
+                )
                 localProfile = try context.fetch(FetchDescriptor<LocalReaderProfile>()).first
             } catch let apiError as APIError {
                 throw apiError
@@ -289,13 +300,51 @@ extension AppSyncCoordinator {
                 throw .localStorageFailed("Could not read book notes for reflection.")
             }
 
+            var sourceNoteFingerprints: [String: String] = [:]
             let usableNotes = notes.compactMap { note -> StatelessBookNoteInput? in
                 let trimmed = note.content.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { return nil }
-                return StatelessBookNoteInput(kind: note.kind, content: trimmed)
+                sourceNoteFingerprints[note.id] = ReflectionThemeDiff.noteFingerprint(for: trimmed)
+                return StatelessBookNoteInput(
+                    id: note.id,
+                    kind: note.kind,
+                    content: trimmed,
+                    createdAt: note.createdAt
+                )
             }
             guard !usableNotes.isEmpty else {
                 throw .failedPrecondition("Add at least one note before generating a reflection.")
+            }
+
+            let latestBookReflection =
+                allReflections
+                .filter { $0.userBookID == targetBookID && $0.status == .ready }
+                .max { lhs, rhs in lhs.version < rhs.version }
+            let existingThemes = ReflectionThemeDiff.buildExistingThemes(
+                from: latestBookReflection,
+                currentNoteFingerprints: sourceNoteFingerprints
+            )
+
+            var answerInputs: [StatelessReflectAnswerInput] = []
+            var totalAnswerScalars = 0
+            for item in reflectAnswers {
+                guard answerInputs.count < 20 else { break }
+                let trimmedQ = item.question.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmedA = item.answer.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmedQ.isEmpty, !trimmedA.isEmpty else { continue }
+                let itemScalars = trimmedQ.unicodeScalars.count + trimmedA.unicodeScalars.count
+                if totalAnswerScalars + itemScalars > 30_000 {
+                    break
+                }
+                totalAnswerScalars += itemScalars
+                answerInputs.append(
+                    StatelessReflectAnswerInput(
+                        id: item.id,
+                        question: trimmedQ,
+                        answer: trimmedA,
+                        answeredAt: item.answeredAt
+                    )
+                )
             }
 
             let booksByID = Dictionary(uniqueKeysWithValues: allBooks.map { ($0.id, $0) })
@@ -326,15 +375,18 @@ extension AppSyncCoordinator {
                 focusSkills: localProfile?.focusSkillNames ?? []
             )
 
-            return GenerateReflectionInput(
+            let input = GenerateReflectionInput(
                 profile: profileInput,
                 bookTitle: book.title,
                 bookAuthor: book.author,
                 bookSkills: book.skillNames,
                 notes: usableNotes,
                 priorReflections: priorReflections,
-                existingActions: bookActions.map(\.text)
+                existingActions: bookActions.map(\.text),
+                existingThemes: existingThemes,
+                reflectAnswers: answerInputs
             )
+            return (input: input, sourceNoteFingerprints: sourceNoteFingerprints)
         }
     }
 
