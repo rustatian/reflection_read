@@ -26,6 +26,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/genai"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -2642,7 +2643,8 @@ func TestConcurrentQuotaReservationPreventsOversubscription(t *testing.T) {
 	// Verify lease expires_at and ledger created_at use the clock read after acquiring the advisory lock.
 	t.Run("reservation lease starts after advisory lock wait", func(t *testing.T) {
 		uid := seedUser(t, pool)
-		var clockCalls atomic.Int32
+		var currentNow atomic.Int64
+		currentNow.Store(now.UnixNano())
 		postLockNow := now.Add(20 * time.Second)
 		prov := &blockingQuotaProvider{
 			entered: make(chan struct{}, 1),
@@ -2653,15 +2655,36 @@ func TestConcurrentQuotaReservationPreventsOversubscription(t *testing.T) {
 		release := func() { releaseOnce.Do(func() { close(prov.release) }) }
 		t.Cleanup(release)
 
+		lockConn, err := pool.Acquire(t.Context())
+		if err != nil {
+			t.Fatalf("acquire lock conn: %v", err)
+		}
+		lockTx, err := lockConn.Begin(t.Context())
+		if err != nil {
+			lockConn.Release()
+			t.Fatalf("begin lock tx: %v", err)
+		}
+		var releaseLockOnce sync.Once
+		releaseLock := func() {
+			releaseLockOnce.Do(func() {
+				rbCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = lockTx.Rollback(rbCtx)
+				lockConn.Release()
+			})
+		}
+		t.Cleanup(releaseLock)
+		if _, err := lockTx.Exec(t.Context(),
+			"SELECT pg_advisory_xact_lock(hashtextextended('tenant_ai_quota:' || $1 || ':' || $2, 0))",
+			uid.String(), "reflect_question",
+		); err != nil {
+			t.Fatalf("acquire advisory lock: %v", err)
+		}
+
 		svc := NewService(&ServiceConfig{
-			Pool:     pool,
-			Provider: prov,
-			Now: func() time.Time {
-				if clockCalls.Add(1) == 1 {
-					return now
-				}
-				return postLockNow
-			},
+			Pool:                   pool,
+			Provider:               prov,
+			Now:                    func() time.Time { return time.Unix(0, currentNow.Load()).UTC() },
 			QuotaLimits:            auth.QuotaLimits{FreeReflectQuestions: 1},
 			DailyAICostLimitMicros: 5_000_000,
 		})
@@ -2678,6 +2701,39 @@ func TestConcurrentQuotaReservationPreventsOversubscription(t *testing.T) {
 				Notes:     []NoteInput{{ID: "n1", Kind: "text", Content: "Write first."}},
 			})
 		})
+
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			var waiting bool
+			if err := pool.QueryRow(t.Context(), `
+				WITH k AS (SELECT hashtextextended('tenant_ai_quota:' || $1 || ':' || $2, 0) AS key)
+				SELECT EXISTS (
+					SELECT 1
+					FROM pg_locks, k
+					WHERE locktype = 'advisory'
+					  AND NOT granted
+					  AND objsubid = 1
+					  AND classid = ((k.key >> 32) & 4294967295::bigint)::oid
+					  AND objid = (k.key & 4294967295::bigint)::oid
+				)
+			`, uid.String(), "reflect_question").Scan(&waiting); err != nil {
+				t.Fatalf("query advisory lock waiter: %v", err)
+			}
+			if waiting {
+				break
+			}
+			select {
+			case <-done:
+				t.Fatalf("call exited before blocking on advisory lock: %v", callErr)
+			case <-time.After(10 * time.Millisecond):
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("timed out waiting for advisory lock contention")
+			}
+		}
+
+		currentNow.Store(postLockNow.UnixNano())
+		releaseLock()
 
 		select {
 		case <-prov.entered:
@@ -2720,6 +2776,117 @@ func TestConcurrentQuotaReservationPreventsOversubscription(t *testing.T) {
 			t.Fatalf("ledger created_at = %v, want %v", ledgerCreatedAt.UTC(), postLockNow)
 		}
 	})
+}
+
+func TestIsRetryableUsageWriteError(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "context canceled", err: context.Canceled, want: false},
+		{name: "wrapped context canceled", err: fmt.Errorf("write usage: %w", context.Canceled), want: false},
+		{name: "context deadline exceeded", err: context.DeadlineExceeded, want: true},
+		{name: "wrapped context deadline exceeded", err: fmt.Errorf("acquire conn: %w", context.DeadlineExceeded), want: true},
+		{name: "pg data exception class 22", err: &pgconn.PgError{Code: "22P02"}, want: false},
+		{name: "pg integrity violation class 23", err: &pgconn.PgError{Code: "23505"}, want: false},
+		{name: "pg syntax error class 42", err: &pgconn.PgError{Code: "42601"}, want: false},
+		{name: "wrapped pg integrity violation", err: fmt.Errorf("insert ledger: %w", &pgconn.PgError{Code: "23514"}), want: false},
+		{name: "pg serialization failure", err: &pgconn.PgError{Code: "40001"}, want: true},
+		{name: "pg query canceled", err: &pgconn.PgError{Code: "57014"}, want: true},
+		{name: "generic transient error", err: errors.New("connection reset"), want: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := isRetryableUsageWriteError(tc.err); got != tc.want {
+				t.Fatalf("isRetryableUsageWriteError(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFinalizeOrRecordUsageRetriesAfterAttemptTimeout(t *testing.T) {
+	pool := openAppPool(t)
+	uid := seedUser(t, pool)
+	now := time.Date(2097, 4, 15, 12, 0, 0, 0, time.UTC)
+	reservationID := uuid.NewV7()
+
+	if err := db.WithTenantTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(),
+			`INSERT INTO usage_reservations (id, user_id, operation, audio_seconds, expires_at, created_at)
+			 VALUES ($1, $2, 'reflect_question', 0, $3, $4)`,
+			reservationID.String(), uid.String(), now.Add(time.Minute), now,
+		)
+		return err
+	}); err != nil {
+		t.Fatalf("seed usage reservation: %v", err)
+	}
+
+	appDSN := cmp.Or(os.Getenv("APP_DATABASE_URL"), defaultAppUserURL)
+	cfg, err := pgxpool.ParseConfig(appDSN)
+	if err != nil {
+		t.Fatalf("parse app DSN: %v", err)
+	}
+	cfg.MaxConns = 1
+	limitedPool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("open limited pool: %v", err)
+	}
+	t.Cleanup(limitedPool.Close)
+
+	heldConn, err := limitedPool.Acquire(t.Context())
+	if err != nil {
+		t.Fatalf("acquire single connection: %v", err)
+	}
+	var releaseHeldOnce sync.Once
+	releaseHeld := func() {
+		releaseHeldOnce.Do(func() { heldConn.Release() })
+	}
+	t.Cleanup(releaseHeld)
+
+	timer := time.AfterFunc(5200*time.Millisecond, releaseHeld)
+	defer timer.Stop()
+
+	svc := NewService(&ServiceConfig{Pool: limitedPool})
+	svc.finalizeOrRecordUsage(
+		t.Context(),
+		uid,
+		reservationID,
+		"reflect_question",
+		DefaultAIModel,
+		0,
+		Usage{Model: DefaultAIModel, InputTokens: 100, OutputTokens: 50, CostMicros: 525},
+		now,
+	)
+
+	var (
+		reservationCount int
+		ledgerCount      int
+		costTotal        int64
+	)
+	if err := db.WithTenantSnapshotTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(t.Context(),
+			`SELECT COUNT(*) FROM usage_reservations WHERE user_id = $1`,
+			uid.String(),
+		).Scan(&reservationCount); err != nil {
+			return err
+		}
+		return tx.QueryRow(t.Context(),
+			`SELECT COUNT(*), COALESCE(SUM(cost_micros), 0) FROM usage_ledger WHERE user_id = $1`,
+			uid.String(),
+		).Scan(&ledgerCount, &costTotal)
+	}); err != nil {
+		t.Fatalf("inspect finalized usage state: %v", err)
+	}
+	if reservationCount != 0 || ledgerCount != 1 || costTotal != 525 {
+		t.Fatalf("state after timeout retry = (reservations=%d, ledger=%d, cost=%d), want (0, 1, 525)",
+			reservationCount, ledgerCount, costTotal)
+	}
 }
 
 func TestMonthlyQuotaRollsOverAcrossUTCMonthBoundary(t *testing.T) {
