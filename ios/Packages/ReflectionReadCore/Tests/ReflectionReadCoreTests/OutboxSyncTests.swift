@@ -343,6 +343,13 @@ struct OutboxSyncTests {
             FetchDescriptor<LocalReflectionAction>(predicate: #Predicate { $0.deletedAt == nil }))
         let completedAction = try #require(initialActions.first(where: { $0.text == "Keep reading" }))
         try await engine.updateActionLocally(UpdateActionMutation(id: completedAction.id, isCompleted: true))
+        try await engine.updateActionLocally(UpdateActionMutation(id: completedAction.id, isCompleted: false))
+        let reopenedCtx = ModelContext(container)
+        let reopenedAction = try #require(
+            try reopenedCtx.fetch(FetchDescriptor<LocalReflectionAction>())
+                .first(where: { $0.id == completedAction.id })
+        )
+        #expect(reopenedAction.confirmationState == .confirmed)
 
         let customID = "01950000-0000-7000-8000-000000000409"
         try await engine.createBookActionLocally(
@@ -383,6 +390,7 @@ struct OutboxSyncTests {
         let quoteID = "01950000-0000-7000-8000-000000000502"
         let askThreadID = "01950000-0000-7000-8000-000000000504"
         let askMessageID = "01950000-0000-7000-8000-000000000503"
+        let reflectAnswerID = "01950000-0000-7000-8000-000000000505"
         setupContext.insert(LocalBook(id: bookID, title: "Legacy Book", author: "Author", updatedAt: Self.fixedNow))
         setupContext.insert(
             LocalQuote(
@@ -405,6 +413,16 @@ struct OutboxSyncTests {
                 role: .user,
                 text: "Legacy question",
                 createdAt: Self.fixedNow,
+                updatedAt: Self.fixedNow
+            )
+        )
+        setupContext.insert(
+            LocalReflectAnswer(
+                id: reflectAnswerID,
+                userBookID: bookID,
+                question: "Legacy Q?",
+                answer: "Legacy A",
+                answeredAt: Self.fixedNow,
                 updatedAt: Self.fixedNow
             )
         )
@@ -433,15 +451,15 @@ struct OutboxSyncTests {
 
         try await engine.enqueueInitialEncryptedMigration(userID: Self.userID)
         #expect(try await engine.currentCursor() == 0)
-        #expect(try await engine.pendingOutboxCount() == 5)
+        #expect(try await engine.pendingOutboxCount() == 6)
 
         let report = try await engine.syncNow(ignoreBackoff: true)
-        #expect(report.flushedCount == 5)
+        #expect(report.flushedCount == 6)
         #expect(report.pendingOutboxCount == 0)
 
         let firstBatch = await apiClient.pushedBatches.first ?? []
         let pushedIDs = Set(firstBatch.map(\.recordID))
-        #expect(pushedIDs == [bookID, quoteID, askThreadID, askMessageID, Self.userID])
+        #expect(pushedIDs == [bookID, quoteID, askThreadID, askMessageID, reflectAnswerID, Self.userID])
         let threadPushIndex = try #require(firstBatch.firstIndex(where: { $0.recordID == askThreadID }))
         let messagePushIndex = try #require(firstBatch.firstIndex(where: { $0.recordID == askMessageID }))
         #expect(threadPushIndex < messagePushIndex)
@@ -504,6 +522,17 @@ struct OutboxSyncTests {
                 )
             )
         )
+        try await engine.saveReflectAnswerLocally(
+            SaveReflectAnswerMutation(
+                id: "01950000-0000-7000-8000-000000000604",
+                userBookID: bookID,
+                question: "Wiped reflect Q?",
+                answer: "Wiped reflect A.",
+                answeredAt: Self.fixedNow
+            )
+        )
+        let preWipeContext = ModelContext(container)
+        try #require(try preWipeContext.fetch(FetchDescriptor<LocalReflectAnswer>()).count == 1)
 
         try await engine.wipeAllLocalData()
 
@@ -1359,21 +1388,25 @@ struct OutboxSyncTests {
     }
 
     @Test(
-        "deleteNoteLocally prunes single-source themes and enqueues reflection upsert while keeping multi-source themes"
+        "deleteNoteLocally prunes single-source themes and enqueues reflection upsert while keeping multi-source, unpulled, and empty-source themes"
     )
     func deleteNoteLocallyPrunesThemesAndEnqueuesUpsert() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
+        let apiClient = FakeAPIClient()
+        let currentNow = Mutex(Self.fixedNow)
         let engine = await SyncEngine.create(
             modelContainer: container,
-            apiClient: FakeAPIClient(),
+            apiClient: apiClient,
             mediaClient: FakeMediaTransferClient(),
             vaultCredentialsProvider: { Self.credentials },
-            now: { Self.fixedNow }
+            now: { currentNow.withLock { $0 } }
         )
 
         let bookID = "01950000-0000-7000-8000-000000001001"
         let noteDeleteID = "01950000-0000-7000-8000-000000001002"
         let noteKeepID = "01950000-0000-7000-8000-000000001003"
+        let noteUnpulledID = "01950000-0000-7000-8000-000000001004"
+        let noteUnrelatedID = "01950000-0000-7000-8000-000000001005"
         try await engine.addBookLocally(AddBookMutation(id: bookID, title: "The Culture Code", author: "Daniel Coyle"))
         try await engine.createTextNoteLocally(
             CreateTextNoteMutation(
@@ -1383,6 +1416,10 @@ struct OutboxSyncTests {
             CreateTextNoteMutation(
                 id: noteKeepID, userBookID: bookID, content: "Note to keep.", createdAt: Self.fixedNow)
         )
+        let fingerprints = [
+            noteDeleteID: ReflectionThemeDiff.noteFingerprint(for: "Note to delete."),
+            noteKeepID: ReflectionThemeDiff.noteFingerprint(for: "Note to keep."),
+        ]
         let reflectionID = try await engine.saveGeneratedReflectionLocally(
             userBookID: bookID,
             result: StatelessReflectionResult(
@@ -1405,30 +1442,85 @@ struct OutboxSyncTests {
                         headline: "Two sources.",
                         sourceNoteIDs: [noteDeleteID, noteKeepID]
                     ),
+                    ReflectionTheme(
+                        id: "theme-unpulled",
+                        title: "Unpulled",
+                        headline: "Source not local.",
+                        sourceNoteIDs: [noteUnpulledID]
+                    ),
+                    ReflectionTheme(
+                        id: "theme-empty",
+                        title: "Empty",
+                        headline: "No sources.",
+                        sourceNoteIDs: []
+                    ),
                 ]
             ),
-            sourceNoteFingerprints: [
-                noteDeleteID: ReflectionThemeDiff.noteFingerprint(for: "Note to delete."),
-                noteKeepID: ReflectionThemeDiff.noteFingerprint(for: "Note to keep."),
-            ],
+            sourceNoteFingerprints: fingerprints,
             usesStructuredThemes: true
         )
+        let legacyReflectionID = try await engine.saveGeneratedReflectionLocally(
+            userBookID: bookID,
+            result: StatelessReflectionResult(
+                whatStayed: "Legacy",
+                whereStuck: "",
+                ahaMoments: "",
+                personalConnections: "",
+                suggestedActions: [],
+                summaryShort: "Legacy short",
+                themes: [
+                    ReflectionTheme(
+                        id: "legacy-theme",
+                        title: "Ignored",
+                        headline: "Ignored.",
+                        sourceNoteIDs: [noteDeleteID]
+                    )
+                ]
+            ),
+            usesStructuredThemes: false
+        )
 
-        let seedOutbox = try ModelContext(container).fetch(FetchDescriptor<LocalOutboxEntry>())
+        try await engine.createTextNoteLocally(
+            CreateTextNoteMutation(
+                id: noteUnrelatedID, userBookID: bookID, content: "Unrelated note.", createdAt: Self.fixedNow)
+        )
+
         let deleteCtx = ModelContext(container)
-        for entry in seedOutbox {
-            deleteCtx.delete(entry)
-        }
+        try deleteCtx.delete(model: LocalOutboxEntry.self)
         try deleteCtx.save()
 
+        let unrelatedTime = Self.fixedNow.addingTimeInterval(30)
+        currentNow.withLock { $0 = unrelatedTime }
+        try await engine.deleteNoteLocally(noteID: noteUnrelatedID)
+
+        let readAfterUnrelated = ModelContext(container)
+        let unchangedRef = try #require(
+            try readAfterUnrelated.fetch(FetchDescriptor<LocalReflection>()).first(where: { $0.id == reflectionID })
+        )
+        #expect(unchangedRef.stale == false)
+        #expect(unchangedRef.themes.count == 4)
+        #expect(
+            try readAfterUnrelated.fetch(FetchDescriptor<LocalOutboxEntry>())
+                .filter { $0.entityTypeRaw == OutboxEntityType.reflection.rawValue }.isEmpty
+        )
+
+        let deleteTime = Self.fixedNow.addingTimeInterval(60)
+        currentNow.withLock { $0 = deleteTime }
         try await engine.deleteNoteLocally(noteID: noteDeleteID)
 
         let readContext = ModelContext(container)
         let reflection = try #require(
             try readContext.fetch(FetchDescriptor<LocalReflection>()).first(where: { $0.id == reflectionID })
         )
-        #expect(reflection.themes.map(\.id) == ["theme-keep"])
+        #expect(reflection.themes.map(\.id) == ["theme-keep", "theme-unpulled", "theme-empty"])
         #expect(reflection.stale == true)
+        #expect(reflection.updatedAt == deleteTime)
+
+        let legacyReflection = try #require(
+            try readContext.fetch(FetchDescriptor<LocalReflection>()).first(where: { $0.id == legacyReflectionID })
+        )
+        #expect(legacyReflection.stale == false)
+        #expect(legacyReflection.themes.map(\.id) == ["legacy-theme"])
 
         let outbox = try readContext.fetch(FetchDescriptor<LocalOutboxEntry>())
         #expect(
@@ -1436,24 +1528,92 @@ struct OutboxSyncTests {
                 $0.entityTypeRaw == OutboxEntityType.reflection.rawValue && $0.entityID == reflectionID
             }
         )
+        #expect(
+            outbox.contains {
+                $0.entityTypeRaw == OutboxEntityType.reflection.rawValue && $0.entityID == legacyReflectionID
+            } == false
+        )
+
+        _ = try await engine.syncNow(ignoreBackoff: true)
+        let pushedReflection = try #require(
+            await apiClient.pushedBatches.flatMap { $0 }.first(where: { $0.recordID == reflectionID })
+        )
+        let decrypted = try EncryptedRecordEnvelope.decrypt(
+            pushedReflection.ciphertext,
+            masterKey: Self.masterKey,
+            userID: Self.userID,
+            recordID: reflectionID,
+            version: pushedReflection.version
+        )
+        if case let .reflection(payload) = decrypted.payload {
+            #expect(payload.usesStructuredThemes == true)
+            #expect(payload.themes?.map(\.id) == ["theme-keep", "theme-unpulled", "theme-empty"])
+            #expect(payload.sourceNoteFingerprints == fingerprints)
+        } else {
+            Issue.record("Expected decrypted reflection payload")
+        }
+
+        // Deleting the last remaining active source of a multi-source-only reflection marks stale without upsert when kept.
+        let secondBookID = "01950000-0000-7000-8000-000000001006"
+        let multiNoteA = "01950000-0000-7000-8000-000000001007"
+        let multiNoteB = "01950000-0000-7000-8000-000000001008"
+        try await engine.addBookLocally(AddBookMutation(id: secondBookID, title: "Multi", author: "Author"))
+        try await engine.createTextNoteLocally(
+            CreateTextNoteMutation(id: multiNoteA, userBookID: secondBookID, content: "A", createdAt: deleteTime)
+        )
+        try await engine.createTextNoteLocally(
+            CreateTextNoteMutation(id: multiNoteB, userBookID: secondBookID, content: "B", createdAt: deleteTime)
+        )
+        let multiRefID = try await engine.saveGeneratedReflectionLocally(
+            userBookID: secondBookID,
+            result: StatelessReflectionResult(
+                whatStayed: "", whereStuck: "", ahaMoments: "", personalConnections: "", suggestedActions: [],
+                summaryShort: "",
+                themes: [
+                    ReflectionTheme(
+                        id: "t-multi", title: "M", headline: "H", sourceNoteIDs: [multiNoteA, multiNoteB]
+                    )
+                ]
+            ),
+            usesStructuredThemes: true
+        )
+        let clearMultiOutbox = ModelContext(container)
+        try clearMultiOutbox.delete(model: LocalOutboxEntry.self)
+        try clearMultiOutbox.save()
+
+        try await engine.deleteNoteLocally(noteID: multiNoteA)
+        let multiCheckCtx = ModelContext(container)
+        let multiRef = try #require(
+            try multiCheckCtx.fetch(FetchDescriptor<LocalReflection>()).first(where: { $0.id == multiRefID })
+        )
+        #expect(multiRef.stale == true)
+        #expect(multiRef.themes.map(\.id) == ["t-multi"])
+        #expect(
+            try multiCheckCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
+                .filter { $0.entityTypeRaw == OutboxEntityType.reflection.rawValue && $0.entityID == multiRefID }
+                .isEmpty
+        )
     }
 
     @Test("Reflect answer lifecycle syncs upserts, deletes, book cascade, and unowned guard")
     func reflectAnswerLifecycleAndGuards() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let apiClient = FakeAPIClient()
+        let currentNow = Mutex(Self.fixedNow)
         let engine = await SyncEngine.create(
             modelContainer: container,
             apiClient: apiClient,
             mediaClient: FakeMediaTransferClient(),
             vaultCredentialsProvider: { Self.credentials },
-            now: { Self.fixedNow }
+            now: { currentNow.withLock { $0 } }
         )
 
         let bookID = "01950000-0000-7000-8000-000000001010"
         let answerDeleteID = "01950000-0000-7000-8000-000000001011"
         let answerCascadeID = "01950000-0000-7000-8000-000000001012"
+        let answeredTime = Self.fixedNow.addingTimeInterval(10)
         try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Deep Work", author: "Cal Newport"))
+        currentNow.withLock { $0 = answeredTime }
         try await engine.saveReflectAnswerLocally(
             SaveReflectAnswerMutation(
                 id: answerDeleteID,
@@ -1461,7 +1621,7 @@ struct OutboxSyncTests {
                 question: "Q1?",
                 answer: "A1",
                 relatedNoteIDs: ["n1"],
-                answeredAt: Self.fixedNow
+                answeredAt: answeredTime
             )
         )
         try await engine.saveReflectAnswerLocally(
@@ -1470,19 +1630,59 @@ struct OutboxSyncTests {
                 userBookID: bookID,
                 question: "Q2?",
                 answer: "A2",
-                answeredAt: Self.fixedNow
+                answeredAt: answeredTime
             )
         )
         _ = try await engine.syncNow(ignoreBackoff: true)
 
+        let upsertItems = await apiClient.pushedBatches.flatMap { $0 }.filter { $0.deleted == false }
+        let pushedAnswer = try #require(upsertItems.first(where: { $0.recordID == answerDeleteID }))
+        let decryptedUpsert = try EncryptedRecordEnvelope.decrypt(
+            pushedAnswer.ciphertext,
+            masterKey: Self.masterKey,
+            userID: Self.userID,
+            recordID: answerDeleteID,
+            version: pushedAnswer.version
+        )
+        #expect(decryptedUpsert.entityType == .reflectAnswer)
+        if case let .reflectAnswer(payload) = decryptedUpsert.payload {
+            #expect(payload.id == answerDeleteID)
+            #expect(payload.userBookID == bookID)
+            #expect(payload.question == "Q1?")
+            #expect(payload.answer == "A1")
+            #expect(payload.relatedNoteIDs == ["n1"])
+            #expect(payload.answeredAt == answeredTime)
+        } else {
+            Issue.record("Expected decrypted reflectAnswer upsert payload")
+        }
+
+        let deleteTime = Self.fixedNow.addingTimeInterval(60)
+        currentNow.withLock { $0 = deleteTime }
         try await engine.deleteReflectAnswerLocally(answerID: answerDeleteID)
         try await engine.deleteBookLocally(bookID: bookID)
         _ = try await engine.syncNow(ignoreBackoff: true)
 
         let pushed = await apiClient.pushedBatches.flatMap { $0 }
-        let deletedIDs = Set(pushed.filter(\.deleted).map(\.recordID))
+        let deletedItems = pushed.filter(\.deleted)
+        let deletedIDs = Set(deletedItems.map(\.recordID))
         #expect(deletedIDs.contains(answerDeleteID))
         #expect(deletedIDs.contains(answerCascadeID))
+
+        let deletedAnswerItem = try #require(deletedItems.first(where: { $0.recordID == answerDeleteID }))
+        let decryptedTombstone = try EncryptedRecordEnvelope.decrypt(
+            deletedAnswerItem.ciphertext,
+            masterKey: Self.masterKey,
+            userID: Self.userID,
+            recordID: answerDeleteID,
+            version: deletedAnswerItem.version
+        )
+        #expect(decryptedTombstone.entityType == .reflectAnswer)
+        #expect(decryptedTombstone.deletedAt == deleteTime)
+
+        let readContext = ModelContext(container)
+        let storedAnswers = try readContext.fetch(FetchDescriptor<LocalReflectAnswer>())
+        #expect(storedAnswers.first(where: { $0.id == answerDeleteID })?.deletedAt == deleteTime)
+        #expect(storedAnswers.first(where: { $0.id == answerCascadeID })?.deletedAt == deleteTime)
 
         let unownedContainer = try ModelContainerFactory.makeInMemoryContainer()
         let unownedContext = ModelContext(unownedContainer)
@@ -1501,5 +1701,194 @@ struct OutboxSyncTests {
         await #expect(throws: AuthError.invalidRequest("The app cannot verify who owns the saved library.")) {
             try await unownedEngine.prepareLocalStore(for: Self.userID, allowLegacyOwnership: false)
         }
+    }
+
+    @Test("Action confirmationState transitions on create and update")
+    func actionConfirmationStateTransitions() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: FakeAPIClient(),
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { Self.fixedNow }
+        )
+
+        let bookID = "01950000-0000-7000-8000-000000001020"
+        let customID = "01950000-0000-7000-8000-000000001021"
+        try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Test", author: "Author"))
+        try await engine.createBookActionLocally(
+            CreateBookActionMutation(id: customID, userBookID: bookID, text: "Custom action", sortOrder: 0)
+        )
+        _ = try await engine.saveGeneratedReflectionLocally(
+            userBookID: bookID,
+            result: StatelessReflectionResult(
+                whatStayed: "", whereStuck: "", ahaMoments: "", personalConnections: "",
+                suggestedActions: ["Sort only", "Edit text", "Mark done", "Mark user edited"],
+                summaryShort: ""
+            )
+        )
+
+        let readCtx = ModelContext(container)
+        let actions = try readCtx.fetch(FetchDescriptor<LocalReflectionAction>())
+        #expect(actions.first(where: { $0.id == customID })?.confirmationStateRaw == "confirmed")
+
+        let sortOnly = try #require(actions.first(where: { $0.text == "Sort only" }))
+        let editText = try #require(actions.first(where: { $0.text == "Edit text" }))
+        let markDone = try #require(actions.first(where: { $0.text == "Mark done" }))
+        let markEdited = try #require(actions.first(where: { $0.text == "Mark user edited" }))
+
+        try await engine.updateActionLocally(
+            UpdateActionMutation(id: sortOnly.id, isCompleted: false, sortOrder: 9)
+        )
+        try await engine.updateActionLocally(UpdateActionMutation(id: editText.id, text: "Edited text"))
+        try await engine.updateActionLocally(UpdateActionMutation(id: markDone.id, isCompleted: true))
+        try await engine.updateActionLocally(UpdateActionMutation(id: markEdited.id, isUserEdited: true))
+
+        let checkCtx = ModelContext(container)
+        let updated = try checkCtx.fetch(FetchDescriptor<LocalReflectionAction>())
+        #expect(updated.first(where: { $0.id == sortOnly.id })?.confirmationStateRaw == "needs_review")
+        #expect(updated.first(where: { $0.id == editText.id })?.confirmationStateRaw == "confirmed")
+        #expect(updated.first(where: { $0.id == markDone.id })?.confirmationStateRaw == "confirmed")
+        #expect(updated.first(where: { $0.id == markEdited.id })?.confirmationStateRaw == "confirmed")
+    }
+
+    @Test("saveGeneratedReflectionLocally re-checks concurrent note deletes, edits, additions, and cleared text")
+    func saveGeneratedReflectionRechecksCurrentNotes() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let currentNow = Mutex(Self.fixedNow)
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: FakeAPIClient(),
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { currentNow.withLock { $0 } }
+        )
+
+        let bookID = "01950000-0000-7000-8000-000000001030"
+        let noteA = "01950000-0000-7000-8000-000000001031"
+        let noteB = "01950000-0000-7000-8000-000000001032"
+        let noteC = "01950000-0000-7000-8000-000000001033"
+        try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Race", author: "Author"))
+        try await engine.createTextNoteLocally(
+            CreateTextNoteMutation(id: noteA, userBookID: bookID, content: "Note A", createdAt: Self.fixedNow)
+        )
+        try await engine.createTextNoteLocally(
+            CreateTextNoteMutation(id: noteB, userBookID: bookID, content: "Note B", createdAt: Self.fixedNow)
+        )
+        let preFingerprints = [
+            noteA: ReflectionThemeDiff.noteFingerprint(for: "Note A"),
+            noteB: ReflectionThemeDiff.noteFingerprint(for: "Note B"),
+        ]
+
+        // Delete A during generation.
+        try await engine.deleteNoteLocally(noteID: noteA)
+        let deletedRefID = try await engine.saveGeneratedReflectionLocally(
+            userBookID: bookID,
+            result: StatelessReflectionResult(
+                whatStayed: "", whereStuck: "", ahaMoments: "", personalConnections: "", suggestedActions: [],
+                summaryShort: "",
+                themes: [
+                    ReflectionTheme(id: "t-a", title: "A", headline: "H", sourceNoteIDs: [noteA]),
+                    ReflectionTheme(id: "t-b", title: "B", headline: "H", sourceNoteIDs: [noteB]),
+                ]
+            ),
+            sourceNoteFingerprints: preFingerprints,
+            usesStructuredThemes: true
+        )
+
+        // Edit B during generation (without deleting).
+        let book2ID = "01950000-0000-7000-8000-000000001034"
+        try await engine.addBookLocally(AddBookMutation(id: book2ID, title: "Race 2", author: "Author"))
+        try await engine.createTextNoteLocally(
+            CreateTextNoteMutation(id: noteC, userBookID: book2ID, content: "Original C", createdAt: Self.fixedNow)
+        )
+        let preC = [noteC: ReflectionThemeDiff.noteFingerprint(for: "Original C")]
+        try await engine.updateNoteLocally(noteID: noteC, content: "Edited C")
+        let editedRefID = try await engine.saveGeneratedReflectionLocally(
+            userBookID: book2ID,
+            result: StatelessReflectionResult(
+                whatStayed: "", whereStuck: "", ahaMoments: "", personalConnections: "", suggestedActions: [],
+                summaryShort: "",
+                themes: [ReflectionTheme(id: "t-c", title: "C", headline: "H", sourceNoteIDs: [noteC])]
+            ),
+            sourceNoteFingerprints: preC,
+            usesStructuredThemes: true
+        )
+
+        // Add a note and clear another note to whitespace during generation.
+        let book3ID = "01950000-0000-7000-8000-000000001035"
+        let noteD = "01950000-0000-7000-8000-000000001036"
+        let noteE = "01950000-0000-7000-8000-000000001037"
+        try await engine.addBookLocally(AddBookMutation(id: book3ID, title: "Race 3", author: "Author"))
+        try await engine.createTextNoteLocally(
+            CreateTextNoteMutation(id: noteD, userBookID: book3ID, content: "Note D", createdAt: Self.fixedNow)
+        )
+        let preD = [noteD: ReflectionThemeDiff.noteFingerprint(for: "Note D")]
+        try await engine.createTextNoteLocally(
+            CreateTextNoteMutation(id: noteE, userBookID: book3ID, content: "Note E", createdAt: Self.fixedNow)
+        )
+        let addedRefID = try await engine.saveGeneratedReflectionLocally(
+            userBookID: book3ID,
+            result: StatelessReflectionResult(
+                whatStayed: "", whereStuck: "", ahaMoments: "", personalConnections: "", suggestedActions: [],
+                summaryShort: "",
+                themes: [ReflectionTheme(id: "t-d", title: "D", headline: "H", sourceNoteIDs: [noteD])]
+            ),
+            sourceNoteFingerprints: preD,
+            usesStructuredThemes: true
+        )
+
+        let book4ID = "01950000-0000-7000-8000-000000001038"
+        let noteF = "01950000-0000-7000-8000-000000001039"
+        try await engine.addBookLocally(AddBookMutation(id: book4ID, title: "Race 4", author: "Author"))
+        try await engine.createTextNoteLocally(
+            CreateTextNoteMutation(id: noteF, userBookID: book4ID, content: "Note F", createdAt: Self.fixedNow)
+        )
+        let preF = [noteF: ReflectionThemeDiff.noteFingerprint(for: "Note F")]
+        try await engine.updateNoteLocally(noteID: noteF, content: "   \n ")
+        let clearedRefID = try await engine.saveGeneratedReflectionLocally(
+            userBookID: book4ID,
+            result: StatelessReflectionResult(
+                whatStayed: "", whereStuck: "", ahaMoments: "", personalConnections: "", suggestedActions: [],
+                summaryShort: "",
+                themes: [ReflectionTheme(id: "t-f", title: "F", headline: "H", sourceNoteIDs: [noteF])]
+            ),
+            sourceNoteFingerprints: preF,
+            usesStructuredThemes: true
+        )
+
+        // Clean path: unchanged notes keep stale == false.
+        let book5ID = "01950000-0000-7000-8000-000000001040"
+        let noteG = "01950000-0000-7000-8000-000000001041"
+        try await engine.addBookLocally(AddBookMutation(id: book5ID, title: "Clean", author: "Author"))
+        try await engine.createTextNoteLocally(
+            CreateTextNoteMutation(id: noteG, userBookID: book5ID, content: "Note G", createdAt: Self.fixedNow)
+        )
+        let preG = [noteG: ReflectionThemeDiff.noteFingerprint(for: "Note G")]
+        let cleanRefID = try await engine.saveGeneratedReflectionLocally(
+            userBookID: book5ID,
+            result: StatelessReflectionResult(
+                whatStayed: "", whereStuck: "", ahaMoments: "", personalConnections: "", suggestedActions: [],
+                summaryShort: "",
+                themes: [ReflectionTheme(id: "t-g", title: "G", headline: "H", sourceNoteIDs: [noteG])]
+            ),
+            sourceNoteFingerprints: preG,
+            usesStructuredThemes: true
+        )
+
+        let readCtx = ModelContext(container)
+        let reflections = try readCtx.fetch(FetchDescriptor<LocalReflection>())
+        let deletedRef = try #require(reflections.first(where: { $0.id == deletedRefID }))
+        #expect(deletedRef.themes.map(\.id) == ["t-b"])
+        #expect(deletedRef.stale == true)
+        let editedRef = try #require(reflections.first(where: { $0.id == editedRefID }))
+        #expect(editedRef.themes.map(\.id) == ["t-c"])
+        #expect(editedRef.stale == true)
+        #expect(reflections.first(where: { $0.id == addedRefID })?.stale == true)
+        #expect(reflections.first(where: { $0.id == clearedRefID })?.stale == true)
+        let cleanRef = try #require(reflections.first(where: { $0.id == cleanRefID }))
+        #expect(cleanRef.themes.map(\.id) == ["t-g"])
+        #expect(cleanRef.stale == false)
     }
 }

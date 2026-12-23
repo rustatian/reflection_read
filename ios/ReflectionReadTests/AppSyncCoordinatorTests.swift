@@ -694,12 +694,23 @@ struct AppSyncCoordinatorTests {
         #expect(capturedInput.profile.displayName == "Olga")
         #expect(capturedInput.notes.map(\.id) == [note1ID, note2ID])
         #expect(capturedInput.notes.first?.createdAt == noteDate)
+        #expect(capturedInput.notes.last?.createdAt == noteDate.addingTimeInterval(60))
         #expect(capturedInput.notes.map(\.content) == ["Deep focus creates value.", "Batch email checks twice daily."])
         #expect(capturedInput.existingThemes.count == 2)
-        #expect(capturedInput.existingThemes.first(where: { $0.id == "theme-keep" })?.affected == false)
-        #expect(capturedInput.existingThemes.first(where: { $0.id == "theme-update" })?.affected == true)
+        let keepTheme = try #require(capturedInput.existingThemes.first(where: { $0.id == "theme-keep" }))
+        #expect(keepTheme.title == "Focus blocks")
+        #expect(keepTheme.headline == "Protect mornings.")
+        #expect(keepTheme.sourceNoteIDs == [note1ID])
+        #expect(keepTheme.affected == false)
+        let updateTheme = try #require(capturedInput.existingThemes.first(where: { $0.id == "theme-update" }))
+        #expect(updateTheme.title == "Email habits")
+        #expect(updateTheme.headline == "Old headline.")
+        #expect(updateTheme.sourceNoteIDs == [note2ID])
+        #expect(updateTheme.affected == true)
         #expect(capturedInput.reflectAnswers.count == 1)
         #expect(capturedInput.reflectAnswers.first?.id == answerID)
+        #expect(capturedInput.reflectAnswers.first?.question == "When do you protect focus?")
+        #expect(capturedInput.reflectAnswers.first?.answer == "Before 11 AM.")
         #expect(capturedInput.reflectAnswers.first?.answeredAt == answerDate)
 
         let readContext = ModelContext(container)
@@ -710,14 +721,296 @@ struct AppSyncCoordinatorTests {
         #expect(saved.usesStructuredThemes == true)
         #expect(saved.themes.count == 1)
         #expect(saved.themes.first?.id == "theme-keep")
+        #expect(saved.themes.first?.title == "Focus blocks")
+        #expect(saved.themes.first?.headline == "Protect mornings.")
+        #expect(saved.themes.first?.sourceNoteIDs == [note1ID])
         #expect(saved.personalConnectionsAnswerID == answerID)
         #expect(
             saved.sourceNoteFingerprints[note1ID]
                 == ReflectionThemeDiff.noteFingerprint(for: "Deep focus creates value.")
         )
+        #expect(
+            saved.sourceNoteFingerprints[note2ID]
+                == ReflectionThemeDiff.noteFingerprint(for: "Batch email checks twice daily.")
+        )
 
         let savedActions = try readContext.fetch(FetchDescriptor<LocalReflectionAction>())
         #expect(savedActions.map(\.text) == ["Block 90 minutes each morning"])
+        #expect(savedActions.first?.confirmationStateRaw == ActionConfirmationState.needsReview.rawValue)
+    }
+
+    @Test
+    func buildReflectionInputEnforcesAnswerCapsFilteringAndReadyVersionSelection() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000941"
+        let otherBookID = "01950000-0000-7000-8000-000000000942"
+        let noteValidID = "01950000-0000-7000-8000-000000000943"
+        let baseDate = Date(timeIntervalSince1970: 1_800_300_000)
+        let recorder = RecordingSyncAndAiClient()
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Caps", author: "Author"))
+        seedContext.insert(LocalBook(id: otherBookID, title: "Other", author: "Author"))
+        seedContext.insert(
+            LocalNote(
+                id: noteValidID, userBookID: bookID, kind: .text, content: "Valid note.",
+                transcriptionStatus: .ready, createdAt: baseDate, updatedAt: baseDate
+            )
+        )
+        seedContext.insert(
+            LocalNote(
+                id: "note-whitespace", userBookID: bookID, kind: .text, content: "   \n ",
+                transcriptionStatus: .ready, createdAt: baseDate, updatedAt: baseDate
+            )
+        )
+        seedContext.insert(
+            LocalNote(
+                id: "note-deleted", userBookID: bookID, kind: .text, content: "Deleted note.",
+                transcriptionStatus: .ready, createdAt: baseDate, updatedAt: baseDate, deletedAt: baseDate
+            )
+        )
+        seedContext.insert(
+            LocalReflection(
+                id: "ref-v1-ready", userBookID: bookID, version: 1, status: .ready,
+                usesStructuredThemes: true,
+                themes: [ReflectionTheme(id: "t-v1", title: "V1", headline: "H1", sourceNoteIDs: [noteValidID])],
+                sourceNoteFingerprints: [noteValidID: ReflectionThemeDiff.noteFingerprint(for: "Valid note.")],
+                generatedAt: baseDate, updatedAt: baseDate
+            )
+        )
+        seedContext.insert(
+            LocalReflection(
+                id: "ref-v2-failed", userBookID: bookID, version: 2, status: .failed,
+                usesStructuredThemes: true,
+                themes: [ReflectionTheme(id: "t-v2", title: "V2", headline: "H2", sourceNoteIDs: [noteValidID])],
+                generatedAt: baseDate, updatedAt: baseDate
+            )
+        )
+        for index in 0..<22 {
+            seedContext.insert(
+                LocalReflectAnswer(
+                    id: "ans-\(index < 10 ? "0" : "")\(index)",
+                    userBookID: bookID,
+                    question: "  Q\(index)  ",
+                    answer: "  A\(index)  ",
+                    answeredAt: baseDate.addingTimeInterval(Double(index * 10)),
+                    updatedAt: baseDate
+                )
+            )
+        }
+        seedContext.insert(
+            LocalReflectAnswer(
+                id: "ans-deleted", userBookID: bookID, question: "Q?", answer: "A",
+                answeredAt: baseDate.addingTimeInterval(500), updatedAt: baseDate, deletedAt: baseDate
+            )
+        )
+        seedContext.insert(
+            LocalReflectAnswer(
+                id: "ans-blank", userBookID: bookID, question: "   ", answer: "Valid",
+                answeredAt: baseDate.addingTimeInterval(600), updatedAt: baseDate
+            )
+        )
+        seedContext.insert(
+            LocalReflectAnswer(
+                id: "ans-other-book", userBookID: otherBookID, question: "Other Q", answer: "Other A",
+                answeredAt: baseDate.addingTimeInterval(700), updatedAt: baseDate
+            )
+        )
+        try seedContext.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-caps-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container, apiClient: recorder, aiClient: recorder,
+            mediaClient: AppStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+        let savedID = try await coordinator.generateBookReflection(userBookID: bookID)
+        let input = try #require(await recorder.lastReflectionInput)
+        #expect(input.notes.map(\.id) == [noteValidID])
+        #expect(input.existingThemes.map(\.id) == ["t-v1"])
+        #expect(input.reflectAnswers.count == 20)
+        #expect(input.reflectAnswers.first?.id == "ans-21")
+        #expect(input.reflectAnswers.first?.question == "Q21")
+        #expect(input.reflectAnswers.first?.answer == "A21")
+        #expect(input.reflectAnswers.last?.id == "ans-02")
+
+        let readCtx = ModelContext(container)
+        let savedRef = try #require(
+            try readCtx.fetch(FetchDescriptor<LocalReflection>()).first(where: { $0.id == savedID })
+        )
+        #expect(savedRef.sourceNoteFingerprints.keys.sorted() == [noteValidID])
+
+        // Scalar budget boundary: exact 30,000 fits; next larger entry stops scanning older smaller entries.
+        let budgetContainer = try ModelContainerFactory.makeInMemoryContainer()
+        let budgetBookID = "01950000-0000-7000-8000-000000000944"
+        let budgetCtx = ModelContext(budgetContainer)
+        budgetCtx.insert(LocalBook(id: budgetBookID, title: "Budget", author: "Author"))
+        budgetCtx.insert(
+            LocalNote(
+                id: "n-budget", userBookID: budgetBookID, kind: .text, content: "Note",
+                transcriptionStatus: .ready, createdAt: baseDate, updatedAt: baseDate
+            )
+        )
+        budgetCtx.insert(
+            LocalReflectAnswer(
+                id: "a-fits-exact", userBookID: budgetBookID,
+                question: String(repeating: "q", count: 10_000),
+                answer: String(repeating: "a", count: 20_000),
+                answeredAt: baseDate.addingTimeInterval(30), updatedAt: baseDate
+            )
+        )
+        budgetCtx.insert(
+            LocalReflectAnswer(
+                id: "a-breaks", userBookID: budgetBookID, question: "q", answer: "a",
+                answeredAt: baseDate.addingTimeInterval(20), updatedAt: baseDate
+            )
+        )
+        try budgetCtx.save()
+
+        let budgetRecorder = RecordingSyncAndAiClient()
+        let budgetCoordinator = AppSyncCoordinator(
+            modelContainer: budgetContainer, apiClient: budgetRecorder, aiClient: budgetRecorder,
+            mediaClient: AppStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+        _ = try await budgetCoordinator.generateBookReflection(userBookID: budgetBookID)
+        let budgetInput = try #require(await budgetRecorder.lastReflectionInput)
+        #expect(budgetInput.reflectAnswers.map(\.id) == ["a-fits-exact"])
+
+        // Overflow on a second newer answer stops scanning an older smaller answer.
+        let overflowContainer = try ModelContainerFactory.makeInMemoryContainer()
+        let overflowBookID = "01950000-0000-7000-8000-000000000945"
+        let overflowCtx = ModelContext(overflowContainer)
+        overflowCtx.insert(LocalBook(id: overflowBookID, title: "Overflow", author: "Author"))
+        overflowCtx.insert(
+            LocalNote(
+                id: "n-overflow", userBookID: overflowBookID, kind: .text, content: "Note",
+                transcriptionStatus: .ready, createdAt: baseDate, updatedAt: baseDate
+            )
+        )
+        overflowCtx.insert(
+            LocalReflectAnswer(
+                id: "a-first-20k", userBookID: overflowBookID,
+                question: String(repeating: "q", count: 10_000),
+                answer: String(repeating: "a", count: 10_000),
+                answeredAt: baseDate.addingTimeInterval(30), updatedAt: baseDate
+            )
+        )
+        overflowCtx.insert(
+            LocalReflectAnswer(
+                id: "a-second-15k", userBookID: overflowBookID,
+                question: String(repeating: "q", count: 7_500),
+                answer: String(repeating: "a", count: 7_500),
+                answeredAt: baseDate.addingTimeInterval(20), updatedAt: baseDate
+            )
+        )
+        overflowCtx.insert(
+            LocalReflectAnswer(
+                id: "a-third-100", userBookID: overflowBookID,
+                question: String(repeating: "q", count: 50),
+                answer: String(repeating: "a", count: 50),
+                answeredAt: baseDate.addingTimeInterval(10), updatedAt: baseDate
+            )
+        )
+        try overflowCtx.save()
+
+        let overflowRecorder = RecordingSyncAndAiClient()
+        let overflowCoordinator = AppSyncCoordinator(
+            modelContainer: overflowContainer, apiClient: overflowRecorder, aiClient: overflowRecorder,
+            mediaClient: AppStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+        _ = try await overflowCoordinator.generateBookReflection(userBookID: overflowBookID)
+        let overflowInput = try #require(await overflowRecorder.lastReflectionInput)
+        #expect(overflowInput.reflectAnswers.map(\.id) == ["a-first-20k"])
+    }
+
+    @Test
+    func generateBookReflectionCancelsOnStaleSessionAndKeepsStructuredFlagWhenEmpty() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000948"
+        let seedCtx = ModelContext(container)
+        seedCtx.insert(LocalBook(id: bookID, title: "Gen", author: "Author"))
+        seedCtx.insert(
+            LocalNote(
+                id: "n-gen", userBookID: bookID, kind: .text, content: "Thought",
+                transcriptionStatus: .ready
+            )
+        )
+        try seedCtx.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-gen-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let (enteredStream, enteredCont) = AsyncStream<Void>.makeStream()
+        let (releaseStream, releaseCont) = AsyncStream<Void>.makeStream()
+        let staleRecorder = RecordingSyncAndAiClient(
+            reflectionHandler: { _ in
+                enteredCont.yield()
+                enteredCont.finish()
+                for await _ in releaseStream { break }
+                return StatelessReflectionResult(
+                    whatStayed: "Should not persist", whereStuck: "", ahaMoments: "",
+                    personalConnections: "", suggestedActions: ["Should not save"], summaryShort: ""
+                )
+            }
+        )
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container, apiClient: staleRecorder, aiClient: staleRecorder,
+            mediaClient: AppStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+
+        let task = Task { try await coordinator.generateBookReflection(userBookID: bookID) }
+        for await _ in enteredStream { break }
+        await coordinator.wipeLocalData()
+        releaseCont.yield()
+        releaseCont.finish()
+
+        await #expect(throws: APIError.cancelled) {
+            _ = try await task.value
+        }
+        let wipedCtx = ModelContext(container)
+        #expect(try wipedCtx.fetch(FetchDescriptor<LocalReflection>()).isEmpty)
+        #expect(try wipedCtx.fetch(FetchDescriptor<LocalReflectionAction>()).isEmpty)
+        #expect(try wipedCtx.fetch(FetchDescriptor<LocalOutboxEntry>()).isEmpty)
+
+        // Empty themes still persist usesStructuredThemes == true.
+        let emptyCtx = ModelContext(container)
+        emptyCtx.insert(LocalBook(id: bookID, title: "Empty", author: "Author"))
+        emptyCtx.insert(
+            LocalNote(id: "n-empty", userBookID: bookID, kind: .text, content: "Thought", transcriptionStatus: .ready)
+        )
+        try emptyCtx.save()
+        let emptyRecorder = RecordingSyncAndAiClient(
+            reflectionHandler: { _ in
+                StatelessReflectionResult(
+                    whatStayed: "", whereStuck: "", ahaMoments: "", personalConnections: "",
+                    suggestedActions: [], summaryShort: "", themes: []
+                )
+            }
+        )
+        let emptyCoordinator = AppSyncCoordinator(
+            modelContainer: container, apiClient: emptyRecorder, aiClient: emptyRecorder,
+            mediaClient: AppStubMediaClient(),
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+        )
+        let emptyRefID = try await emptyCoordinator.generateBookReflection(userBookID: bookID)
+        let verifyCtx = ModelContext(container)
+        let emptyRef = try #require(
+            try verifyCtx.fetch(FetchDescriptor<LocalReflection>()).first(where: { $0.id == emptyRefID })
+        )
+        #expect(emptyRef.usesStructuredThemes == true)
+        #expect(emptyRef.themes.isEmpty)
     }
 
     @Test
@@ -1955,18 +2248,23 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
     private let pulledProfile: ReaderProfile?
     private let blobDownloadURLHandler: (@Sendable (String) async throws(APIError) -> SignedBlobDownloadURL)?
     private let summarizeHandler: (@Sendable (SummarizeNoteInput) async throws(APIError) -> String)?
+    private let reflectionHandler:
+        (@Sendable (GenerateReflectionInput) async throws(APIError) -> StatelessReflectionResult)?
     private let askNotesHandler: (@Sendable (AskBookNotesInput) async throws(APIError) -> AskBookNotesResult)?
 
     init(
         pullGate: TestAsyncGate? = nil,
         pulledProfile: ReaderProfile? = nil,
         summarizeHandler: (@Sendable (SummarizeNoteInput) async throws(APIError) -> String)? = nil,
+        reflectionHandler: (@Sendable (GenerateReflectionInput) async throws(APIError) -> StatelessReflectionResult)? =
+            nil,
         askNotesHandler: (@Sendable (AskBookNotesInput) async throws(APIError) -> AskBookNotesResult)? = nil,
         blobDownloadURLHandler: (@Sendable (String) async throws(APIError) -> SignedBlobDownloadURL)? = nil
     ) {
         self.pullGate = pullGate
         self.pulledProfile = pulledProfile
         self.summarizeHandler = summarizeHandler
+        self.reflectionHandler = reflectionHandler
         self.askNotesHandler = askNotesHandler
         self.blobDownloadURLHandler = blobDownloadURLHandler
     }
@@ -2030,6 +2328,9 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
     func generateReflection(_ input: GenerateReflectionInput) async throws(APIError) -> StatelessReflectionResult {
         calls.append("GenerateReflection")
         lastReflectionInput = input
+        if let reflectionHandler {
+            return try await reflectionHandler(input)
+        }
         return StatelessReflectionResult(
             whatStayed: "Focus compounds.",
             whereStuck: "Context switching.",

@@ -310,6 +310,7 @@ struct E2EEOpacityTests {
 
         let restoredAction = try #require(try readContext.fetch(FetchDescriptor<LocalReflectionAction>()).first)
         #expect(restoredAction.text == sentinelAction)
+        #expect(restoredAction.confirmationStateRaw == ActionConfirmationState.needsReview.rawValue)
         #expect(restoredAction.confirmationState == .needsReview)
 
         let restoredReflectAnswer = try #require(try readContext.fetch(FetchDescriptor<LocalReflectAnswer>()).first)

@@ -143,6 +143,58 @@ struct LocalDataExportBuilderTests {
             answeredAt: fixedDate,
             updatedAt: fixedDate
         )
+        let deletedReflectAnswer = LocalReflectAnswer(
+            id: "ans-0",
+            userBookID: "book-1",
+            question: "Usunięte pytanie?",
+            answer: "Usunięta odpowiedź.",
+            relatedNoteIDs: [],
+            answeredAt: fixedDate.addingTimeInterval(-60),
+            updatedAt: fixedDate,
+            deletedAt: fixedDate
+        )
+        let placeholderNote = LocalNote(
+            id: "note-placeholder",
+            userBookID: "",
+            kind: .unspecified,
+            content: "",
+            createdAt: fixedDate,
+            updatedAt: fixedDate,
+            deletedAt: fixedDate
+        )
+        let needsReviewAction = LocalReflectionAction(
+            id: "act-2",
+            userBookID: "book-1",
+            reflectionID: "ref-1",
+            text: "Przeglądnąć notatki wieczorem.",
+            isCompleted: false,
+            isUserEdited: false,
+            confirmationState: .needsReview,
+            sortOrder: 1,
+            updatedAt: fixedDate
+        )
+        let legacyConfirmedAction = LocalReflectionAction(
+            id: "act-3",
+            userBookID: "book-1",
+            reflectionID: "ref-1",
+            text: "Stara edytowana akcja.",
+            isCompleted: false,
+            isUserEdited: true,
+            confirmationState: nil,
+            sortOrder: 2,
+            updatedAt: fixedDate
+        )
+        let legacyNeedsReviewAction = LocalReflectionAction(
+            id: "act-4",
+            userBookID: "book-1",
+            reflectionID: "ref-1",
+            text: "Stara sugestia AI.",
+            isCompleted: false,
+            isUserEdited: false,
+            confirmationState: nil,
+            sortOrder: 3,
+            updatedAt: fixedDate
+        )
         let insight = LocalInsightSnapshot(
             id: "ins-1",
             period: .year,
@@ -163,7 +215,12 @@ struct LocalDataExportBuilderTests {
         context.insert(askAnswer)
         context.insert(reflection)
         context.insert(action)
+        context.insert(needsReviewAction)
+        context.insert(legacyConfirmedAction)
+        context.insert(legacyNeedsReviewAction)
         context.insert(reflectAnswer)
+        context.insert(deletedReflectAnswer)
+        context.insert(placeholderNote)
         context.insert(insight)
         try context.save()
 
@@ -221,6 +278,8 @@ struct LocalDataExportBuilderTests {
         #expect(exportedDirectQuotes[0]["note_id"] as? String == "note-1")
         #expect(exportedDirectQuotes[0]["quote"] as? String == "Reguła dwóch minut działa codziennie.")
 
+        #expect(exportedNotes.contains(where: { $0["id"] as? String == "note-placeholder" }) == false)
+
         let exportedReflections = try #require(decoded["reflections"] as? [[String: Any]])
         try #require(exportedReflections.count == 1)
         #expect(exportedReflections[0]["uses_structured_themes"] as? Bool == true)
@@ -228,18 +287,30 @@ struct LocalDataExportBuilderTests {
         let exportedThemes = try #require(exportedReflections[0]["themes"] as? [[String: Any]])
         try #require(exportedThemes.count == 1)
         #expect(exportedThemes[0]["id"] as? String == "theme-1")
+        #expect(exportedThemes[0]["title"] as? String == "Systemy")
+        #expect(exportedThemes[0]["headline"] as? String == "Codzienne nawyki wygrywają z celami.")
+        #expect(exportedThemes[0]["explanation"] as? String == "Skup się na środowisku.")
         #expect(exportedThemes[0]["source_note_ids"] as? [String] == ["note-1"])
 
         let exportedActions = try #require(decoded["reflection_actions"] as? [[String: Any]])
-        try #require(exportedActions.count == 1)
+        try #require(exportedActions.count == 4)
         #expect(exportedActions[0]["confirmation_state"] as? String == "confirmed")
+        #expect(exportedActions[1]["confirmation_state"] as? String == "needs_review")
+        #expect(exportedActions[2]["confirmation_state"] as? String == "confirmed")
+        #expect(exportedActions[3]["confirmation_state"] as? String == "needs_review")
 
+        let expectedISO = ISO8601DateFormatter().string(from: fixedDate)
         let exportedAnswers = try #require(decoded["reflect_answers"] as? [[String: Any]])
-        try #require(exportedAnswers.count == 1)
-        #expect(exportedAnswers[0]["id"] as? String == "ans-1")
-        #expect(exportedAnswers[0]["book_id"] as? String == "book-1")
-        #expect(exportedAnswers[0]["question"] as? String == "Co pomaga utrzymać rytm?")
-        #expect(exportedAnswers[0]["related_note_ids"] as? [String] == ["note-1"])
+        try #require(exportedAnswers.count == 2)
+        #expect(exportedAnswers[0]["id"] as? String == "ans-0")
+        #expect(exportedAnswers[0]["deleted_at"] as? String == expectedISO)
+        #expect(exportedAnswers[1]["id"] as? String == "ans-1")
+        #expect(exportedAnswers[1]["book_id"] as? String == "book-1")
+        #expect(exportedAnswers[1]["question"] as? String == "Co pomaga utrzymać rytm?")
+        #expect(exportedAnswers[1]["answer"] as? String == "Odkładam książkę przy ekspresie.")
+        #expect(exportedAnswers[1]["related_note_ids"] as? [String] == ["note-1"])
+        #expect(exportedAnswers[1]["answered_at"] as? String == expectedISO)
+        #expect(exportedAnswers[1]["updated_at"] as? String == expectedISO)
 
         let exportedInsights = try #require(decoded["insights"] as? [[String: Any]])
         #expect(exportedInsights.count == 1)

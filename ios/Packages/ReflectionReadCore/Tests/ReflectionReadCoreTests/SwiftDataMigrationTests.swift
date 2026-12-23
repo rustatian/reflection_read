@@ -516,18 +516,32 @@ struct SwiftDataMigrationTests {
 
         let reflections = try v7Context.fetch(FetchDescriptor<LocalReflection>())
         let migratedReflection = try #require(reflections.first(where: { $0.id == reflectionID }))
+        #expect(migratedReflection.version == 1)
+        #expect(migratedReflection.status == .ready)
         #expect(migratedReflection.whatStayed == "Safety signals build trust.")
+        #expect(migratedReflection.summaryShort == "Short summary.")
+        #expect(migratedReflection.generatedAt == fixedDate)
+        #expect(migratedReflection.stale == false)
+        #expect(migratedReflection.updatedAt == fixedDate)
         #expect(migratedReflection.usesStructuredThemes == false)
+        #expect(migratedReflection.themesData.isEmpty)
         #expect(migratedReflection.themes.isEmpty)
         #expect(migratedReflection.personalConnectionsAnswerID == nil)
+        #expect(migratedReflection.sourceNoteFingerprintsData.isEmpty)
         #expect(migratedReflection.sourceNoteFingerprints.isEmpty)
         #expect(migratedReflection.syncSeq == 50)
         #expect(migratedReflection.recordVersion == 2)
 
         let actions = try v7Context.fetch(FetchDescriptor<LocalReflectionAction>())
-        #expect(actions.first(where: { $0.id == uneditedActionID })?.confirmationState == .needsReview)
-        #expect(actions.first(where: { $0.id == editedActionID })?.confirmationState == .confirmed)
-        #expect(actions.first(where: { $0.id == completedActionID })?.confirmationState == .confirmed)
+        let unedited = try #require(actions.first(where: { $0.id == uneditedActionID }))
+        let edited = try #require(actions.first(where: { $0.id == editedActionID }))
+        let completed = try #require(actions.first(where: { $0.id == completedActionID }))
+        #expect(unedited.confirmationStateRaw == nil)
+        #expect(unedited.confirmationState == .needsReview)
+        #expect(edited.confirmationStateRaw == nil)
+        #expect(edited.confirmationState == .confirmed)
+        #expect(completed.confirmationStateRaw == nil)
+        #expect(completed.confirmationState == .confirmed)
 
         let answerID = "01950000-0000-7000-8000-000000000606"
         v7Context.insert(
@@ -544,8 +558,50 @@ struct SwiftDataMigrationTests {
         try v7Context.save()
 
         let answers = try v7Context.fetch(FetchDescriptor<LocalReflectAnswer>())
-        #expect(answers.count == 1)
-        #expect(answers.first?.id == answerID)
-        #expect(answers.first?.question == "How do you spot hesitation?")
+        try #require(answers.count == 1)
+        let savedAnswer = try #require(answers.first)
+        #expect(savedAnswer.id == answerID)
+        #expect(savedAnswer.userBookID == bookID)
+        #expect(savedAnswer.question == "How do you spot hesitation?")
+        #expect(savedAnswer.answer == "People stay quiet after the first strong opinion.")
+        #expect(savedAnswer.relatedNoteIDs == ["note-1"])
+        #expect(savedAnswer.answeredAt == fixedDate)
+        #expect(savedAnswer.updatedAt == fixedDate)
+    }
+
+    @Test(
+        arguments: [
+            (nil as ActionConfirmationState?, false, false, ActionConfirmationState.needsReview),
+            (nil, true, false, .confirmed),
+            (nil, false, true, .confirmed),
+            (.confirmed, false, false, .confirmed),
+            (.needsReview, true, true, .needsReview),
+        ]
+    )
+    func `Action confirmationState honors explicit raw value before legacy fallback`(
+        explicit: ActionConfirmationState?,
+        isUserEdited: Bool,
+        isCompleted: Bool,
+        expected: ActionConfirmationState
+    ) {
+        let action = LocalReflectionAction(
+            id: "a1",
+            userBookID: "b1",
+            text: "Practice",
+            isCompleted: isCompleted,
+            isUserEdited: isUserEdited,
+            confirmationState: explicit
+        )
+        #expect(action.confirmationState == expected)
+
+        let invalid = LocalReflectionAction(
+            id: "a2",
+            userBookID: "b1",
+            text: "Practice",
+            isCompleted: isCompleted,
+            isUserEdited: isUserEdited
+        )
+        invalid.confirmationStateRaw = "unknown_state"
+        #expect(invalid.confirmationState == ((isUserEdited || isCompleted) ? .confirmed : .needsReview))
     }
 }
