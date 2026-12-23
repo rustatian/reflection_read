@@ -50,19 +50,22 @@ struct DismissedReflectQuestionStoreTests {
     }
 
     @Test
-    func ignoresBlankQuestionOrBookIDAndClipsOversizedQuestion() throws {
+    func ignoresBlankQuestionOrBookIDAndDeduplicatesNear400Scalars() throws {
         let (defaults, suiteName) = try makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = DismissedReflectQuestionStore(userDefaults: defaults)
 
         store.record("   ", for: "book-1")
         store.record("Valid?", for: "  ")
-        #expect(store.questions(for: "book-1").isEmpty)
+        #expect((defaults.persistentDomain(forName: suiteName) ?? [:]).isEmpty)
 
-        let longQuestion = String(repeating: "w", count: ReflectAnswerValidator.maxQuestionScalars + 50)
-        store.record(longQuestion, for: "book-1")
-        let stored = store.questions(for: "book-1")
-        #expect(stored.count == 1)
-        #expect(stored[0].unicodeScalars.count == ReflectAnswerValidator.maxQuestionScalars)
+        let compact = String(repeating: "w", count: 398) + " z"
+        let spaced = "   " + String(repeating: "w", count: 398) + "    Z   "
+        store.record(compact, for: "book-1")
+        store.record(spaced, for: "book-1")
+
+        let deduped = store.questions(for: "book-1")
+        #expect(deduped.count == 1)
+        #expect(deduped[0].unicodeScalars.count == ReflectAnswerValidator.maxQuestionScalars)
     }
 }
