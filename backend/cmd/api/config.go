@@ -47,6 +47,10 @@ type apiConfig struct {
 	ProNoteSummariesLimit          string
 	FreeNoteQuestionsLimit         string
 	ProNoteQuestionsLimit          string
+	FreeReflectQuestionsLimit      string
+	ProReflectQuestionsLimit       string
+	FreeActionOptionsLimit         string
+	ProActionOptionsLimit          string
 	DailyAICostLimitMicros         string
 }
 
@@ -100,6 +104,10 @@ func loadAPIConfig(lookup func(string) string) (*apiConfig, error) {
 		ProNoteSummariesLimit:          strings.TrimSpace(lookup("PRO_NOTE_SUMMARIES_LIMIT")),
 		FreeNoteQuestionsLimit:         strings.TrimSpace(lookup("FREE_NOTE_QUESTIONS_LIMIT")),
 		ProNoteQuestionsLimit:          strings.TrimSpace(lookup("PRO_NOTE_QUESTIONS_LIMIT")),
+		FreeReflectQuestionsLimit:      strings.TrimSpace(lookup("FREE_REFLECT_QUESTIONS_LIMIT")),
+		ProReflectQuestionsLimit:       strings.TrimSpace(lookup("PRO_REFLECT_QUESTIONS_LIMIT")),
+		FreeActionOptionsLimit:         strings.TrimSpace(lookup("FREE_ACTION_OPTIONS_LIMIT")),
+		ProActionOptionsLimit:          strings.TrimSpace(lookup("PRO_ACTION_OPTIONS_LIMIT")),
 		DailyAICostLimitMicros:         strings.TrimSpace(lookup("DAILY_AI_COST_LIMIT_MICROS")),
 	}, nil
 }
@@ -170,6 +178,22 @@ func (c *apiConfig) parseLimits() (apiLimits, error) {
 	if err != nil {
 		return apiLimits{}, err
 	}
+	freeReflectQuestions, err := parseOptionalPositiveInt("FREE_REFLECT_QUESTIONS_LIMIT", c.FreeReflectQuestionsLimit, defaults.FreeReflectQuestions)
+	if err != nil {
+		return apiLimits{}, err
+	}
+	proReflectQuestions, err := parseOptionalPositiveInt("PRO_REFLECT_QUESTIONS_LIMIT", c.ProReflectQuestionsLimit, defaults.ProReflectQuestions)
+	if err != nil {
+		return apiLimits{}, err
+	}
+	freeActionOptions, err := parseOptionalPositiveInt("FREE_ACTION_OPTIONS_LIMIT", c.FreeActionOptionsLimit, defaults.FreeActionOptions)
+	if err != nil {
+		return apiLimits{}, err
+	}
+	proActionOptions, err := parseOptionalPositiveInt("PRO_ACTION_OPTIONS_LIMIT", c.ProActionOptionsLimit, defaults.ProActionOptions)
+	if err != nil {
+		return apiLimits{}, err
+	}
 	dailyMicros, err := parseOptionalPositiveInt64("DAILY_AI_COST_LIMIT_MICROS", c.DailyAICostLimitMicros, db.DefaultDailyAICostLimitMicros)
 	if err != nil {
 		return apiLimits{}, err
@@ -177,16 +201,20 @@ func (c *apiConfig) parseLimits() (apiLimits, error) {
 
 	return apiLimits{
 		quota: auth.QuotaLimits{
-			FreeVoiceMinutes:  freeVoice,
-			ProVoiceMinutes:   proVoice,
-			FreeReflections:   freeReflect,
-			ProReflections:    proReflect,
-			FreeInsights:      freeInsights,
-			ProInsights:       proInsights,
-			FreeNoteSummaries: freeNoteSummaries,
-			ProNoteSummaries:  proNoteSummaries,
-			FreeNoteQuestions: freeNoteQuestions,
-			ProNoteQuestions:  proNoteQuestions,
+			FreeVoiceMinutes:     freeVoice,
+			ProVoiceMinutes:      proVoice,
+			FreeReflections:      freeReflect,
+			ProReflections:       proReflect,
+			FreeInsights:         freeInsights,
+			ProInsights:          proInsights,
+			FreeNoteSummaries:    freeNoteSummaries,
+			ProNoteSummaries:     proNoteSummaries,
+			FreeNoteQuestions:    freeNoteQuestions,
+			ProNoteQuestions:     proNoteQuestions,
+			FreeReflectQuestions: freeReflectQuestions,
+			ProReflectQuestions:  proReflectQuestions,
+			FreeActionOptions:    freeActionOptions,
+			ProActionOptions:     proActionOptions,
 		},
 		dailyAICostLimitMicros: dailyMicros,
 	}, nil

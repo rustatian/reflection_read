@@ -89,6 +89,10 @@ func TestAPIConfigValidate(t *testing.T) {
 				ProNoteSummariesLimit:          "600",
 				FreeNoteQuestionsLimit:         "15",
 				ProNoteQuestionsLimit:          "200",
+				FreeReflectQuestionsLimit:      "15",
+				ProReflectQuestionsLimit:       "200",
+				FreeActionOptionsLimit:         "10",
+				ProActionOptionsLimit:          "100",
 				DailyAICostLimitMicros:         "10000000",
 			},
 			hasPool: true,
@@ -138,6 +142,26 @@ func TestAPIConfigValidate(t *testing.T) {
 			cfg:     apiConfig{ProNoteQuestionsLimit: "many"},
 			wantErr: "PRO_NOTE_QUESTIONS_LIMIT must be a positive integer",
 		},
+		{
+			name:    "rejects zero FREE_REFLECT_QUESTIONS_LIMIT",
+			cfg:     apiConfig{FreeReflectQuestionsLimit: "0"},
+			wantErr: "FREE_REFLECT_QUESTIONS_LIMIT must be a positive integer",
+		},
+		{
+			name:    "rejects non-numeric PRO_REFLECT_QUESTIONS_LIMIT",
+			cfg:     apiConfig{ProReflectQuestionsLimit: "many"},
+			wantErr: "PRO_REFLECT_QUESTIONS_LIMIT must be a positive integer",
+		},
+		{
+			name:    "rejects zero FREE_ACTION_OPTIONS_LIMIT",
+			cfg:     apiConfig{FreeActionOptionsLimit: "0"},
+			wantErr: "FREE_ACTION_OPTIONS_LIMIT must be a positive integer",
+		},
+		{
+			name:    "rejects non-numeric PRO_ACTION_OPTIONS_LIMIT",
+			cfg:     apiConfig{ProActionOptionsLimit: "many"},
+			wantErr: "PRO_ACTION_OPTIONS_LIMIT must be a positive integer",
+		},
 	}
 
 	for _, tc := range tests {
@@ -154,6 +178,18 @@ func TestAPIConfigValidate(t *testing.T) {
 				}
 				if tc.cfg.ProNoteQuestionsLimit == "200" && limits.quota.ProNoteQuestions != 200 {
 					t.Fatalf("ProNoteQuestions = %d, want 200", limits.quota.ProNoteQuestions)
+				}
+				if tc.cfg.FreeReflectQuestionsLimit == "15" && limits.quota.FreeReflectQuestions != 15 {
+					t.Fatalf("FreeReflectQuestions = %d, want 15", limits.quota.FreeReflectQuestions)
+				}
+				if tc.cfg.ProReflectQuestionsLimit == "200" && limits.quota.ProReflectQuestions != 200 {
+					t.Fatalf("ProReflectQuestions = %d, want 200", limits.quota.ProReflectQuestions)
+				}
+				if tc.cfg.FreeActionOptionsLimit == "10" && limits.quota.FreeActionOptions != 10 {
+					t.Fatalf("FreeActionOptions = %d, want 10", limits.quota.FreeActionOptions)
+				}
+				if tc.cfg.ProActionOptionsLimit == "100" && limits.quota.ProActionOptions != 100 {
+					t.Fatalf("ProActionOptions = %d, want 100", limits.quota.ProActionOptions)
 				}
 				return
 			}

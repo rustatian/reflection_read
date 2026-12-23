@@ -25,47 +25,59 @@ const (
 	providerApple  = "apple"
 	providerGoogle = "google"
 
-	freeVoiceMinutesLimit  = 5
-	freeReflectionsLimit   = 2
-	freeInsightsLimit      = 2
-	freeNoteSummariesLimit = 60
-	freeNoteQuestionsLimit = 15
-	proVoiceMinutesLimit   = 120
-	proReflectionsLimit    = 30
-	proInsightsLimit       = 30
-	proNoteSummariesLimit  = 600
-	proNoteQuestionsLimit  = 200
+	freeVoiceMinutesLimit   = 5
+	freeReflectionsLimit    = 2
+	freeInsightsLimit       = 2
+	freeNoteSummariesLimit  = 60
+	freeNoteQuestionsLimit  = 15
+	freeReflectQuestionsLim = 15
+	freeActionOptionsLimit  = 10
+	proVoiceMinutesLimit    = 120
+	proReflectionsLimit     = 30
+	proInsightsLimit        = 30
+	proNoteSummariesLimit   = 600
+	proNoteQuestionsLimit   = 200
+	proReflectQuestionsLim  = 200
+	proActionOptionsLimit   = 100
 
 	pgUniqueViolationCode = "23505"
 )
 
 // QuotaLimits holds configurable monthly AI caps for Free and Pro subscription tiers.
 type QuotaLimits struct {
-	FreeVoiceMinutes  int
-	ProVoiceMinutes   int
-	FreeReflections   int
-	ProReflections    int
-	FreeInsights      int
-	ProInsights       int
-	FreeNoteSummaries int
-	ProNoteSummaries  int
-	FreeNoteQuestions int
-	ProNoteQuestions  int
+	FreeVoiceMinutes     int
+	ProVoiceMinutes      int
+	FreeReflections      int
+	ProReflections       int
+	FreeInsights         int
+	ProInsights          int
+	FreeNoteSummaries    int
+	ProNoteSummaries     int
+	FreeNoteQuestions    int
+	ProNoteQuestions     int
+	FreeReflectQuestions int
+	ProReflectQuestions  int
+	FreeActionOptions    int
+	ProActionOptions     int
 }
 
 // DefaultQuotaLimits returns the default monthly Free and Pro AI feature limits.
 func DefaultQuotaLimits() QuotaLimits {
 	return QuotaLimits{
-		FreeVoiceMinutes:  freeVoiceMinutesLimit,
-		ProVoiceMinutes:   proVoiceMinutesLimit,
-		FreeReflections:   freeReflectionsLimit,
-		ProReflections:    proReflectionsLimit,
-		FreeInsights:      freeInsightsLimit,
-		ProInsights:       proInsightsLimit,
-		FreeNoteSummaries: freeNoteSummariesLimit,
-		ProNoteSummaries:  proNoteSummariesLimit,
-		FreeNoteQuestions: freeNoteQuestionsLimit,
-		ProNoteQuestions:  proNoteQuestionsLimit,
+		FreeVoiceMinutes:     freeVoiceMinutesLimit,
+		ProVoiceMinutes:      proVoiceMinutesLimit,
+		FreeReflections:      freeReflectionsLimit,
+		ProReflections:       proReflectionsLimit,
+		FreeInsights:         freeInsightsLimit,
+		ProInsights:          proInsightsLimit,
+		FreeNoteSummaries:    freeNoteSummariesLimit,
+		ProNoteSummaries:     proNoteSummariesLimit,
+		FreeNoteQuestions:    freeNoteQuestionsLimit,
+		ProNoteQuestions:     proNoteQuestionsLimit,
+		FreeReflectQuestions: freeReflectQuestionsLim,
+		ProReflectQuestions:  proReflectQuestionsLim,
+		FreeActionOptions:    freeActionOptionsLimit,
+		ProActionOptions:     proActionOptionsLimit,
 	}
 }
 
@@ -100,6 +112,18 @@ func (q QuotaLimits) Normalize() QuotaLimits {
 	}
 	if q.ProNoteQuestions <= 0 {
 		q.ProNoteQuestions = proNoteQuestionsLimit
+	}
+	if q.FreeReflectQuestions <= 0 {
+		q.FreeReflectQuestions = freeReflectQuestionsLim
+	}
+	if q.ProReflectQuestions <= 0 {
+		q.ProReflectQuestions = proReflectQuestionsLim
+	}
+	if q.FreeActionOptions <= 0 {
+		q.FreeActionOptions = freeActionOptionsLimit
+	}
+	if q.ProActionOptions <= 0 {
+		q.ProActionOptions = proActionOptionsLimit
 	}
 	return q
 }

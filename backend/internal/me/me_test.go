@@ -154,6 +154,14 @@ func (stubAIProvider) AskBookNotes(context.Context, *ai.AskBookNotesInput) (*ai.
 	return &ai.AskBookNotesResult{Answer: "Grounded answer"}, nil
 }
 
+func (stubAIProvider) GenerateReflectQuestion(context.Context, *ai.ReflectQuestionInput) (*ai.ReflectQuestionResult, error) {
+	return &ai.ReflectQuestionResult{Question: "What stood out to you?"}, nil
+}
+
+func (stubAIProvider) SuggestActionOptions(context.Context, *ai.ActionOptionsInput) (*ai.ActionOptionsResult, error) {
+	return &ai.ActionOptionsResult{Options: []string{"Try one small experiment."}}, nil
+}
+
 func TestMeGetConsentLifecycleAndAIGating(t *testing.T) {
 	pool := openAppPool(t)
 	now := time.Date(2026, 12, 5, 14, 0, 0, 0, time.UTC)
@@ -230,6 +238,12 @@ func TestMeGetConsentLifecycleAndAIGating(t *testing.T) {
 	if !slices.Contains(me.AIProcedures(), reflectionreadv1connect.AiServiceAskBookNotesProcedure) {
 		t.Fatalf("AIProcedures() missing %s", reflectionreadv1connect.AiServiceAskBookNotesProcedure)
 	}
+	if !slices.Contains(me.AIProcedures(), reflectionreadv1connect.AiServiceGenerateReflectQuestionProcedure) {
+		t.Fatalf("AIProcedures() missing %s", reflectionreadv1connect.AiServiceGenerateReflectQuestionProcedure)
+	}
+	if !slices.Contains(me.AIProcedures(), reflectionreadv1connect.AiServiceSuggestActionOptionsProcedure) {
+		t.Fatalf("AIProcedures() missing %s", reflectionreadv1connect.AiServiceSuggestActionOptionsProcedure)
+	}
 
 	// 2. Without AI consent, AiService RPC fails with CodeFailedPrecondition.
 	sReq := connect.NewRequest(&reflectionreadv1.SuggestBookSkillsRequest{Title: "DDIA", Author: "Martin Kleppmann"})
@@ -250,6 +264,22 @@ func TestMeGetConsentLifecycleAndAIGating(t *testing.T) {
 	withAuth(askReq)
 	if _, err := aiCli.AskBookNotes(t.Context(), askReq); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("unconsented AskBookNotes code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
+	}
+	reflectQReq := connect.NewRequest(&reflectionreadv1.GenerateReflectQuestionRequest{
+		BookTitle: "Give and Take",
+		Notes:     []*reflectionreadv1.StatelessBookNote{{Id: "note-1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: "Boundaries protect energy."}},
+	})
+	withAuth(reflectQReq)
+	if _, err := aiCli.GenerateReflectQuestion(t.Context(), reflectQReq); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("unconsented GenerateReflectQuestion code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
+	}
+	actionOptReq := connect.NewRequest(&reflectionreadv1.SuggestActionOptionsRequest{
+		BookTitle: "Give and Take",
+		Notes:     []*reflectionreadv1.StatelessBookNote{{Id: "note-1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: "Boundaries protect energy."}},
+	})
+	withAuth(actionOptReq)
+	if _, err := aiCli.SuggestActionOptions(t.Context(), actionOptReq); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("unconsented SuggestActionOptions code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
 	}
 
 	// 3. RecordAiConsent rejects blank consent_version and succeeds with valid version (idempotent on retry).
@@ -295,6 +325,22 @@ func TestMeGetConsentLifecycleAndAIGating(t *testing.T) {
 	withAuth(sumReq2)
 	if _, err := aiCli.SummarizeNote(t.Context(), sumReq2); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("post-revoke SummarizeNote code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
+	}
+	reflectQReq2 := connect.NewRequest(&reflectionreadv1.GenerateReflectQuestionRequest{
+		BookTitle: "Give and Take",
+		Notes:     []*reflectionreadv1.StatelessBookNote{{Id: "note-1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: "Boundaries protect energy."}},
+	})
+	withAuth(reflectQReq2)
+	if _, err := aiCli.GenerateReflectQuestion(t.Context(), reflectQReq2); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("post-revoke GenerateReflectQuestion code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
+	}
+	actionOptReq2 := connect.NewRequest(&reflectionreadv1.SuggestActionOptionsRequest{
+		BookTitle: "Give and Take",
+		Notes:     []*reflectionreadv1.StatelessBookNote{{Id: "note-1", Kind: reflectionreadv1.NoteKind_NOTE_KIND_TEXT, Content: "Boundaries protect energy."}},
+	})
+	withAuth(actionOptReq2)
+	if _, err := aiCli.SuggestActionOptions(t.Context(), actionOptReq2); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("post-revoke SuggestActionOptions code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
 	}
 
 	var actions []string
