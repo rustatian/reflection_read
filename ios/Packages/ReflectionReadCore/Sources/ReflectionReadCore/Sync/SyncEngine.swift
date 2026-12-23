@@ -958,30 +958,29 @@ public actor SyncEngine {
             : result.themes
         let isStale: Bool
         if resolvedUsesStructuredThemes {
-            let themesReferenceTombstoned = result.themes.contains { theme in
-                theme.sourceNoteIDs.contains { tombstoned.contains($0) }
-            }
-            if sourceNoteFingerprints.isEmpty {
-                isStale = themesReferenceTombstoned
+            let hasTombstonedRef = referencesTombstonedNote(
+                themes: result.themes,
+                fingerprints: sourceNoteFingerprints,
+                tombstonedNoteIDs: tombstoned
+            )
+            if hasTombstonedRef || sourceNoteFingerprints.isEmpty {
+                isStale = hasTombstonedRef
             } else {
                 let activeNotes = try fetchNotes(forBookID: userBookID).filter { $0.deletedAt == nil }
-                var currentFingerprints: [String: String] = [:]
-                var activeNoteIDs: Set<String> = []
+                var hasContentDrift = false
                 for note in activeNotes {
-                    activeNoteIDs.insert(note.id)
                     let trimmed = note.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty {
-                        currentFingerprints[note.id] = ReflectionThemeDiff.noteFingerprint(for: trimmed)
+                    if trimmed.isEmpty {
+                        if sourceNoteFingerprints[note.id] != nil {
+                            hasContentDrift = true
+                            break
+                        }
+                    } else if sourceNoteFingerprints[note.id] != ReflectionThemeDiff.noteFingerprint(for: trimmed) {
+                        hasContentDrift = true
+                        break
                     }
                 }
-                let hasDeletedSource = sourceNoteFingerprints.keys.contains { tombstoned.contains($0) }
-                let hasEmptiedSource = activeNoteIDs.contains { noteID in
-                    sourceNoteFingerprints[noteID] != nil && currentFingerprints[noteID] == nil
-                }
-                let hasEditedOrAddedNote = currentFingerprints.contains { noteID, fingerprint in
-                    sourceNoteFingerprints[noteID] != fingerprint
-                }
-                isStale = themesReferenceTombstoned || hasDeletedSource || hasEmptiedSource || hasEditedOrAddedNote
+                isStale = hasContentDrift
             }
         } else {
             isStale = false

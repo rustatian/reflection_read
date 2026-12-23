@@ -33,16 +33,27 @@ extension SyncEngine {
 
             let pendingKeys = try activePendingEntityKeys(excludingEntryIDs: [])
             var touchedNoteBookIDs: Set<String> = []
+            var missingTombstonedNoteIDs: Set<String> = []
 
             for (record, envelope) in decryptedRecords {
                 if let touchedBookID = try applyDecryptedEnvelope(
                     envelope,
                     record: record,
                     userID: credentials.userID,
-                    pendingEntityKeys: pendingKeys
+                    pendingEntityKeys: pendingKeys,
+                    onMissingNoteTombstone: { missingTombstonedNoteIDs.insert($0) }
                 ) {
                     touchedNoteBookIDs.insert(touchedBookID)
                 }
+            }
+
+            if !missingTombstonedNoteIDs.isEmpty {
+                try pruneReflectionThemesAfterNoteDeletions(
+                    bookID: nil,
+                    deletedNoteIDs: missingTombstonedNoteIDs,
+                    timestamp: page.serverTime,
+                    enqueueSync: false
+                )
             }
 
             for bookID in touchedNoteBookIDs {
@@ -77,7 +88,8 @@ extension SyncEngine {
         _ envelope: EncryptedRecordEnvelope,
         record: EncryptedRecordDTO,
         userID: String,
-        pendingEntityKeys: Set<String>
+        pendingEntityKeys: Set<String>,
+        onMissingNoteTombstone: ((String) -> Void)? = nil
     ) throws(APIError) -> String? {
         guard let entityType = envelope.entityType else {
             Self.logger.notice("Skipping unknown encrypted entity type: \(envelope.entityTypeRaw, privacy: .public)")
@@ -103,7 +115,8 @@ extension SyncEngine {
                 record: record,
                 isTombstone: isTombstone,
                 deletedAt: effectiveDeletedAt,
-                pendingEntityKeys: pendingEntityKeys
+                pendingEntityKeys: pendingEntityKeys,
+                onMissingNoteTombstone: onMissingNoteTombstone
             )
 
         case .quote:
@@ -429,7 +442,8 @@ extension SyncEngine {
         record: EncryptedRecordDTO,
         isTombstone: Bool,
         deletedAt: Date?,
-        pendingEntityKeys: Set<String>
+        pendingEntityKeys: Set<String>,
+        onMissingNoteTombstone: ((String) -> Void)? = nil
     ) throws(APIError) -> String? {
         let existing = try fetchNote(id: record.recordID)
         var tombstonedBookID: String?
@@ -459,7 +473,7 @@ extension SyncEngine {
             let effectiveDeletedAt = deletedAt ?? envelope.updatedAt
             let placeholder = LocalNote(
                 id: record.recordID,
-                userBookID: "",
+                userBookID: LocalNote.tombstonePlaceholderBookID,
                 kind: .unspecified,
                 content: "",
                 createdAt: effectiveDeletedAt,
@@ -469,12 +483,16 @@ extension SyncEngine {
                 recordVersion: Int64(record.version)
             )
             modelContext.insert(placeholder)
-            try pruneReflectionThemesAfterNoteDeletion(
-                bookID: nil,
-                deletedNoteID: record.recordID,
-                timestamp: envelope.updatedAt,
-                enqueueSync: false
-            )
+            if let onMissingNoteTombstone {
+                onMissingNoteTombstone(record.recordID)
+            } else {
+                try pruneReflectionThemesAfterNoteDeletion(
+                    bookID: nil,
+                    deletedNoteID: record.recordID,
+                    timestamp: envelope.updatedAt,
+                    enqueueSync: false
+                )
+            }
         }
         guard case let .apply(existingNote) = decision else {
             return tombstonedBookID
@@ -558,11 +576,13 @@ extension SyncEngine {
         let filteredThemes = filterThemes(rawThemes, tombstonedNoteIDs: tombstoned)
         let fingerprints = payload.sourceNoteFingerprints ?? [:]
         let usesStructuredThemes = payload.usesStructuredThemes ?? false
-        let referencesTombstonedNote =
+        let hasTombstonedRef =
             usesStructuredThemes
-            && (rawThemes.contains { theme in
-                theme.sourceNoteIDs.contains { tombstoned.contains($0) }
-            } || fingerprints.keys.contains { tombstoned.contains($0) })
+            && referencesTombstonedNote(
+                themes: rawThemes,
+                fingerprints: fingerprints,
+                tombstonedNoteIDs: tombstoned
+            )
 
         reflection.userBookID = payload.userBookID
         reflection.version = payload.version
@@ -577,17 +597,30 @@ extension SyncEngine {
         reflection.personalConnectionsAnswerID = payload.personalConnectionsAnswerID
         reflection.sourceNoteFingerprints = fingerprints
         reflection.generatedAt = payload.generatedAt
-        reflection.stale = referencesTombstonedNote
+        reflection.stale = (payload.stale ?? false) || hasTombstonedRef
         reflection.updatedAt = envelope.updatedAt
         reflection.deletedAt = nil
         reflection.recordVersion = max(reflection.recordVersion, Int64(record.version))
         reflection.syncSeq = max(reflection.syncSeq, record.syncSeq)
     }
 
+    func referencesTombstonedNote(
+        themes: [ReflectionTheme],
+        fingerprints: [String: String],
+        tombstonedNoteIDs: Set<String>
+    ) -> Bool {
+        themes.contains { theme in
+            theme.sourceNoteIDs.contains { tombstonedNoteIDs.contains($0) }
+        } || fingerprints.keys.contains { tombstonedNoteIDs.contains($0) }
+    }
+
     func tombstonedNoteIDs(forBookID bookID: String) throws(APIError) -> Set<String> {
         let targetBookID = bookID
+        let placeholderBookID = LocalNote.tombstonePlaceholderBookID
         var descriptor = FetchDescriptor<LocalNote>(
-            predicate: #Predicate { ($0.userBookID == targetBookID || $0.userBookID == "") && $0.deletedAt != nil }
+            predicate: #Predicate {
+                ($0.userBookID == targetBookID || $0.userBookID == placeholderBookID) && $0.deletedAt != nil
+            }
         )
         descriptor.propertiesToFetch = [\.id]
         do {
@@ -600,10 +633,10 @@ extension SyncEngine {
     func filterThemes(
         _ themes: [ReflectionTheme],
         tombstonedNoteIDs: Set<String>,
-        onlyCheckingDeletedNoteID deletedNoteID: String? = nil
+        onlyCheckingDeletedNoteIDs deletedNoteIDs: Set<String>? = nil
     ) -> [ReflectionTheme] {
         themes.filter { theme in
-            if let deletedNoteID, !theme.sourceNoteIDs.contains(deletedNoteID) {
+            if let deletedNoteIDs, !theme.sourceNoteIDs.contains(where: { deletedNoteIDs.contains($0) }) {
                 return true
             }
             guard !theme.sourceNoteIDs.isEmpty else { return true }
@@ -617,6 +650,21 @@ extension SyncEngine {
         timestamp: Date,
         enqueueSync: Bool
     ) throws(APIError) {
+        try pruneReflectionThemesAfterNoteDeletions(
+            bookID: bookID,
+            deletedNoteIDs: [deletedNoteID],
+            timestamp: timestamp,
+            enqueueSync: enqueueSync
+        )
+    }
+
+    func pruneReflectionThemesAfterNoteDeletions(
+        bookID: String?,
+        deletedNoteIDs: Set<String>,
+        timestamp: Date,
+        enqueueSync: Bool
+    ) throws(APIError) {
+        guard !deletedNoteIDs.isEmpty else { return }
         let reflections =
             if let bookID {
                 try fetchReflections(forBookID: bookID)
@@ -629,18 +677,20 @@ extension SyncEngine {
         var tombstonedByBookID: [String: Set<String>] = [:]
         for reflection in activeReflections {
             let existingThemes = reflection.themes
-            let referencesDeletedInThemes = existingThemes.contains { $0.sourceNoteIDs.contains(deletedNoteID) }
-            let referencesDeletedInFingerprints = reflection.sourceNoteFingerprints[deletedNoteID] != nil
-            guard referencesDeletedInThemes || referencesDeletedInFingerprints else { continue }
+            let matchedThemeIDs = Set(existingThemes.flatMap(\.sourceNoteIDs)).intersection(deletedNoteIDs)
+            let referencesDeletedInFingerprints = reflection.sourceNoteFingerprints.keys.contains {
+                deletedNoteIDs.contains($0)
+            }
+            guard !matchedThemeIDs.isEmpty || referencesDeletedInFingerprints else { continue }
 
             reflection.stale = true
-            guard referencesDeletedInThemes else { continue }
+            guard !matchedThemeIDs.isEmpty else { continue }
 
             let tombstoned: Set<String>
             if let cached = tombstonedByBookID[reflection.userBookID] {
                 tombstoned = cached
             } else {
-                let fetched = try tombstonedNoteIDs(forBookID: reflection.userBookID).union([deletedNoteID])
+                let fetched = try tombstonedNoteIDs(forBookID: reflection.userBookID).union(deletedNoteIDs)
                 tombstonedByBookID[reflection.userBookID] = fetched
                 tombstoned = fetched
             }
@@ -648,7 +698,7 @@ extension SyncEngine {
             let keptThemes = filterThemes(
                 existingThemes,
                 tombstonedNoteIDs: tombstoned,
-                onlyCheckingDeletedNoteID: deletedNoteID
+                onlyCheckingDeletedNoteIDs: matchedThemeIDs
             )
             if keptThemes.count != existingThemes.count {
                 reflection.themes = keptThemes

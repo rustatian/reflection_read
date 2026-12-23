@@ -884,6 +884,7 @@ extension SyncEngine {
                             themes: reflection.themes,
                             personalConnectionsAnswerID: reflection.personalConnectionsAnswerID,
                             sourceNoteFingerprints: reflection.sourceNoteFingerprints,
+                            stale: reflection.stale,
                             generatedAt: reflection.generatedAt
                         )
                     )

@@ -363,9 +363,11 @@ public enum LocalDataExportBuilder {
             let skills = try context.fetch(FetchDescriptor<LocalSkill>(sortBy: [SortDescriptor(\.id)]))
             let books = try context.fetch(
                 FetchDescriptor<LocalBook>(sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]))
+            // Exclude orphan remote tombstone placeholders while keeping deleted user notes.
+            let placeholderBookID = LocalNote.tombstonePlaceholderBookID
             let notes = try context.fetch(
                 FetchDescriptor<LocalNote>(
-                    predicate: #Predicate { $0.userBookID != "" },
+                    predicate: #Predicate { $0.userBookID != placeholderBookID },
                     sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]
                 ))
             let quotes = try context.fetch(

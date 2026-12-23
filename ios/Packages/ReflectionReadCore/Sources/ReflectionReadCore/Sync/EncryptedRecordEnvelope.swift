@@ -282,6 +282,7 @@ public struct ReflectionRecordPayload: Codable, Sendable, Equatable {
     public let themes: [ReflectionTheme]?
     public let personalConnectionsAnswerID: String?
     public let sourceNoteFingerprints: [String: String]?
+    public let stale: Bool?
     public let generatedAt: Date?
 
     enum CodingKeys: String, CodingKey {
@@ -298,6 +299,7 @@ public struct ReflectionRecordPayload: Codable, Sendable, Equatable {
         case themes
         case personalConnectionsAnswerID = "personal_connections_answer_id"
         case sourceNoteFingerprints = "source_note_fingerprints"
+        case stale
         case generatedAt = "generated_at"
     }
 
@@ -315,6 +317,7 @@ public struct ReflectionRecordPayload: Codable, Sendable, Equatable {
         themes: [ReflectionTheme]? = nil,
         personalConnectionsAnswerID: String? = nil,
         sourceNoteFingerprints: [String: String]? = nil,
+        stale: Bool? = nil,
         generatedAt: Date? = nil
     ) {
         self.id = id
@@ -330,6 +333,7 @@ public struct ReflectionRecordPayload: Codable, Sendable, Equatable {
         self.themes = themes
         self.personalConnectionsAnswerID = personalConnectionsAnswerID
         self.sourceNoteFingerprints = sourceNoteFingerprints
+        self.stale = stale
         self.generatedAt = generatedAt
     }
 }
