@@ -283,6 +283,10 @@ func seedTenantFixture(t *testing.T, pool *pgxpool.Pool, label string) tenantFix
 				args: []any{uuid.NewV7().String(), f.userID.String(), "ledger-" + f.userID.String()},
 			},
 			{
+				sql:  "INSERT INTO usage_reservations (id, user_id, operation, expires_at) VALUES ($1, $2, 'reflect', $3)",
+				args: []any{uuid.NewV7().String(), f.userID.String(), time.Now().Add(time.Minute)},
+			},
+			{
 				sql:  "INSERT INTO user_consent_events (id, user_id, consent_type, action, consent_version) VALUES ($1, $2, 'ai_processing', 'granted', '2026-12-v1')",
 				args: []any{uuid.NewV7().String(), f.userID.String()},
 			},
@@ -340,6 +344,16 @@ func TestRowLevelSecurityIsolation(t *testing.T) {
 			unfilteredDelete:   "DELETE FROM user_consent_events",
 			checkTenantBIntact: "SELECT consent_version FROM user_consent_events",
 			wantBValue:         "2026-12-v1",
+		},
+		{
+			name:               "usage_reservations",
+			table:              "usage_reservations",
+			crossInsertSQL:     "INSERT INTO usage_reservations (id, user_id, operation, expires_at) VALUES ($1, $2, 'reflect', now())",
+			crossInsertArgs:    []any{uuid.NewV7().String(), tenantB.userID.String()},
+			unfilteredUpdate:   "UPDATE usage_reservations SET operation = 'insight'",
+			unfilteredDelete:   "DELETE FROM usage_reservations",
+			checkTenantBIntact: "SELECT operation FROM usage_reservations",
+			wantBValue:         "reflect",
 		},
 		{
 			name:               "usage_ledger",
@@ -626,6 +640,7 @@ func TestSyncSequenceAndSchemaConstraints(t *testing.T) {
 				"entitlements",
 				"iap_events",
 				"usage_ledger",
+				"usage_reservations",
 				"user_consent_events",
 			} {
 				var n int

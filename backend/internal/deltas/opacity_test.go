@@ -767,7 +767,7 @@ func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 		})
 	}
 
-	// Retry DeleteMe with all dependencies healthy and verify complete purge across GCS and all 10 tenant tables.
+	// Retry DeleteMe with all dependencies healthy and verify complete purge across GCS and all 11 tenant tables.
 	delFinalReq := connect.NewRequest(&reflectionreadv1.DeleteMeRequest{})
 	withAuth(delFinalReq)
 	if _, err := meCli.DeleteMe(t.Context(), delFinalReq); err != nil {
@@ -795,6 +795,7 @@ func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 		"entitlements",
 		"iap_events",
 		"usage_ledger",
+		"usage_reservations",
 		"user_consent_events",
 	}
 	if err := db.WithTenantSnapshotTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
@@ -809,7 +810,7 @@ func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("verify all 10 tenant tables wiped: %v", err)
+		t.Fatalf("verify all 11 tenant tables wiped: %v", err)
 	}
 }
 

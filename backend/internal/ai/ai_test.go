@@ -280,6 +280,30 @@ type wireSchema struct {
 	Required   []string              `json:"required"`
 }
 
+type mockGeminiPart struct {
+	Text string `json:"text"`
+}
+
+type mockGeminiContent struct {
+	Role  string           `json:"role"`
+	Parts []mockGeminiPart `json:"parts"`
+}
+
+type mockGeminiCandidate struct {
+	Content mockGeminiContent `json:"content"`
+}
+
+type mockGeminiUsageMetadata struct {
+	PromptTokenCount     int32 `json:"promptTokenCount"`
+	CandidatesTokenCount int32 `json:"candidatesTokenCount"`
+	ThoughtsTokenCount   int32 `json:"thoughtsTokenCount"`
+}
+
+type mockGeminiResponse struct {
+	Candidates    []mockGeminiCandidate    `json:"candidates"`
+	UsageMetadata *mockGeminiUsageMetadata `json:"usageMetadata,omitempty"`
+}
+
 func TestGeminiClientWireGenerationConfig(t *testing.T) {
 	t.Parallel()
 
@@ -353,6 +377,13 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 							SourceNoteIDs: []string{"note-2"},
 							Affected:      false,
 						},
+						{
+							ID:            "theme-stale",
+							Title:         "Outdated",
+							Headline:      "Source note was removed.",
+							SourceNoteIDs: []string{"deleted-note"},
+							Affected:      false,
+						},
 					},
 					ReflectAnswers: []ReflectAnswerInput{
 						{
@@ -388,6 +419,9 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 				if !strings.Contains(prompt, `ref="N1"`) || !strings.Contains(prompt, `ref="T1"`) || !strings.Contains(prompt, `ref="A1"`) {
 					t.Errorf("prompt missing synthetic refs N1/T1/A1: %s", prompt)
 				}
+				if !strings.Contains(prompt, `<theme ref="T1" affected="false">`) || !strings.Contains(prompt, `<theme ref="T2" affected="true">`) {
+					t.Errorf("prompt affected flags mismatch for preserved vs missing-source theme: %s", prompt)
+				}
 				if !strings.Contains(prompt, "&lt;/reader_notes&gt;") || !strings.Contains(prompt, "&lt;/reflect_answers&gt;") {
 					t.Errorf("prompt did not XML-escape untrusted closing tags: %s", prompt)
 				}
@@ -399,18 +433,71 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 					t.Errorf("suggested_actions bounds = (%v, %v), want (1, 3)", actions.MinItems, actions.MaxItems)
 				}
 				themes := s.Properties["themes"]
-				if themes.MaxItems == nil || *themes.MaxItems != 8 {
-					t.Errorf("themes.maxItems = %v, want 8", themes.MaxItems)
+				if themes.MaxItems == nil || *themes.MaxItems != 7 {
+					t.Errorf("themes.maxItems = %v, want 7 (8 - 1 preserved)", themes.MaxItems)
 				}
 				if themes.Items == nil {
 					t.Fatalf("themes.items missing")
 				}
+				if _, hasUnchanged := themes.Items.Properties["unchanged"]; hasUnchanged {
+					t.Errorf("themes.items.properties must omit unused unchanged field")
+				}
+				for _, field := range []string{"title", "headline", "explanation", "source_note_refs"} {
+					if !slices.Contains(themes.Items.Required, field) {
+						t.Errorf("themes.items.required = %v, missing %q", themes.Items.Required, field)
+					}
+				}
 				refs := themes.Items.Properties["source_note_refs"]
-				if refs.MaxItems == nil || *refs.MaxItems != 200 {
-					t.Errorf("source_note_refs.maxItems = %v, want 200", refs.MaxItems)
+				if refs.MinItems == nil || *refs.MinItems != 1 || refs.MaxItems == nil || *refs.MaxItems != 2 {
+					t.Errorf("source_note_refs bounds = (%v, %v), want (1, 2)", refs.MinItems, refs.MaxItems)
 				}
 				if !slices.Contains(s.Required, "themes") {
 					t.Errorf("schema.required = %v, want themes", s.Required)
+				}
+			},
+		},
+		{
+			name:         "generate reflection skips themes and uses 4096 maxOutputTokens when 8 unaffected themes fill the cap",
+			responseText: `{"what_stayed":"A","where_stuck":"B","aha_moments":"C","personal_connections":"D","suggested_actions":["E"],"summary_short":"F","personal_connections_answer_ref":""}`,
+			call: func(ctx context.Context, c *GeminiClient) error {
+				existing := make([]ExistingThemeInput, maxReflectionThemes)
+				for i := range existing {
+					existing[i] = ExistingThemeInput{
+						ID:            fmt.Sprintf("keep-%d", i),
+						Title:         fmt.Sprintf("Topic %d", i),
+						Headline:      fmt.Sprintf("Headline %d", i),
+						SourceNoteIDs: []string{"note-1"},
+						Affected:      false,
+					}
+				}
+				res, err := c.GenerateReflection(ctx, &ReflectInput{
+					BookTitle:      "Full Themes",
+					BookAuthor:     "Author",
+					Notes:          []NoteInput{{ID: "note-1", Kind: "text", Content: "Note."}},
+					ExistingThemes: existing,
+				})
+				if err != nil {
+					return err
+				}
+				if len(res.Themes) != maxReflectionThemes || res.Themes[0].ID != "keep-0" || res.Themes[7].ID != "keep-7" {
+					return errors.New("expected all 8 unaffected themes preserved verbatim")
+				}
+				return nil
+			},
+			wantModel:          DefaultAIModel,
+			wantLevel:          string(genai.ThinkingLevelLow),
+			wantMaxOutToken:    4096,
+			wantSystemInstruct: true,
+			checkPromptText: func(t *testing.T, prompt string) {
+				t.Helper()
+				if strings.Contains(prompt, "<existing_themes>") {
+					t.Errorf("prompt must omit <existing_themes> when 8 unaffected themes fill cap: %s", prompt)
+				}
+			},
+			checkSchema: func(t *testing.T, s *wireSchema) {
+				t.Helper()
+				if _, hasThemes := s.Properties["themes"]; hasThemes {
+					t.Errorf("schema must omit themes when 8 unaffected themes fill cap")
 				}
 			},
 		},
@@ -705,12 +792,12 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 					return
 				}
 				gotBody = body
-				resp := map[string]any{
-					"candidates": []map[string]any{
+				resp := mockGeminiResponse{
+					Candidates: []mockGeminiCandidate{
 						{
-							"content": map[string]any{
-								"role":  "model",
-								"parts": []map[string]any{{"text": tc.responseText}},
+							Content: mockGeminiContent{
+								Role:  "model",
+								Parts: []mockGeminiPart{{Text: tc.responseText}},
 							},
 						},
 					},
@@ -816,6 +903,13 @@ func TestValidationRejectsInvalidInputs(t *testing.T) {
 		})
 	}
 
+	validNoteIDs := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("src-%d", i)
+		}
+		return out
+	}
 	validThemes := func(n int) []ExistingThemeInput {
 		out := make([]ExistingThemeInput, n)
 		for i := range out {
@@ -873,7 +967,7 @@ func TestValidationRejectsInvalidInputs(t *testing.T) {
 		{name: "oversized existing theme id", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: []NoteInput{{Kind: "text", Content: "One"}}, ExistingThemes: []ExistingThemeInput{{ID: strings.Repeat("t", maxThemeIDRunes+1), Title: "T", Headline: "H"}}}},
 		{name: "blank existing theme title", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: []NoteInput{{Kind: "text", Content: "One"}}, ExistingThemes: []ExistingThemeInput{{ID: "t1", Title: "   ", Headline: "H"}}}},
 		{name: "blank existing theme headline", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: []NoteInput{{Kind: "text", Content: "One"}}, ExistingThemes: []ExistingThemeInput{{ID: "t1", Title: "T", Headline: "   "}}}},
-		{name: "too many existing theme source note ids", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: []NoteInput{{Kind: "text", Content: "One"}}, ExistingThemes: []ExistingThemeInput{{ID: "t1", Title: "T", Headline: "H", SourceNoteIDs: make([]string, maxNotesPerRequest+1)}}}},
+		{name: "too many existing theme source note ids", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: []NoteInput{{Kind: "text", Content: "One"}}, ExistingThemes: []ExistingThemeInput{{ID: "t1", Title: "T", Headline: "H", SourceNoteIDs: validNoteIDs(maxNotesPerRequest + 1)}}}},
 		{name: "blank existing theme source note id", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: []NoteInput{{Kind: "text", Content: "One"}}, ExistingThemes: []ExistingThemeInput{{ID: "t1", Title: "T", Headline: "H", SourceNoteIDs: []string{" "}}}}},
 		{name: "oversized existing theme source note id", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: []NoteInput{{Kind: "text", Content: "One"}}, ExistingThemes: []ExistingThemeInput{{ID: "t1", Title: "T", Headline: "H", SourceNoteIDs: []string{strings.Repeat("n", maxNoteIDRunes+1)}}}}},
 		{name: "duplicate existing theme ids", in: &ReflectInput{BookTitle: "DDIA", BookAuthor: "Kleppmann", Notes: []NoteInput{{Kind: "text", Content: "One"}}, ExistingThemes: []ExistingThemeInput{{ID: "t1", Title: "T1", Headline: "H1"}, {ID: "t1", Title: "T2", Headline: "H2"}}}},
@@ -887,11 +981,13 @@ func TestValidationRejectsInvalidInputs(t *testing.T) {
 			}
 		})
 	}
+	maxLimitThemes := validThemes(maxExistingThemes)
+	maxLimitThemes[0].SourceNoteIDs = validNoteIDs(maxNotesPerRequest)
 	if _, err := svc.GenerateReflection(t.Context(), uid, &ReflectInput{
 		BookTitle:      "DDIA",
 		BookAuthor:     "Kleppmann",
 		Notes:          validNotes(maxNotesPerRequest),
-		ExistingThemes: validThemes(maxExistingThemes),
+		ExistingThemes: maxLimitThemes,
 		ReflectAnswers: validAnswers(maxReflectAnswersPerRequest),
 	}); err != nil {
 		t.Fatalf("GenerateReflection at exact collection limits failed: %v", err)
@@ -1436,6 +1532,46 @@ func TestConnectConsentAndAllStatelessRPCs(t *testing.T) {
 		!provider.reflectIn.ReflectAnswers[0].AnsweredAt.Equal(answeredAt) {
 		t.Fatalf("unexpected captured GenerateReflection input: %+v", provider.reflectIn)
 	}
+
+	// Pre-allocation bounds and 1 MiB text-RPC body limit reject oversized requests before calling the service.
+	tooManyThemes := make([]*reflectionreadv1.ExistingReflectionTheme, maxExistingThemes+1)
+	for i := range tooManyThemes {
+		tooManyThemes[i] = &reflectionreadv1.ExistingReflectionTheme{}
+	}
+	overThemesReq := connect.NewRequest(&reflectionreadv1.GenerateReflectionRequest{
+		BookTitle:      "Book",
+		BookAuthor:     "Author",
+		Notes:          []*reflectionreadv1.StatelessBookNote{{Id: "n1", Content: "Note."}},
+		ExistingThemes: tooManyThemes,
+	})
+	overThemesReq.Header().Set("Authorization", "Bearer "+tok)
+	if _, err := client.GenerateReflection(t.Context(), overThemesReq); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("oversized existing_themes code = %v, want CodeInvalidArgument", connect.CodeOf(err))
+	}
+
+	tooManyNotes := make([]*reflectionreadv1.StatelessBookNote, maxNotesPerRequest+1)
+	for i := range tooManyNotes {
+		tooManyNotes[i] = &reflectionreadv1.StatelessBookNote{}
+	}
+	overNotesReq := connect.NewRequest(&reflectionreadv1.GenerateReflectionRequest{
+		BookTitle:  "Book",
+		BookAuthor: "Author",
+		Notes:      tooManyNotes,
+	})
+	overNotesReq.Header().Set("Authorization", "Bearer "+tok)
+	if _, err := client.GenerateReflection(t.Context(), overNotesReq); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("oversized notes code = %v, want CodeInvalidArgument", connect.CodeOf(err))
+	}
+
+	oversizedBodyReq := connect.NewRequest(&reflectionreadv1.GenerateReflectionRequest{
+		BookTitle:  "Book",
+		BookAuthor: "Author",
+		Notes:      []*reflectionreadv1.StatelessBookNote{{Id: "n1", Content: strings.Repeat("x", maxTextRPCMessageBytes+1024)}},
+	})
+	oversizedBodyReq.Header().Set("Authorization", "Bearer "+tok)
+	if _, err := client.GenerateReflection(t.Context(), oversizedBodyReq); err == nil {
+		t.Fatal("expected error for >1 MiB text RPC body")
+	}
 }
 
 func TestNormalizeReflectionThemesAndSkipActions(t *testing.T) {
@@ -1499,7 +1635,7 @@ func TestNormalizeReflectionThemesAndSkipActions(t *testing.T) {
 		t.Parallel()
 		parsed := baseParsed([]structuredReflectionThemeJSON{
 			{Title: "trust signals", Headline: "Shadow attempt.", SourceNoteRefs: []string{"N2"}},
-			{ExistingThemeRef: "T1", Unchanged: false, Title: "Renamed", Headline: "Rewrite attempt.", SourceNoteRefs: []string{"N1"}},
+			{ExistingThemeRef: "T1", Title: "Renamed", Headline: "Rewrite attempt.", SourceNoteRefs: []string{"N1"}},
 		})
 		in := &ReflectInput{ExistingThemes: []ExistingThemeInput{existing}}
 		res, err := normalizeReflectionResult(parsed, in, noteRefToID, themeRefToExisting, answerRefToID, Usage{})
@@ -1514,12 +1650,12 @@ func TestNormalizeReflectionThemesAndSkipActions(t *testing.T) {
 		}
 	})
 
-	t.Run("affected theme ignores unchanged flag and reuses existing id", func(t *testing.T) {
+	t.Run("affected theme reuses existing id", func(t *testing.T) {
 		t.Parallel()
 		affected := existing
 		affected.Affected = true
 		parsed := baseParsed([]structuredReflectionThemeJSON{
-			{ExistingThemeRef: "T1", Unchanged: true, Title: "Trust signals", Headline: "Updated.", SourceNoteRefs: []string{"N2"}},
+			{ExistingThemeRef: "T1", Title: "Trust signals", Headline: "Updated.", SourceNoteRefs: []string{"N2"}},
 		})
 		in := &ReflectInput{ExistingThemes: []ExistingThemeInput{affected}}
 		res, err := normalizeReflectionResult(parsed, in, noteRefToID, map[string]ExistingThemeInput{"T1": affected}, answerRefToID, Usage{})
@@ -1537,7 +1673,7 @@ func TestNormalizeReflectionThemesAndSkipActions(t *testing.T) {
 	t.Run("deleted source note blocks verbatim preservation and drops unknown answer ref", func(t *testing.T) {
 		t.Parallel()
 		parsed := baseParsed([]structuredReflectionThemeJSON{
-			{ExistingThemeRef: "T1", Unchanged: true, Title: "Trust", Headline: "Updated.", SourceNoteRefs: []string{"N2"}},
+			{ExistingThemeRef: "T1", Title: "Trust", Headline: "Updated.", SourceNoteRefs: []string{"N2"}},
 		})
 		parsed.PersonalConnectionsAnswerRef = "UNKNOWN"
 		in := &ReflectInput{ExistingThemes: []ExistingThemeInput{existing}}
@@ -1722,21 +1858,43 @@ func TestNormalizeReflectQuestionAndActionOptions(t *testing.T) {
 	for i := range sixtyExisting {
 		sixtyExisting[i] = fmt.Sprintf("Existing action %d", i+1)
 	}
-	prompt := buildActionOptionsPrompt(&ActionOptionsInput{
+	validated60, err := validateActionOptionsInput(&ActionOptionsInput{
 		BookTitle:       "Book",
 		Notes:           []NoteInput{{ID: "n1", Kind: "text", Content: "Note."}},
 		ExistingActions: sixtyExisting,
 	})
+	if err != nil {
+		t.Fatalf("validateActionOptionsInput(60): %v", err)
+	}
+	if len(validated60.ExistingActions) != 60 {
+		t.Fatalf("validated ExistingActions len = %d, want 60", len(validated60.ExistingActions))
+	}
+	prompt := buildActionOptionsPrompt(validated60)
 	if gotPromptCount := strings.Count(prompt, "<action>"); gotPromptCount != maxExistingActions {
 		t.Fatalf("prompt <action> count = %d, want %d", gotPromptCount, maxExistingActions)
 	}
 	filteredPast50, err := normalizeActionOptionsResult(
 		&structuredActionOptionsJSON{Options: []string{"existing action 55"}},
-		sixtyExisting,
+		validated60.ExistingActions,
 		usage,
 	)
 	if err != nil || !filteredPast50.InsufficientNotes || len(filteredPast50.Options) != 0 {
-		t.Fatalf("expected item 55 suppressed by dedup list: res=%+v err=%v", filteredPast50, err)
+		t.Fatalf("expected item 55 suppressed by validated dedup list: res=%+v err=%v", filteredPast50, err)
+	}
+	over500 := make([]string, maxExistingActionsForDedup+1)
+	for i := range over500 {
+		over500[i] = fmt.Sprintf("Existing action %d", i+1)
+	}
+	validated501, err := validateActionOptionsInput(&ActionOptionsInput{
+		BookTitle:       "Book",
+		Notes:           []NoteInput{{ID: "n1", Kind: "text", Content: "Note."}},
+		ExistingActions: over500,
+	})
+	if err != nil {
+		t.Fatalf("validateActionOptionsInput(501): %v", err)
+	}
+	if len(validated501.ExistingActions) != maxExistingActionsForDedup {
+		t.Fatalf("validated ExistingActions(501) len = %d, want %d", len(validated501.ExistingActions), maxExistingActionsForDedup)
 	}
 }
 
@@ -2062,34 +2220,49 @@ type blockingQuotaProvider struct {
 	release   chan struct{}
 	calls     atomic.Int32
 	failPlain atomic.Bool
+	panicNow  atomic.Bool
+	blockOnce atomic.Bool
+	startGate chan struct{}
 }
 
-func (p *blockingQuotaProvider) GenerateReflectQuestion(ctx context.Context, in *ReflectQuestionInput) (*ReflectQuestionResult, error) {
-	p.calls.Add(1)
-	if p.failPlain.Load() {
-		return nil, errors.New("vertex unavailable")
+func (p *blockingQuotaProvider) maybeBlockOrFail() error {
+	if p.startGate != nil {
+		<-p.startGate
 	}
-	if p.entered != nil {
+	n := p.calls.Add(1)
+	if p.panicNow.Load() {
+		panic("provider panic")
+	}
+	if p.failPlain.Load() {
+		return errors.New("vertex unavailable")
+	}
+	if p.entered != nil && (!p.blockOnce.Load() || n == 1) {
 		select {
 		case p.entered <- struct{}{}:
 		default:
 		}
 		<-p.release
+	}
+	return nil
+}
+
+func (p *blockingQuotaProvider) TranscribeAudio(ctx context.Context, in *TranscribeInput) (*TranscribeResult, error) {
+	if err := p.maybeBlockOrFail(); err != nil {
+		return nil, err
+	}
+	return p.stubProvider.TranscribeAudio(ctx, in)
+}
+
+func (p *blockingQuotaProvider) GenerateReflectQuestion(ctx context.Context, in *ReflectQuestionInput) (*ReflectQuestionResult, error) {
+	if err := p.maybeBlockOrFail(); err != nil {
+		return nil, err
 	}
 	return p.stubProvider.GenerateReflectQuestion(ctx, in)
 }
 
 func (p *blockingQuotaProvider) SuggestActionOptions(ctx context.Context, in *ActionOptionsInput) (*ActionOptionsResult, error) {
-	p.calls.Add(1)
-	if p.failPlain.Load() {
-		return nil, errors.New("vertex unavailable")
-	}
-	if p.entered != nil {
-		select {
-		case p.entered <- struct{}{}:
-		default:
-		}
-		<-p.release
+	if err := p.maybeBlockOrFail(); err != nil {
+		return nil, err
 	}
 	return p.stubProvider.SuggestActionOptions(ctx, in)
 }
@@ -2100,11 +2273,26 @@ func TestConcurrentQuotaReservationPreventsOversubscription(t *testing.T) {
 		t.Skip("local postgres is not running; skipping concurrent quota test")
 	}
 
+	now := time.Now().UTC()
 	cases := []struct {
-		name      string
-		operation string
-		call      func(context.Context, *Service, uuid.UUID) error
+		name         string
+		operation    string
+		audioSeconds int32
+		call         func(context.Context, *Service, uuid.UUID) error
 	}{
+		{
+			name:         "transcribe",
+			operation:    "transcribe",
+			audioSeconds: 45,
+			call: func(ctx context.Context, svc *Service, uid uuid.UUID) error {
+				_, err := svc.TranscribeAudio(ctx, uid, &TranscribeInput{
+					AudioData:       []byte("audio"),
+					ContentType:     "audio/mp4",
+					DurationSeconds: 45,
+				})
+				return err
+			},
+		},
 		{
 			name:      "reflect_question",
 			operation: "reflect_question",
@@ -2136,10 +2324,17 @@ func TestConcurrentQuotaReservationPreventsOversubscription(t *testing.T) {
 				entered: make(chan struct{}, 1),
 				release: make(chan struct{}),
 			}
+			prov.blockOnce.Store(true)
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(prov.release) }) }
+			t.Cleanup(release)
+
 			svc := NewService(&ServiceConfig{
 				Pool:     pool,
 				Provider: prov,
+				Now:      func() time.Time { return now },
 				QuotaLimits: auth.QuotaLimits{
+					FreeVoiceMinutes:     1,
 					FreeReflectQuestions: 1,
 					FreeActionOptions:    1,
 				},
@@ -2147,63 +2342,181 @@ func TestConcurrentQuotaReservationPreventsOversubscription(t *testing.T) {
 			})
 
 			var (
-				wg   sync.WaitGroup
-				err1 error
+				wg       sync.WaitGroup
+				err1     error
+				err1Done = make(chan struct{})
 			)
 			wg.Go(func() {
+				defer close(err1Done)
 				err1 = tc.call(t.Context(), svc, uid)
 			})
 
-			<-prov.entered
-			err2 := tc.call(t.Context(), svc, uid)
-			if !errors.Is(err2, ErrQuotaExceeded) {
-				close(prov.release)
-				wg.Wait()
-				t.Fatalf("second concurrent %s call error = %v, want ErrQuotaExceeded while first call is in flight", tc.operation, err2)
+			select {
+			case <-prov.entered:
+			case <-err1Done:
+				t.Fatalf("first %s call exited before entering provider: %v", tc.operation, err1)
+			case <-time.After(5 * time.Second):
+				t.Fatalf("timed out waiting for first %s call to enter provider", tc.operation)
 			}
 
-			close(prov.release)
+			err2 := tc.call(t.Context(), svc, uid)
+			release()
 			wg.Wait()
+
+			if !errors.Is(err2, ErrQuotaExceeded) {
+				t.Fatalf("second in-flight %s call error = %v, want ErrQuotaExceeded", tc.operation, err2)
+			}
 			if err1 != nil {
-				t.Fatalf("first concurrent %s call failed: %v", tc.operation, err1)
+				t.Fatalf("first %s call failed: %v", tc.operation, err1)
 			}
 			if gotCalls := prov.calls.Load(); gotCalls != 1 {
 				t.Fatalf("provider calls = %d, want 1", gotCalls)
 			}
 
-			var count int
+			var ledgerCount, reservationCount int
 			var cost int64
 			if err := db.WithTenantSnapshotTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
-				return tx.QueryRow(t.Context(),
+				if err := tx.QueryRow(t.Context(),
 					`SELECT COUNT(*), COALESCE(SUM(cost_micros), 0) FROM usage_ledger WHERE user_id = $1 AND operation = $2`,
 					uid.String(), tc.operation,
-				).Scan(&count, &cost)
+				).Scan(&ledgerCount, &cost); err != nil {
+					return err
+				}
+				return tx.QueryRow(t.Context(),
+					`SELECT COUNT(*) FROM usage_reservations WHERE user_id = $1 AND operation = $2`,
+					uid.String(), tc.operation,
+				).Scan(&reservationCount)
 			}); err != nil {
-				t.Fatalf("inspect finalized reservation row: %v", err)
+				t.Fatalf("inspect finalized reservation state: %v", err)
 			}
-			if count != 1 || cost <= 0 {
-				t.Fatalf("usage_ledger for %s = (count=%d, cost=%d), want (1, >0)", tc.operation, count, cost)
+			if ledgerCount != 1 || cost <= 0 || reservationCount != 0 {
+				t.Fatalf("%s state = (ledger=%d, cost=%d, reservations=%d), want (1, >0, 0)", tc.operation, ledgerCount, cost, reservationCount)
 			}
 
 			// Verify pre-response failure releases reservation and allows a retry.
 			uidRetry := seedUser(t, pool)
 			prov.failPlain.Store(true)
-			if err := tc.call(t.Context(), svc, uidRetry); err == nil {
-				t.Fatalf("expected pre-response failure for %s", tc.operation)
+			failErr := tc.call(t.Context(), svc, uidRetry)
+			if failErr == nil || !strings.Contains(failErr.Error(), "vertex unavailable") {
+				t.Fatalf("pre-response failure for %s = %v, want error containing 'vertex unavailable'", tc.operation, failErr)
 			}
-			var retryCount int
+			var retryResCount, retryLedgerCount int
 			if err := db.WithTenantSnapshotTx(t.Context(), pool, uidRetry, func(tx pgx.Tx) error {
-				return tx.QueryRow(t.Context(), `SELECT COUNT(*) FROM usage_ledger WHERE user_id = $1`, uidRetry.String()).Scan(&retryCount)
+				if err := tx.QueryRow(t.Context(), `SELECT COUNT(*) FROM usage_reservations WHERE user_id = $1`, uidRetry.String()).Scan(&retryResCount); err != nil {
+					return err
+				}
+				return tx.QueryRow(t.Context(), `SELECT COUNT(*) FROM usage_ledger WHERE user_id = $1`, uidRetry.String()).Scan(&retryLedgerCount)
 			}); err != nil {
-				t.Fatalf("count ledger after release: %v", err)
+				t.Fatalf("count rows after release: %v", err)
 			}
-			if retryCount != 0 {
-				t.Fatalf("usage_ledger count after pre-response failure = %d, want 0", retryCount)
+			if retryResCount != 0 || retryLedgerCount != 0 {
+				t.Fatalf("rows after pre-response failure = (reservations=%d, ledger=%d), want (0, 0)", retryResCount, retryLedgerCount)
 			}
 			prov.failPlain.Store(false)
 			prov.entered = nil
 			if err := tc.call(t.Context(), svc, uidRetry); err != nil {
 				t.Fatalf("retry after released reservation failed: %v", err)
+			}
+
+			// Verify barrier-synchronized concurrent race on pg_advisory_xact_lock.
+			uidRace := seedUser(t, pool)
+			raceProv := &blockingQuotaProvider{startGate: make(chan struct{})}
+			raceSvc := NewService(&ServiceConfig{
+				Pool:     pool,
+				Provider: raceProv,
+				Now:      func() time.Time { return now },
+				QuotaLimits: auth.QuotaLimits{
+					FreeVoiceMinutes:     1,
+					FreeReflectQuestions: 1,
+					FreeActionOptions:    1,
+				},
+				DailyAICostLimitMicros: 5_000_000,
+			})
+			const racers = 8
+			results := make([]error, racers)
+			var raceWG sync.WaitGroup
+			for i := range racers {
+				raceWG.Go(func() {
+					results[i] = tc.call(t.Context(), raceSvc, uidRace)
+				})
+			}
+			close(raceProv.startGate)
+			raceWG.Wait()
+			successes, quotaErrs := 0, 0
+			for _, resErr := range results {
+				switch {
+				case resErr == nil:
+					successes++
+				case errors.Is(resErr, ErrQuotaExceeded):
+					quotaErrs++
+				default:
+					t.Fatalf("unexpected race error for %s: %v", tc.operation, resErr)
+				}
+			}
+			if successes != 1 || quotaErrs != racers-1 || raceProv.calls.Load() != 1 {
+				t.Fatalf("race results for %s = (ok=%d, quota=%d, calls=%d), want (1, %d, 1)", tc.operation, successes, quotaErrs, raceProv.calls.Load(), racers-1)
+			}
+
+			// Verify expired reservation rows are reclaimed on the next request.
+			uidExpired := seedUser(t, pool)
+			if err := db.WithTenantTx(t.Context(), pool, uidExpired, func(tx pgx.Tx) error {
+				_, err := tx.Exec(t.Context(),
+					`INSERT INTO usage_reservations (id, user_id, operation, audio_seconds, expires_at, created_at)
+					 VALUES ($1, $2, $3, $4, $5, $6)`,
+					uuid.NewV7().String(), uidExpired.String(), tc.operation, tc.audioSeconds, now.Add(-time.Second), now.Add(-2*time.Minute),
+				)
+				return err
+			}); err != nil {
+				t.Fatalf("seed expired reservation: %v", err)
+			}
+			if err := tc.call(t.Context(), svc, uidExpired); err != nil {
+				t.Fatalf("call after expired %s reservation failed: %v", tc.operation, err)
+			}
+			var expResCount int
+			if err := db.WithTenantSnapshotTx(t.Context(), pool, uidExpired, func(tx pgx.Tx) error {
+				return tx.QueryRow(t.Context(), `SELECT COUNT(*) FROM usage_reservations WHERE user_id = $1`, uidExpired.String()).Scan(&expResCount)
+			}); err != nil {
+				t.Fatalf("count reservations after reclaim: %v", err)
+			}
+			if expResCount != 0 {
+				t.Fatalf("usage_reservations after reclaim = %d, want 0", expResCount)
+			}
+
+			// Verify panic inside provider releases reservation via defer.
+			uidPanic := seedUser(t, pool)
+			panicProv := &blockingQuotaProvider{}
+			panicProv.panicNow.Store(true)
+			panicSvc := NewService(&ServiceConfig{
+				Pool:     pool,
+				Provider: panicProv,
+				Now:      func() time.Time { return now },
+				QuotaLimits: auth.QuotaLimits{
+					FreeVoiceMinutes:     1,
+					FreeReflectQuestions: 1,
+					FreeActionOptions:    1,
+				},
+				DailyAICostLimitMicros: 5_000_000,
+			})
+			panicked := false
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						panicked = true
+					}
+				}()
+				_ = tc.call(t.Context(), panicSvc, uidPanic)
+			}()
+			if !panicked {
+				t.Fatalf("expected panic for %s", tc.operation)
+			}
+			var panicResCount int
+			if err := db.WithTenantSnapshotTx(t.Context(), pool, uidPanic, func(tx pgx.Tx) error {
+				return tx.QueryRow(t.Context(), `SELECT COUNT(*) FROM usage_reservations WHERE user_id = $1`, uidPanic.String()).Scan(&panicResCount)
+			}); err != nil {
+				t.Fatalf("count reservations after panic: %v", err)
+			}
+			if panicResCount != 0 {
+				t.Fatalf("usage_reservations after panic = %d, want 0", panicResCount)
 			}
 		})
 	}
@@ -2221,12 +2534,16 @@ func TestRejectedGeminiOutputRecordsTokenUsageOnce(t *testing.T) {
 		name         string
 		operation    string
 		responseText string
+		wantErrPart  string
+		wantCost     int64
 		call         func(context.Context, *Service, uuid.UUID) error
 	}{
 		{
 			name:         "reflect_question_malformed_json",
 			operation:    "reflect_question",
 			responseText: `{not valid json`,
+			wantErrPart:  "decode gemini generate reflect question output",
+			wantCost:     3750,
 			call: func(ctx context.Context, svc *Service, uid uuid.UUID) error {
 				_, err := svc.GenerateReflectQuestion(ctx, uid, &ReflectQuestionInput{
 					BookTitle: "Book",
@@ -2239,6 +2556,8 @@ func TestRejectedGeminiOutputRecordsTokenUsageOnce(t *testing.T) {
 			name:         "reflect_question_empty_output",
 			operation:    "reflect_question",
 			responseText: `{"question":"   ","related_note_refs":[],"insufficient_notes":false}`,
+			wantErrPart:  "empty reflect question",
+			wantCost:     3750,
 			call: func(ctx context.Context, svc *Service, uid uuid.UUID) error {
 				_, err := svc.GenerateReflectQuestion(ctx, uid, &ReflectQuestionInput{
 					BookTitle: "Book",
@@ -2251,6 +2570,8 @@ func TestRejectedGeminiOutputRecordsTokenUsageOnce(t *testing.T) {
 			name:         "suggest_actions_malformed_json",
 			operation:    "suggest_actions",
 			responseText: `{truncated`,
+			wantErrPart:  "decode gemini suggest action options output",
+			wantCost:     3750,
 			call: func(ctx context.Context, svc *Service, uid uuid.UUID) error {
 				_, err := svc.SuggestActionOptions(ctx, uid, &ActionOptionsInput{
 					BookTitle: "Book",
@@ -2263,6 +2584,8 @@ func TestRejectedGeminiOutputRecordsTokenUsageOnce(t *testing.T) {
 			name:         "suggest_actions_empty_output",
 			operation:    "suggest_actions",
 			responseText: `{"options":[],"insufficient_notes":false}`,
+			wantErrPart:  "no valid action options",
+			wantCost:     3750,
 			call: func(ctx context.Context, svc *Service, uid uuid.UUID) error {
 				_, err := svc.SuggestActionOptions(ctx, uid, &ActionOptionsInput{
 					BookTitle: "Book",
@@ -2275,6 +2598,8 @@ func TestRejectedGeminiOutputRecordsTokenUsageOnce(t *testing.T) {
 			name:         "reflect_malformed_json",
 			operation:    "reflect",
 			responseText: `{"what_stayed":`,
+			wantErrPart:  "decode gemini generate reflection output",
+			wantCost:     3750,
 			call: func(ctx context.Context, svc *Service, uid uuid.UUID) error {
 				_, err := svc.GenerateReflection(ctx, uid, &ReflectInput{
 					BookTitle:  "Book",
@@ -2288,11 +2613,98 @@ func TestRejectedGeminiOutputRecordsTokenUsageOnce(t *testing.T) {
 			name:         "reflect_incomplete_output",
 			operation:    "reflect",
 			responseText: `{"what_stayed":"","where_stuck":"","aha_moments":"","personal_connections":"","suggested_actions":[],"summary_short":"","personal_connections_answer_ref":""}`,
+			wantErrPart:  "incomplete reflection sections",
+			wantCost:     3750,
 			call: func(ctx context.Context, svc *Service, uid uuid.UUID) error {
 				_, err := svc.GenerateReflection(ctx, uid, &ReflectInput{
 					BookTitle:  "Book",
 					BookAuthor: "Author",
 					Notes:      []NoteInput{{ID: "n1", Kind: "text", Content: "Note."}},
+				})
+				return err
+			},
+		},
+		{
+			name:         "suggest_skills_malformed_json",
+			operation:    "suggest_skills",
+			responseText: `{bad`,
+			wantErrPart:  "decode gemini skills output",
+			wantCost:     210,
+			call: func(ctx context.Context, svc *Service, uid uuid.UUID) error {
+				_, err := svc.SuggestBookSkills(ctx, uid, &SkillsInput{
+					Title:  "Book",
+					Author: "Author",
+				})
+				return err
+			},
+		},
+		{
+			name:         "suggest_skills_empty_output",
+			operation:    "suggest_skills",
+			responseText: `{"skills":[]}`,
+			wantErrPart:  "no valid skills",
+			wantCost:     210,
+			call: func(ctx context.Context, svc *Service, uid uuid.UUID) error {
+				_, err := svc.SuggestBookSkills(ctx, uid, &SkillsInput{
+					Title:  "Book",
+					Author: "Author",
+				})
+				return err
+			},
+		},
+		{
+			name:         "summarize_note_malformed_json",
+			operation:    "summarize_note",
+			responseText: `{bad`,
+			wantErrPart:  "decode gemini note summary output",
+			wantCost:     210,
+			call: func(ctx context.Context, svc *Service, uid uuid.UUID) error {
+				_, err := svc.SummarizeNote(ctx, uid, &SummarizeNoteInput{
+					Content: "Note.",
+				})
+				return err
+			},
+		},
+		{
+			name:         "transcribe_empty_output",
+			operation:    "transcribe",
+			responseText: `   `,
+			wantErrPart:  "empty transcript",
+			wantCost:     3750,
+			call: func(ctx context.Context, svc *Service, uid uuid.UUID) error {
+				_, err := svc.TranscribeAudio(ctx, uid, &TranscribeInput{
+					AudioData:       []byte("audio"),
+					ContentType:     "audio/mp4",
+					DurationSeconds: 10,
+				})
+				return err
+			},
+		},
+		{
+			name:         "insight_malformed_json",
+			operation:    "insight",
+			responseText: `{bad`,
+			wantErrPart:  "decode gemini generate insight output",
+			wantCost:     3750,
+			call: func(ctx context.Context, svc *Service, uid uuid.UUID) error {
+				_, err := svc.GenerateInsight(ctx, uid, &InsightInput{
+					Period:    "year",
+					BooksRead: 2,
+				})
+				return err
+			},
+		},
+		{
+			name:         "ask_notes_malformed_json",
+			operation:    "ask_notes",
+			responseText: `{bad`,
+			wantErrPart:  "decode gemini ask book notes output",
+			wantCost:     3750,
+			call: func(ctx context.Context, svc *Service, uid uuid.UUID) error {
+				_, err := svc.AskBookNotes(ctx, uid, &AskBookNotesInput{
+					BookTitle: "Book",
+					Question:  "Why?",
+					Notes:     []AskBookNoteInput{{ID: "n1", Kind: "text", Content: "Note."}},
 				})
 				return err
 			},
@@ -2308,19 +2720,19 @@ func TestRejectedGeminiOutputRecordsTokenUsageOnce(t *testing.T) {
 			}
 
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				resp := map[string]any{
-					"candidates": []map[string]any{
+				resp := mockGeminiResponse{
+					Candidates: []mockGeminiCandidate{
 						{
-							"content": map[string]any{
-								"role":  "model",
-								"parts": []map[string]any{{"text": tc.responseText}},
+							Content: mockGeminiContent{
+								Role:  "model",
+								Parts: []mockGeminiPart{{Text: tc.responseText}},
 							},
 						},
 					},
-					"usageMetadata": map[string]any{
-						"promptTokenCount":     500,
-						"candidatesTokenCount": 100,
-						"thoughtsTokenCount":   300,
+					UsageMetadata: &mockGeminiUsageMetadata{
+						PromptTokenCount:     500,
+						CandidatesTokenCount: 100,
+						ThoughtsTokenCount:   300,
 					},
 				}
 				w.Header().Set("Content-Type", "application/json")
@@ -2349,35 +2761,43 @@ func TestRejectedGeminiOutputRecordsTokenUsageOnce(t *testing.T) {
 				DailyAICostLimitMicros: 5_000_000,
 			})
 
-			if callErr := tc.call(t.Context(), svc, uid); callErr == nil {
-				t.Fatalf("expected error for %s", tc.name)
+			callErr := tc.call(t.Context(), svc, uid)
+			if callErr == nil || !strings.Contains(callErr.Error(), tc.wantErrPart) {
+				t.Fatalf("%s error = %v, want error containing %q", tc.name, callErr, tc.wantErrPart)
 			}
 
 			var (
 				rowCount int
+				resCount int
 				inTok    int32
 				outTok   int32
 				cost     int64
 			)
 			if err := db.WithTenantSnapshotTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
-				return tx.QueryRow(t.Context(),
+				if err := tx.QueryRow(t.Context(),
 					`SELECT COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), COALESCE(SUM(cost_micros), 0)
 					 FROM usage_ledger WHERE user_id = $1 AND operation = $2`,
 					uid.String(), tc.operation,
-				).Scan(&rowCount, &inTok, &outTok, &cost)
+				).Scan(&rowCount, &inTok, &outTok, &cost); err != nil {
+					return err
+				}
+				return tx.QueryRow(t.Context(),
+					`SELECT COUNT(*) FROM usage_reservations WHERE user_id = $1`,
+					uid.String(),
+				).Scan(&resCount)
 			}); err != nil {
-				t.Fatalf("inspect usage_ledger: %v", err)
+				t.Fatalf("inspect usage tables: %v", err)
 			}
-			if rowCount != 1 || inTok != 500 || outTok != 400 || cost != 3750 {
-				t.Fatalf("usage_ledger = (rows=%d, in=%d, out=%d, cost=%d), want (1, 500, 400, 3750)", rowCount, inTok, outTok, cost)
+			if rowCount != 1 || resCount != 0 || inTok != 500 || outTok != 400 || cost != tc.wantCost {
+				t.Fatalf("usage = (ledger=%d, reservations=%d, in=%d, out=%d, cost=%d), want (1, 0, 500, 400, %d)", rowCount, resCount, inTok, outTok, cost, tc.wantCost)
 			}
 
 			afterDailyCost, err := db.DailyAICostMicros(t.Context(), pool, isolatedDay)
 			if err != nil {
 				t.Fatalf("DailyAICostMicros after: %v", err)
 			}
-			if delta := afterDailyCost - beforeDailyCost; delta != 3750 {
-				t.Fatalf("daily AI cost delta = %d, want 3750", delta)
+			if delta := afterDailyCost - beforeDailyCost; delta != tc.wantCost {
+				t.Fatalf("daily AI cost delta = %d, want %d", delta, tc.wantCost)
 			}
 		})
 	}

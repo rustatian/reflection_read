@@ -3,20 +3,27 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/rustatian/reflection_read/backend/internal/auth"
+	"github.com/rustatian/reflection_read/backend/internal/db"
 )
 
 func TestAPIConfigValidate(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		cfg     apiConfig
-		hasPool bool
-		wantErr string
+		name            string
+		cfg             apiConfig
+		hasPool         bool
+		wantErr         string
+		wantQuota       auth.QuotaLimits
+		wantDailyMicros int64
 	}{
 		{
-			name: "allows probe-only mode when no auth or feature settings are configured",
-			cfg:  apiConfig{},
+			name:            "allows probe-only mode when no auth or feature settings are configured",
+			cfg:             apiConfig{},
+			wantQuota:       auth.DefaultQuotaLimits(),
+			wantDailyMicros: db.DefaultDailyAICostLimitMicros,
 		},
 		{
 			name:    "rejects auth settings when JWT_SIGNING_KEY_PEM is missing",
@@ -79,16 +86,16 @@ func TestAPIConfigValidate(t *testing.T) {
 				RevenueCatWebhookSecret:        "rc-webhook-secret",
 				RevenueCatEntitlementID:        "entl89c69535b2",
 				RevenueCatEntitlementLookupKey: "reflection_read_pro",
-				FreeVoiceMinutesLimit:          "5",
-				ProVoiceMinutesLimit:           "120",
-				FreeReflectionsLimit:           "2",
-				ProReflectionsLimit:            "30",
-				FreeInsightsLimit:              "2",
-				ProInsightsLimit:               "30",
-				FreeNoteSummariesLimit:         "60",
-				ProNoteSummariesLimit:          "600",
-				FreeNoteQuestionsLimit:         "15",
-				ProNoteQuestionsLimit:          "200",
+				FreeVoiceMinutesLimit:          "7",
+				ProVoiceMinutesLimit:           "130",
+				FreeReflectionsLimit:           "3",
+				ProReflectionsLimit:            "35",
+				FreeInsightsLimit:              "4",
+				ProInsightsLimit:               "40",
+				FreeNoteSummariesLimit:         "65",
+				ProNoteSummariesLimit:          "650",
+				FreeNoteQuestionsLimit:         "19",
+				ProNoteQuestionsLimit:          "220",
 				FreeReflectQuestionsLimit:      "17",
 				ProReflectQuestionsLimit:       "210",
 				FreeActionOptionsLimit:         "12",
@@ -96,6 +103,23 @@ func TestAPIConfigValidate(t *testing.T) {
 				DailyAICostLimitMicros:         "10000000",
 			},
 			hasPool: true,
+			wantQuota: auth.QuotaLimits{
+				FreeVoiceMinutes:     7,
+				ProVoiceMinutes:      130,
+				FreeReflections:      3,
+				ProReflections:       35,
+				FreeInsights:         4,
+				ProInsights:          40,
+				FreeNoteSummaries:    65,
+				ProNoteSummaries:     650,
+				FreeNoteQuestions:    19,
+				ProNoteQuestions:     220,
+				FreeReflectQuestions: 17,
+				ProReflectQuestions:  210,
+				FreeActionOptions:    12,
+				ProActionOptions:     105,
+			},
+			wantDailyMicros: 10000000,
 		},
 		{
 			name:    "rejects non-positive DAILY_AI_COST_LIMIT_MICROS",
@@ -173,31 +197,11 @@ func TestAPIConfigValidate(t *testing.T) {
 				if err != nil {
 					t.Fatalf("validate() = %v, want nil", err)
 				}
-				if tc.cfg.DailyAICostLimitMicros == "" {
-					if limits.quota.FreeReflectQuestions != 15 || limits.quota.ProReflectQuestions != 200 ||
-						limits.quota.FreeActionOptions != 10 || limits.quota.ProActionOptions != 100 {
-						t.Fatalf("default Road to 1.0 quotas = (%d, %d, %d, %d), want (15, 200, 10, 100)",
-							limits.quota.FreeReflectQuestions, limits.quota.ProReflectQuestions,
-							limits.quota.FreeActionOptions, limits.quota.ProActionOptions)
-					}
+				if limits.quota != tc.wantQuota {
+					t.Fatalf("quota = %+v, want %+v", limits.quota, tc.wantQuota)
 				}
-				if tc.cfg.DailyAICostLimitMicros == "10000000" && limits.dailyAICostLimitMicros != 10000000 {
-					t.Fatalf("dailyAICostLimitMicros = %d, want 10000000", limits.dailyAICostLimitMicros)
-				}
-				if tc.cfg.ProNoteQuestionsLimit == "200" && limits.quota.ProNoteQuestions != 200 {
-					t.Fatalf("ProNoteQuestions = %d, want 200", limits.quota.ProNoteQuestions)
-				}
-				if tc.cfg.FreeReflectQuestionsLimit == "17" && limits.quota.FreeReflectQuestions != 17 {
-					t.Fatalf("FreeReflectQuestions = %d, want 17", limits.quota.FreeReflectQuestions)
-				}
-				if tc.cfg.ProReflectQuestionsLimit == "210" && limits.quota.ProReflectQuestions != 210 {
-					t.Fatalf("ProReflectQuestions = %d, want 210", limits.quota.ProReflectQuestions)
-				}
-				if tc.cfg.FreeActionOptionsLimit == "12" && limits.quota.FreeActionOptions != 12 {
-					t.Fatalf("FreeActionOptions = %d, want 12", limits.quota.FreeActionOptions)
-				}
-				if tc.cfg.ProActionOptionsLimit == "105" && limits.quota.ProActionOptions != 105 {
-					t.Fatalf("ProActionOptions = %d, want 105", limits.quota.ProActionOptions)
+				if limits.dailyAICostLimitMicros != tc.wantDailyMicros {
+					t.Fatalf("dailyAICostLimitMicros = %d, want %d", limits.dailyAICostLimitMicros, tc.wantDailyMicros)
 				}
 				return
 			}
