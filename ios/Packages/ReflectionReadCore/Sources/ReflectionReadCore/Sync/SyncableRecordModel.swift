@@ -18,6 +18,7 @@ extension LocalAskNoteThread: SyncableRecordModel {}
 extension LocalAskNoteMessage: SyncableRecordModel {}
 extension LocalReflection: SyncableRecordModel {}
 extension LocalReflectionAction: SyncableRecordModel {}
+extension LocalReflectAnswer: SyncableRecordModel {}
 extension LocalInsightSnapshot: SyncableRecordModel {}
 extension LocalSkill: SyncableRecordModel {}
 extension LocalReaderProfile: SyncVersionedModel {}

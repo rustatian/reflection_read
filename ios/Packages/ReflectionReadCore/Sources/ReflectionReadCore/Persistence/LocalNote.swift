@@ -3,6 +3,10 @@ import SwiftData
 
 @Model
 public final class LocalNote {
+    /// Sentinel `userBookID` for orphan remote note tombstones kept so deleted note IDs continue
+    /// filtering reflection themes without appearing in book queries or GDPR exports.
+    public static let tombstonePlaceholderBookID = ""
+
     #Unique<LocalNote>([\.id])
     #Index<LocalNote>([\.userBookID, \.createdAt], [\.deletedAt])
 

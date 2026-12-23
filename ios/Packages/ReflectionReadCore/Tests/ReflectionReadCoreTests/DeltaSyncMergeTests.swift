@@ -1182,4 +1182,1105 @@ struct DeltaSyncMergeTests {
         #expect(revivedThread.deletedAt == nil)
         #expect(revivedThread.title == "Revived thread")
     }
+
+    @Test("Remote note tombstone prunes reflection themes locally without enqueuing a reflection upsert")
+    func remoteNoteTombstonePrunesThemesLocallyOnly() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000000950"
+        let noteDeleteID = "01950000-0000-7000-8000-000000000951"
+        let noteKeepID = "01950000-0000-7000-8000-000000000952"
+        let reflectionID = "01950000-0000-7000-8000-000000000953"
+        let reflectionTime = Self.baseTime
+        let tombstoneTime = Self.baseTime.addingTimeInterval(60)
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "The Culture Code", author: "Daniel Coyle"))
+        seedContext.insert(
+            LocalNote(
+                id: noteDeleteID,
+                userBookID: bookID,
+                kind: .text,
+                content: "Deleted note.",
+                transcriptionStatus: .ready,
+                createdAt: reflectionTime,
+                updatedAt: reflectionTime,
+                syncSeq: 700,
+                recordVersion: 1
+            )
+        )
+        seedContext.insert(
+            LocalNote(
+                id: noteKeepID,
+                userBookID: bookID,
+                kind: .text,
+                content: "Kept note.",
+                transcriptionStatus: .ready,
+                createdAt: reflectionTime,
+                updatedAt: reflectionTime,
+                syncSeq: 701,
+                recordVersion: 1
+            )
+        )
+        seedContext.insert(
+            LocalReflection(
+                id: reflectionID,
+                userBookID: bookID,
+                version: 1,
+                status: .ready,
+                whatStayed: "Summary",
+                usesStructuredThemes: true,
+                themes: [
+                    ReflectionTheme(
+                        id: "theme-drop",
+                        title: "Single deleted source",
+                        headline: "Should disappear.",
+                        sourceNoteIDs: [noteDeleteID]
+                    ),
+                    ReflectionTheme(
+                        id: "theme-keep",
+                        title: "Shared source",
+                        headline: "Should stay.",
+                        sourceNoteIDs: [noteDeleteID, noteKeepID]
+                    ),
+                ],
+                generatedAt: reflectionTime,
+                stale: false,
+                updatedAt: reflectionTime,
+                syncSeq: 702,
+                recordVersion: 1
+            )
+        )
+        try seedContext.save()
+
+        let remoteNoteTombstone = try Self.encrypt(
+            EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: tombstoneTime),
+            recordID: noteDeleteID,
+            version: 2,
+            syncSeq: 703,
+            deletedAt: tombstoneTime
+        )
+        let apiClient = FakeAPIClient(
+            pullRecordsHandler: { cursor, _ in
+                guard cursor < 703 else {
+                    return PullRecordsPageDTO(nextCursor: cursor, hasMore: false, serverTime: tombstoneTime)
+                }
+                return PullRecordsPageDTO(
+                    nextCursor: 703,
+                    hasMore: false,
+                    serverTime: tombstoneTime,
+                    records: [remoteNoteTombstone]
+                )
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { tombstoneTime }
+        )
+
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        let readContext = ModelContext(container)
+        let updatedReflection = try #require(
+            try readContext.fetch(FetchDescriptor<LocalReflection>()).first(where: { $0.id == reflectionID })
+        )
+        #expect(updatedReflection.themes.map(\.id) == ["theme-keep"])
+        #expect(updatedReflection.stale == true)
+        #expect(updatedReflection.updatedAt == reflectionTime)
+        let outboxEntries = try readContext.fetch(FetchDescriptor<LocalOutboxEntry>())
+        #expect(outboxEntries.filter { $0.entityTypeRaw == OutboxEntityType.reflection.rawValue }.isEmpty)
+    }
+
+    @Test(
+        "Remote reflect_answer syncs LWW, book tombstone cascades, and out-of-order reflection keeps unpulled note themes"
+    )
+    func remoteReflectAnswerAndOutOfOrderReflection() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookA = "01950000-0000-7000-8000-000000000960"
+        let bookB = "01950000-0000-7000-8000-000000000961"
+        let answerKeepLocal = "01950000-0000-7000-8000-000000000962"
+        let answerRemoteNew = "01950000-0000-7000-8000-000000000963"
+        let answerCascaded = "01950000-0000-7000-8000-000000000964"
+        let tombstonedNoteID = "01950000-0000-7000-8000-000000000965"
+        let unpulledNoteID = "01950000-0000-7000-8000-000000000966"
+        let reflectionID = "01950000-0000-7000-8000-000000000967"
+
+        let localTime = Self.baseTime.addingTimeInterval(30)
+        let olderRemoteTime = Self.baseTime.addingTimeInterval(10)
+        let newerRemoteTime = Self.baseTime.addingTimeInterval(90)
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookA, title: "Book A", author: "Author A"))
+        seedContext.insert(LocalBook(id: bookB, title: "Book B", author: "Author B"))
+        seedContext.insert(
+            LocalNote(
+                id: tombstonedNoteID,
+                userBookID: bookA,
+                kind: .text,
+                content: "Removed note",
+                transcriptionStatus: .ready,
+                createdAt: Self.baseTime,
+                updatedAt: localTime,
+                deletedAt: localTime,
+                syncSeq: 800,
+                recordVersion: 2
+            )
+        )
+        seedContext.insert(
+            LocalReflectAnswer(
+                id: answerKeepLocal,
+                userBookID: bookA,
+                question: "Local Q",
+                answer: "Local newer answer",
+                answeredAt: localTime,
+                updatedAt: localTime,
+                syncSeq: 801,
+                recordVersion: 1
+            )
+        )
+        let pendingOpData = try JSONEncoder().encode(
+            OutboxOperation.upsertRecord(entityType: .reflectAnswer, recordID: answerKeepLocal)
+        )
+        seedContext.insert(
+            LocalOutboxEntry(
+                id: "01950000-0000-7000-8000-000000000999",
+                sequenceOrder: 1,
+                idempotencyKey: "reflect-answer-keep-local",
+                entityType: .reflectAnswer,
+                entityID: answerKeepLocal,
+                operationData: pendingOpData,
+                createdAt: localTime,
+                updatedAt: localTime
+            )
+        )
+        seedContext.insert(
+            LocalReflectAnswer(
+                id: answerCascaded,
+                userBookID: bookB,
+                question: "Book B Q",
+                answer: "Book B A",
+                answeredAt: Self.baseTime,
+                updatedAt: Self.baseTime,
+                syncSeq: 802,
+                recordVersion: 1
+            )
+        )
+        let cascadeOpData = try JSONEncoder().encode(
+            OutboxOperation.upsertRecord(entityType: .reflectAnswer, recordID: answerCascaded)
+        )
+        seedContext.insert(
+            LocalOutboxEntry(
+                id: "01950000-0000-7000-8000-000000000998",
+                sequenceOrder: 2,
+                idempotencyKey: "reflect-answer-cascade",
+                entityType: .reflectAnswer,
+                entityID: answerCascaded,
+                operationData: cascadeOpData,
+                createdAt: Self.baseTime,
+                updatedAt: Self.baseTime
+            )
+        )
+        try seedContext.save()
+
+        let remoteOlderAnswer = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .reflectAnswer,
+                updatedAt: olderRemoteTime,
+                payload: .reflectAnswer(
+                    ReflectAnswerRecordPayload(
+                        id: answerKeepLocal,
+                        userBookID: bookA,
+                        question: "Old Q",
+                        answer: "Stale remote answer",
+                        answeredAt: olderRemoteTime
+                    )
+                )
+            ),
+            recordID: answerKeepLocal,
+            version: 2,
+            syncSeq: 803
+        )
+        let remoteNewAnswer = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .reflectAnswer,
+                updatedAt: newerRemoteTime,
+                payload: .reflectAnswer(
+                    ReflectAnswerRecordPayload(
+                        id: answerRemoteNew,
+                        userBookID: bookA,
+                        question: "New Q",
+                        answer: "Authoritative remote answer",
+                        relatedNoteIDs: [unpulledNoteID],
+                        answeredAt: newerRemoteTime
+                    )
+                )
+            ),
+            recordID: answerRemoteNew,
+            version: 2,
+            syncSeq: 804
+        )
+        let remoteBookBTombstone = try Self.encrypt(
+            EncryptedRecordEnvelope.tombstone(entityType: .book, deletedAt: newerRemoteTime),
+            recordID: bookB,
+            version: 2,
+            syncSeq: 805,
+            deletedAt: newerRemoteTime
+        )
+        let remoteReflection = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .reflection,
+                updatedAt: newerRemoteTime,
+                payload: .reflection(
+                    ReflectionRecordPayload(
+                        id: reflectionID,
+                        userBookID: bookA,
+                        version: 2,
+                        statusRaw: ReflectionStatusValue.ready.rawValue,
+                        whatStayed: "Summary",
+                        usesStructuredThemes: true,
+                        themes: [
+                            ReflectionTheme(
+                                id: "theme-tombstoned",
+                                title: "All sources deleted",
+                                headline: "Dropped.",
+                                sourceNoteIDs: [tombstonedNoteID]
+                            ),
+                            ReflectionTheme(
+                                id: "theme-unpulled",
+                                title: "Note not yet pulled",
+                                headline: "Kept.",
+                                sourceNoteIDs: [unpulledNoteID]
+                            ),
+                        ],
+                        personalConnectionsAnswerID: answerRemoteNew,
+                        generatedAt: newerRemoteTime
+                    )
+                )
+            ),
+            recordID: reflectionID,
+            version: 2,
+            syncSeq: 806
+        )
+
+        let apiClient = FakeAPIClient(
+            pushRecordsHandler: { _ throws(APIError) in
+                throw .unavailable("offline during push")
+            },
+            pullRecordsHandler: { cursor, _ in
+                guard cursor < 806 else {
+                    return PullRecordsPageDTO(nextCursor: cursor, hasMore: false, serverTime: newerRemoteTime)
+                }
+                return PullRecordsPageDTO(
+                    nextCursor: 806,
+                    hasMore: false,
+                    serverTime: newerRemoteTime,
+                    records: [remoteOlderAnswer, remoteNewAnswer, remoteBookBTombstone, remoteReflection]
+                )
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { newerRemoteTime }
+        )
+
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        let readContext = ModelContext(container)
+        let answers = try readContext.fetch(FetchDescriptor<LocalReflectAnswer>())
+        #expect(answers.first(where: { $0.id == answerKeepLocal })?.answer == "Local newer answer")
+        let pulledNewAnswer = try #require(answers.first(where: { $0.id == answerRemoteNew }))
+        #expect(pulledNewAnswer.question == "New Q")
+        #expect(pulledNewAnswer.answer == "Authoritative remote answer")
+        #expect(pulledNewAnswer.relatedNoteIDs == [unpulledNoteID])
+        #expect(pulledNewAnswer.answeredAt == newerRemoteTime)
+        #expect(pulledNewAnswer.recordVersion == 2)
+        #expect(pulledNewAnswer.syncSeq == 804)
+        #expect(answers.first(where: { $0.id == answerCascaded })?.deletedAt == newerRemoteTime)
+
+        let remainingOutbox = try readContext.fetch(FetchDescriptor<LocalOutboxEntry>())
+        #expect(remainingOutbox.contains(where: { $0.entityID == answerKeepLocal }))
+        #expect(remainingOutbox.contains(where: { $0.entityID == answerCascaded }) == false)
+
+        let pulledReflection = try #require(
+            try readContext.fetch(FetchDescriptor<LocalReflection>()).first(where: { $0.id == reflectionID })
+        )
+        #expect(pulledReflection.usesStructuredThemes == true)
+        #expect(pulledReflection.sourceNoteFingerprints.isEmpty)
+        #expect(pulledReflection.themes.map(\.id) == ["theme-unpulled"])
+        #expect(pulledReflection.stale == true)
+        #expect(pulledReflection.personalConnectionsAnswerID == answerRemoteNew)
+    }
+
+    @Test("Remote note tombstone with no local row remembers deletion across both arrival orders")
+    func remoteNoteTombstoneWithoutLocalRowBothOrders() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000001101"
+        let tombBeforeRefNote = "01950000-0000-7000-8000-000000001102"
+        let tombAfterRefNote = "01950000-0000-7000-8000-000000001103"
+        let unpulledNote = "01950000-0000-7000-8000-000000001104"
+        let refExistingID = "01950000-0000-7000-8000-000000001105"
+        let refLaterID = "01950000-0000-7000-8000-000000001106"
+        let t1 = Self.baseTime.addingTimeInterval(10)
+        let t2 = Self.baseTime.addingTimeInterval(20)
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Book", author: "Author"))
+        seedContext.insert(
+            LocalReflection(
+                id: refExistingID,
+                userBookID: bookID,
+                version: 1,
+                status: .ready,
+                usesStructuredThemes: true,
+                themes: [
+                    ReflectionTheme(
+                        id: "t-drop", title: "Drop", headline: "H", sourceNoteIDs: [tombAfterRefNote]),
+                    ReflectionTheme(
+                        id: "t-shared", title: "Shared", headline: "H", sourceNoteIDs: [tombAfterRefNote, unpulledNote]),
+                    ReflectionTheme(
+                        id: "t-unpulled", title: "Unpulled", headline: "H", sourceNoteIDs: [unpulledNote]),
+                    ReflectionTheme(id: "t-empty", title: "Empty", headline: "H", sourceNoteIDs: []),
+                ],
+                generatedAt: Self.baseTime,
+                stale: false,
+                updatedAt: Self.baseTime,
+                syncSeq: 900,
+                recordVersion: 1
+            )
+        )
+        try seedContext.save()
+
+        let tomb1 = try Self.encrypt(
+            EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+            recordID: tombBeforeRefNote,
+            version: 2,
+            syncSeq: 901,
+            deletedAt: t1
+        )
+        let tomb2 = try Self.encrypt(
+            EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+            recordID: tombAfterRefNote,
+            version: 2,
+            syncSeq: 902,
+            deletedAt: t1
+        )
+        let laterRef = try Self.encrypt(
+            EncryptedRecordEnvelope(
+                entityType: .reflection,
+                updatedAt: t2,
+                payload: .reflection(
+                    ReflectionRecordPayload(
+                        id: refLaterID,
+                        userBookID: bookID,
+                        version: 2,
+                        statusRaw: ReflectionStatusValue.ready.rawValue,
+                        usesStructuredThemes: true,
+                        themes: [
+                            ReflectionTheme(
+                                id: "t-before", title: "Before", headline: "H", sourceNoteIDs: [tombBeforeRefNote]),
+                            ReflectionTheme(
+                                id: "t-keep-later", title: "Keep", headline: "H", sourceNoteIDs: [unpulledNote]),
+                        ],
+                        generatedAt: t2
+                    )
+                )
+            ),
+            recordID: refLaterID,
+            version: 1,
+            syncSeq: 903
+        )
+
+        let apiClient = FakeAPIClient(
+            pullRecordsHandler: { cursor, _ in
+                if cursor < 902 {
+                    return PullRecordsPageDTO(
+                        nextCursor: 902, hasMore: true, serverTime: t1, records: [tomb1, tomb2])
+                }
+                if cursor < 903 {
+                    return PullRecordsPageDTO(
+                        nextCursor: 903, hasMore: false, serverTime: t2, records: [laterRef])
+                }
+                return PullRecordsPageDTO(nextCursor: cursor, hasMore: false, serverTime: t2)
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { t2 }
+        )
+
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        let readCtx = ModelContext(container)
+        let reflections = try readCtx.fetch(FetchDescriptor<LocalReflection>())
+        let existingRef = try #require(reflections.first(where: { $0.id == refExistingID }))
+        #expect(existingRef.themes.map(\.id) == ["t-shared", "t-unpulled", "t-empty"])
+        #expect(existingRef.stale == true)
+        #expect(existingRef.updatedAt == Self.baseTime)
+
+        let pulledRef = try #require(reflections.first(where: { $0.id == refLaterID }))
+        #expect(pulledRef.themes.map(\.id) == ["t-keep-later"])
+        #expect(pulledRef.stale == true)
+
+        let outbox = try readCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
+        #expect(outbox.filter { $0.entityTypeRaw == OutboxEntityType.reflection.rawValue }.isEmpty)
+    }
+
+    @Test(
+        "Remote reflection keeps stale true when kept theme or fingerprint cites tombstoned note and clears otherwise"
+    )
+    func remoteReflectionStaleFlagAndLegacyV6Payloads() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000001120"
+        let tombNote = "01950000-0000-7000-8000-000000001121"
+        let liveNote = "01950000-0000-7000-8000-000000001122"
+        let refSharedID = "01950000-0000-7000-8000-000000001123"
+        let refFpOnlyID = "01950000-0000-7000-8000-000000001124"
+        let refCleanID = "01950000-0000-7000-8000-000000001125"
+        let legacyRefID = "01950000-0000-7000-8000-000000001126"
+        let confirmedActionID = "01950000-0000-7000-8000-000000001127"
+        let legacyActionID = "01950000-0000-7000-8000-000000001128"
+        let directTombAnswerID = "01950000-0000-7000-8000-000000001129"
+        let newerUpsertAnswerID = "01950000-0000-7000-8000-000000001130"
+        let t1 = Self.baseTime.addingTimeInterval(30)
+        let t2 = Self.baseTime.addingTimeInterval(60)
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Book", author: "Author"))
+        seedContext.insert(
+            LocalNote(
+                id: tombNote, userBookID: bookID, kind: .text, content: "Gone",
+                createdAt: Self.baseTime, updatedAt: t1, deletedAt: t1, syncSeq: 910, recordVersion: 2
+            )
+        )
+        seedContext.insert(
+            LocalReflectAnswer(
+                id: directTombAnswerID, userBookID: bookID, question: "Q", answer: "A",
+                answeredAt: Self.baseTime, updatedAt: Self.baseTime, syncSeq: 911, recordVersion: 1
+            )
+        )
+        seedContext.insert(
+            LocalReflectAnswer(
+                id: newerUpsertAnswerID, userBookID: bookID, question: "Old Q", answer: "Old A",
+                answeredAt: Self.baseTime, updatedAt: t1, syncSeq: 912, recordVersion: 1
+            )
+        )
+        for (idx, entityID) in [directTombAnswerID, newerUpsertAnswerID].enumerated() {
+            let op = try JSONEncoder().encode(
+                OutboxOperation.upsertRecord(entityType: .reflectAnswer, recordID: entityID)
+            )
+            seedContext.insert(
+                LocalOutboxEntry(
+                    id: "01950000-0000-7000-8000-00000000119\(idx)",
+                    sequenceOrder: Int64(idx + 1),
+                    idempotencyKey: "k-\(idx)",
+                    entityType: .reflectAnswer,
+                    entityID: entityID,
+                    operationData: op,
+                    createdAt: t1,
+                    updatedAt: t1
+                )
+            )
+        }
+        try seedContext.save()
+
+        let records: [EncryptedRecordDTO] = [
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .reflection, updatedAt: t2,
+                    payload: .reflection(
+                        ReflectionRecordPayload(
+                            id: refSharedID, userBookID: bookID, version: 1,
+                            statusRaw: ReflectionStatusValue.ready.rawValue,
+                            usesStructuredThemes: true,
+                            themes: [
+                                ReflectionTheme(
+                                    id: "t-mixed", title: "Mixed", headline: "H",
+                                    sourceNoteIDs: [tombNote, liveNote])
+                            ],
+                            generatedAt: t2
+                        )
+                    )
+                ),
+                recordID: refSharedID, version: 1, syncSeq: 920
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .reflection, updatedAt: t2,
+                    payload: .reflection(
+                        ReflectionRecordPayload(
+                            id: refFpOnlyID, userBookID: bookID, version: 2,
+                            statusRaw: ReflectionStatusValue.ready.rawValue,
+                            usesStructuredThemes: true,
+                            themes: [
+                                ReflectionTheme(
+                                    id: "t-live", title: "Live", headline: "H", sourceNoteIDs: [liveNote])
+                            ],
+                            sourceNoteFingerprints: [tombNote: "abc", liveNote: "def"],
+                            generatedAt: t2
+                        )
+                    )
+                ),
+                recordID: refFpOnlyID, version: 1, syncSeq: 921
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .reflection, updatedAt: t2,
+                    payload: .reflection(
+                        ReflectionRecordPayload(
+                            id: refCleanID, userBookID: bookID, version: 3,
+                            statusRaw: ReflectionStatusValue.ready.rawValue,
+                            usesStructuredThemes: true,
+                            themes: [
+                                ReflectionTheme(
+                                    id: "t-clean", title: "Clean", headline: "H", sourceNoteIDs: [liveNote])
+                            ],
+                            sourceNoteFingerprints: [liveNote: "def"],
+                            generatedAt: t2
+                        )
+                    )
+                ),
+                recordID: refCleanID, version: 1, syncSeq: 922
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .reflection, updatedAt: t2,
+                    payload: .reflection(
+                        ReflectionRecordPayload(
+                            id: legacyRefID, userBookID: bookID, version: 4,
+                            statusRaw: ReflectionStatusValue.ready.rawValue,
+                            whatStayed: "Legacy prose"
+                        )
+                    )
+                ),
+                recordID: legacyRefID, version: 1, syncSeq: 923
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .action, updatedAt: t2,
+                    payload: .action(
+                        ActionRecordPayload(
+                            id: confirmedActionID, userBookID: bookID, text: "Confirmed unedited",
+                            isCompleted: false, isUserEdited: false,
+                            confirmationStateRaw: ActionConfirmationState.confirmed.rawValue,
+                            sortOrder: 0
+                        )
+                    )
+                ),
+                recordID: confirmedActionID, version: 1, syncSeq: 924
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .action, updatedAt: t2,
+                    payload: .action(
+                        ActionRecordPayload(
+                            id: legacyActionID, userBookID: bookID, text: "Legacy unconfirmed",
+                            isCompleted: false, isUserEdited: false, sortOrder: 1
+                        )
+                    )
+                ),
+                recordID: legacyActionID, version: 1, syncSeq: 925
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope.tombstone(entityType: .reflectAnswer, deletedAt: t2),
+                recordID: directTombAnswerID, version: 2, syncSeq: 926, deletedAt: t2
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .reflectAnswer, updatedAt: t2,
+                    payload: .reflectAnswer(
+                        ReflectAnswerRecordPayload(
+                            id: newerUpsertAnswerID, userBookID: bookID,
+                            question: "New Q", answer: "New A", answeredAt: t2
+                        )
+                    )
+                ),
+                recordID: newerUpsertAnswerID, version: 2, syncSeq: 927
+            ),
+        ]
+
+        let apiClient = FakeAPIClient(
+            pushRecordsHandler: { _ throws(APIError) in throw .unavailable("offline") },
+            pullRecordsHandler: { cursor, _ in
+                guard cursor < 927 else {
+                    return PullRecordsPageDTO(nextCursor: cursor, hasMore: false, serverTime: t2)
+                }
+                return PullRecordsPageDTO(nextCursor: 927, hasMore: false, serverTime: t2, records: records)
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { t2 }
+        )
+
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        let readCtx = ModelContext(container)
+        let reflections = try readCtx.fetch(FetchDescriptor<LocalReflection>())
+        #expect(reflections.first(where: { $0.id == refSharedID })?.stale == true)
+        #expect(reflections.first(where: { $0.id == refFpOnlyID })?.stale == true)
+        #expect(reflections.first(where: { $0.id == refCleanID })?.stale == false)
+        let legacyRef = try #require(reflections.first(where: { $0.id == legacyRefID }))
+        #expect(legacyRef.usesStructuredThemes == false)
+        #expect(legacyRef.themes.isEmpty)
+        #expect(legacyRef.sourceNoteFingerprints.isEmpty)
+        #expect(legacyRef.stale == false)
+
+        let actions = try readCtx.fetch(FetchDescriptor<LocalReflectionAction>())
+        let confirmed = try #require(actions.first(where: { $0.id == confirmedActionID }))
+        #expect(confirmed.confirmationStateRaw == ActionConfirmationState.confirmed.rawValue)
+        #expect(confirmed.confirmationState == .confirmed)
+        let legacyAction = try #require(actions.first(where: { $0.id == legacyActionID }))
+        #expect(legacyAction.confirmationStateRaw == nil)
+        #expect(legacyAction.confirmationState == .needsReview)
+
+        let answers = try readCtx.fetch(FetchDescriptor<LocalReflectAnswer>())
+        #expect(answers.first(where: { $0.id == directTombAnswerID })?.deletedAt == t2)
+        #expect(answers.first(where: { $0.id == newerUpsertAnswerID })?.answer == "New A")
+        let outbox = try readCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
+        #expect(outbox.isEmpty)
+    }
+
+    @Test("Remote reflection preserves payload stale flag and remote fingerprint-only tombstone marks stale")
+    func remoteStalePropagationAndFingerprintOnlyTombstone() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000001201"
+        let fpOnlyTombID = "01950000-0000-7000-8000-000000001202"
+        let liveNoteID = "01950000-0000-7000-8000-000000001203"
+        let existingFpRefID = "01950000-0000-7000-8000-000000001204"
+        let remoteStaleRefID = "01950000-0000-7000-8000-000000001205"
+        let remoteLegacyNilStaleID = "01950000-0000-7000-8000-000000001206"
+        let t1 = Self.baseTime.addingTimeInterval(30)
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Sync", author: "Author"))
+        seedContext.insert(
+            LocalReflection(
+                id: existingFpRefID,
+                userBookID: bookID,
+                version: 1,
+                status: .ready,
+                usesStructuredThemes: true,
+                themes: [ReflectionTheme(id: "t-live", title: "Live", headline: "H", sourceNoteIDs: [liveNoteID])],
+                sourceNoteFingerprints: [fpOnlyTombID: "fp-gone", liveNoteID: "fp-live"],
+                generatedAt: Self.baseTime,
+                stale: false,
+                updatedAt: Self.baseTime,
+                syncSeq: 950,
+                recordVersion: 1
+            )
+        )
+        try seedContext.save()
+
+        let records: [EncryptedRecordDTO] = [
+            try Self.encrypt(
+                EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+                recordID: fpOnlyTombID, version: 2, syncSeq: 951, deletedAt: t1
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .reflection, updatedAt: t1,
+                    payload: .reflection(
+                        ReflectionRecordPayload(
+                            id: remoteStaleRefID, userBookID: bookID, version: 2,
+                            statusRaw: ReflectionStatusValue.ready.rawValue,
+                            usesStructuredThemes: true,
+                            themes: [
+                                ReflectionTheme(
+                                    id: "t-stale", title: "Stale", headline: "H", sourceNoteIDs: [liveNoteID])
+                            ],
+                            sourceNoteFingerprints: [liveNoteID: "fp-live"],
+                            stale: true,
+                            generatedAt: t1
+                        )
+                    )
+                ),
+                recordID: remoteStaleRefID, version: 1, syncSeq: 952
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .reflection, updatedAt: t1,
+                    payload: .reflection(
+                        ReflectionRecordPayload(
+                            id: remoteLegacyNilStaleID, userBookID: bookID, version: 3,
+                            statusRaw: ReflectionStatusValue.ready.rawValue,
+                            usesStructuredThemes: true,
+                            themes: [
+                                ReflectionTheme(
+                                    id: "t-clean", title: "Clean", headline: "H", sourceNoteIDs: [liveNoteID])
+                            ],
+                            sourceNoteFingerprints: [liveNoteID: "fp-live"],
+                            stale: nil,
+                            generatedAt: t1
+                        )
+                    )
+                ),
+                recordID: remoteLegacyNilStaleID, version: 1, syncSeq: 953
+            ),
+        ]
+
+        let apiClient = FakeAPIClient(
+            pullRecordsHandler: { cursor, _ in
+                guard cursor < 953 else {
+                    return PullRecordsPageDTO(nextCursor: cursor, hasMore: false, serverTime: t1)
+                }
+                return PullRecordsPageDTO(nextCursor: 953, hasMore: false, serverTime: t1, records: records)
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { t1 }
+        )
+
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        let readCtx = ModelContext(container)
+        let reflections = try readCtx.fetch(FetchDescriptor<LocalReflection>())
+        let fpRef = try #require(reflections.first(where: { $0.id == existingFpRefID }))
+        #expect(fpRef.stale == true)
+        #expect(fpRef.themes.map(\.id) == ["t-live"])
+        #expect(fpRef.updatedAt == Self.baseTime)
+        #expect(reflections.first(where: { $0.id == remoteStaleRefID })?.stale == true)
+        #expect(reflections.first(where: { $0.id == remoteLegacyNilStaleID })?.stale == false)
+
+        let outbox = try readCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
+        #expect(outbox.filter { $0.entityTypeRaw == OutboxEntityType.reflection.rawValue }.isEmpty)
+    }
+
+    @Test("Same-page batch prunes reflection after two missing tombstones and skips note revived later on page")
+    func samePageBatchPruningAndRevive() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000001220"
+        let noteX = "01950000-0000-7000-8000-000000001221"
+        let noteY = "01950000-0000-7000-8000-000000001222"
+        let revivedNote = "01950000-0000-7000-8000-000000001223"
+        let batchRefID = "01950000-0000-7000-8000-000000001224"
+        let revivedRefID = "01950000-0000-7000-8000-000000001225"
+        let betweenNote = "01950000-0000-7000-8000-000000001226"
+        let betweenRefID = "01950000-0000-7000-8000-000000001227"
+        let t1 = Self.baseTime.addingTimeInterval(30)
+        let t2 = Self.baseTime.addingTimeInterval(60)
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Batch", author: "Author"))
+        try seedContext.save()
+
+        let records: [EncryptedRecordDTO] = [
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .reflection, updatedAt: t1,
+                    payload: .reflection(
+                        ReflectionRecordPayload(
+                            id: batchRefID, userBookID: bookID, version: 1,
+                            statusRaw: ReflectionStatusValue.ready.rawValue,
+                            usesStructuredThemes: true,
+                            themes: [
+                                ReflectionTheme(
+                                    id: "t-xy", title: "XY", headline: "H", sourceNoteIDs: [noteX, noteY])
+                            ],
+                            stale: false,
+                            generatedAt: t1
+                        )
+                    )
+                ),
+                recordID: batchRefID, version: 1, syncSeq: 960
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+                recordID: noteX, version: 2, syncSeq: 961, deletedAt: t1
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+                recordID: noteY, version: 2, syncSeq: 962, deletedAt: t1
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .reflection, updatedAt: t1,
+                    payload: .reflection(
+                        ReflectionRecordPayload(
+                            id: revivedRefID, userBookID: bookID, version: 2,
+                            statusRaw: ReflectionStatusValue.ready.rawValue,
+                            usesStructuredThemes: true,
+                            themes: [
+                                ReflectionTheme(
+                                    id: "t-revived", title: "Revived", headline: "H", sourceNoteIDs: [revivedNote])
+                            ],
+                            stale: false,
+                            generatedAt: t1
+                        )
+                    )
+                ),
+                recordID: revivedRefID, version: 1, syncSeq: 963
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+                recordID: revivedNote, version: 2, syncSeq: 964, deletedAt: t1
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .note, updatedAt: t2,
+                    payload: .note(
+                        NoteRecordPayload(
+                            id: revivedNote, userBookID: bookID, kindRaw: NoteKindValue.text.rawValue,
+                            content: "Restored note", transcriptionStatusRaw: TranscriptionStatusValue.ready.rawValue,
+                            createdAt: t1
+                        )
+                    )
+                ),
+                recordID: revivedNote, version: 3, syncSeq: 965
+            ),
+            // Tombstone -> reflection -> revive in the same pull page keeps the topic and stale == false.
+            try Self.encrypt(
+                EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+                recordID: betweenNote, version: 2, syncSeq: 966, deletedAt: t1
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .reflection, updatedAt: t1,
+                    payload: .reflection(
+                        ReflectionRecordPayload(
+                            id: betweenRefID, userBookID: bookID, version: 3,
+                            statusRaw: ReflectionStatusValue.ready.rawValue,
+                            usesStructuredThemes: true,
+                            themes: [
+                                ReflectionTheme(
+                                    id: "t-between", title: "Between", headline: "H", sourceNoteIDs: [betweenNote])
+                            ],
+                            stale: false,
+                            generatedAt: t1
+                        )
+                    )
+                ),
+                recordID: betweenRefID, version: 1, syncSeq: 967
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .note, updatedAt: t2,
+                    payload: .note(
+                        NoteRecordPayload(
+                            id: betweenNote, userBookID: bookID, kindRaw: NoteKindValue.text.rawValue,
+                            content: "Revived after reflection",
+                            transcriptionStatusRaw: TranscriptionStatusValue.ready.rawValue,
+                            createdAt: t1
+                        )
+                    )
+                ),
+                recordID: betweenNote, version: 3, syncSeq: 968
+            ),
+        ]
+
+        let apiClient = FakeAPIClient(
+            pullRecordsHandler: { cursor, _ in
+                guard cursor < 968 else {
+                    return PullRecordsPageDTO(nextCursor: cursor, hasMore: false, serverTime: t2)
+                }
+                return PullRecordsPageDTO(nextCursor: 968, hasMore: false, serverTime: t2, records: records)
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { t2 }
+        )
+
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        let readCtx = ModelContext(container)
+        let reflections = try readCtx.fetch(FetchDescriptor<LocalReflection>())
+        let batchRef = try #require(reflections.first(where: { $0.id == batchRefID }))
+        #expect(batchRef.themes.isEmpty)
+        #expect(batchRef.stale == true)
+
+        let revivedRef = try #require(reflections.first(where: { $0.id == revivedRefID }))
+        #expect(revivedRef.themes.map(\.id) == ["t-revived"])
+        #expect(revivedRef.stale == false)
+
+        let betweenRef = try #require(reflections.first(where: { $0.id == betweenRefID }))
+        #expect(betweenRef.themes.map(\.id) == ["t-between"])
+        #expect(betweenRef.stale == false)
+
+        let outbox = try readCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
+        #expect(outbox.filter { $0.entityTypeRaw == OutboxEntityType.reflection.rawValue }.isEmpty)
+    }
+
+    @Test("Same-page deferred tombstones cover unrevived drop, shared-topic revive, and existing-note revive")
+    func samePageDeferredTombstoneEdgeCases() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000001240"
+        let dropNote = "01950000-0000-7000-8000-000000001241"
+        let dropRefID = "01950000-0000-7000-8000-000000001242"
+        let missingA = "01950000-0000-7000-8000-000000001243"
+        let existingB = "01950000-0000-7000-8000-000000001244"
+        let sharedRefID = "01950000-0000-7000-8000-000000001245"
+        let existingReviveNote = "01950000-0000-7000-8000-000000001246"
+        let existingReviveRefID = "01950000-0000-7000-8000-000000001247"
+        let t1 = Self.baseTime.addingTimeInterval(30)
+        let t2 = Self.baseTime.addingTimeInterval(60)
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Deferred", author: "Author"))
+        seedContext.insert(
+            LocalNote(
+                id: existingB, userBookID: bookID, kind: .text, content: "Note B",
+                transcriptionStatus: .ready, createdAt: Self.baseTime, updatedAt: Self.baseTime,
+                syncSeq: 970, recordVersion: 1
+            )
+        )
+        seedContext.insert(
+            LocalNote(
+                id: existingReviveNote, userBookID: bookID, kind: .text, content: "Keep me",
+                transcriptionStatus: .ready, createdAt: Self.baseTime, updatedAt: Self.baseTime,
+                syncSeq: 971, recordVersion: 1
+            )
+        )
+        seedContext.insert(
+            LocalReflection(
+                id: existingReviveRefID, userBookID: bookID, version: 1, status: .ready,
+                usesStructuredThemes: true,
+                themes: [
+                    ReflectionTheme(
+                        id: "t-existing-revive", title: "Stay", headline: "H",
+                        sourceNoteIDs: [existingReviveNote])
+                ],
+                generatedAt: Self.baseTime, stale: false, updatedAt: Self.baseTime,
+                syncSeq: 972, recordVersion: 1
+            )
+        )
+        try seedContext.save()
+
+        let records: [EncryptedRecordDTO] = [
+            // Case 1 (finding 97): tombstone -> reflection with no revive drops theme and sets stale == true.
+            try Self.encrypt(
+                EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+                recordID: dropNote, version: 2, syncSeq: 980, deletedAt: t1
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .reflection, updatedAt: t1,
+                    payload: .reflection(
+                        ReflectionRecordPayload(
+                            id: dropRefID, userBookID: bookID, version: 2,
+                            statusRaw: ReflectionStatusValue.ready.rawValue,
+                            usesStructuredThemes: true,
+                            themes: [
+                                ReflectionTheme(id: "t-drop", title: "Drop", headline: "H", sourceNoteIDs: [dropNote])
+                            ],
+                            stale: false, generatedAt: t1
+                        )
+                    )
+                ),
+                recordID: dropRefID, version: 1, syncSeq: 981
+            ),
+            // Case 2 (finding 96): tombstone(missingA) -> reflection([missingA, existingB]) ->
+            // tombstone(existingB) -> revive(missingA) keeps topic and marks stale == true.
+            try Self.encrypt(
+                EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+                recordID: missingA, version: 2, syncSeq: 982, deletedAt: t1
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .reflection, updatedAt: t1,
+                    payload: .reflection(
+                        ReflectionRecordPayload(
+                            id: sharedRefID, userBookID: bookID, version: 3,
+                            statusRaw: ReflectionStatusValue.ready.rawValue,
+                            usesStructuredThemes: true,
+                            themes: [
+                                ReflectionTheme(
+                                    id: "t-shared", title: "Shared", headline: "H",
+                                    sourceNoteIDs: [missingA, existingB])
+                            ],
+                            stale: false, generatedAt: t1
+                        )
+                    )
+                ),
+                recordID: sharedRefID, version: 1, syncSeq: 983
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+                recordID: existingB, version: 2, syncSeq: 984, deletedAt: t1
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .note, updatedAt: t2,
+                    payload: .note(
+                        NoteRecordPayload(
+                            id: missingA, userBookID: bookID, kindRaw: NoteKindValue.text.rawValue,
+                            content: "Note A revived", transcriptionStatusRaw: TranscriptionStatusValue.ready.rawValue,
+                            createdAt: t1
+                        )
+                    )
+                ),
+                recordID: missingA, version: 3, syncSeq: 985
+            ),
+            // Case 3 (finding 98): existing note tombstone -> higher-version revive keeps topic and stale == false.
+            try Self.encrypt(
+                EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+                recordID: existingReviveNote, version: 2, syncSeq: 986, deletedAt: t1
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .note, updatedAt: t2,
+                    payload: .note(
+                        NoteRecordPayload(
+                            id: existingReviveNote, userBookID: bookID, kindRaw: NoteKindValue.text.rawValue,
+                            content: "Keep me revived", transcriptionStatusRaw: TranscriptionStatusValue.ready.rawValue,
+                            createdAt: Self.baseTime
+                        )
+                    )
+                ),
+                recordID: existingReviveNote, version: 3, syncSeq: 987
+            ),
+        ]
+
+        let apiClient = FakeAPIClient(
+            pullRecordsHandler: { cursor, _ in
+                guard cursor < 987 else {
+                    return PullRecordsPageDTO(nextCursor: cursor, hasMore: false, serverTime: t2)
+                }
+                return PullRecordsPageDTO(nextCursor: 987, hasMore: false, serverTime: t2, records: records)
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { t2 }
+        )
+
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        let readCtx = ModelContext(container)
+        let reflections = try readCtx.fetch(FetchDescriptor<LocalReflection>())
+        let dropRef = try #require(reflections.first(where: { $0.id == dropRefID }))
+        #expect(dropRef.themes.isEmpty)
+        #expect(dropRef.stale == true)
+
+        let sharedRef = try #require(reflections.first(where: { $0.id == sharedRefID }))
+        #expect(sharedRef.themes.map(\.id) == ["t-shared"])
+        #expect(sharedRef.stale == true)
+
+        let existingReviveRef = try #require(reflections.first(where: { $0.id == existingReviveRefID }))
+        #expect(existingReviveRef.themes.map(\.id) == ["t-existing-revive"])
+        #expect(existingReviveRef.stale == false)
+
+        let outbox = try readCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
+        #expect(outbox.filter { $0.entityTypeRaw == OutboxEntityType.reflection.rawValue }.isEmpty)
+    }
 }

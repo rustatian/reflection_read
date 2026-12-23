@@ -423,4 +423,185 @@ struct SwiftDataMigrationTests {
         #expect(allMessages.count == 2)
         #expect(allMessages.first(where: { $0.threadID == threadID })?.text == "How can I apply this at work?")
     }
+
+    @Test
+    func `Migrates V6 store to V7 with theme defaults, action confirmation fallback, and reflect answer table`() throws
+    {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "swiftdata-v6-migration-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let storeURL = dir.appending(path: "reflection_read.store", directoryHint: .notDirectory)
+        let fixedDate = Date(timeIntervalSince1970: 1_801_000_000)
+        let bookID = "01950000-0000-7000-8000-000000000601"
+        let reflectionID = "01950000-0000-7000-8000-000000000602"
+        let uneditedActionID = "01950000-0000-7000-8000-000000000603"
+        let editedActionID = "01950000-0000-7000-8000-000000000604"
+        let completedActionID = "01950000-0000-7000-8000-000000000605"
+
+        do {
+            let v6Schema = Schema(versionedSchema: ReflectionReadSchemaV6.self)
+            let v6Config = ModelConfiguration(schema: v6Schema, url: storeURL, cloudKitDatabase: .none)
+            let v6Container = try ModelContainer(for: v6Schema, configurations: [v6Config])
+            let v6Context = ModelContext(v6Container)
+
+            v6Context.insert(
+                LocalBook(
+                    id: bookID,
+                    title: "The Culture Code",
+                    author: "Daniel Coyle",
+                    status: .reading,
+                    notesCount: 1,
+                    createdAt: fixedDate,
+                    updatedAt: fixedDate
+                )
+            )
+            v6Context.insert(
+                ReflectionReadSchemaV6.LocalReflection(
+                    id: reflectionID,
+                    userBookID: bookID,
+                    version: 1,
+                    status: .ready,
+                    whatStayed: "Safety signals build trust.",
+                    summaryShort: "Short summary.",
+                    generatedAt: fixedDate,
+                    updatedAt: fixedDate,
+                    syncSeq: 50,
+                    recordVersion: 2
+                )
+            )
+            v6Context.insert(
+                ReflectionReadSchemaV6.LocalReflectionAction(
+                    id: uneditedActionID,
+                    userBookID: bookID,
+                    reflectionID: reflectionID,
+                    text: "Legacy AI suggestion",
+                    isCompleted: false,
+                    isUserEdited: false,
+                    sortOrder: 0,
+                    updatedAt: fixedDate
+                )
+            )
+            v6Context.insert(
+                ReflectionReadSchemaV6.LocalReflectionAction(
+                    id: editedActionID,
+                    userBookID: bookID,
+                    reflectionID: reflectionID,
+                    text: "User edited action",
+                    isCompleted: false,
+                    isUserEdited: true,
+                    sortOrder: 1,
+                    updatedAt: fixedDate
+                )
+            )
+            v6Context.insert(
+                ReflectionReadSchemaV6.LocalReflectionAction(
+                    id: completedActionID,
+                    userBookID: bookID,
+                    reflectionID: reflectionID,
+                    text: "Completed legacy action",
+                    isCompleted: true,
+                    completedAt: fixedDate,
+                    isUserEdited: false,
+                    sortOrder: 2,
+                    updatedAt: fixedDate
+                )
+            )
+            try v6Context.save()
+        }
+
+        let v7Container = try ModelContainerFactory.makePersistentContainer(storeURL: storeURL)
+        let v7Context = ModelContext(v7Container)
+
+        let reflections = try v7Context.fetch(FetchDescriptor<LocalReflection>())
+        let migratedReflection = try #require(reflections.first(where: { $0.id == reflectionID }))
+        #expect(migratedReflection.version == 1)
+        #expect(migratedReflection.status == .ready)
+        #expect(migratedReflection.whatStayed == "Safety signals build trust.")
+        #expect(migratedReflection.summaryShort == "Short summary.")
+        #expect(migratedReflection.generatedAt == fixedDate)
+        #expect(migratedReflection.stale == false)
+        #expect(migratedReflection.updatedAt == fixedDate)
+        #expect(migratedReflection.usesStructuredThemes == false)
+        #expect(migratedReflection.themesData.isEmpty)
+        #expect(migratedReflection.themes.isEmpty)
+        #expect(migratedReflection.personalConnectionsAnswerID == nil)
+        #expect(migratedReflection.sourceNoteFingerprintsData.isEmpty)
+        #expect(migratedReflection.sourceNoteFingerprints.isEmpty)
+        #expect(migratedReflection.syncSeq == 50)
+        #expect(migratedReflection.recordVersion == 2)
+
+        let actions = try v7Context.fetch(FetchDescriptor<LocalReflectionAction>())
+        let unedited = try #require(actions.first(where: { $0.id == uneditedActionID }))
+        let edited = try #require(actions.first(where: { $0.id == editedActionID }))
+        let completed = try #require(actions.first(where: { $0.id == completedActionID }))
+        #expect(unedited.confirmationStateRaw == nil)
+        #expect(unedited.confirmationState == .needsReview)
+        #expect(edited.confirmationStateRaw == nil)
+        #expect(edited.confirmationState == .confirmed)
+        #expect(completed.confirmationStateRaw == nil)
+        #expect(completed.confirmationState == .confirmed)
+
+        let answerID = "01950000-0000-7000-8000-000000000606"
+        v7Context.insert(
+            LocalReflectAnswer(
+                id: answerID,
+                userBookID: bookID,
+                question: "How do you spot hesitation?",
+                answer: "People stay quiet after the first strong opinion.",
+                relatedNoteIDs: ["note-1"],
+                answeredAt: fixedDate,
+                updatedAt: fixedDate
+            )
+        )
+        try v7Context.save()
+
+        let answers = try v7Context.fetch(FetchDescriptor<LocalReflectAnswer>())
+        try #require(answers.count == 1)
+        let savedAnswer = try #require(answers.first)
+        #expect(savedAnswer.id == answerID)
+        #expect(savedAnswer.userBookID == bookID)
+        #expect(savedAnswer.question == "How do you spot hesitation?")
+        #expect(savedAnswer.answer == "People stay quiet after the first strong opinion.")
+        #expect(savedAnswer.relatedNoteIDs == ["note-1"])
+        #expect(savedAnswer.answeredAt == fixedDate)
+        #expect(savedAnswer.updatedAt == fixedDate)
+    }
+
+    @Test(
+        arguments: [
+            (nil as ActionConfirmationState?, false, false, ActionConfirmationState.needsReview),
+            (nil, true, false, .confirmed),
+            (nil, false, true, .confirmed),
+            (.confirmed, false, false, .confirmed),
+            (.needsReview, true, true, .needsReview),
+        ]
+    )
+    func `Action confirmationState honors explicit raw value before legacy fallback`(
+        explicit: ActionConfirmationState?,
+        isUserEdited: Bool,
+        isCompleted: Bool,
+        expected: ActionConfirmationState
+    ) {
+        let action = LocalReflectionAction(
+            id: "a1",
+            userBookID: "b1",
+            text: "Practice",
+            isCompleted: isCompleted,
+            isUserEdited: isUserEdited,
+            confirmationState: explicit
+        )
+        #expect(action.confirmationState == expected)
+
+        let invalid = LocalReflectionAction(
+            id: "a2",
+            userBookID: "b1",
+            text: "Practice",
+            isCompleted: isCompleted,
+            isUserEdited: isUserEdited
+        )
+        invalid.confirmationStateRaw = "unknown_state"
+        #expect(invalid.confirmationState == ((isUserEdited || isCompleted) ? .confirmed : .needsReview))
+    }
 }

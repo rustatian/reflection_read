@@ -7,6 +7,8 @@ public struct StatelessReflectionResult: Sendable, Equatable {
     public let personalConnections: String
     public let suggestedActions: [String]
     public let summaryShort: String
+    public let themes: [ReflectionTheme]
+    public let personalConnectionsAnswerID: String?
 
     public init(
         whatStayed: String,
@@ -14,7 +16,9 @@ public struct StatelessReflectionResult: Sendable, Equatable {
         ahaMoments: String,
         personalConnections: String,
         suggestedActions: [String],
-        summaryShort: String
+        summaryShort: String,
+        themes: [ReflectionTheme] = [],
+        personalConnectionsAnswerID: String? = nil
     ) {
         self.whatStayed = whatStayed
         self.whereStuck = whereStuck
@@ -22,5 +26,7 @@ public struct StatelessReflectionResult: Sendable, Equatable {
         self.personalConnections = personalConnections
         self.suggestedActions = suggestedActions
         self.summaryShort = summaryShort
+        self.themes = themes
+        self.personalConnectionsAnswerID = personalConnectionsAnswerID
     }
 }

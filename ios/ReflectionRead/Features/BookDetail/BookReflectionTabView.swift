@@ -5,11 +5,13 @@ import SwiftUI
 private enum ReflectionSheet: Identifiable {
     case addAction
     case editAction(LocalReflectionAction)
+    case viewTheme(ReflectionTheme)
 
     var id: String {
         switch self {
         case .addAction: "add-action"
         case let .editAction(action): "edit-action-\(action.id)"
+        case let .viewTheme(theme): "view-theme-\(theme.id)"
         }
     }
 }
@@ -104,7 +106,7 @@ struct BookReflectionTabView: View {
                     failedCard(palette: palette)
 
                 case .ready, .unspecified:
-                    if !isReadOnly && isReflectionStale {
+                    if !isReadOnly && hasUsableNotes && isReflectionStale {
                         refreshBanner(palette: palette)
                     }
                     structuredSections(reflection: reflection, palette: palette)
@@ -119,31 +121,16 @@ struct BookReflectionTabView: View {
             }
         }
         .sheet(item: $activeSheet) { sheet in
-            let (title, initialText, saveButtonTitle): (String, String, String) =
+            Group {
                 switch sheet {
+                case let .viewTheme(theme):
+                    ReflectionThemeSheetView(theme: theme)
                 case .addAction:
-                    ("New action", "", "Add action")
+                    actionEditorSheet(editing: nil)
                 case let .editAction(action):
-                    ("Edit action", action.text, "Save changes")
-                }
-            TextEditorSheetView(
-                title: title,
-                placeholder: "Turn an insight into one concrete step...",
-                accessibilityLabel: "Action text",
-                savingAccessibilityLabel: "Saving action",
-                initialText: initialText,
-                lineLimit: 3...8,
-                saveButtonTitle: saveButtonTitle,
-                validate: ActionFormValidator.validate(text:)
-            ) { text in
-                switch sheet {
-                case .addAction:
-                    await addAction(text: text)
-                case let .editAction(action):
-                    await editAction(action, newText: text)
+                    actionEditorSheet(editing: action)
                 }
             }
-            .presentationDetents([.medium, .large])
             .environment(\.bookPaletteOverride, bookPaletteOverride)
         }
         .onDisappear {
@@ -169,13 +156,39 @@ struct BookReflectionTabView: View {
         .appErrorAlert($activeError, onUpgrade: onUpgradeToPro)
     }
 
+    private func actionEditorSheet(editing action: LocalReflectionAction?) -> some View {
+        TextEditorSheetView(
+            title: action == nil ? "New action" : "Edit action",
+            placeholder: "Turn an insight into one concrete step...",
+            accessibilityLabel: "Action text",
+            savingAccessibilityLabel: "Saving action",
+            initialText: action?.text ?? "",
+            lineLimit: 3...8,
+            saveButtonTitle: action == nil ? "Add action" : "Save changes",
+            validate: ActionFormValidator.validate(text:)
+        ) { text in
+            if let action {
+                await editAction(action, newText: text)
+            } else {
+                await addAction(text: text)
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
     @ViewBuilder
     private func structuredSections(reflection: LocalReflection, palette: AppPalette) -> some View {
-        if let text = reflection.whatStayed, !text.isEmpty {
+        if reflection.usesStructuredThemes {
+            ReflectionThemesCardView(
+                themes: reflection.themes,
+                hasUsableNotes: hasUsableNotes,
+                onSelectTheme: { activeSheet = .viewTheme($0) }
+            )
+        } else if let text = reflection.whatStayed, !text.isEmpty {
             ReflectionSectionCardView(
                 title: "What stayed with you",
                 bodyText: text,
-                systemImage: "leaf",
+                systemImage: "heart",
                 iconColor: palette.reflectionStayIcon,
                 cardBackground: palette.reflectionStay
             )
@@ -305,12 +318,16 @@ struct BookReflectionTabView: View {
     private func refreshBanner(palette: AppPalette) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("New notes added")
+                Text(latestReflection?.usesStructuredThemes == true ? "Notes changed" : "New notes added")
                     .font(.system(.subheadline, design: .default, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
-                Text("Refresh reflection to include your latest thoughts.")
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.textSecondary)
+                Text(
+                    latestReflection?.usesStructuredThemes == true
+                        ? "Refresh reflection to update affected topics."
+                        : "Refresh reflection to include your latest thoughts."
+                )
+                .font(AppTypography.footnote)
+                .foregroundStyle(palette.textSecondary)
             }
 
             Spacer()

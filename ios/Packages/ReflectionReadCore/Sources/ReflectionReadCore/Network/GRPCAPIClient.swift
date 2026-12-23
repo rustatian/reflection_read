@@ -211,8 +211,12 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
             $0.bookSkills = input.bookSkills
             $0.notes = input.notes.map { note in
                 Reflectionread_V1_StatelessBookNote.with { n in
+                    n.id = note.id
                     n.kind = note.kind == .voice ? .voice : .text
                     n.content = note.content
+                    if let createdAt = note.createdAt {
+                        n.createdAt = Google_Protobuf_Timestamp(date: createdAt)
+                    }
                 }
             }
             $0.priorReflections = input.priorReflections.map { prior in
@@ -223,19 +227,51 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
                 }
             }
             $0.existingActions = input.existingActions
+            $0.existingThemes = input.existingThemes.map { theme in
+                Reflectionread_V1_ExistingReflectionTheme.with { th in
+                    th.id = theme.id
+                    th.title = theme.title
+                    th.headline = theme.headline
+                    th.explanation = theme.explanation
+                    th.sourceNoteIds = theme.sourceNoteIDs
+                    th.affected = theme.affected
+                }
+            }
+            $0.reflectAnswers = input.reflectAnswers.map { answer in
+                Reflectionread_V1_StatelessReflectAnswer.with { ra in
+                    ra.id = answer.id
+                    ra.question = answer.question
+                    ra.answer = answer.answer
+                    if let answeredAt = answer.answeredAt {
+                        ra.answeredAt = Google_Protobuf_Timestamp(date: answeredAt)
+                    }
+                }
+            }
+            $0.skipSuggestedActions = input.skipSuggestedActions
         }
         let options = callOptions(timeout: max(timeout, .seconds(60)))
         let response = try await runAuthenticatedRPC { grpcClient in
             let client = Reflectionread_V1_AiService.Client(wrapping: grpcClient)
             return try await client.generateReflection(request, options: options)
         }
+        let answerID = response.personalConnectionsAnswerID.trimmingCharacters(in: .whitespacesAndNewlines)
         return StatelessReflectionResult(
             whatStayed: response.whatStayed,
             whereStuck: response.whereStuck,
             ahaMoments: response.ahaMoments,
             personalConnections: response.personalConnections,
             suggestedActions: response.suggestedActions,
-            summaryShort: response.summaryShort
+            summaryShort: response.summaryShort,
+            themes: response.themes.map { theme in
+                ReflectionTheme(
+                    id: theme.id,
+                    title: theme.title,
+                    headline: theme.headline,
+                    explanation: theme.explanation,
+                    sourceNoteIDs: theme.sourceNoteIds
+                )
+            },
+            personalConnectionsAnswerID: answerID.isEmpty ? nil : answerID
         )
     }
 

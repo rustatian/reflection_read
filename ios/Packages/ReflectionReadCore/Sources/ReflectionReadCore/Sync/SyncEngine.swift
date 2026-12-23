@@ -247,6 +247,11 @@ public actor SyncEngine {
             try softDeleteAndEnqueueRecord(action, entityType: .action, recordID: action.id, timestamp: timestamp)
         }
 
+        for answer in try fetchReflectAnswers(forBookID: bookID) where answer.deletedAt == nil {
+            try softDeleteAndEnqueueRecord(
+                answer, entityType: .reflectAnswer, recordID: answer.id, timestamp: timestamp)
+        }
+
         for quote in try fetchQuotes(forBookID: bookID) where quote.deletedAt == nil {
             try softDeleteAndEnqueueRecord(quote, entityType: .quote, recordID: quote.id, timestamp: timestamp)
         }
@@ -437,6 +442,12 @@ public actor SyncEngine {
         try softDeleteAndEnqueueRecord(existingNote, entityType: .note, recordID: noteID, timestamp: timestamp)
         if let existingNote {
             try recomputeBookNotesCount(bookID: existingNote.userBookID)
+            try pruneReflectionThemesAfterNoteDeletions(
+                bookIDs: [existingNote.userBookID],
+                deletedNoteIDs: [noteID],
+                timestamp: timestamp,
+                enqueueSync: true
+            )
         }
         try saveContext()
         for path in Set(filesToRemove) where !path.isEmpty {
@@ -462,6 +473,7 @@ public actor SyncEngine {
             text: mutation.text,
             isCompleted: false,
             isUserEdited: true,
+            confirmationState: .confirmed,
             sortOrder: mutation.sortOrder,
             updatedAt: timestamp
         )
@@ -490,6 +502,9 @@ public actor SyncEngine {
         case .clear: action.completedAt = nil
         }
         if let isUserEdited = mutation.isUserEdited { action.isUserEdited = isUserEdited }
+        if mutation.text != nil || mutation.isCompleted == true || mutation.isUserEdited == true {
+            action.confirmationState = .confirmed
+        }
         if let sortOrder = mutation.sortOrder { action.sortOrder = sortOrder }
         action.updatedAt = timestamp
 
@@ -927,11 +942,49 @@ public actor SyncEngine {
     @discardableResult
     public func saveGeneratedReflectionLocally(
         userBookID: String,
-        result: StatelessReflectionResult
+        result: StatelessReflectionResult,
+        sourceNoteFingerprints: [String: String] = [:],
+        usesStructuredThemes: Bool? = nil
     ) throws(APIError) -> String {
         let timestamp = now()
         let existingReflections = try fetchReflections(forBookID: userBookID).filter { $0.deletedAt == nil }
         let nextVersion = (existingReflections.map(\.version).max() ?? 0) + 1
+        let resolvedUsesStructuredThemes =
+            usesStructuredThemes ?? (!result.themes.isEmpty || !sourceNoteFingerprints.isEmpty)
+        let tombstoned = try tombstonedNoteIDs(forBookID: userBookID)
+        let filteredThemes =
+            resolvedUsesStructuredThemes
+            ? filterThemes(result.themes, tombstonedNoteIDs: tombstoned)
+            : result.themes
+        let isStale: Bool
+        if resolvedUsesStructuredThemes {
+            let hasTombstonedRef = referencesTombstonedNote(
+                themes: result.themes,
+                fingerprints: sourceNoteFingerprints,
+                tombstonedNoteIDs: tombstoned
+            )
+            if hasTombstonedRef || sourceNoteFingerprints.isEmpty {
+                isStale = hasTombstonedRef
+            } else {
+                let activeNotes = try fetchNotes(forBookID: userBookID).filter { $0.deletedAt == nil }
+                var hasContentDrift = false
+                for note in activeNotes {
+                    let trimmed = note.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty {
+                        if sourceNoteFingerprints[note.id] != nil {
+                            hasContentDrift = true
+                            break
+                        }
+                    } else if sourceNoteFingerprints[note.id] != ReflectionThemeDiff.noteFingerprint(for: trimmed) {
+                        hasContentDrift = true
+                        break
+                    }
+                }
+                isStale = hasContentDrift
+            }
+        } else {
+            isStale = false
+        }
 
         let reflectionID = UUIDv7.generate(now: timestamp)
         let reflection = LocalReflection(
@@ -944,20 +997,24 @@ public actor SyncEngine {
             ahaMoments: result.ahaMoments,
             personalConnections: result.personalConnections,
             summaryShort: result.summaryShort,
+            usesStructuredThemes: resolvedUsesStructuredThemes,
+            themes: filteredThemes,
+            personalConnectionsAnswerID: result.personalConnectionsAnswerID,
+            sourceNoteFingerprints: sourceNoteFingerprints,
             generatedAt: timestamp,
-            stale: false,
+            stale: isStale,
             updatedAt: timestamp
         )
         modelContext.insert(reflection)
         try enqueueRecordUpsert(entityType: .reflection, recordID: reflectionID, timestamp: timestamp)
 
-        // Preserve completed and user-edited actions while replacing stale unedited AI suggestions.
+        // Preserve completed, user-edited, and confirmed actions while replacing stale unconfirmed AI suggestions.
         let existingActions = try fetchActions(forBookID: userBookID).filter { $0.deletedAt == nil }
         var preservedTexts: Set<String> = []
         var maxSortOrder = -1
 
         for action in existingActions {
-            if action.isCompleted || action.isUserEdited {
+            if action.isCompleted || action.isUserEdited || action.confirmationState == .confirmed {
                 preservedTexts.insert(action.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
                 maxSortOrder = max(maxSortOrder, action.sortOrder)
                 continue
@@ -985,6 +1042,7 @@ public actor SyncEngine {
                 text: trimmed,
                 isCompleted: false,
                 isUserEdited: false,
+                confirmationState: .needsReview,
                 sortOrder: nextSortOrder,
                 updatedAt: timestamp
             )
@@ -995,6 +1053,36 @@ public actor SyncEngine {
 
         try saveContext()
         return reflectionID
+    }
+
+    @discardableResult
+    public func saveReflectAnswerLocally(_ mutation: SaveReflectAnswerMutation) throws(APIError) -> String {
+        let timestamp = now()
+        let answer = LocalReflectAnswer(
+            id: mutation.id,
+            userBookID: mutation.userBookID,
+            question: mutation.question,
+            answer: mutation.answer,
+            relatedNoteIDs: mutation.relatedNoteIDs,
+            answeredAt: mutation.answeredAt,
+            updatedAt: timestamp
+        )
+        modelContext.insert(answer)
+        try enqueueRecordUpsert(entityType: .reflectAnswer, recordID: mutation.id, timestamp: timestamp)
+        try saveContext()
+        return mutation.id
+    }
+
+    public func deleteReflectAnswerLocally(answerID: String) throws(APIError) {
+        let timestamp = now()
+        let existingAnswer = try fetchReflectAnswer(id: answerID)
+        try softDeleteAndEnqueueRecord(
+            existingAnswer,
+            entityType: .reflectAnswer,
+            recordID: answerID,
+            timestamp: timestamp
+        )
+        try saveContext()
     }
 
     @discardableResult
@@ -1228,6 +1316,10 @@ public actor SyncEngine {
             try enqueueRecordUpsert(entityType: .action, recordID: action.id, timestamp: timestamp)
         }
 
+        for answer in try fetchAllReflectAnswers() where answer.deletedAt == nil && answer.recordVersion == 0 {
+            try enqueueRecordUpsert(entityType: .reflectAnswer, recordID: answer.id, timestamp: timestamp)
+        }
+
         for quote in try fetchAllQuotes() where quote.deletedAt == nil && quote.recordVersion == 0 {
             try enqueueRecordUpsert(entityType: .quote, recordID: quote.id, timestamp: timestamp)
         }
@@ -1404,6 +1496,7 @@ public actor SyncEngine {
             try modelContext.delete(model: LocalAskNoteMessage.self)
             try modelContext.delete(model: LocalReflection.self)
             try modelContext.delete(model: LocalReflectionAction.self)
+            try modelContext.delete(model: LocalReflectAnswer.self)
             try modelContext.delete(model: LocalInsightSnapshot.self)
             try modelContext.delete(model: LocalEntitlement.self)
             try modelContext.delete(model: LocalReaderProfile.self)

@@ -19,6 +19,7 @@ public enum LocalDataExportBuilder {
         let askNoteMessages: [AskNoteMessagePayload]
         let reflections: [ReflectionPayload]
         let reflectionActions: [ActionPayload]
+        let reflectAnswers: [ReflectAnswerPayload]
         let insights: [InsightPayload]
 
         enum CodingKeys: String, CodingKey {
@@ -36,6 +37,7 @@ public enum LocalDataExportBuilder {
             case askNoteMessages = "ask_note_messages"
             case reflections
             case reflectionActions = "reflection_actions"
+            case reflectAnswers = "reflect_answers"
             case insights
         }
     }
@@ -254,6 +256,9 @@ public enum LocalDataExportBuilder {
         let ahaMoments: String?
         let personalConnections: String?
         let summaryShort: String?
+        let usesStructuredThemes: Bool
+        let themes: [ReflectionTheme]
+        let personalConnectionsAnswerID: String?
         let generatedAt: Date?
         let updatedAt: Date
         let deletedAt: Date?
@@ -268,6 +273,9 @@ public enum LocalDataExportBuilder {
             case ahaMoments = "aha_moments"
             case personalConnections = "personal_connections"
             case summaryShort = "summary_short"
+            case usesStructuredThemes = "uses_structured_themes"
+            case themes
+            case personalConnectionsAnswerID = "personal_connections_answer_id"
             case generatedAt = "generated_at"
             case updatedAt = "updated_at"
             case deletedAt = "deleted_at"
@@ -282,6 +290,7 @@ public enum LocalDataExportBuilder {
         let isCompleted: Bool
         let completedAt: Date?
         let isUserEdited: Bool
+        let confirmationState: String
         let sortOrder: Int
         let updatedAt: Date
         let deletedAt: Date?
@@ -294,7 +303,30 @@ public enum LocalDataExportBuilder {
             case isCompleted = "is_completed"
             case completedAt = "completed_at"
             case isUserEdited = "is_user_edited"
+            case confirmationState = "confirmation_state"
             case sortOrder = "sort_order"
+            case updatedAt = "updated_at"
+            case deletedAt = "deleted_at"
+        }
+    }
+
+    private struct ReflectAnswerPayload: Encodable {
+        let id: String
+        let bookID: String
+        let question: String
+        let answer: String
+        let relatedNoteIDs: [String]
+        let answeredAt: Date
+        let updatedAt: Date
+        let deletedAt: Date?
+
+        enum CodingKeys: String, CodingKey {
+            case id
+            case bookID = "book_id"
+            case question
+            case answer
+            case relatedNoteIDs = "related_note_ids"
+            case answeredAt = "answered_at"
             case updatedAt = "updated_at"
             case deletedAt = "deleted_at"
         }
@@ -331,8 +363,13 @@ public enum LocalDataExportBuilder {
             let skills = try context.fetch(FetchDescriptor<LocalSkill>(sortBy: [SortDescriptor(\.id)]))
             let books = try context.fetch(
                 FetchDescriptor<LocalBook>(sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]))
+            // Exclude orphan remote tombstone placeholders while keeping deleted user notes.
+            let placeholderBookID = LocalNote.tombstonePlaceholderBookID
             let notes = try context.fetch(
-                FetchDescriptor<LocalNote>(sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]))
+                FetchDescriptor<LocalNote>(
+                    predicate: #Predicate { $0.userBookID != placeholderBookID },
+                    sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]
+                ))
             let quotes = try context.fetch(
                 FetchDescriptor<LocalQuote>(sortBy: [SortDescriptor(\.createdAt), SortDescriptor(\.id)]))
             let askNoteThreads = try context.fetch(
@@ -350,6 +387,10 @@ public enum LocalDataExportBuilder {
             let actions = try context.fetch(
                 FetchDescriptor<LocalReflectionAction>(sortBy: [
                     SortDescriptor(\.userBookID), SortDescriptor(\.sortOrder), SortDescriptor(\.id),
+                ]))
+            let reflectAnswers = try context.fetch(
+                FetchDescriptor<LocalReflectAnswer>(sortBy: [
+                    SortDescriptor(\.userBookID), SortDescriptor(\.answeredAt), SortDescriptor(\.id),
                 ]))
             let insights = try context.fetch(
                 FetchDescriptor<LocalInsightSnapshot>(sortBy: [SortDescriptor(\.periodRaw), SortDescriptor(\.id)]))
@@ -489,6 +530,9 @@ public enum LocalDataExportBuilder {
                         ahaMoments: $0.ahaMoments,
                         personalConnections: $0.personalConnections,
                         summaryShort: $0.summaryShort,
+                        usesStructuredThemes: $0.usesStructuredThemes,
+                        themes: $0.themes,
+                        personalConnectionsAnswerID: $0.personalConnectionsAnswerID,
                         generatedAt: $0.generatedAt,
                         updatedAt: $0.updatedAt,
                         deletedAt: $0.deletedAt
@@ -503,7 +547,20 @@ public enum LocalDataExportBuilder {
                         isCompleted: $0.isCompleted,
                         completedAt: $0.completedAt,
                         isUserEdited: $0.isUserEdited,
+                        confirmationState: $0.confirmationState.rawValue,
                         sortOrder: $0.sortOrder,
+                        updatedAt: $0.updatedAt,
+                        deletedAt: $0.deletedAt
+                    )
+                },
+                reflectAnswers: reflectAnswers.map {
+                    ReflectAnswerPayload(
+                        id: $0.id,
+                        bookID: $0.userBookID,
+                        question: $0.question,
+                        answer: $0.answer,
+                        relatedNoteIDs: $0.relatedNoteIDs,
+                        answeredAt: $0.answeredAt,
                         updatedAt: $0.updatedAt,
                         deletedAt: $0.deletedAt
                     )
