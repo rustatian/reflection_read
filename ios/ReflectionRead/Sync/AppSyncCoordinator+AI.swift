@@ -33,7 +33,8 @@ extension AppSyncCoordinator {
         bookTitle: String,
         bookAuthor: String,
         preferOnDevice: Bool,
-        allowCloudAI: Bool
+        allowCloudAI: Bool,
+        beforeCloudFallback: (@MainActor @Sendable () -> VoiceTranscriptionOutcome?)? = nil
     ) async -> VoiceTranscriptionOutcome {
         let startSessionGeneration = sessionGeneration
         let router = VoiceTranscriptionRouter(
@@ -46,7 +47,8 @@ extension AppSyncCoordinator {
             bookTitle: bookTitle,
             bookAuthor: bookAuthor,
             preferOnDevice: preferOnDevice,
-            allowCloudAI: allowCloudAI
+            allowCloudAI: allowCloudAI,
+            beforeCloudFallback: beforeCloudFallback
         )
         if case .failed(.unauthenticated) = outcome, sessionGeneration == startSessionGeneration {
             await handleUnauthenticatedError()

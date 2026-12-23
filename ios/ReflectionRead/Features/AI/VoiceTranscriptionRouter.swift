@@ -22,7 +22,8 @@ struct VoiceTranscriptionRouter: Sendable {
         bookAuthor: String,
         preferOnDevice: Bool,
         allowCloudAI: Bool,
-        locale: Locale = .current
+        locale: Locale = .current,
+        beforeCloudFallback: (@MainActor @Sendable () -> VoiceTranscriptionOutcome?)? = nil
     ) async -> VoiceTranscriptionOutcome {
         if preferOnDevice {
             do {
@@ -39,14 +40,20 @@ struct VoiceTranscriptionRouter: Sendable {
             } catch is CancellationError {
                 return .deferredToOutbox
             } catch {
-                if !allowCloudAI {
-                    return .localOnlyNoCloud
-                }
+                // Fall through to post-local cancellation, consent, and access checks.
             }
+        }
+
+        guard !Task.isCancelled else {
+            return .deferredToOutbox
         }
 
         guard allowCloudAI else {
             return .localOnlyNoCloud
+        }
+
+        if let beforeCloudFallback, let blockedOutcome = await beforeCloudFallback() {
+            return blockedOutcome
         }
 
         guard let cloudAI else {

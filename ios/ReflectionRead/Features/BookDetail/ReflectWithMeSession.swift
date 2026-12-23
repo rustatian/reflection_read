@@ -214,7 +214,19 @@ final class ReflectWithMeSession {
                     bookTitle: targetTitle,
                     bookAuthor: targetAuthor,
                     preferOnDevice: preferOnDevice,
-                    allowCloudAI: allowCloudAI
+                    allowCloudAI: allowCloudAI,
+                    beforeCloudFallback: { [weak self] in
+                        guard let self else {
+                            return .failed(.cancelled)
+                        }
+                        guard !self.latestIsReadOnly else {
+                            return .failed(.failedPrecondition("This library is read-only right now."))
+                        }
+                        if !self.latestHasAIConsent {
+                            return preferOnDevice ? .localOnlyNoCloud : .failed(.consentRequired)
+                        }
+                        return nil
+                    }
                 )
             },
             onResult: { [weak self] result in
