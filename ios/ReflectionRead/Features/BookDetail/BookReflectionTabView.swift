@@ -3,16 +3,20 @@ import SwiftData
 import SwiftUI
 
 private enum ReflectionSheet: Identifiable {
-    case addAction
-    case editAction(LocalReflectionAction)
+    case actionEditor(ActionEditorSession)
+    case actionPossibilities(ActionPossibilitiesSession)
     case viewTheme(ReflectionTheme)
     case reflectWithMe(ReflectWithMeSession)
     case myAnswers(highlightedAnswerID: String?)
 
     var id: String {
         switch self {
-        case .addAction: "add-action"
-        case let .editAction(action): "edit-action-\(action.id)"
+        case let .actionEditor(session):
+            switch session.mode {
+            case .create: "add-action"
+            case let .edit(actionID): "edit-action-\(actionID)"
+            }
+        case .actionPossibilities: "action-possibilities"
         case let .viewTheme(theme): "view-theme-\(theme.id)"
         case .reflectWithMe: "reflect-with-me"
         case let .myAnswers(answerID): "my-answers-\(answerID ?? "all")"
@@ -23,6 +27,7 @@ private enum ReflectionSheet: Identifiable {
 private enum PendingReflectionSheetAction {
     case requestAIConsent
     case upgradeToPro(String?)
+    case openActionEditor(initialText: String)
 }
 
 struct BookReflectionTabView: View {
@@ -48,7 +53,6 @@ struct BookReflectionTabView: View {
     @State private var activeSheet: ReflectionSheet?
     @State private var pendingSheetAction: PendingReflectionSheetAction?
     @State private var actionPendingDeletion: LocalReflectionAction?
-    @State private var showDeleteActionDialog = false
 
     init(
         book: LocalBook,
@@ -78,6 +82,18 @@ struct BookReflectionTabView: View {
             filter: #Predicate<LocalReflectAnswer> { $0.userBookID == targetBookID && $0.deletedAt == nil },
             sort: [SortDescriptor(\LocalReflectAnswer.answeredAt, order: .reverse)]
         )
+    }
+
+    private var canSuggestPossibilities: Bool {
+        !isReadOnly && (hasUsableNotes || !reflectAnswers.isEmpty)
+    }
+
+    private var confirmedActions: [LocalReflectionAction] {
+        actions.filter { $0.confirmationState == .confirmed }
+    }
+
+    private var reviewActions: [LocalReflectionAction] {
+        actions.filter { $0.confirmationState == .needsReview }
     }
 
     private var canReflectWithMe: Bool {
@@ -151,9 +167,31 @@ struct BookReflectionTabView: View {
                 )
             }
 
-            if !actions.isEmpty || (!isReadOnly && latestReflection != nil) {
-                actionsCard(palette: palette)
-                    .disabled(isReadOnly)
+            if !actions.isEmpty || !isReadOnly {
+                BookActionsSectionView(
+                    confirmedActions: confirmedActions,
+                    reviewActions: reviewActions,
+                    isReadOnly: isReadOnly,
+                    canSuggestPossibilities: canSuggestPossibilities,
+                    onToggle: { action in
+                        Task {
+                            await toggleAction(action)
+                        }
+                    },
+                    onConfirm: { action in
+                        Task {
+                            await confirmAction(action)
+                        }
+                    },
+                    onEdit: { action in
+                        openActionEditor(action: action)
+                    },
+                    onDelete: { action in
+                        actionPendingDeletion = action
+                    },
+                    onAddAction: { openActionEditor() },
+                    onShowPossibilities: openActionPossibilities
+                )
             }
         }
         .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
@@ -173,10 +211,19 @@ struct BookReflectionTabView: View {
                         highlightedAnswerID: highlightedAnswerID,
                         syncCoordinator: syncCoordinator
                     )
-                case .addAction:
-                    actionEditorSheet(editing: nil)
-                case let .editAction(action):
-                    actionEditorSheet(editing: action)
+                case let .actionEditor(session):
+                    ActionEditorSheetView(
+                        session: session,
+                        hasAIConsent: hasAIConsent
+                    )
+                case let .actionPossibilities(session):
+                    ActionPossibilitiesSheetView(
+                        session: session,
+                        hasAIConsent: hasAIConsent,
+                        onSelectIdea: { idea in
+                            queueSheetAction(.openActionEditor(initialText: idea))
+                        }
+                    )
                 }
             }
             .environment(\.bookPaletteOverride, bookPaletteOverride)
@@ -186,42 +233,54 @@ struct BookReflectionTabView: View {
             generationTask = nil
         }
         .confirmationDialog(
-            "Delete Action?",
-            isPresented: $showDeleteActionDialog,
-            titleVisibility: .visible,
-            presenting: actionPendingDeletion
+            "Delete action?",
+            item: $actionPendingDeletion,
+            titleVisibility: .visible
         ) { action in
             Button("Delete action", role: .destructive) {
-                actionPendingDeletion = nil
                 Task {
                     await deleteAction(action)
                 }
             }
-            Button("Cancel", role: .cancel) {
-                actionPendingDeletion = nil
-            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("This removes the action from your book.")
         }
         .appErrorAlert($activeError, onUpgrade: onUpgradeToPro)
     }
 
-    private func actionEditorSheet(editing action: LocalReflectionAction?) -> some View {
-        TextEditorSheetView(
-            title: action == nil ? "New action" : "Edit action",
-            placeholder: "Turn an insight into one concrete step...",
-            accessibilityLabel: "Action text",
-            savingAccessibilityLabel: "Saving action",
-            initialText: action?.text ?? "",
-            lineLimit: 3...8,
-            saveButtonTitle: action == nil ? "Add action" : "Save changes",
-            validate: ActionFormValidator.validate(text:)
-        ) { text in
-            if let action {
-                await editAction(action, newText: text)
-            } else {
-                await addAction(text: text)
-            }
+    private func openActionEditor(action: LocalReflectionAction? = nil, initialText: String = "") {
+        guard !isReadOnly else { return }
+        let nextSortOrder = (actions.map(\.sortOrder).max() ?? -1) + 1
+        let session = ActionEditorSession(
+            bookID: book.id,
+            bookTitle: book.title,
+            bookAuthor: book.author,
+            mode: action.map { .edit(actionID: $0.id) } ?? .create,
+            initialText: action?.text ?? initialText,
+            reflectionID: action?.reflectionID ?? latestReflection?.id,
+            nextSortOrder: action?.sortOrder ?? nextSortOrder,
+            syncCoordinator: syncCoordinator,
+            onRequestAIConsent: { queueSheetAction(.requestAIConsent) },
+            onUpgradeToPro: { message in queueSheetAction(.upgradeToPro(message)) }
+        )
+        activeSheet = .actionEditor(session)
+    }
+
+    private func openActionPossibilities() {
+        guard canSuggestPossibilities else { return }
+        if !hasAIConsent {
+            onRequestAIConsent()
+            return
         }
-        .presentationDetents([.medium, .large])
+        let session = ActionPossibilitiesSession(
+            bookID: book.id,
+            bookTitle: book.title,
+            syncCoordinator: syncCoordinator,
+            onRequestAIConsent: { queueSheetAction(.requestAIConsent) },
+            onUpgradeToPro: { message in queueSheetAction(.upgradeToPro(message)) }
+        )
+        activeSheet = .actionPossibilities(session)
     }
 
     private func openReflectWithMe() {
@@ -254,6 +313,8 @@ struct BookReflectionTabView: View {
             onRequestAIConsent()
         case let .upgradeToPro(message):
             onUpgradeToPro(message)
+        case let .openActionEditor(initialText):
+            openActionEditor(initialText: initialText)
         }
     }
 
@@ -320,96 +381,6 @@ struct BookReflectionTabView: View {
                 }
             )
         }
-    }
-
-    private func actionsCard(palette: AppPalette) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: "target")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(palette.reflectionActionIcon)
-                    .accessibilityHidden(true)
-
-                Text("From reflection to action")
-                    .font(AppTypography.cardTitle)
-                    .foregroundStyle(palette.textPrimary)
-
-                Spacer()
-
-                Button {
-                    activeSheet = .addAction
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(palette.reflectionActionIcon)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .opacity(isReadOnly ? 0.4 : 1)
-                .accessibilityLabel("Add action")
-            }
-
-            if actions.isEmpty {
-                Text("Add a concrete step you want to practice from this book.")
-                    .font(AppTypography.footnote)
-                    .foregroundStyle(palette.textSecondary)
-            } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(actions, id: \.id) { action in
-                        HStack(alignment: .center, spacing: 6) {
-                            Button {
-                                Task {
-                                    await toggleAction(action)
-                                }
-                            } label: {
-                                Image(systemName: action.isCompleted ? "checkmark.square.fill" : "square")
-                                    .font(.system(size: 19, weight: .medium))
-                                    .foregroundStyle(
-                                        action.isCompleted ? palette.reflectionActionIcon : palette.textSecondary
-                                    )
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(.rect)
-                            }
-                            .buttonStyle(.plain)
-                            .opacity(isReadOnly ? 0.4 : 1)
-                            .accessibilityLabel(
-                                action.isCompleted ? "Mark incomplete: \(action.text)" : "Mark complete: \(action.text)"
-                            )
-
-                            Text(action.text)
-                                .font(AppTypography.subheadline)
-                                .foregroundStyle(action.isCompleted ? palette.textSecondary : palette.textPrimary)
-                                .strikethrough(action.isCompleted)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.vertical, 8)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-
-                            Menu {
-                                Button("Edit action", systemImage: "pencil") {
-                                    activeSheet = .editAction(action)
-                                }
-                                Button("Delete action", systemImage: "trash", role: .destructive) {
-                                    actionPendingDeletion = action
-                                    showDeleteActionDialog = true
-                                }
-                            } label: {
-                                Label("Action options", systemImage: "ellipsis")
-                                    .labelStyle(.iconOnly)
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(palette.textSecondary)
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(.rect)
-                            }
-                            .opacity(isReadOnly ? 0.4 : 1)
-                        }
-                    }
-                }
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .editorialCard(cornerRadius: 18, background: palette.reflectionAction)
     }
 
     private func refreshBanner(palette: AppPalette) -> some View {
@@ -496,7 +467,7 @@ struct BookReflectionTabView: View {
 
             Text(
                 hasUsableNotes
-                    ? "Turn your reading notes into key takeaways, personal connections, and concrete actions."
+                    ? "Turn your reading notes into key takeaways and personal connections."
                     : "Record a voice thought or write a text note on the Notes tab first to generate a reflection."
             )
             .font(AppTypography.subheadline)
@@ -556,9 +527,10 @@ struct BookReflectionTabView: View {
     }
 
     private func toggleAction(_ action: LocalReflectionAction) async {
+        guard !isReadOnly else { return }
         activeError = nil
         let nextCompleted = !action.isCompleted
-        let now = Date()
+        let now = Date.now
         let mutation = UpdateActionMutation(
             id: action.id,
             isCompleted: nextCompleted,
@@ -574,76 +546,79 @@ struct BookReflectionTabView: View {
                     .withRetry { await toggleAction(action) }
             }
         } else {
+            let previousCompleted = action.isCompleted
+            let previousCompletedAt = action.completedAt
+            let previousUpdatedAt = action.updatedAt
+            let previousConfirmationRaw = action.confirmationStateRaw
             action.isCompleted = nextCompleted
             action.completedAt = nextCompleted ? now : nil
+            if nextCompleted {
+                action.confirmationState = .confirmed
+            }
             action.updatedAt = now
-            try? modelContext.save()
-        }
-    }
-
-    private func addAction(text: String) async -> String? {
-        let nextSortOrder = (actions.map(\.sortOrder).max() ?? -1) + 1
-        let mutation = CreateBookActionMutation(
-            id: UUIDv7.generate(),
-            userBookID: book.id,
-            reflectionID: latestReflection?.id,
-            text: text,
-            sortOrder: nextSortOrder
-        )
-
-        if let syncCoordinator {
             do {
-                _ = try await syncCoordinator.createBookAction(mutation)
-                return nil
+                try modelContext.save()
             } catch {
-                return AppErrorMapper.message(for: error, context: .saveAction)
+                action.isCompleted = previousCompleted
+                action.completedAt = previousCompletedAt
+                action.updatedAt = previousUpdatedAt
+                action.confirmationStateRaw = previousConfirmationRaw
+                activeError = AppErrorMapper.map(error, context: .saveAction)
             }
         }
-
-        let local = LocalReflectionAction(
-            id: mutation.id,
-            userBookID: mutation.userBookID,
-            reflectionID: mutation.reflectionID,
-            text: mutation.text,
-            isUserEdited: true,
-            sortOrder: mutation.sortOrder
-        )
-        modelContext.insert(local)
-        try? modelContext.save()
-        return nil
     }
 
-    private func editAction(_ action: LocalReflectionAction, newText: String) async -> String? {
-        let mutation = UpdateActionMutation(id: action.id, text: newText)
+    private func confirmAction(_ action: LocalReflectionAction) async {
+        guard !isReadOnly else { return }
+        activeError = nil
+        let mutation = UpdateActionMutation(id: action.id, confirmationState: .confirmed)
         if let syncCoordinator {
             do {
                 try await syncCoordinator.updateAction(mutation)
-                return nil
             } catch {
-                return AppErrorMapper.message(for: error, context: .saveAction)
+                guard !AppErrorMapper.isCancellation(error) else { return }
+                activeError = AppErrorMapper.map(error, context: .saveAction)
+                    .withRetry { await confirmAction(action) }
+            }
+        } else {
+            let previousConfirmationRaw = action.confirmationStateRaw
+            let previousUpdatedAt = action.updatedAt
+            action.confirmationState = .confirmed
+            action.updatedAt = .now
+            do {
+                try modelContext.save()
+            } catch {
+                action.confirmationStateRaw = previousConfirmationRaw
+                action.updatedAt = previousUpdatedAt
+                activeError = AppErrorMapper.map(error, context: .saveAction)
             }
         }
-
-        action.text = newText
-        action.isUserEdited = true
-        action.updatedAt = Date()
-        try? modelContext.save()
-        return nil
     }
 
     private func deleteAction(_ action: LocalReflectionAction) async {
+        guard !isReadOnly else { return }
         activeError = nil
         if let syncCoordinator {
             do {
                 try await syncCoordinator.deleteAction(actionID: action.id)
             } catch {
                 guard !AppErrorMapper.isCancellation(error) else { return }
-                activeError = AppErrorMapper.map(error, context: .saveAction)
+                activeError = AppErrorMapper.map(error, context: .deleteAction)
                     .withRetry { await deleteAction(action) }
             }
         } else {
-            action.deletedAt = Date()
-            try? modelContext.save()
+            let previousDeletedAt = action.deletedAt
+            let previousUpdatedAt = action.updatedAt
+            let now = Date.now
+            action.deletedAt = now
+            action.updatedAt = now
+            do {
+                try modelContext.save()
+            } catch {
+                action.deletedAt = previousDeletedAt
+                action.updatedAt = previousUpdatedAt
+                activeError = AppErrorMapper.map(error, context: .deleteAction)
+            }
         }
     }
 }

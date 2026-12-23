@@ -26,11 +26,17 @@ struct ReflectWithMeReadyContentView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             if let error = session.inlineError {
-                ReflectWithMeErrorBannerView(
-                    error: error,
+                BookDetailErrorBannerView(
+                    message: error.message,
+                    opensSettings: error.opensSettings,
+                    followUpTitle: error.followUp.map {
+                        $0 == .requestAIConsent ? "Enable Cloud AI" : "Upgrade to Pro"
+                    },
                     onDismiss: { session.clearError() },
                     onOpenSettings: onOpenSettings,
-                    onFollowUp: onFollowUp
+                    onFollowUp: error.followUp.map { followUp in
+                        { onFollowUp(followUp) }
+                    }
                 )
             }
 
