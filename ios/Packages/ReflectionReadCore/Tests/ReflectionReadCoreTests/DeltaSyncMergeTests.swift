@@ -1959,4 +1959,118 @@ struct DeltaSyncMergeTests {
         let outbox = try readCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
         #expect(outbox.filter { $0.entityTypeRaw == OutboxEntityType.reflection.rawValue }.isEmpty)
     }
+
+    @Test("Same-page batch prunes reflection after two missing tombstones and skips note revived later on page")
+    func samePageBatchPruningAndRevive() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000001220"
+        let noteX = "01950000-0000-7000-8000-000000001221"
+        let noteY = "01950000-0000-7000-8000-000000001222"
+        let revivedNote = "01950000-0000-7000-8000-000000001223"
+        let batchRefID = "01950000-0000-7000-8000-000000001224"
+        let revivedRefID = "01950000-0000-7000-8000-000000001225"
+        let t1 = Self.baseTime.addingTimeInterval(30)
+        let t2 = Self.baseTime.addingTimeInterval(60)
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Batch", author: "Author"))
+        try seedContext.save()
+
+        let records: [EncryptedRecordDTO] = [
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .reflection, updatedAt: t1,
+                    payload: .reflection(
+                        ReflectionRecordPayload(
+                            id: batchRefID, userBookID: bookID, version: 1,
+                            statusRaw: ReflectionStatusValue.ready.rawValue,
+                            usesStructuredThemes: true,
+                            themes: [
+                                ReflectionTheme(
+                                    id: "t-xy", title: "XY", headline: "H", sourceNoteIDs: [noteX, noteY])
+                            ],
+                            stale: false,
+                            generatedAt: t1
+                        )
+                    )
+                ),
+                recordID: batchRefID, version: 1, syncSeq: 960
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+                recordID: noteX, version: 2, syncSeq: 961, deletedAt: t1
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+                recordID: noteY, version: 2, syncSeq: 962, deletedAt: t1
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .reflection, updatedAt: t1,
+                    payload: .reflection(
+                        ReflectionRecordPayload(
+                            id: revivedRefID, userBookID: bookID, version: 2,
+                            statusRaw: ReflectionStatusValue.ready.rawValue,
+                            usesStructuredThemes: true,
+                            themes: [
+                                ReflectionTheme(
+                                    id: "t-revived", title: "Revived", headline: "H", sourceNoteIDs: [revivedNote])
+                            ],
+                            stale: false,
+                            generatedAt: t1
+                        )
+                    )
+                ),
+                recordID: revivedRefID, version: 1, syncSeq: 963
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+                recordID: revivedNote, version: 2, syncSeq: 964, deletedAt: t1
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .note, updatedAt: t2,
+                    payload: .note(
+                        NoteRecordPayload(
+                            id: revivedNote, userBookID: bookID, kindRaw: NoteKindValue.text.rawValue,
+                            content: "Restored note", transcriptionStatusRaw: TranscriptionStatusValue.ready.rawValue,
+                            createdAt: t1
+                        )
+                    )
+                ),
+                recordID: revivedNote, version: 3, syncSeq: 965
+            ),
+        ]
+
+        let apiClient = FakeAPIClient(
+            pullRecordsHandler: { cursor, _ in
+                guard cursor < 965 else {
+                    return PullRecordsPageDTO(nextCursor: cursor, hasMore: false, serverTime: t2)
+                }
+                return PullRecordsPageDTO(nextCursor: 965, hasMore: false, serverTime: t2, records: records)
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { t2 }
+        )
+
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        let readCtx = ModelContext(container)
+        let reflections = try readCtx.fetch(FetchDescriptor<LocalReflection>())
+        let batchRef = try #require(reflections.first(where: { $0.id == batchRefID }))
+        #expect(batchRef.themes.isEmpty)
+        #expect(batchRef.stale == true)
+
+        let revivedRef = try #require(reflections.first(where: { $0.id == revivedRefID }))
+        #expect(revivedRef.themes.map(\.id) == ["t-revived"])
+        #expect(revivedRef.stale == false)
+
+        let outbox = try readCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
+        #expect(outbox.filter { $0.entityTypeRaw == OutboxEntityType.reflection.rawValue }.isEmpty)
+    }
 }

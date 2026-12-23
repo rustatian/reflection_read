@@ -168,6 +168,7 @@ struct EncryptedRecordCodecTests {
                         ],
                         personalConnectionsAnswerID: "01950000-0000-7000-8000-000000000050",
                         sourceNoteFingerprints: ["01950000-0000-7000-8000-000000000040": "abc123"],
+                        stale: true,
                         generatedAt: timestamp
                     )
                 )
@@ -452,6 +453,7 @@ struct EncryptedRecordCodecTests {
         #expect(reflectionPayload.themes == nil)
         #expect(reflectionPayload.personalConnectionsAnswerID == nil)
         #expect(reflectionPayload.sourceNoteFingerprints == nil)
+        #expect(reflectionPayload.stale == nil)
 
         let legacyActionJSON = Data(
             #"{"schema_version":1,"entity_type":"action","updated_at":"2026-12-16T10:00:00.000Z","payload":{"id":"01950000-0000-7000-8000-000000000006","user_book_id":"01950000-0000-7000-8000-000000000010","text":"Legacy task","is_completed":false,"is_user_edited":false,"sort_order":0}}"#

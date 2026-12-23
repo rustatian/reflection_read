@@ -1549,6 +1549,7 @@ struct OutboxSyncTests {
             #expect(payload.usesStructuredThemes == true)
             #expect(payload.themes?.map(\.id) == ["theme-keep", "theme-unpulled", "theme-empty"])
             #expect(payload.sourceNoteFingerprints == fingerprints)
+            #expect(payload.stale == true)
         } else {
             Issue.record("Expected decrypted reflection payload")
         }
@@ -1711,9 +1712,6 @@ struct OutboxSyncTests {
 
         let pushed = await apiClient.pushedBatches.flatMap { $0 }
         let deletedItems = pushed.filter(\.deleted)
-        let deletedIDs = Set(deletedItems.map(\.recordID))
-        #expect(deletedIDs.contains(answerDeleteID))
-        #expect(deletedIDs.contains(answerCascadeID))
 
         for targetID in [answerDeleteID, answerCascadeID] {
             let deletedAnswerItem = try #require(deletedItems.first(where: { $0.recordID == targetID }))
