@@ -2,7 +2,6 @@ import Foundation
 import Observation
 import ReflectionReadCore
 import SwiftData
-import Synchronization
 import Testing
 @testable import ReflectionRead
 
@@ -47,34 +46,6 @@ private actor SessionStubAiClient: AiAPIClientProtocol {
     func generateReflectQuestion(_ input: GenerateReflectQuestionInput) async throws(APIError) -> ReflectQuestionResult
     {
         questionResult
-    }
-}
-
-private final class DictationWaitBox: Sendable {
-    private let state = Mutex<(continuation: CheckedContinuation<Void, Never>?, finished: Bool)>((nil, false))
-
-    func storeOrResume(_ continuation: CheckedContinuation<Void, Never>) {
-        let shouldResume = state.withLock { current in
-            if current.finished {
-                return true
-            }
-            current.continuation = continuation
-            return false
-        }
-        if shouldResume {
-            continuation.resume()
-        }
-    }
-
-    func resumeOnce() {
-        let continuation = state.withLock { current -> CheckedContinuation<Void, Never>? in
-            guard !current.finished else { return nil }
-            current.finished = true
-            let pending = current.continuation
-            current.continuation = nil
-            return pending
-        }
-        continuation?.resume()
     }
 }
 
@@ -136,23 +107,68 @@ struct ReflectWithMeSessionTests {
     private func waitUntilDictationIdle(_ dictation: VoiceDictationController) async throws {
         while dictation.state == .transcribing {
             try Task.checkCancellation()
-            let box = DictationWaitBox()
+            let (stream, continuation) = AsyncStream<Void>.makeStream()
             await withTaskCancellationHandler {
-                await withCheckedContinuation { continuation in
-                    box.storeOrResume(continuation)
-                    withObservationTracking {
-                        _ = dictation.state
-                    } onChange: {
-                        box.resumeOnce()
-                    }
-                    if dictation.state != .transcribing || Task.isCancelled {
-                        box.resumeOnce()
-                    }
+                withObservationTracking {
+                    _ = dictation.state
+                } onChange: {
+                    continuation.finish()
                 }
+                if dictation.state != .transcribing || Task.isCancelled {
+                    continuation.finish()
+                }
+                for await _ in stream { break }
             } onCancel: {
-                box.resumeOnce()
+                continuation.finish()
             }
         }
+    }
+
+    private func prepareSuspendedFallback(
+        noteID: String,
+        fileName: String,
+        container: ModelContainer,
+        aiClient: SessionStubAiClient,
+        tempDir: URL,
+        defaults: UserDefaults
+    ) throws -> (
+        speech: SuspendingOnDeviceSpeech,
+        dictation: VoiceDictationController,
+        coordinator: AppSyncCoordinator,
+        fileURL: URL
+    ) {
+        let speech = SuspendingOnDeviceSpeech()
+        let recorder = StubVoiceDictationRecorder()
+        let dictation = VoiceDictationController(recorder: recorder)
+        let coordinator = makeCoordinator(
+            container: container,
+            aiClient: aiClient,
+            tempDir: tempDir,
+            defaults: defaults,
+            speechTranscriber: speech
+        )
+        let fileURL = tempDir.appending(path: fileName)
+        try Data("aac".utf8).write(to: fileURL)
+        recorder.stopResult = CompletedVoiceRecording(
+            noteID: noteID,
+            fileURL: fileURL,
+            durationSec: 2,
+            sizeBytes: 3,
+            waveformPeaks: [0.3],
+            createdAt: .now
+        )
+        return (speech, dictation, coordinator, fileURL)
+    }
+
+    private func startStopAndAwaitSpeech(
+        session: ReflectWithMeSession,
+        dictation: VoiceDictationController,
+        speech: SuspendingOnDeviceSpeech
+    ) async throws {
+        await session.startVoiceDictation(preferOnDevice: true, hasAIConsent: true, isReadOnly: false)
+        try #require(dictation.state == .recording)
+        session.stopVoiceDictation(isReadOnly: false)
+        await speech.waitUntilStarted()
     }
 
     @Test
@@ -500,99 +516,89 @@ struct ReflectWithMeSessionTests {
         let aiClient = SessionStubAiClient()
 
         // Consent revoked while on-device speech is suspended blocks cloud fallback.
-        let consentSpeech = SuspendingOnDeviceSpeech()
-        defer { consentSpeech.release() }
-        let consentRecorder = StubVoiceDictationRecorder()
-        let consentDictation = VoiceDictationController(recorder: consentRecorder)
-        let consentCoordinator = makeCoordinator(
+        let consentFixture = try prepareSuspendedFallback(
+            noteID: "fc",
+            fileName: "fallback-consent.m4a",
             container: container,
             aiClient: aiClient,
             tempDir: tempDir,
-            defaults: defaults,
-            speechTranscriber: consentSpeech
+            defaults: defaults
         )
-        let consentSession = makeSession(dir: tempDir, syncCoordinator: consentCoordinator, dictation: consentDictation)
-
-        let consentFile = tempDir.appending(path: "fallback-consent.m4a")
-        try Data("aac".utf8).write(to: consentFile)
-        consentRecorder.stopResult = CompletedVoiceRecording(
-            noteID: "fc", fileURL: consentFile, durationSec: 2, sizeBytes: 3, waveformPeaks: [0.3], createdAt: .now
+        defer { consentFixture.speech.release() }
+        let consentSession = makeSession(
+            dir: tempDir,
+            syncCoordinator: consentFixture.coordinator,
+            dictation: consentFixture.dictation
         )
-        await consentSession.startVoiceDictation(preferOnDevice: true, hasAIConsent: true, isReadOnly: false)
-        try #require(consentDictation.state == .recording)
-        consentSession.stopVoiceDictation(isReadOnly: false)
-        await consentSpeech.waitUntilStarted()
-
+        try await startStopAndAwaitSpeech(
+            session: consentSession,
+            dictation: consentFixture.dictation,
+            speech: consentFixture.speech
+        )
         consentSession.updateAccessState(hasAIConsent: false, isReadOnly: false)
-        consentSpeech.release()
-        try await waitUntilDictationIdle(consentDictation)
+        consentFixture.speech.release()
+        try await waitUntilDictationIdle(consentFixture.dictation)
         #expect(await aiClient.transcribeCalls == 0)
         #expect(
             consentSession.inlineError?.message.localizedStandardContains("On-device speech recognition is unavailable")
                 == true)
 
         // Read-only enabled while on-device speech is suspended blocks cloud fallback.
-        let roSpeech = SuspendingOnDeviceSpeech()
-        defer { roSpeech.release() }
-        let roRecorder = StubVoiceDictationRecorder()
-        let roDictation = VoiceDictationController(recorder: roRecorder)
-        let roCoordinator = makeCoordinator(
+        let roFixture = try prepareSuspendedFallback(
+            noteID: "fro",
+            fileName: "fallback-ro.m4a",
             container: container,
             aiClient: aiClient,
             tempDir: tempDir,
-            defaults: defaults,
-            speechTranscriber: roSpeech
+            defaults: defaults
         )
-        let roSession = makeSession(dir: tempDir, syncCoordinator: roCoordinator, dictation: roDictation)
-
-        let roFile = tempDir.appending(path: "fallback-ro.m4a")
-        try Data("aac".utf8).write(to: roFile)
-        roRecorder.stopResult = CompletedVoiceRecording(
-            noteID: "fro", fileURL: roFile, durationSec: 2, sizeBytes: 3, waveformPeaks: [0.3], createdAt: .now
+        defer { roFixture.speech.release() }
+        let roSession = makeSession(
+            dir: tempDir,
+            syncCoordinator: roFixture.coordinator,
+            dictation: roFixture.dictation
         )
-        await roSession.startVoiceDictation(preferOnDevice: true, hasAIConsent: true, isReadOnly: false)
-        try #require(roDictation.state == .recording)
-        roSession.stopVoiceDictation(isReadOnly: false)
-        await roSpeech.waitUntilStarted()
-
+        try await startStopAndAwaitSpeech(
+            session: roSession,
+            dictation: roFixture.dictation,
+            speech: roFixture.speech
+        )
         roSession.updateAccessState(hasAIConsent: true, isReadOnly: true)
-        roSpeech.release()
-        try await waitUntilDictationIdle(roDictation)
+        roFixture.speech.release()
+        try await waitUntilDictationIdle(roFixture.dictation)
         #expect(await aiClient.transcribeCalls == 0)
         #expect(roSession.inlineError?.message == "This library is read-only right now.")
 
         // Releasing ReflectWithMeSession while external dictation remains retained blocks cloud fallback.
-        let deallocSpeech = SuspendingOnDeviceSpeech()
-        defer { deallocSpeech.release() }
-        let deallocRecorder = StubVoiceDictationRecorder()
-        let deallocDictation = VoiceDictationController(recorder: deallocRecorder)
-        let deallocCoordinator = makeCoordinator(
+        let deallocFixture = try prepareSuspendedFallback(
+            noteID: "fdealloc",
+            fileName: "fallback-dealloc.m4a",
             container: container,
             aiClient: aiClient,
             tempDir: tempDir,
-            defaults: defaults,
-            speechTranscriber: deallocSpeech
+            defaults: defaults
         )
-        let deallocFile = tempDir.appending(path: "fallback-dealloc.m4a")
-        try Data("aac".utf8).write(to: deallocFile)
-        deallocRecorder.stopResult = CompletedVoiceRecording(
-            noteID: "fdealloc", fileURL: deallocFile, durationSec: 2, sizeBytes: 3, waveformPeaks: [0.3],
-            createdAt: .now
-        )
+        defer { deallocFixture.speech.release() }
+        weak var weakSession: ReflectWithMeSession?
         do {
             let scopedSession = makeSession(
                 dir: tempDir,
-                syncCoordinator: deallocCoordinator,
-                dictation: deallocDictation
+                syncCoordinator: deallocFixture.coordinator,
+                dictation: deallocFixture.dictation
             )
-            await scopedSession.startVoiceDictation(preferOnDevice: true, hasAIConsent: true, isReadOnly: false)
-            try #require(deallocDictation.state == .recording)
-            scopedSession.stopVoiceDictation(isReadOnly: false)
-            await deallocSpeech.waitUntilStarted()
+            weakSession = scopedSession
+            try await startStopAndAwaitSpeech(
+                session: scopedSession,
+                dictation: deallocFixture.dictation,
+                speech: deallocFixture.speech
+            )
+            // Keep scopedSession alive until on-device speech starts, even in optimized builds.
+            withExtendedLifetime(scopedSession) {}
         }
-        deallocSpeech.release()
-        try await waitUntilDictationIdle(deallocDictation)
+        try #require(weakSession == nil)
+        deallocFixture.speech.release()
+        try await waitUntilDictationIdle(deallocFixture.dictation)
         #expect(await aiClient.transcribeCalls == 0)
-        #expect(FileManager.default.fileExists(atPath: deallocFile.path) == false)
+        #expect(FileManager.default.fileExists(atPath: deallocFixture.fileURL.path) == false)
     }
 }
