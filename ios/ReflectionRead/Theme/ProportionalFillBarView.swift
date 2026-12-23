@@ -14,7 +14,7 @@ struct ProportionalFillBarView: View {
                 .fill(palette.surfaceSecondary)
 
             Capsule()
-                .fill(palette.accent)
+                .fill(palette.accentText)
         }
         .frame(height: height)
     }

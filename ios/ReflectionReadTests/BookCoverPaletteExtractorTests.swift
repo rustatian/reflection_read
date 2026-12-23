@@ -21,6 +21,7 @@ struct BookCoverPaletteExtractorTests {
         let baseHex: UInt32
         let colorScheme: ColorScheme
         let expectedAccent: UInt32
+        let expectedAccentText: UInt32
         let expectedButton: UInt32
         let expectedPressed: UInt32
         let expectedOnAccent: UInt32
@@ -44,6 +45,7 @@ struct BookCoverPaletteExtractorTests {
             baseHex: 0x157A79,
             colorScheme: .light,
             expectedAccent: 0x157A79,
+            expectedAccentText: 0x157878,
             expectedButton: 0x157A79,
             expectedPressed: 0x126666,
             expectedOnAccent: 0xFFFFFF,
@@ -55,6 +57,7 @@ struct BookCoverPaletteExtractorTests {
             baseHex: 0x157A79,
             colorScheme: .dark,
             expectedAccent: 0x5EA3A3,
+            expectedAccentText: 0x5EA3A3,
             expectedButton: 0x5EA3A3,
             expectedPressed: 0x78B2B2,
             expectedOnAccent: 0x111C17,
@@ -67,6 +70,7 @@ struct BookCoverPaletteExtractorTests {
             baseHex: 0xF53925,
             colorScheme: .light,
             expectedAccent: 0xF53925,
+            expectedAccentText: 0xCB2F1F,
             expectedButton: 0xD93321,
             expectedPressed: 0xB62B1C,
             expectedOnAccent: 0xFFFFFF,
@@ -78,6 +82,7 @@ struct BookCoverPaletteExtractorTests {
             baseHex: 0xF53925,
             colorScheme: .dark,
             expectedAccent: 0xF87669,
+            expectedAccentText: 0xF87669,
             expectedButton: 0xF87669,
             expectedPressed: 0xF98C81,
             expectedOnAccent: 0x111C17,
@@ -89,6 +94,7 @@ struct BookCoverPaletteExtractorTests {
             baseHex: 0x2952C1,
             colorScheme: .light,
             expectedAccent: 0x2952C1,
+            expectedAccentText: 0x2952C1,
             expectedButton: 0x2952C1,
             expectedPressed: 0x2245A2,
             expectedOnAccent: 0xFFFFFF,
@@ -100,6 +106,7 @@ struct BookCoverPaletteExtractorTests {
             baseHex: 0x2952C1,
             colorScheme: .dark,
             expectedAccent: 0x6B88D4,
+            expectedAccentText: 0x708CD5,
             expectedButton: 0x6B88D4,
             expectedPressed: 0x839BDB,
             expectedOnAccent: 0x111C17,
@@ -339,6 +346,7 @@ struct BookCoverPaletteExtractorTests {
         )
 
         #expect(derived.accent.hexString == RGBColor(hex: testCase.expectedAccent).hexString)
+        #expect(derived.accentText.hexString == RGBColor(hex: testCase.expectedAccentText).hexString)
         #expect(derived.buttonBackground.hexString == RGBColor(hex: testCase.expectedButton).hexString)
         #expect(derived.buttonPressed.hexString == RGBColor(hex: testCase.expectedPressed).hexString)
         #expect(derived.onAccent.hexString == RGBColor(hex: testCase.expectedOnAccent).hexString)
@@ -369,6 +377,7 @@ struct BookCoverPaletteExtractorTests {
 
         #expect(onAccent.hexString == "#FFFFFF")
         #expect(accent.hexString == "#A09000")
+        #expect(accentText.hexString == "#796C00")
         try expectRoundedContrast(
             accent: accent,
             accentText: accentText,
@@ -879,7 +888,10 @@ struct BookCoverPaletteExtractorTests {
         try Data("cover-v1".utf8).write(to: fileURL)
 
         let localSource = LoadedCoverSource.local(path: fileURL.path)
-        let localV1Key = versionKey(for: localSource)
+        let localV1Key = BookCoverPaletteCache.coverVersionKey(
+            for: localSource,
+            fileStamp: BookCoverPaletteCache.localFileStamp(forPath: fileURL.path)
+        )
         let nilLocalOutcome = await BookCoverPaletteLogic.resolvePalette(
             bookID: "local-nil-key",
             source: localSource,
@@ -896,9 +908,15 @@ struct BookCoverPaletteExtractorTests {
         #expect(cache.entry(bookID: "local-nil-key", coverVersionKey: localV1Key, colorScheme: .light) == nil)
 
         let blobSource = LoadedCoverSource.encryptedBlob(blobID: "blob-1", localPath: fileURL.path)
-        let blobV1Key = versionKey(for: blobSource)
+        let blobV1Key = BookCoverPaletteCache.coverVersionKey(
+            for: blobSource,
+            fileStamp: BookCoverPaletteCache.localFileStamp(forPath: fileURL.path)
+        )
         try Data("cover-v2-longer".utf8).write(to: fileURL)
-        let blobV2Key = versionKey(for: blobSource)
+        let blobV2Key = BookCoverPaletteCache.coverVersionKey(
+            for: blobSource,
+            fileStamp: BookCoverPaletteCache.localFileStamp(forPath: fileURL.path)
+        )
         #expect(blobV2Key != blobV1Key)
         let blobOverwriteOutcome = await BookCoverPaletteLogic.resolvePalette(
             bookID: "blob-overwrite",
@@ -916,7 +934,10 @@ struct BookCoverPaletteExtractorTests {
         #expect(cache.entry(bookID: "blob-overwrite", coverVersionKey: blobV2Key, colorScheme: .light) == nil)
         #expect(staleExtractCalls.withLock { $0 } == 0)
 
-        let localV2Key = versionKey(for: localSource)
+        let localV2Key = BookCoverPaletteCache.coverVersionKey(
+            for: localSource,
+            fileStamp: BookCoverPaletteCache.localFileStamp(forPath: fileURL.path)
+        )
         let midExtractOutcome = await BookCoverPaletteLogic.resolvePalette(
             bookID: "local-mid-extract",
             source: localSource,
@@ -929,7 +950,10 @@ struct BookCoverPaletteExtractorTests {
                 return AppPalette.light
             }
         )
-        let localV3Key = versionKey(for: localSource)
+        let localV3Key = BookCoverPaletteCache.coverVersionKey(
+            for: localSource,
+            fileStamp: BookCoverPaletteCache.localFileStamp(forPath: fileURL.path)
+        )
         #expect(localV3Key != localV2Key)
         #expect(midExtractOutcome == .staleCoverNeedsReload)
         #expect(cache.entry(bookID: "local-mid-extract", coverVersionKey: localV2Key, colorScheme: .light) == nil)
@@ -968,7 +992,10 @@ struct BookCoverPaletteExtractorTests {
         let fileURL = tempDir.appending(path: "cover.jpg")
         try Data("cover-v1".utf8).write(to: fileURL)
         let localSource = LoadedCoverSource.local(path: fileURL.path)
-        let localV1Key = versionKey(for: localSource)
+        let localV1Key = BookCoverPaletteCache.coverVersionKey(
+            for: localSource,
+            fileStamp: BookCoverPaletteCache.localFileStamp(forPath: fileURL.path)
+        )
 
         let outcome = await BookCoverPaletteLogic.resolvePalette(
             bookID: "deleted-mid-extract",
@@ -1027,9 +1054,13 @@ struct BookCoverPaletteExtractorTests {
         let fileURL = tempDir.appending(path: "cover.jpg")
         try Data("cover-cancel".utf8).write(to: fileURL)
         let localSource = LoadedCoverSource.local(path: fileURL.path)
-        let localKey = versionKey(for: localSource)
+        let localKey = BookCoverPaletteCache.coverVersionKey(
+            for: localSource,
+            fileStamp: BookCoverPaletteCache.localFileStamp(forPath: fileURL.path)
+        )
 
         let preCancelExtractCalls = Mutex(0)
+        // Mismatched loadedVersionKey ensures early Task.isCancelled guards win before returning .staleCoverNeedsReload.
         let preCancelledRemoteTask = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             return await BookCoverPaletteLogic.resolvePalette(
@@ -1038,6 +1069,7 @@ struct BookCoverPaletteExtractorTests {
                 cgImage: image,
                 colorScheme: .light,
                 cache: cache,
+                loadedVersionKey: "remote:https://covers.example.com/mismatch.jpg",
                 extract: { _, _ in
                     preCancelExtractCalls.withLock { $0 += 1 }
                     return AppPalette.light
@@ -1055,7 +1087,7 @@ struct BookCoverPaletteExtractorTests {
                 cgImage: image,
                 colorScheme: .light,
                 cache: cache,
-                loadedVersionKey: localKey,
+                loadedVersionKey: "local:mismatch",
                 extract: { _, _ in
                     preCancelExtractCalls.withLock { $0 += 1 }
                     return AppPalette.light
@@ -1315,16 +1347,5 @@ struct BookCoverPaletteExtractorTests {
         let stripped = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
         let value = try #require(UInt32(stripped, radix: 16), sourceLocation: sourceLocation)
         return RGBColor(hex: value)
-    }
-
-    private func versionKey(for source: LoadedCoverSource) -> String {
-        let fileStamp: String? =
-            switch source {
-            case let .encryptedBlob(_, localPath), let .local(localPath):
-                BookCoverPaletteCache.localFileStamp(forPath: localPath)
-            case .remote, .inline, .none:
-                nil
-            }
-        return BookCoverPaletteCache.coverVersionKey(for: source, fileStamp: fileStamp)
     }
 }

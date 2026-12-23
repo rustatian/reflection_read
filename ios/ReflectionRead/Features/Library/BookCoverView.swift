@@ -241,22 +241,27 @@ struct BookCoverView: View {
                 return
             }
 
-            if let localPath, !localPath.isEmpty,
-                let localAsset = await fileStore.loadOrFetchCoverAsset(
+            if let localPath, !localPath.isEmpty {
+                switch await fileStore.loadOrFetchCoverAssetOutcome(
                     localPath: localPath,
                     remoteURL: nil,
                     maxPixelSize: pixelSize
-                )
-            {
-                guard !Task.isCancelled else { return }
-                recordLoaded(
-                    image: localAsset.image,
-                    source: .local(path: localPath),
-                    fileStamp: localAsset.fileStamp,
-                    generation: initialGeneration,
-                    for: currentTaskKey
-                )
-                return
+                ) {
+                case let .loaded(localAsset):
+                    guard !Task.isCancelled else { return }
+                    recordLoaded(
+                        image: localAsset.image,
+                        source: .local(path: localPath),
+                        fileStamp: localAsset.fileStamp,
+                        generation: initialGeneration,
+                        for: currentTaskKey
+                    )
+                    return
+                case .aborted:
+                    return
+                case .missingOrUnreadable:
+                    break
+                }
             }
             guard !Task.isCancelled else { return }
 
@@ -267,11 +272,12 @@ struct BookCoverView: View {
             {
                 guard !Task.isCancelled else { return }
                 let encryptedGeneration = currentPaletteGeneration()
-                if let encryptedAsset = await fileStore.loadOrFetchCoverAsset(
+                switch await fileStore.loadOrFetchCoverAssetOutcome(
                     localPath: decryptedPath,
                     remoteURL: nil,
                     maxPixelSize: pixelSize
                 ) {
+                case let .loaded(encryptedAsset):
                     guard !Task.isCancelled else { return }
                     recordLoaded(
                         image: encryptedAsset.image,
@@ -281,18 +287,23 @@ struct BookCoverView: View {
                         for: currentTaskKey
                     )
                     return
+                case .aborted:
+                    return
+                case .missingOrUnreadable:
+                    break
                 }
             }
             guard !Task.isCancelled else { return }
 
             if let remoteURL {
                 let remoteGeneration = currentPaletteGeneration()
-                if let remoteAsset = await fileStore.loadOrFetchCoverAsset(
+                switch await fileStore.loadOrFetchCoverAssetOutcome(
                     localPath: nil,
                     remoteURL: remoteURL,
                     maxPixelSize: pixelSize,
                     allowDownload: currentTaskKey.allowCatalogDownload
                 ) {
+                case let .loaded(remoteAsset):
                     guard !Task.isCancelled else { return }
                     recordLoaded(
                         image: remoteAsset.image,
@@ -302,6 +313,10 @@ struct BookCoverView: View {
                         for: currentTaskKey
                     )
                     return
+                case .aborted:
+                    return
+                case .missingOrUnreadable:
+                    break
                 }
             }
             guard !Task.isCancelled else { return }
