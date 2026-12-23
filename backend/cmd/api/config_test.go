@@ -89,10 +89,10 @@ func TestAPIConfigValidate(t *testing.T) {
 				ProNoteSummariesLimit:          "600",
 				FreeNoteQuestionsLimit:         "15",
 				ProNoteQuestionsLimit:          "200",
-				FreeReflectQuestionsLimit:      "15",
-				ProReflectQuestionsLimit:       "200",
-				FreeActionOptionsLimit:         "10",
-				ProActionOptionsLimit:          "100",
+				FreeReflectQuestionsLimit:      "17",
+				ProReflectQuestionsLimit:       "210",
+				FreeActionOptionsLimit:         "12",
+				ProActionOptionsLimit:          "105",
 				DailyAICostLimitMicros:         "10000000",
 			},
 			hasPool: true,
@@ -173,23 +173,31 @@ func TestAPIConfigValidate(t *testing.T) {
 				if err != nil {
 					t.Fatalf("validate() = %v, want nil", err)
 				}
+				if tc.cfg.DailyAICostLimitMicros == "" {
+					if limits.quota.FreeReflectQuestions != 15 || limits.quota.ProReflectQuestions != 200 ||
+						limits.quota.FreeActionOptions != 10 || limits.quota.ProActionOptions != 100 {
+						t.Fatalf("default Road to 1.0 quotas = (%d, %d, %d, %d), want (15, 200, 10, 100)",
+							limits.quota.FreeReflectQuestions, limits.quota.ProReflectQuestions,
+							limits.quota.FreeActionOptions, limits.quota.ProActionOptions)
+					}
+				}
 				if tc.cfg.DailyAICostLimitMicros == "10000000" && limits.dailyAICostLimitMicros != 10000000 {
 					t.Fatalf("dailyAICostLimitMicros = %d, want 10000000", limits.dailyAICostLimitMicros)
 				}
 				if tc.cfg.ProNoteQuestionsLimit == "200" && limits.quota.ProNoteQuestions != 200 {
 					t.Fatalf("ProNoteQuestions = %d, want 200", limits.quota.ProNoteQuestions)
 				}
-				if tc.cfg.FreeReflectQuestionsLimit == "15" && limits.quota.FreeReflectQuestions != 15 {
-					t.Fatalf("FreeReflectQuestions = %d, want 15", limits.quota.FreeReflectQuestions)
+				if tc.cfg.FreeReflectQuestionsLimit == "17" && limits.quota.FreeReflectQuestions != 17 {
+					t.Fatalf("FreeReflectQuestions = %d, want 17", limits.quota.FreeReflectQuestions)
 				}
-				if tc.cfg.ProReflectQuestionsLimit == "200" && limits.quota.ProReflectQuestions != 200 {
-					t.Fatalf("ProReflectQuestions = %d, want 200", limits.quota.ProReflectQuestions)
+				if tc.cfg.ProReflectQuestionsLimit == "210" && limits.quota.ProReflectQuestions != 210 {
+					t.Fatalf("ProReflectQuestions = %d, want 210", limits.quota.ProReflectQuestions)
 				}
-				if tc.cfg.FreeActionOptionsLimit == "10" && limits.quota.FreeActionOptions != 10 {
-					t.Fatalf("FreeActionOptions = %d, want 10", limits.quota.FreeActionOptions)
+				if tc.cfg.FreeActionOptionsLimit == "12" && limits.quota.FreeActionOptions != 12 {
+					t.Fatalf("FreeActionOptions = %d, want 12", limits.quota.FreeActionOptions)
 				}
-				if tc.cfg.ProActionOptionsLimit == "100" && limits.quota.ProActionOptions != 100 {
-					t.Fatalf("ProActionOptions = %d, want 100", limits.quota.ProActionOptions)
+				if tc.cfg.ProActionOptionsLimit == "105" && limits.quota.ProActionOptions != 105 {
+					t.Fatalf("ProActionOptions = %d, want 105", limits.quota.ProActionOptions)
 				}
 				return
 			}
@@ -204,16 +212,20 @@ func TestLoadAPIConfig(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name         string
-		env          map[string]string
-		wantHasDB    bool
-		wantPort     string
-		wantIssuer   string
-		wantAudience string
-		wantJWTKey   string
-		wantAppleKey string
-		wantGCPProj  string
-		wantErrPart  string
+		name            string
+		env             map[string]string
+		wantHasDB       bool
+		wantPort        string
+		wantIssuer      string
+		wantAudience    string
+		wantJWTKey      string
+		wantAppleKey    string
+		wantGCPProj     string
+		wantFreeReflect string
+		wantProReflect  string
+		wantFreeAction  string
+		wantProAction   string
+		wantErrPart     string
 	}{
 		{
 			name:         "applies defaults when environment is empty",
@@ -226,24 +238,32 @@ func TestLoadAPIConfig(t *testing.T) {
 		{
 			name: "trims values, unescapes PEM newlines, and loads discrete DB variables",
 			env: map[string]string{
-				"PORT":                  " 9090 ",
-				"JWT_ISSUER":            " custom-issuer ",
-				"JWT_AUDIENCE":          " custom-aud ",
-				"JWT_SIGNING_KEY_PEM":   `  PEM_HEADER\nLINE1\nPEM_FOOTER  `,
-				"APPLE_PRIVATE_KEY_PEM": `PEM_HEADER\nAPPLE\nPEM_FOOTER`,
-				"GOOGLE_CLOUD_PROJECT":  " reflection-read ",
-				"DB_HOST":               "10.20.0.3",
-				"DB_NAME":               "reflection_read",
-				"DB_USER":               "app_user",
-				"DB_PASSWORD":           "secret",
+				"PORT":                         " 9090 ",
+				"JWT_ISSUER":                   " custom-issuer ",
+				"JWT_AUDIENCE":                 " custom-aud ",
+				"JWT_SIGNING_KEY_PEM":          `  PEM_HEADER\nLINE1\nPEM_FOOTER  `,
+				"APPLE_PRIVATE_KEY_PEM":        `PEM_HEADER\nAPPLE\nPEM_FOOTER`,
+				"GOOGLE_CLOUD_PROJECT":         " reflection-read ",
+				"FREE_REFLECT_QUESTIONS_LIMIT": " 17 ",
+				"PRO_REFLECT_QUESTIONS_LIMIT":  " 210 ",
+				"FREE_ACTION_OPTIONS_LIMIT":    " 12 ",
+				"PRO_ACTION_OPTIONS_LIMIT":     " 105 ",
+				"DB_HOST":                      "10.20.0.3",
+				"DB_NAME":                      "reflection_read",
+				"DB_USER":                      "app_user",
+				"DB_PASSWORD":                  "secret",
 			},
-			wantHasDB:    true,
-			wantPort:     "9090",
-			wantIssuer:   "custom-issuer",
-			wantAudience: "custom-aud",
-			wantJWTKey:   "PEM_HEADER\nLINE1\nPEM_FOOTER",
-			wantAppleKey: "PEM_HEADER\nAPPLE\nPEM_FOOTER",
-			wantGCPProj:  "reflection-read",
+			wantHasDB:       true,
+			wantPort:        "9090",
+			wantIssuer:      "custom-issuer",
+			wantAudience:    "custom-aud",
+			wantJWTKey:      "PEM_HEADER\nLINE1\nPEM_FOOTER",
+			wantAppleKey:    "PEM_HEADER\nAPPLE\nPEM_FOOTER",
+			wantGCPProj:     "reflection-read",
+			wantFreeReflect: "17",
+			wantProReflect:  "210",
+			wantFreeAction:  "12",
+			wantProAction:   "105",
 		},
 		{
 			name:        "returns error on incomplete discrete DB variables",
@@ -288,6 +308,18 @@ func TestLoadAPIConfig(t *testing.T) {
 			}
 			if cfg.GCPProject != tc.wantGCPProj {
 				t.Fatalf("GCPProject = %q, want %q", cfg.GCPProject, tc.wantGCPProj)
+			}
+			if cfg.FreeReflectQuestionsLimit != tc.wantFreeReflect {
+				t.Fatalf("FreeReflectQuestionsLimit = %q, want %q", cfg.FreeReflectQuestionsLimit, tc.wantFreeReflect)
+			}
+			if cfg.ProReflectQuestionsLimit != tc.wantProReflect {
+				t.Fatalf("ProReflectQuestionsLimit = %q, want %q", cfg.ProReflectQuestionsLimit, tc.wantProReflect)
+			}
+			if cfg.FreeActionOptionsLimit != tc.wantFreeAction {
+				t.Fatalf("FreeActionOptionsLimit = %q, want %q", cfg.FreeActionOptionsLimit, tc.wantFreeAction)
+			}
+			if cfg.ProActionOptionsLimit != tc.wantProAction {
+				t.Fatalf("ProActionOptionsLimit = %q, want %q", cfg.ProActionOptionsLimit, tc.wantProAction)
 			}
 		})
 	}
