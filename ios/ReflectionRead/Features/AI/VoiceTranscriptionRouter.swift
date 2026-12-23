@@ -56,6 +56,10 @@ struct VoiceTranscriptionRouter: Sendable {
             return blockedOutcome
         }
 
+        guard !Task.isCancelled else {
+            return .deferredToOutbox
+        }
+
         guard let cloudAI else {
             return .deferredToOutbox
         }

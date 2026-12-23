@@ -198,13 +198,18 @@ final class ReflectWithMeSession {
 
         let started = await dictation.startRecording(
             transcribe: { [weak self] audioURL, durationSeconds in
-                guard let self else {
+                // Do not hold a strong self across the await so deallocation blocks cloud fallback.
+                guard
+                    let initialAccess = self.map({
+                        (hasConsent: $0.latestHasAIConsent, isReadOnly: $0.latestIsReadOnly)
+                    })
+                else {
                     return .failed(.cancelled)
                 }
-                guard !self.latestIsReadOnly else {
+                guard !initialAccess.isReadOnly else {
                     return .failed(.failedPrecondition("This library is read-only right now."))
                 }
-                let allowCloudAI = self.latestHasAIConsent
+                let allowCloudAI = initialAccess.hasConsent
                 if !preferOnDevice && !allowCloudAI {
                     return .failed(.consentRequired)
                 }
