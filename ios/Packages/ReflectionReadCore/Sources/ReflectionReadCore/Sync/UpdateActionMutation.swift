@@ -6,6 +6,7 @@ public struct UpdateActionMutation: Codable, Sendable, Equatable {
     public let isCompleted: Bool?
     public let completedAt: PatchValue<Date>
     public let isUserEdited: Bool?
+    public let confirmationState: ActionConfirmationState?
     public let sortOrder: Int?
 
     public init(
@@ -14,6 +15,7 @@ public struct UpdateActionMutation: Codable, Sendable, Equatable {
         isCompleted: Bool? = nil,
         completedAt: PatchValue<Date> = .unchanged,
         isUserEdited: Bool? = nil,
+        confirmationState: ActionConfirmationState? = nil,
         sortOrder: Int? = nil
     ) {
         self.id = id
@@ -21,6 +23,7 @@ public struct UpdateActionMutation: Codable, Sendable, Equatable {
         self.isCompleted = isCompleted
         self.completedAt = completedAt
         self.isUserEdited = isUserEdited ?? (text != nil ? true : nil)
+        self.confirmationState = confirmationState
         self.sortOrder = sortOrder
     }
 }

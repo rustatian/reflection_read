@@ -8,4 +8,5 @@ public protocol AiAPIClientProtocol: Sendable {
     func summarizeNote(_ input: SummarizeNoteInput) async throws(APIError) -> String
     func askBookNotes(_ input: AskBookNotesInput) async throws(APIError) -> AskBookNotesResult
     func generateReflectQuestion(_ input: GenerateReflectQuestionInput) async throws(APIError) -> ReflectQuestionResult
+    func suggestActionOptions(_ input: SuggestActionOptionsInput) async throws(APIError) -> ActionOptionsResult
 }

@@ -200,12 +200,7 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
     public func generateReflection(_ input: GenerateReflectionInput) async throws(APIError) -> StatelessReflectionResult
     {
         let request = Reflectionread_V1_GenerateReflectionRequest.with {
-            $0.profile = Reflectionread_V1_StatelessReaderProfile.with { p in
-                p.displayName = input.profile.displayName
-                p.roleHeadline = input.profile.roleHeadline
-                p.bio = input.profile.bio
-                p.focusSkills = input.profile.focusSkills
-            }
+            $0.profile = SyncProtoMapper.toProtoStatelessReaderProfile(input.profile)
             $0.bookTitle = input.bookTitle
             $0.bookAuthor = input.bookAuthor
             $0.bookSkills = input.bookSkills
@@ -372,6 +367,22 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
             return try await client.generateReflectQuestion(request, options: options)
         }
         return try SyncProtoMapper.mapGenerateReflectQuestionResponse(response)
+    }
+
+    public static func suggestActionOptionsTimeout(base: Duration) -> Duration {
+        max(base, .seconds(50))
+    }
+
+    public func suggestActionOptions(
+        _ input: SuggestActionOptionsInput
+    ) async throws(APIError) -> ActionOptionsResult {
+        let request = SyncProtoMapper.toProtoSuggestActionOptionsRequest(input)
+        let options = callOptions(timeout: Self.suggestActionOptionsTimeout(base: timeout))
+        let response = try await runAuthenticatedRPC { grpcClient in
+            let client = Reflectionread_V1_AiService.Client(wrapping: grpcClient)
+            return try await client.suggestActionOptions(request, options: options)
+        }
+        return try SyncProtoMapper.mapSuggestActionOptionsResponse(response)
     }
 
     private func requireVault(

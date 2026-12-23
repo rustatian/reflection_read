@@ -502,7 +502,9 @@ public actor SyncEngine {
         case .clear: action.completedAt = nil
         }
         if let isUserEdited = mutation.isUserEdited { action.isUserEdited = isUserEdited }
-        if mutation.text != nil || mutation.isCompleted == true || mutation.isUserEdited == true {
+        if let confirmationState = mutation.confirmationState {
+            action.confirmationState = confirmationState
+        } else if mutation.text != nil || mutation.isCompleted == true || mutation.isUserEdited == true {
             action.confirmationState = .confirmed
         }
         if let sortOrder = mutation.sortOrder { action.sortOrder = sortOrder }
@@ -1007,49 +1009,6 @@ public actor SyncEngine {
         )
         modelContext.insert(reflection)
         try enqueueRecordUpsert(entityType: .reflection, recordID: reflectionID, timestamp: timestamp)
-
-        // Preserve completed, user-edited, and confirmed actions while replacing stale unconfirmed AI suggestions.
-        let existingActions = try fetchActions(forBookID: userBookID).filter { $0.deletedAt == nil }
-        var preservedTexts: Set<String> = []
-        var maxSortOrder = -1
-
-        for action in existingActions {
-            if action.isCompleted || action.isUserEdited || action.confirmationState == .confirmed {
-                preservedTexts.insert(action.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
-                maxSortOrder = max(maxSortOrder, action.sortOrder)
-                continue
-            }
-            try softDeleteAndEnqueueRecord(
-                action,
-                entityType: .action,
-                recordID: action.id,
-                timestamp: timestamp
-            )
-        }
-
-        var nextSortOrder = maxSortOrder + 1
-        for rawText in result.suggestedActions {
-            let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            let normalized = trimmed.lowercased()
-            guard preservedTexts.insert(normalized).inserted else { continue }
-
-            let actionID = UUIDv7.generate(now: timestamp)
-            let action = LocalReflectionAction(
-                id: actionID,
-                userBookID: userBookID,
-                reflectionID: reflectionID,
-                text: trimmed,
-                isCompleted: false,
-                isUserEdited: false,
-                confirmationState: .needsReview,
-                sortOrder: nextSortOrder,
-                updatedAt: timestamp
-            )
-            modelContext.insert(action)
-            try enqueueRecordUpsert(entityType: .action, recordID: actionID, timestamp: timestamp)
-            nextSortOrder += 1
-        }
 
         try saveContext()
         return reflectionID
