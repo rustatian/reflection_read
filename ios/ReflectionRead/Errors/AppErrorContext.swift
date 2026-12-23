@@ -2,6 +2,7 @@ import Foundation
 
 enum AppErrorContext: Sendable, Equatable {
     case generateReflection
+    case generateReflectQuestion
     case generateInsight
     case summarizeNote
     case askBookNotes
@@ -10,6 +11,8 @@ enum AppErrorContext: Sendable, Equatable {
     case playAudio
     case saveNote
     case deleteNote
+    case saveReflectAnswer
+    case deleteReflectAnswer
     case saveAction
     case saveQuote
     case deleteQuote
@@ -28,6 +31,7 @@ enum AppErrorContext: Sendable, Equatable {
     var defaultTitle: String {
         switch self {
         case .generateReflection: "Could Not Generate Reflection"
+        case .generateReflectQuestion: "Could Not Generate Question"
         case .generateInsight: "Could Not Refresh Insights"
         case .summarizeNote: "Could Not Summarize Note"
         case .askBookNotes: "Could Not Answer Question"
@@ -36,6 +40,8 @@ enum AppErrorContext: Sendable, Equatable {
         case .playAudio: "Could Not Play Voice Note"
         case .saveNote: "Could Not Save Note"
         case .deleteNote: "Could Not Delete Note"
+        case .saveReflectAnswer: "Could Not Save Answer"
+        case .deleteReflectAnswer: "Could Not Delete Answer"
         case .saveAction: "Could Not Save Action"
         case .saveQuote: "Could Not Save Quote"
         case .deleteQuote: "Could Not Delete Quote"

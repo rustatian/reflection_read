@@ -150,6 +150,31 @@ extension AppSyncCoordinator {
         }
     }
 
+    func generateReflectQuestion(
+        userBookID: String,
+        sessionExcludedQuestions: [String] = []
+    ) async throws(APIError) -> ReflectQuestionResult {
+        guard let aiClient else {
+            throw .unavailable("AI reflection service is not available.")
+        }
+
+        let startSessionGeneration = sessionGeneration
+        let dismissed = dismissedReflectQuestionStore.questions(for: userBookID)
+        let input = try await buildReflectQuestionInput(
+            userBookID: userBookID,
+            sessionExcludedQuestions: sessionExcludedQuestions,
+            dismissedQuestions: dismissed
+        )
+        let result = try await runAPICall { () async throws(APIError) in
+            try await aiClient.generateReflectQuestion(input)
+        }
+
+        guard !Task.isCancelled, sessionGeneration == startSessionGeneration else {
+            throw .cancelled
+        }
+        return result
+    }
+
     func askBookNotes(
         userBookID: String,
         threadID: String = UUIDv7.generate(),
@@ -325,27 +350,7 @@ extension AppSyncCoordinator {
                 currentNoteFingerprints: sourceNoteFingerprints
             )
 
-            var answerInputs: [StatelessReflectAnswerInput] = []
-            var totalAnswerScalars = 0
-            for item in reflectAnswers {
-                guard answerInputs.count < 20 else { break }
-                let trimmedQ = item.question.trimmingCharacters(in: .whitespacesAndNewlines)
-                let trimmedA = item.answer.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmedQ.isEmpty, !trimmedA.isEmpty else { continue }
-                let itemScalars = trimmedQ.unicodeScalars.count + trimmedA.unicodeScalars.count
-                if totalAnswerScalars + itemScalars > 30_000 {
-                    break
-                }
-                totalAnswerScalars += itemScalars
-                answerInputs.append(
-                    StatelessReflectAnswerInput(
-                        id: item.id,
-                        question: trimmedQ,
-                        answer: trimmedA,
-                        answeredAt: item.answeredAt
-                    )
-                )
-            }
+            let answerInputs = Self.buildPriorAnswerInputs(from: reflectAnswers)
 
             let booksByID = Dictionary(uniqueKeysWithValues: allBooks.map { ($0.id, $0) })
             var seenPriorBookIDs: Set<String> = [userBookID]
@@ -388,6 +393,161 @@ extension AppSyncCoordinator {
             )
             return (input: input, sourceNoteFingerprints: sourceNoteFingerprints)
         }
+    }
+
+    private func buildReflectQuestionInput(
+        userBookID: String,
+        sessionExcludedQuestions: [String],
+        dismissedQuestions: [String]
+    ) async throws(APIError) -> GenerateReflectQuestionInput {
+        let container = modelContainer
+        return try await runDetachedStorageRead(
+            failureMessage: "Could not read book notes for Reflect with me."
+        ) { () throws(APIError) -> GenerateReflectQuestionInput in
+            let context = ModelContext(container)
+            let targetBookID = userBookID
+            let book: LocalBook
+            let notes: [LocalNote]
+            let reflectAnswers: [LocalReflectAnswer]
+            do {
+                guard
+                    let foundBook = try context.fetch(
+                        FetchDescriptor<LocalBook>(
+                            predicate: #Predicate { $0.id == targetBookID && $0.deletedAt == nil })
+                    ).first
+                else {
+                    throw APIError.notFound("Book not found locally.")
+                }
+                book = foundBook
+                notes = try context.fetch(
+                    FetchDescriptor<LocalNote>(
+                        predicate: #Predicate { $0.userBookID == targetBookID && $0.deletedAt == nil },
+                        sortBy: [SortDescriptor(\.createdAt, order: .forward)]
+                    )
+                )
+                reflectAnswers = try context.fetch(
+                    FetchDescriptor<LocalReflectAnswer>(
+                        predicate: #Predicate { $0.userBookID == targetBookID && $0.deletedAt == nil },
+                        sortBy: [SortDescriptor(\.answeredAt, order: .reverse)]
+                    )
+                )
+            } catch let apiError as APIError {
+                throw apiError
+            } catch {
+                throw .localStorageFailed("Could not read book notes for Reflect with me.")
+            }
+
+            let bookTitle = ReflectAnswerValidator.clipScalars(
+                book.title.trimmingCharacters(in: .whitespacesAndNewlines),
+                limit: ReflectAnswerValidator.maxBookTitleScalars
+            )
+            guard !bookTitle.isEmpty else {
+                throw .failedPrecondition("Add a book title before requesting a reflection question.")
+            }
+            let bookAuthor = ReflectAnswerValidator.clipScalars(
+                book.author.trimmingCharacters(in: .whitespacesAndNewlines),
+                limit: ReflectAnswerValidator.maxBookAuthorScalars
+            )
+
+            let rawNotes = notes.map {
+                StatelessBookNoteInput(
+                    id: $0.id,
+                    kind: $0.kind,
+                    content: $0.content,
+                    createdAt: $0.createdAt
+                )
+            }
+            let boundedNotes = ReflectQuestionNoteBudget.selectBalancedNotes(rawNotes)
+            guard !boundedNotes.isEmpty else {
+                throw .failedPrecondition("Add at least one note before requesting a reflection question.")
+            }
+
+            let priorAnswers = Self.buildPriorAnswerInputs(from: reflectAnswers)
+            let previousQuestions = Self.buildPreviousQuestions(
+                sessionExcluded: sessionExcludedQuestions,
+                dismissed: dismissedQuestions,
+                priorAnswers: reflectAnswers
+            )
+
+            return GenerateReflectQuestionInput(
+                bookTitle: bookTitle,
+                bookAuthor: bookAuthor,
+                notes: boundedNotes,
+                previousQuestions: previousQuestions,
+                priorAnswers: priorAnswers
+            )
+        }
+    }
+
+    nonisolated private static func buildPriorAnswerInputs(
+        from reflectAnswers: [LocalReflectAnswer]
+    ) -> [StatelessReflectAnswerInput] {
+        var answerInputs: [StatelessReflectAnswerInput] = []
+        var seenIDs: Set<String> = []
+        var totalAnswerScalars = 0
+
+        for item in reflectAnswers {
+            guard answerInputs.count < ReflectAnswerValidator.maxPriorAnswers else { break }
+            let cleanID = ReflectAnswerValidator.clipScalars(
+                item.id.trimmingCharacters(in: .whitespacesAndNewlines),
+                limit: ReflectAnswerValidator.maxReflectAnswerIDScalars
+            )
+            guard !cleanID.isEmpty, seenIDs.insert(cleanID).inserted else { continue }
+
+            let trimmedQ = item.question.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedA = item.answer.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedQ.isEmpty, !trimmedA.isEmpty else { continue }
+
+            let clippedQ = ReflectAnswerValidator.clipScalars(
+                trimmedQ,
+                limit: ReflectAnswerValidator.maxQuestionScalars
+            )
+            let clippedA = ReflectAnswerValidator.clipScalars(
+                trimmedA,
+                limit: ReflectAnswerValidator.maxAnswerScalars
+            )
+            let itemScalars = clippedQ.unicodeScalars.count + clippedA.unicodeScalars.count
+            if totalAnswerScalars + itemScalars > ReflectAnswerValidator.maxPriorAnswerCombinedScalars {
+                break
+            }
+            totalAnswerScalars += itemScalars
+            answerInputs.append(
+                StatelessReflectAnswerInput(
+                    id: cleanID,
+                    question: clippedQ,
+                    answer: clippedA,
+                    answeredAt: item.answeredAt
+                )
+            )
+        }
+        return answerInputs
+    }
+
+    nonisolated private static func buildPreviousQuestions(
+        sessionExcluded: [String],
+        dismissed: [String],
+        priorAnswers: [LocalReflectAnswer]
+    ) -> [String] {
+        var result: [String] = []
+        var seenNormalized: Set<String> = []
+        let candidates =
+            Array(sessionExcluded.reversed())
+            + Array(dismissed.reversed())
+            + priorAnswers.map(\.question)
+
+        for raw in candidates {
+            guard result.count < ReflectAnswerValidator.maxPreviousQuestions else { break }
+            let clipped = ReflectAnswerValidator.clipScalars(
+                raw.trimmingCharacters(in: .whitespacesAndNewlines),
+                limit: ReflectAnswerValidator.maxQuestionScalars
+            )
+            let normalized = ReflectAnswerValidator.normalizeQuestion(clipped)
+            guard !clipped.isEmpty, !normalized.isEmpty, seenNormalized.insert(normalized).inserted else {
+                continue
+            }
+            result.append(clipped)
+        }
+        return result
     }
 
     private func buildAskBookNotesInput(
