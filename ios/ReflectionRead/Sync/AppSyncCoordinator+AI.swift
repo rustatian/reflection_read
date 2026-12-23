@@ -186,6 +186,32 @@ extension AppSyncCoordinator {
         }
     }
 
+    func suggestActionOptions(userBookID: String) async throws(APIError) -> ActionOptionsResult {
+        guard let aiClient else {
+            throw .unavailable("AI reflection service is not available.")
+        }
+
+        let startSessionGeneration = sessionGeneration
+        let input = try await buildActionOptionsInput(userBookID: userBookID)
+        guard !Task.isCancelled, sessionGeneration == startSessionGeneration else {
+            throw .cancelled
+        }
+        do throws(APIError) {
+            let result = try await runAPICall { () async throws(APIError) in
+                try await aiClient.suggestActionOptions(input)
+            }
+            guard !Task.isCancelled, sessionGeneration == startSessionGeneration else {
+                throw .cancelled
+            }
+            return result
+        } catch {
+            guard !Task.isCancelled, sessionGeneration == startSessionGeneration else {
+                throw .cancelled
+            }
+            throw error
+        }
+    }
+
     func askBookNotes(
         userBookID: String,
         threadID: String = UUIDv7.generate(),
@@ -381,9 +407,89 @@ extension AppSyncCoordinator {
                 priorReflections: priorReflections,
                 existingActions: bookActions.map(\.text),
                 existingThemes: existingThemes,
-                reflectAnswers: answerInputs
+                reflectAnswers: answerInputs,
+                skipSuggestedActions: true
             )
             return (input: input, sourceNoteFingerprints: sourceNoteFingerprints)
+        }
+    }
+
+    private func buildActionOptionsInput(userBookID: String) async throws(APIError) -> SuggestActionOptionsInput {
+        let container = modelContainer
+        return try await runDetachedStorageRead(
+            failureMessage: "Could not read book notes for action ideas."
+        ) { () throws(APIError) -> SuggestActionOptionsInput in
+            let context = ModelContext(container)
+            let targetBookID = userBookID
+            let book: LocalBook
+            let notes: [LocalNote]
+            let reflectAnswers: [LocalReflectAnswer]
+            let bookActions: [LocalReflectionAction]
+            let localProfile: LocalReaderProfile?
+            do {
+                (book, notes) = try Self.fetchBookAndNotes(in: context, userBookID: targetBookID)
+                reflectAnswers = try Self.fetchReflectAnswers(in: context, userBookID: targetBookID)
+                bookActions = try context.fetch(
+                    FetchDescriptor<LocalReflectionAction>(
+                        predicate: #Predicate { $0.userBookID == targetBookID && $0.deletedAt == nil },
+                        sortBy: [SortDescriptor(\.sortOrder, order: .forward)]
+                    )
+                )
+                localProfile = try context.fetch(FetchDescriptor<LocalReaderProfile>()).first
+            } catch let apiError as APIError {
+                throw apiError
+            } catch {
+                throw .localStorageFailed("Could not read book notes for action ideas.")
+            }
+
+            let bookTitle = ReflectAnswerValidator.clipScalars(
+                book.title.trimmingCharacters(in: .whitespacesAndNewlines),
+                limit: ReflectAnswerValidator.maxBookTitleScalars
+            )
+            guard !bookTitle.isEmpty else {
+                throw .failedPrecondition("Add a book title before asking for action ideas.")
+            }
+            let bookAuthor = ReflectAnswerValidator.clipScalars(
+                book.author.trimmingCharacters(in: .whitespacesAndNewlines),
+                limit: ReflectAnswerValidator.maxBookAuthorScalars
+            )
+
+            let rawNotes = notes.map {
+                StatelessBookNoteInput(
+                    id: $0.id,
+                    kind: $0.kind,
+                    content: $0.content,
+                    createdAt: $0.createdAt
+                )
+            }
+            let boundedNotes = ReflectQuestionNoteBudget.selectBalancedNotes(rawNotes)
+            let priorAnswers = Self.buildPriorAnswerInputs(from: reflectAnswers)
+            guard !boundedNotes.isEmpty || !priorAnswers.isEmpty else {
+                throw .failedPrecondition("Add at least one note or saved answer before asking for action ideas.")
+            }
+
+            // Place confirmed actions first so they occupy the prompt window before legacy items.
+            let confirmedTexts = bookActions.filter { $0.confirmationState == .confirmed }.map(\.text)
+            let reviewTexts = bookActions.filter { $0.confirmationState == .needsReview }.map(\.text)
+            let existingActions = ActionOptionValidator.sanitizeExistingActions(confirmedTexts + reviewTexts)
+
+            let profileInput = ActionOptionValidator.sanitizeProfile(
+                StatelessReaderProfileInput(
+                    displayName: localProfile?.displayName ?? "",
+                    roleHeadline: localProfile?.roleHeadline ?? "",
+                    bio: localProfile?.bio ?? "",
+                    focusSkills: localProfile?.focusSkillNames ?? []
+                )
+            )
+
+            return SuggestActionOptionsInput(
+                profile: profileInput,
+                bookTitle: bookTitle,
+                bookAuthor: bookAuthor,
+                notes: boundedNotes,
+                reflectAnswers: priorAnswers,
+                existingActions: existingActions
+            )
         }
     }
 
