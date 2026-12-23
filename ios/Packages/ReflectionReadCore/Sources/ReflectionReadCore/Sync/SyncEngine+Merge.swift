@@ -53,16 +53,22 @@ extension SyncEngine {
                 var descriptor = FetchDescriptor<LocalNote>(
                     predicate: #Predicate { candidateIDs.contains($0.id) && $0.deletedAt != nil }
                 )
-                descriptor.propertiesToFetch = [\.id]
-                let stillTombstonedNoteIDs: Set<String>
+                descriptor.propertiesToFetch = [\.id, \.userBookID]
+                let stillTombstoned: [LocalNote]
                 do {
-                    stillTombstonedNoteIDs = Set(try modelContext.fetch(descriptor).map(\.id))
+                    stillTombstoned = try modelContext.fetch(descriptor)
                 } catch {
                     throw .localStorageFailed("Could not fetch notes.")
                 }
-                if !stillTombstonedNoteIDs.isEmpty {
+                if !stillTombstoned.isEmpty {
+                    let stillTombstonedNoteIDs = Set(stillTombstoned.map(\.id))
+                    let hasOrphanPlaceholder = stillTombstoned.contains {
+                        $0.userBookID == LocalNote.tombstonePlaceholderBookID
+                    }
+                    let affectedBookIDs: Set<String>? =
+                        hasOrphanPlaceholder ? nil : Set(stillTombstoned.map(\.userBookID))
                     try pruneReflectionThemesAfterNoteDeletions(
-                        bookID: nil,
+                        bookIDs: affectedBookIDs,
                         deletedNoteIDs: stillTombstonedNoteIDs,
                         timestamp: page.serverTime,
                         enqueueSync: false
@@ -463,6 +469,7 @@ extension SyncEngine {
     ) throws(APIError) -> String? {
         let existing = try fetchNote(id: record.recordID)
         var tombstonedBookID: String?
+        var deferredNoteDeletion: (id: String, bookIDs: Set<String>?)?
         let decision = try prepareRemoteMerge(
             existing: existing,
             entityType: .note,
@@ -478,16 +485,7 @@ extension SyncEngine {
                 entityKey: entityKey(.note, id: record.recordID),
                 localPath: &note.localAudioPath
             )
-            if let onDeferredNoteTombstone {
-                onDeferredNoteTombstone(note.id)
-            } else {
-                try pruneReflectionThemesAfterNoteDeletions(
-                    bookID: note.userBookID,
-                    deletedNoteIDs: [note.id],
-                    timestamp: envelope.updatedAt,
-                    enqueueSync: false
-                )
-            }
+            deferredNoteDeletion = (id: note.id, bookIDs: [note.userBookID])
         }
         if isTombstone, existing == nil {
             let effectiveDeletedAt = deletedAt ?? envelope.updatedAt
@@ -503,12 +501,15 @@ extension SyncEngine {
                 recordVersion: Int64(record.version)
             )
             modelContext.insert(placeholder)
+            deferredNoteDeletion = (id: record.recordID, bookIDs: nil)
+        }
+        if let deferredNoteDeletion {
             if let onDeferredNoteTombstone {
-                onDeferredNoteTombstone(record.recordID)
+                onDeferredNoteTombstone(deferredNoteDeletion.id)
             } else {
                 try pruneReflectionThemesAfterNoteDeletions(
-                    bookID: nil,
-                    deletedNoteIDs: [record.recordID],
+                    bookIDs: deferredNoteDeletion.bookIDs,
+                    deletedNoteIDs: [deferredNoteDeletion.id],
                     timestamp: envelope.updatedAt,
                     enqueueSync: false
                 )
@@ -667,19 +668,32 @@ extension SyncEngine {
     }
 
     func pruneReflectionThemesAfterNoteDeletions(
-        bookID: String?,
+        bookIDs: Set<String>?,
         deletedNoteIDs: Set<String>,
         timestamp: Date,
         enqueueSync: Bool
     ) throws(APIError) {
         guard !deletedNoteIDs.isEmpty else { return }
-        let reflections =
-            if let bookID {
-                try fetchReflections(forBookID: bookID)
-            } else {
-                try fetchAllReflections()
-            }
-        let activeReflections = reflections.filter { $0.deletedAt == nil && $0.usesStructuredThemes }
+        let descriptor: FetchDescriptor<LocalReflection>
+        if let bookIDs {
+            guard !bookIDs.isEmpty else { return }
+            let targetBookIDs = Array(bookIDs)
+            descriptor = FetchDescriptor<LocalReflection>(
+                predicate: #Predicate {
+                    targetBookIDs.contains($0.userBookID) && $0.deletedAt == nil && $0.usesStructuredThemes
+                }
+            )
+        } else {
+            descriptor = FetchDescriptor<LocalReflection>(
+                predicate: #Predicate { $0.deletedAt == nil && $0.usesStructuredThemes }
+            )
+        }
+        let activeReflections: [LocalReflection]
+        do {
+            activeReflections = try modelContext.fetch(descriptor)
+        } catch {
+            throw .localStorageFailed("Could not fetch reflections.")
+        }
         guard !activeReflections.isEmpty else { return }
 
         var tombstonedByBookID: [String: Set<String>] = [:]

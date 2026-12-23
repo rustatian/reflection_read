@@ -443,7 +443,7 @@ public actor SyncEngine {
         if let existingNote {
             try recomputeBookNotesCount(bookID: existingNote.userBookID)
             try pruneReflectionThemesAfterNoteDeletions(
-                bookID: existingNote.userBookID,
+                bookIDs: [existingNote.userBookID],
                 deletedNoteIDs: [noteID],
                 timestamp: timestamp,
                 enqueueSync: true
