@@ -888,10 +888,7 @@ struct BookCoverPaletteExtractorTests {
         try Data("cover-v1".utf8).write(to: fileURL)
 
         let localSource = LoadedCoverSource.local(path: fileURL.path)
-        let localV1Key = BookCoverPaletteCache.coverVersionKey(
-            for: localSource,
-            fileStamp: BookCoverPaletteCache.localFileStamp(forPath: fileURL.path)
-        )
+        let localV1Key = BookCoverPaletteCacheTests.versionKey(for: localSource)
         let nilLocalOutcome = await BookCoverPaletteLogic.resolvePalette(
             bookID: "local-nil-key",
             source: localSource,
@@ -908,15 +905,9 @@ struct BookCoverPaletteExtractorTests {
         #expect(cache.entry(bookID: "local-nil-key", coverVersionKey: localV1Key, colorScheme: .light) == nil)
 
         let blobSource = LoadedCoverSource.encryptedBlob(blobID: "blob-1", localPath: fileURL.path)
-        let blobV1Key = BookCoverPaletteCache.coverVersionKey(
-            for: blobSource,
-            fileStamp: BookCoverPaletteCache.localFileStamp(forPath: fileURL.path)
-        )
+        let blobV1Key = BookCoverPaletteCacheTests.versionKey(for: blobSource)
         try Data("cover-v2-longer".utf8).write(to: fileURL)
-        let blobV2Key = BookCoverPaletteCache.coverVersionKey(
-            for: blobSource,
-            fileStamp: BookCoverPaletteCache.localFileStamp(forPath: fileURL.path)
-        )
+        let blobV2Key = BookCoverPaletteCacheTests.versionKey(for: blobSource)
         #expect(blobV2Key != blobV1Key)
         let blobOverwriteOutcome = await BookCoverPaletteLogic.resolvePalette(
             bookID: "blob-overwrite",
@@ -934,10 +925,7 @@ struct BookCoverPaletteExtractorTests {
         #expect(cache.entry(bookID: "blob-overwrite", coverVersionKey: blobV2Key, colorScheme: .light) == nil)
         #expect(staleExtractCalls.withLock { $0 } == 0)
 
-        let localV2Key = BookCoverPaletteCache.coverVersionKey(
-            for: localSource,
-            fileStamp: BookCoverPaletteCache.localFileStamp(forPath: fileURL.path)
-        )
+        let localV2Key = BookCoverPaletteCacheTests.versionKey(for: localSource)
         let midExtractOutcome = await BookCoverPaletteLogic.resolvePalette(
             bookID: "local-mid-extract",
             source: localSource,
@@ -950,10 +938,7 @@ struct BookCoverPaletteExtractorTests {
                 return AppPalette.light
             }
         )
-        let localV3Key = BookCoverPaletteCache.coverVersionKey(
-            for: localSource,
-            fileStamp: BookCoverPaletteCache.localFileStamp(forPath: fileURL.path)
-        )
+        let localV3Key = BookCoverPaletteCacheTests.versionKey(for: localSource)
         #expect(localV3Key != localV2Key)
         #expect(midExtractOutcome == .staleCoverNeedsReload)
         #expect(cache.entry(bookID: "local-mid-extract", coverVersionKey: localV2Key, colorScheme: .light) == nil)
@@ -992,10 +977,7 @@ struct BookCoverPaletteExtractorTests {
         let fileURL = tempDir.appending(path: "cover.jpg")
         try Data("cover-v1".utf8).write(to: fileURL)
         let localSource = LoadedCoverSource.local(path: fileURL.path)
-        let localV1Key = BookCoverPaletteCache.coverVersionKey(
-            for: localSource,
-            fileStamp: BookCoverPaletteCache.localFileStamp(forPath: fileURL.path)
-        )
+        let localV1Key = BookCoverPaletteCacheTests.versionKey(for: localSource)
 
         let outcome = await BookCoverPaletteLogic.resolvePalette(
             bookID: "deleted-mid-extract",
@@ -1054,10 +1036,7 @@ struct BookCoverPaletteExtractorTests {
         let fileURL = tempDir.appending(path: "cover.jpg")
         try Data("cover-cancel".utf8).write(to: fileURL)
         let localSource = LoadedCoverSource.local(path: fileURL.path)
-        let localKey = BookCoverPaletteCache.coverVersionKey(
-            for: localSource,
-            fileStamp: BookCoverPaletteCache.localFileStamp(forPath: fileURL.path)
-        )
+        let localKey = BookCoverPaletteCacheTests.versionKey(for: localSource)
 
         let preCancelExtractCalls = Mutex(0)
         // Mismatched loadedVersionKey ensures early Task.isCancelled guards win before returning .staleCoverNeedsReload.

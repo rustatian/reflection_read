@@ -542,12 +542,15 @@ struct BookCoverFileStoreTests {
 
             let cancelledTask = Task {
                 withUnsafeCurrentTask { $0?.cancel() }
-                return await store.loadOrFetchCoverAsset(
+                return await store.loadOrFetchCoverAssetOutcome(
                     localPath: fileURL.path, remoteURL: remoteURL, maxPixelSize: 162)
             }
-            let result = await cancelledTask.value
+            let outcome = await cancelledTask.value
 
-            #expect(result == nil)
+            guard case .aborted = outcome else {
+                Issue.record("Expected aborted outcome for pre-cancelled cover load")
+                return
+            }
             #expect(decodeCount.withLock { $0 } == 0)
             #expect(requestCount() == 0)
             #expect(store.cachedCoverAsset(localPath: fileURL.path, remoteURL: remoteURL, maxPixelSize: 162) == nil)
@@ -575,9 +578,15 @@ struct BookCoverFileStoreTests {
                 }
             )
             let retryPath = tempDir.appending(path: "Covers/retry.jpg").path
-            let retried = try #require(
-                await retryStore.loadOrFetchCoverAsset(localPath: retryPath, remoteURL: remoteURL, maxPixelSize: 162)
+            let retryOutcome = await retryStore.loadOrFetchCoverAssetOutcome(
+                localPath: retryPath,
+                remoteURL: remoteURL,
+                maxPixelSize: 162
             )
+            guard case let .loaded(retried) = retryOutcome else {
+                Issue.record("Expected loaded outcome after local stamp retry")
+                return
+            }
             #expect(retried.fileStamp == "s3")
             #expect(retryDecodeCount.withLock { $0 } == 2)
             #expect(requestCount() == 0)
@@ -598,12 +607,15 @@ struct BookCoverFileStoreTests {
                 }
             )
             let exhaustPath = tempDir.appending(path: "Covers/exhaust.jpg").path
-            let exhausted = await exhaustStore.loadOrFetchCoverAsset(
+            let exhausted = await exhaustStore.loadOrFetchCoverAssetOutcome(
                 localPath: exhaustPath,
                 remoteURL: remoteURL,
                 maxPixelSize: 162
             )
-            #expect(exhausted == nil)
+            guard case .aborted = exhausted else {
+                Issue.record("Expected aborted outcome on exhausted stamp mismatch")
+                return
+            }
             #expect(exhaustDecodeCount.withLock { $0 } == 2)
             #expect(requestCount() == 0)
             #expect(
@@ -631,10 +643,13 @@ struct BookCoverFileStoreTests {
                 }
             )
             let localPath = tempDir.appending(path: "Covers/post-decode-cancel.jpg").path
-            let result = await Task {
-                await store.loadOrFetchCoverAsset(localPath: localPath, remoteURL: remoteURL, maxPixelSize: 162)
+            let outcome = await Task {
+                await store.loadOrFetchCoverAssetOutcome(localPath: localPath, remoteURL: remoteURL, maxPixelSize: 162)
             }.value
-            #expect(result == nil)
+            guard case .aborted = outcome else {
+                Issue.record("Expected aborted outcome on local post-decode cancellation")
+                return
+            }
             #expect(decodeCount.withLock { $0 } == 1)
             #expect(requestCount() == 0)
             #expect(store.cachedCoverAsset(localPath: localPath, remoteURL: remoteURL, maxPixelSize: 162) == nil)
@@ -661,7 +676,15 @@ struct BookCoverFileStoreTests {
                     return image
                 }
             )
-            #expect(await store.loadOrFetchCoverAsset(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162) == nil)
+            let outcome = await store.loadOrFetchCoverAssetOutcome(
+                localPath: nil,
+                remoteURL: remoteURL,
+                maxPixelSize: 162
+            )
+            guard case .aborted = outcome else {
+                Issue.record("Expected aborted outcome on cached-remote wipe during decode")
+                return
+            }
             #expect(decodeCount.withLock { $0 } == 1)
             #expect(requestCount() == 0)
             #expect(store.cachedCoverAsset(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162) == nil)
@@ -686,10 +709,13 @@ struct BookCoverFileStoreTests {
                     return image
                 }
             )
-            let result = await Task {
-                await store.loadOrFetchCoverAsset(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162)
+            let outcome = await Task {
+                await store.loadOrFetchCoverAssetOutcome(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162)
             }.value
-            #expect(result == nil)
+            guard case .aborted = outcome else {
+                Issue.record("Expected aborted outcome on cached-remote cancellation during decode")
+                return
+            }
             #expect(decodeCount.withLock { $0 } == 1)
             #expect(requestCount() == 0)
             #expect(store.cachedCoverAsset(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162) == nil)
@@ -715,7 +741,15 @@ struct BookCoverFileStoreTests {
                     return nil
                 }
             )
-            #expect(await store.loadOrFetchCoverAsset(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162) == nil)
+            let outcome = await store.loadOrFetchCoverAssetOutcome(
+                localPath: nil,
+                remoteURL: remoteURL,
+                maxPixelSize: 162
+            )
+            guard case .aborted = outcome else {
+                Issue.record("Expected aborted outcome when wiped during disk lookup")
+                return
+            }
             #expect(decodeCount.withLock { $0 } == 1)
             #expect(requestCount() == 0)
             #expect(store.cachedCoverAsset(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162) == nil)
@@ -723,33 +757,53 @@ struct BookCoverFileStoreTests {
     }
 
     @Test
-    func loadOrFetchCoverAssetRejectsWipeAfterDownloadBeforeDecode() async throws {
+    func loadOrFetchCoverAssetRejectsPostDownloadSourceInvalidationBeforeDecode() async throws {
         let tempDir = makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let image = try #require(UIImage(systemName: "book"))
         let jpegData = try TestImageHelpers.makeSolidJPEGData(width: 200, height: 300, color: .systemTeal)
         let memoryCache = CoverImageMemoryCache()
-        try await withStubRemoteCover(
-            prefix: "post-download-wipe",
-            data: jpegData,
-            onRequest: { memoryCache.removeAll() }
-        ) { remoteURL, requestCount in
-            let decodeCount = Mutex(0)
-            let store = BookCoverFileStore(
-                baseDirectory: tempDir,
-                urlSession: makeStubSession(),
-                memoryCache: memoryCache,
-                decodeThumbnailFromData: { _, _ in
-                    decodeCount.withLock { $0 += 1 }
-                    return image
-                }
-            )
-            #expect(await store.loadOrFetchCoverAsset(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162) == nil)
-            #expect(requestCount() == 1)
-            #expect(decodeCount.withLock { $0 } == 0)
-            #expect(store.cachedCoverAsset(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162) == nil)
+        let remoteURL = try #require(
+            URL(string: "https://storage.googleapis.com/covers/post-download-gen-\(UUID().uuidString).jpg")
+        )
+        let remoteKey = "remote:\(BookCoverFileStore.normalizedRemoteCacheKey(for: remoteURL))"
+        let requestCount = Mutex(0)
+        // Bump only the source generation so the coordinator still returns .data(jpegData)
+        // and BookCoverFileStore's post-download generation check must reject it before decoding (#1548).
+        StubCoverURLProtocol.handlers.withLock {
+            $0[remoteURL.absoluteString] = { _ in
+                requestCount.withLock { $0 += 1 }
+                memoryCache.removeImages(forSourceKey: remoteKey)
+                return (200, jpegData)
+            }
         }
+        defer {
+            StubCoverURLProtocol.handlers.withLock { _ = $0.removeValue(forKey: remoteURL.absoluteString) }
+        }
+
+        let decodeCount = Mutex(0)
+        let store = BookCoverFileStore(
+            baseDirectory: tempDir,
+            urlSession: makeStubSession(),
+            memoryCache: memoryCache,
+            decodeThumbnailFromData: { _, _ in
+                decodeCount.withLock { $0 += 1 }
+                return image
+            }
+        )
+        let outcome = await store.loadOrFetchCoverAssetOutcome(
+            localPath: nil,
+            remoteURL: remoteURL,
+            maxPixelSize: 162
+        )
+        guard case .aborted = outcome else {
+            Issue.record("Expected aborted outcome when source generation changes during download")
+            return
+        }
+        #expect(requestCount.withLock { $0 } == 1)
+        #expect(decodeCount.withLock { $0 } == 0)
+        #expect(store.cachedCoverAsset(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162) == nil)
     }
 
     @Test
@@ -772,7 +826,15 @@ struct BookCoverFileStoreTests {
                     return image
                 }
             )
-            #expect(await store.loadOrFetchCoverAsset(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162) == nil)
+            let outcome = await store.loadOrFetchCoverAssetOutcome(
+                localPath: nil,
+                remoteURL: remoteURL,
+                maxPixelSize: 162
+            )
+            guard case .aborted = outcome else {
+                Issue.record("Expected aborted outcome when wiped during downloaded-data decode")
+                return
+            }
             #expect(decodeCount.withLock { $0 } == 1)
             #expect(store.cachedCoverAsset(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162) == nil)
         }
@@ -796,10 +858,13 @@ struct BookCoverFileStoreTests {
                     return image
                 }
             )
-            let result = await Task {
-                await store.loadOrFetchCoverAsset(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162)
+            let outcome = await Task {
+                await store.loadOrFetchCoverAssetOutcome(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162)
             }.value
-            #expect(result == nil)
+            guard case .aborted = outcome else {
+                Issue.record("Expected aborted outcome when cancelled during downloaded-data decode")
+                return
+            }
             #expect(decodeCount.withLock { $0 } == 1)
             #expect(store.cachedCoverAsset(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162) == nil)
         }
@@ -832,9 +897,15 @@ struct BookCoverFileStoreTests {
                 }
             )
             let localPath = tempDir.appending(path: "Covers/gen-retry.jpg").path
-            let asset = try #require(
-                await store.loadOrFetchCoverAsset(localPath: localPath, remoteURL: remoteURL, maxPixelSize: 162)
+            let outcome = await store.loadOrFetchCoverAssetOutcome(
+                localPath: localPath,
+                remoteURL: remoteURL,
+                maxPixelSize: 162
             )
+            guard case let .loaded(asset) = outcome else {
+                Issue.record("Expected loaded outcome after single local generation mismatch retry")
+                return
+            }
             #expect(asset.fileStamp == "s1")
             #expect(decodeCount.withLock { $0 } == 2)
             #expect(requestCount() == 0)
@@ -893,7 +964,7 @@ struct BookCoverFileStoreTests {
             memoryCache.removeAll()
 
             let destinationURL = tempDir.appending(path: "stale.img")
-            let data = await coordinator.download(
+            let result = await coordinator.download(
                 remoteURL: remoteURL,
                 cacheKey: "remote:\(remoteURL.absoluteString)",
                 destinationURL: destinationURL,
@@ -902,7 +973,10 @@ struct BookCoverFileStoreTests {
                 memoryCache: memoryCache
             )
 
-            #expect(data == nil)
+            guard case .aborted = result else {
+                Issue.record("Expected aborted download result for stale generation")
+                return
+            }
             #expect(requestCount() == 0)
             #expect(FileManager.default.fileExists(atPath: destinationURL.path) == false)
         }
@@ -923,7 +997,7 @@ struct BookCoverFileStoreTests {
         ) { remoteURL, requestCount in
             let coordinator = RemoteCoverDownloadCoordinator()
             let destinationURL = tempDir.appending(path: "wiped.img")
-            let data = await coordinator.download(
+            let result = await coordinator.download(
                 remoteURL: remoteURL,
                 cacheKey: "remote:\(remoteURL.absoluteString)",
                 destinationURL: destinationURL,
@@ -932,9 +1006,70 @@ struct BookCoverFileStoreTests {
                 memoryCache: memoryCache
             )
 
-            #expect(data == nil)
+            guard case .aborted = result else {
+                Issue.record("Expected aborted download result when wiped before persist")
+                return
+            }
             #expect(requestCount() == 1)
             #expect(FileManager.default.fileExists(atPath: destinationURL.path) == false)
+        }
+    }
+
+    @Test
+    func remoteDownloadCoordinatorBlocksNewDownloadsDuringPerformWipe() async throws {
+        let tempDir = makeTempDirectory()
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let jpegData = try TestImageHelpers.makeSolidJPEGData(width: 200, height: 300, color: .systemOrange)
+        try await withStubRemoteCover(prefix: "coord-during-wipe", data: jpegData) { remoteURL, requestCount in
+            let coordinator = RemoteCoverDownloadCoordinator()
+            let memoryCache = CoverImageMemoryCache()
+            let store = BookCoverFileStore(
+                baseDirectory: tempDir,
+                urlSession: makeStubSession(),
+                memoryCache: memoryCache,
+                remoteDownloadCoordinator: coordinator
+            )
+            let wipeEntered = TestAsyncGate()
+            let releaseWipe = TestAsyncGate()
+            let wipeTask = Task {
+                await coordinator.performWipe {
+                    await wipeEntered.open()
+                    await releaseWipe.wait()
+                }
+            }
+            await wipeEntered.wait()
+
+            let destinationURL = tempDir.appending(path: "during-wipe.img")
+            let directResult = await coordinator.download(
+                remoteURL: remoteURL,
+                cacheKey: "remote:\(remoteURL.absoluteString)",
+                destinationURL: destinationURL,
+                session: makeStubSession(),
+                expectedWipeGeneration: memoryCache.wipeGeneration,
+                memoryCache: memoryCache
+            )
+            let storeOutcome = await store.loadOrFetchCoverAssetOutcome(
+                localPath: nil,
+                remoteURL: remoteURL,
+                maxPixelSize: 162
+            )
+
+            await releaseWipe.open()
+            await wipeTask.value
+
+            guard case .aborted = directResult else {
+                Issue.record("Expected aborted download result while performWipe holds activeWipeCount")
+                return
+            }
+            guard case .aborted = storeOutcome else {
+                Issue.record("Expected aborted outcome from BookCoverFileStore while performWipe is active")
+                return
+            }
+            #expect(requestCount() == 0)
+            #expect(FileManager.default.fileExists(atPath: destinationURL.path) == false)
+            #expect(store.cachedCoverAsset(localPath: nil, remoteURL: remoteURL, maxPixelSize: 162) == nil)
         }
     }
 
@@ -944,6 +1079,7 @@ struct BookCoverFileStoreTests {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let image = try #require(UIImage(systemName: "book"))
+        let jpegData = try TestImageHelpers.makeSolidJPEGData(width: 200, height: 300, color: .systemTeal)
         let missingPath = tempDir.appending(path: "Covers/missing.jpg").path
         let missingStore = BookCoverFileStore(baseDirectory: tempDir, urlSession: makeStubSession())
         let missingOutcome = await missingStore.loadOrFetchCoverAssetOutcome(
@@ -988,6 +1124,109 @@ struct BookCoverFileStoreTests {
         guard case .aborted = cancelOutcome else {
             Issue.record("Expected aborted outcome for local post-decode cancellation")
             return
+        }
+
+        // Remote allowDownload: false returns .missingOrUnreadable when uncached and not cancelled/wiped.
+        try await withStubRemoteCover(prefix: "remote-outcome", data: jpegData) { remoteURL, requestCount in
+            let readOnlyOutcome = await missingStore.loadOrFetchCoverAssetOutcome(
+                localPath: nil,
+                remoteURL: remoteURL,
+                maxPixelSize: 162,
+                allowDownload: false
+            )
+            guard case .missingOrUnreadable = readOnlyOutcome else {
+                Issue.record("Expected missingOrUnreadable for uncached remote URL with allowDownload false")
+                return
+            }
+            #expect(requestCount() == 0)
+
+            // Remote allowDownload: false returns .aborted if wiped during disk lookup.
+            let wipedReadOnlyMemory = CoverImageMemoryCache()
+            let wipedReadOnlyStore = BookCoverFileStore(
+                baseDirectory: tempDir,
+                urlSession: makeStubSession(),
+                memoryCache: wipedReadOnlyMemory,
+                decodeThumbnailAtURL: { _, _ in
+                    wipedReadOnlyMemory.removeAll()
+                    return nil
+                }
+            )
+            let wipedReadOnlyOutcome = await wipedReadOnlyStore.loadOrFetchCoverAssetOutcome(
+                localPath: nil,
+                remoteURL: remoteURL,
+                maxPixelSize: 162,
+                allowDownload: false
+            )
+            guard case .aborted = wipedReadOnlyOutcome else {
+                Issue.record("Expected aborted when wiped during disk lookup with allowDownload false")
+                return
+            }
+
+            // Remote allowDownload: false returns .aborted if cancelled during disk lookup.
+            let cancelledReadOnlyStore = BookCoverFileStore(
+                baseDirectory: tempDir,
+                urlSession: makeStubSession(),
+                decodeThumbnailAtURL: { _, _ in
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return nil
+                }
+            )
+            let cancelledReadOnlyOutcome = await Task {
+                await cancelledReadOnlyStore.loadOrFetchCoverAssetOutcome(
+                    localPath: nil,
+                    remoteURL: remoteURL,
+                    maxPixelSize: 162,
+                    allowDownload: false
+                )
+            }.value
+            guard case .aborted = cancelledReadOnlyOutcome else {
+                Issue.record("Expected aborted when cancelled during disk lookup with allowDownload false")
+                return
+            }
+            #expect(requestCount() == 0)
+        }
+
+        // Remote HTTP 404 returns .missingOrUnreadable.
+        let notFoundURL = try #require(
+            URL(string: "https://storage.googleapis.com/covers/not-found-\(UUID().uuidString).jpg")
+        )
+        StubCoverURLProtocol.handlers.withLock {
+            $0[notFoundURL.absoluteString] = { _ in (404, Data()) }
+        }
+        defer {
+            StubCoverURLProtocol.handlers.withLock { _ = $0.removeValue(forKey: notFoundURL.absoluteString) }
+        }
+        let notFoundOutcome = await missingStore.loadOrFetchCoverAssetOutcome(
+            localPath: nil,
+            remoteURL: notFoundURL,
+            maxPixelSize: 162
+        )
+        guard case .missingOrUnreadable = notFoundOutcome else {
+            Issue.record("Expected missingOrUnreadable outcome for HTTP 404 remote cover")
+            return
+        }
+
+        // Remote download aborted by wipe returns .aborted instead of .missingOrUnreadable.
+        let wipeDuringRemoteMemory = CoverImageMemoryCache()
+        try await withStubRemoteCover(
+            prefix: "remote-wipe-aborted",
+            data: jpegData,
+            onRequest: { wipeDuringRemoteMemory.removeAll() }
+        ) { remoteURL, _ in
+            let wipeStore = BookCoverFileStore(
+                baseDirectory: tempDir,
+                urlSession: makeStubSession(),
+                memoryCache: wipeDuringRemoteMemory
+            )
+            let wipeOutcome = await wipeStore.loadOrFetchCoverAssetOutcome(
+                localPath: nil,
+                remoteURL: remoteURL,
+                maxPixelSize: 162
+            )
+            guard case .aborted = wipeOutcome else {
+                Issue.record("Expected aborted outcome when remote download is wiped")
+                return
+            }
         }
     }
 

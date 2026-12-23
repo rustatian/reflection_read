@@ -33,7 +33,7 @@ struct BookCoverFileStore: Sendable {
     private let fileStampProvider: @Sendable (String) -> String?
     private let decodeThumbnailAtURL: @Sendable (URL, Int) -> UIImage?
     private let decodeThumbnailFromData: @Sendable (Data, Int) -> UIImage?
-    private let remoteDownloadCoordinator = RemoteCoverDownloadCoordinator()
+    private let remoteDownloadCoordinator: RemoteCoverDownloadCoordinator
 
     init(
         baseDirectory: URL? = nil,
@@ -47,7 +47,8 @@ struct BookCoverFileStore: Sendable {
         ),
         decodeThumbnailFromData: @escaping @Sendable (Data, Int) -> UIImage? = BookCoverFileStore.decodeThumbnail(
             from:maxPixelSize:
-        )
+        ),
+        remoteDownloadCoordinator: RemoteCoverDownloadCoordinator = RemoteCoverDownloadCoordinator()
     ) {
         self.baseDirectoryOverride = baseDirectory
         self.urlSession = urlSession
@@ -57,6 +58,7 @@ struct BookCoverFileStore: Sendable {
         self.fileStampProvider = fileStampProvider
         self.decodeThumbnailAtURL = decodeThumbnailAtURL
         self.decodeThumbnailFromData = decodeThumbnailFromData
+        self.remoteDownloadCoordinator = remoteDownloadCoordinator
     }
 
     func saveCustomCover(bookID: String, jpegData: Data) throws -> URL {
@@ -95,17 +97,18 @@ struct BookCoverFileStore: Sendable {
     nonisolated func wipeAllStoredCovers() async {
         memoryCache.removeAll()
         paletteCache.removeAll()
-        await remoteDownloadCoordinator.cancelAllDownloads()
-        let fileManager = FileManager.default
-        for directory in [
-            try? customCoversDirectory(create: false),
-            try? remoteCacheDirectory(create: false),
-            try? avatarsDirectory(create: false),
-        ].compactMap({ $0 }) {
-            try? fileManager.removeItem(at: directory)
+        await remoteDownloadCoordinator.performWipe {
+            let fileManager = FileManager.default
+            for directory in [
+                try? customCoversDirectory(create: false),
+                try? remoteCacheDirectory(create: false),
+                try? avatarsDirectory(create: false),
+            ].compactMap({ $0 }) {
+                try? fileManager.removeItem(at: directory)
+            }
+            memoryCache.removeAll()
+            paletteCache.removeAll()
         }
-        memoryCache.removeAll()
-        paletteCache.removeAll()
     }
 
     nonisolated func cachedCoverImage(
@@ -186,28 +189,13 @@ struct BookCoverFileStore: Sendable {
         maxPixelSize: Int = 420,
         allowDownload: Bool = true
     ) async -> UIImage? {
-        await loadOrFetchCoverAsset(
-            localPath: localPath,
-            remoteURL: remoteURL,
-            maxPixelSize: maxPixelSize,
-            allowDownload: allowDownload
-        )?.image
-    }
-
-    @concurrent
-    func loadOrFetchCoverAsset(
-        localPath: String?,
-        remoteURL: URL?,
-        maxPixelSize: Int = 420,
-        allowDownload: Bool = true
-    ) async -> LoadedCoverAsset? {
         if case let .loaded(asset) = await loadOrFetchCoverAssetOutcome(
             localPath: localPath,
             remoteURL: remoteURL,
             maxPixelSize: maxPixelSize,
             allowDownload: allowDownload
         ) {
-            return asset
+            return asset.image
         }
         return nil
     }
@@ -282,7 +270,6 @@ struct BookCoverFileStore: Sendable {
             return .loaded(asset)
         }
 
-        guard allowDownload else { return .missingOrUnreadable }
         guard !Task.isCancelled else { return .aborted }
         guard
             memoryCache.lookup(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize).generation
@@ -290,7 +277,8 @@ struct BookCoverFileStore: Sendable {
         else {
             return .aborted
         }
-        let data = await remoteDownloadCoordinator.download(
+        guard allowDownload else { return .missingOrUnreadable }
+        let downloadResult = await remoteDownloadCoordinator.download(
             remoteURL: remoteURL,
             cacheKey: remoteKey,
             destinationURL: cachedURL,
@@ -302,7 +290,15 @@ struct BookCoverFileStore: Sendable {
         guard !Task.isCancelled else { return .aborted }
         let postDownloadLookup = memoryCache.lookup(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize)
         guard postDownloadLookup.generation == remoteLookup.generation else { return .aborted }
-        guard let data else { return .missingOrUnreadable }
+        let data: Data
+        switch downloadResult {
+        case let .data(downloaded):
+            data = downloaded
+        case .aborted:
+            return .aborted
+        case .missingOrFailed:
+            return .missingOrUnreadable
+        }
         if let cached = postDownloadLookup.asset {
             return .loaded(cached)
         }
@@ -571,6 +567,12 @@ final class CoverImageMemoryCache: @unchecked Sendable {
 }
 
 actor RemoteCoverDownloadCoordinator {
+    enum DownloadResult: Sendable {
+        case data(Data)
+        case missingOrFailed
+        case aborted
+    }
+
     private struct InFlightKey: Hashable {
         let cacheKey: String
         let wipeGeneration: UInt64
@@ -579,10 +581,11 @@ actor RemoteCoverDownloadCoordinator {
     private struct InFlightEntry {
         let attemptID: UUID
         let task: Task<Void, Never>
-        var waiters: [UUID: CheckedContinuation<Data?, Never>]
+        var waiters: [UUID: CheckedContinuation<DownloadResult, Never>]
     }
 
     private var inFlight: [InFlightKey: InFlightEntry] = [:]
+    private var drainingTasks: [UUID: Task<Void, Never>] = [:]
     private var activeWipeCount = 0
 
     func download(
@@ -592,8 +595,8 @@ actor RemoteCoverDownloadCoordinator {
         session: URLSession,
         expectedWipeGeneration: UInt64,
         memoryCache: CoverImageMemoryCache
-    ) async -> Data? {
-        if Task.isCancelled { return nil }
+    ) async -> DownloadResult {
+        if Task.isCancelled { return .aborted }
 
         let key = InFlightKey(cacheKey: cacheKey, wipeGeneration: expectedWipeGeneration)
         let waiterID = UUID()
@@ -606,7 +609,7 @@ actor RemoteCoverDownloadCoordinator {
                 memoryCache: memoryCache
             )
         else {
-            return nil
+            return .aborted
         }
 
         return await withTaskCancellationHandler {
@@ -640,14 +643,14 @@ actor RemoteCoverDownloadCoordinator {
         }
         let attemptID = UUID()
         let task = Task<Void, Never> {
-            let data = await Self.fetchAndPersist(
+            let result = await Self.fetchAndPersist(
                 remoteURL: remoteURL,
                 destinationURL: destinationURL,
                 session: session,
                 expectedWipeGeneration: key.wipeGeneration,
                 memoryCache: memoryCache
             )
-            self.finishAttempt(key: key, attemptID: attemptID, data: data)
+            self.finishAttempt(key: key, attemptID: attemptID, result: result)
         }
         inFlight[key] = InFlightEntry(attemptID: attemptID, task: task, waiters: [:])
         return attemptID
@@ -655,17 +658,17 @@ actor RemoteCoverDownloadCoordinator {
 
     private func registerWaiter(
         _ waiterID: UUID,
-        continuation: CheckedContinuation<Data?, Never>,
+        continuation: CheckedContinuation<DownloadResult, Never>,
         key: InFlightKey,
         attemptID: UUID
     ) {
         if Task.isCancelled {
-            continuation.resume(returning: nil)
+            continuation.resume(returning: .aborted)
             cancelWaiter(waiterID, for: key, attemptID: attemptID)
             return
         }
         guard var entry = inFlight[key], entry.attemptID == attemptID else {
-            continuation.resume(returning: nil)
+            continuation.resume(returning: .aborted)
             return
         }
         entry.waiters[waiterID] = continuation
@@ -677,39 +680,46 @@ actor RemoteCoverDownloadCoordinator {
             return
         }
         if let continuation = entry.waiters.removeValue(forKey: waiterID) {
-            continuation.resume(returning: nil)
+            continuation.resume(returning: .aborted)
         }
         if entry.waiters.isEmpty {
             inFlight.removeValue(forKey: key)
+            drainingTasks[entry.attemptID] = entry.task
             entry.task.cancel()
         } else {
             inFlight[key] = entry
         }
     }
 
-    func cancelAllDownloads() async {
+    func performWipe(_ operation: @Sendable () async -> Void) async {
         activeWipeCount += 1
         defer { activeWipeCount -= 1 }
-        let entries = Array(inFlight.values)
-        inFlight.removeAll()
-        for entry in entries {
-            entry.task.cancel()
-            for continuation in entry.waiters.values {
-                continuation.resume(returning: nil)
+        repeat {
+            let entries = Array(inFlight.values)
+            inFlight.removeAll()
+            for entry in entries {
+                drainingTasks[entry.attemptID] = entry.task
+                entry.task.cancel()
+                for continuation in entry.waiters.values {
+                    continuation.resume(returning: .aborted)
+                }
             }
-        }
-        for entry in entries {
-            _ = await entry.task.value
-        }
+            let tasksToAwait = Array(drainingTasks.values)
+            for task in tasksToAwait {
+                _ = await task.value
+            }
+        } while !inFlight.isEmpty || !drainingTasks.isEmpty
+        await operation()
     }
 
-    private func finishAttempt(key: InFlightKey, attemptID: UUID, data: Data?) {
+    private func finishAttempt(key: InFlightKey, attemptID: UUID, result: DownloadResult) {
+        drainingTasks.removeValue(forKey: attemptID)
         guard let entry = inFlight[key], entry.attemptID == attemptID else {
             return
         }
         inFlight.removeValue(forKey: key)
         for continuation in entry.waiters.values {
-            continuation.resume(returning: data)
+            continuation.resume(returning: result)
         }
     }
 
@@ -719,32 +729,36 @@ actor RemoteCoverDownloadCoordinator {
         session: URLSession,
         expectedWipeGeneration: UInt64,
         memoryCache: CoverImageMemoryCache
-    ) async -> Data? {
+    ) async -> DownloadResult {
         do {
             var request = URLRequest(url: remoteURL)
             request.timeoutInterval = 15
             let (data, response) = try await session.data(for: request)
-            guard !Task.isCancelled,
-                memoryCache.wipeGeneration == expectedWipeGeneration,
-                let http = response as? HTTPURLResponse,
+            guard !Task.isCancelled, memoryCache.wipeGeneration == expectedWipeGeneration else {
+                return .aborted
+            }
+            guard let http = response as? HTTPURLResponse,
                 (200...299).contains(http.statusCode),
                 let source = CGImageSourceCreateWithData(data as CFData, nil),
                 CGImageSourceGetCount(source) > 0,
                 CGImageSourceCopyPropertiesAtIndex(source, 0, nil) != nil
             else {
-                return nil
+                return .missingOrFailed
             }
             guard !Task.isCancelled, memoryCache.wipeGeneration == expectedWipeGeneration else {
-                return nil
+                return .aborted
             }
             if let destinationURL {
                 try? data.write(
                     to: destinationURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                 try? LocalMediaFileProtection.apply(to: destinationURL)
             }
-            return data
+            return .data(data)
         } catch {
-            return nil
+            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                return .aborted
+            }
+            return .missingOrFailed
         }
     }
 }
