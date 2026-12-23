@@ -13,6 +13,8 @@ service AiService {
   rpc SuggestBookSkills(SuggestBookSkillsRequest) returns (SuggestBookSkillsResponse);
   rpc SummarizeNote(SummarizeNoteRequest) returns (SummarizeNoteResponse);
   rpc AskBookNotes(AskBookNotesRequest) returns (AskBookNotesResponse);
+  rpc GenerateReflectQuestion(GenerateReflectQuestionRequest) returns (GenerateReflectQuestionResponse);
+  rpc SuggestActionOptions(SuggestActionOptionsRequest) returns (SuggestActionOptionsResponse);
 }
 
 message TranscribeAudioRequest {
@@ -37,6 +39,32 @@ message StatelessReaderProfile {
 message StatelessBookNote {
   NoteKind kind = 1;
   string content = 2;
+  string id = 3;
+  google.protobuf.Timestamp created_at = 4;
+}
+
+message StatelessReflectAnswer {
+  string id = 1;
+  string question = 2;
+  string answer = 3;
+  google.protobuf.Timestamp answered_at = 4;
+}
+
+message ReflectionTheme {
+  string id = 1;
+  string title = 2;
+  string headline = 3;
+  string explanation = 4;
+  repeated string source_note_ids = 5;
+}
+
+message ExistingReflectionTheme {
+  string id = 1;
+  string title = 2;
+  string headline = 3;
+  string explanation = 4;
+  repeated string source_note_ids = 5;
+  bool affected = 6;
 }
 
 message StatelessPriorReflection {
@@ -53,6 +81,9 @@ message GenerateReflectionRequest {
   repeated StatelessBookNote notes = 5;
   repeated StatelessPriorReflection prior_reflections = 6;
   repeated string existing_actions = 7;
+  repeated ExistingReflectionTheme existing_themes = 8;
+  repeated StatelessReflectAnswer reflect_answers = 9;
+  bool skip_suggested_actions = 10;
 }
 
 message GenerateReflectionResponse {
@@ -62,6 +93,8 @@ message GenerateReflectionResponse {
   string personal_connections = 4;
   repeated string suggested_actions = 5;
   string summary_short = 6;
+  repeated ReflectionTheme themes = 7;
+  string personal_connections_answer_id = 8;
 }
 
 message StatelessThemeShare {
@@ -142,4 +175,32 @@ message AskBookNotesResponse {
   repeated AskBookNotesQuote direct_quotes = 2;
   repeated string related_note_ids = 3;
   bool insufficient_notes = 4;
+}
+
+message GenerateReflectQuestionRequest {
+  string book_title = 1;
+  string book_author = 2;
+  repeated StatelessBookNote notes = 3;
+  repeated string previous_questions = 4;
+  repeated StatelessReflectAnswer prior_answers = 5;
+}
+
+message GenerateReflectQuestionResponse {
+  string question = 1;
+  repeated string related_note_ids = 2;
+  bool insufficient_notes = 3;
+}
+
+message SuggestActionOptionsRequest {
+  StatelessReaderProfile profile = 1;
+  string book_title = 2;
+  string book_author = 3;
+  repeated StatelessBookNote notes = 4;
+  repeated StatelessReflectAnswer reflect_answers = 5;
+  repeated string existing_actions = 6;
+}
+
+message SuggestActionOptionsResponse {
+  repeated string options = 1;
+  bool insufficient_notes = 2;
 }

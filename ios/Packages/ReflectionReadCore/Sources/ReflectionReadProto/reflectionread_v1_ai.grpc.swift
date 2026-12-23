@@ -98,6 +98,32 @@ public enum Reflectionread_V1_AiService: Sendable {
                 type: .unary
             )
         }
+        /// Namespace for "GenerateReflectQuestion" metadata.
+        public enum GenerateReflectQuestion: Sendable {
+            /// Request type for "GenerateReflectQuestion".
+            public typealias Input = Reflectionread_V1_GenerateReflectQuestionRequest
+            /// Response type for "GenerateReflectQuestion".
+            public typealias Output = Reflectionread_V1_GenerateReflectQuestionResponse
+            /// Descriptor for "GenerateReflectQuestion".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "reflectionread.v1.AiService"),
+                method: "GenerateReflectQuestion",
+                type: .unary
+            )
+        }
+        /// Namespace for "SuggestActionOptions" metadata.
+        public enum SuggestActionOptions: Sendable {
+            /// Request type for "SuggestActionOptions".
+            public typealias Input = Reflectionread_V1_SuggestActionOptionsRequest
+            /// Response type for "SuggestActionOptions".
+            public typealias Output = Reflectionread_V1_SuggestActionOptionsResponse
+            /// Descriptor for "SuggestActionOptions".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "reflectionread.v1.AiService"),
+                method: "SuggestActionOptions",
+                type: .unary
+            )
+        }
         /// Descriptors for all methods in the "reflectionread.v1.AiService" service.
         public static let descriptors: [GRPCCore.MethodDescriptor] = [
             TranscribeAudio.descriptor,
@@ -105,7 +131,9 @@ public enum Reflectionread_V1_AiService: Sendable {
             GenerateInsight.descriptor,
             SuggestBookSkills.descriptor,
             SummarizeNote.descriptor,
-            AskBookNotes.descriptor
+            AskBookNotes.descriptor,
+            GenerateReflectQuestion.descriptor,
+            SuggestActionOptions.descriptor
         ]
     }
 }
@@ -241,6 +269,44 @@ extension Reflectionread_V1_AiService {
             deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_AskBookNotesResponse>,
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_AskBookNotesResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "GenerateReflectQuestion" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_GenerateReflectQuestionRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_GenerateReflectQuestionRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_GenerateReflectQuestionResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func generateReflectQuestion<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_GenerateReflectQuestionRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_GenerateReflectQuestionRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_GenerateReflectQuestionResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_GenerateReflectQuestionResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "SuggestActionOptions" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_SuggestActionOptionsRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_SuggestActionOptionsRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_SuggestActionOptionsResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func suggestActionOptions<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_SuggestActionOptionsRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_SuggestActionOptionsRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_SuggestActionOptionsResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_SuggestActionOptionsResponse>) async throws -> Result
         ) async throws -> Result where Result: Sendable
     }
 
@@ -443,6 +509,66 @@ extension Reflectionread_V1_AiService {
                 onResponse: handleResponse
             )
         }
+
+        /// Call the "GenerateReflectQuestion" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_GenerateReflectQuestionRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_GenerateReflectQuestionRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_GenerateReflectQuestionResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func generateReflectQuestion<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_GenerateReflectQuestionRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_GenerateReflectQuestionRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_GenerateReflectQuestionResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_GenerateReflectQuestionResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Reflectionread_V1_AiService.Method.GenerateReflectQuestion.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "SuggestActionOptions" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Reflectionread_V1_SuggestActionOptionsRequest` message.
+        ///   - serializer: A serializer for `Reflectionread_V1_SuggestActionOptionsRequest` messages.
+        ///   - deserializer: A deserializer for `Reflectionread_V1_SuggestActionOptionsResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func suggestActionOptions<Result>(
+            request: GRPCCore.ClientRequest<Reflectionread_V1_SuggestActionOptionsRequest>,
+            serializer: some GRPCCore.MessageSerializer<Reflectionread_V1_SuggestActionOptionsRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Reflectionread_V1_SuggestActionOptionsResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_SuggestActionOptionsResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Reflectionread_V1_AiService.Method.SuggestActionOptions.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
     }
 }
 
@@ -594,6 +720,56 @@ extension Reflectionread_V1_AiService.ClientProtocol {
             request: request,
             serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_AskBookNotesRequest>(),
             deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_AskBookNotesResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "GenerateReflectQuestion" method.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Reflectionread_V1_GenerateReflectQuestionRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func generateReflectQuestion<Result>(
+        request: GRPCCore.ClientRequest<Reflectionread_V1_GenerateReflectQuestionRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_GenerateReflectQuestionResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.generateReflectQuestion(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_GenerateReflectQuestionRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_GenerateReflectQuestionResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "SuggestActionOptions" method.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Reflectionread_V1_SuggestActionOptionsRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func suggestActionOptions<Result>(
+        request: GRPCCore.ClientRequest<Reflectionread_V1_SuggestActionOptionsRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_SuggestActionOptionsResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.suggestActionOptions(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Reflectionread_V1_SuggestActionOptionsRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Reflectionread_V1_SuggestActionOptionsResponse>(),
             options: options,
             onResponse: handleResponse
         )
@@ -771,6 +947,64 @@ extension Reflectionread_V1_AiService.ClientProtocol {
             metadata: metadata
         )
         return try await self.askBookNotes(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "GenerateReflectQuestion" method.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func generateReflectQuestion<Result>(
+        _ message: Reflectionread_V1_GenerateReflectQuestionRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_GenerateReflectQuestionResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Reflectionread_V1_GenerateReflectQuestionRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.generateReflectQuestion(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "SuggestActionOptions" method.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func suggestActionOptions<Result>(
+        _ message: Reflectionread_V1_SuggestActionOptionsRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Reflectionread_V1_SuggestActionOptionsResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Reflectionread_V1_SuggestActionOptionsRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.suggestActionOptions(
             request: request,
             options: options,
             onResponse: handleResponse

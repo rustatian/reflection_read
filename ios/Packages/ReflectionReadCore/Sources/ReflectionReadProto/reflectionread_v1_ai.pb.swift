@@ -122,6 +122,88 @@ public nonisolated struct Reflectionread_V1_StatelessBookNote: Sendable {
 
   public var content: String = String()
 
+  public var id: String = String()
+
+  public var createdAt: SwiftProtobuf.Google_Protobuf_Timestamp {
+    get {_createdAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_createdAt = newValue}
+  }
+  /// Returns true if `createdAt` has been explicitly set.
+  public var hasCreatedAt: Bool {self._createdAt != nil}
+  /// Clears the value of `createdAt`. Subsequent reads from it will return its default value.
+  public mutating func clearCreatedAt() {self._createdAt = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _createdAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+}
+
+public nonisolated struct Reflectionread_V1_StatelessReflectAnswer: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var id: String = String()
+
+  public var question: String = String()
+
+  public var answer: String = String()
+
+  public var answeredAt: SwiftProtobuf.Google_Protobuf_Timestamp {
+    get {_answeredAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_answeredAt = newValue}
+  }
+  /// Returns true if `answeredAt` has been explicitly set.
+  public var hasAnsweredAt: Bool {self._answeredAt != nil}
+  /// Clears the value of `answeredAt`. Subsequent reads from it will return its default value.
+  public mutating func clearAnsweredAt() {self._answeredAt = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _answeredAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+}
+
+public nonisolated struct Reflectionread_V1_ReflectionTheme: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var id: String = String()
+
+  public var title: String = String()
+
+  public var headline: String = String()
+
+  public var explanation: String = String()
+
+  public var sourceNoteIds: [String] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Reflectionread_V1_ExistingReflectionTheme: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var id: String = String()
+
+  public var title: String = String()
+
+  public var headline: String = String()
+
+  public var explanation: String = String()
+
+  public var sourceNoteIds: [String] = []
+
+  public var affected: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -169,6 +251,12 @@ public nonisolated struct Reflectionread_V1_GenerateReflectionRequest: Sendable 
 
   public var existingActions: [String] = []
 
+  public var existingThemes: [Reflectionread_V1_ExistingReflectionTheme] = []
+
+  public var reflectAnswers: [Reflectionread_V1_StatelessReflectAnswer] = []
+
+  public var skipSuggestedActions: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -192,6 +280,10 @@ public nonisolated struct Reflectionread_V1_GenerateReflectionResponse: Sendable
   public var suggestedActions: [String] = []
 
   public var summaryShort: String = String()
+
+  public var themes: [Reflectionread_V1_ReflectionTheme] = []
+
+  public var personalConnectionsAnswerID: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -403,6 +495,87 @@ public nonisolated struct Reflectionread_V1_AskBookNotesResponse: Sendable {
   public init() {}
 }
 
+public nonisolated struct Reflectionread_V1_GenerateReflectQuestionRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var bookTitle: String = String()
+
+  public var bookAuthor: String = String()
+
+  public var notes: [Reflectionread_V1_StatelessBookNote] = []
+
+  public var previousQuestions: [String] = []
+
+  public var priorAnswers: [Reflectionread_V1_StatelessReflectAnswer] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Reflectionread_V1_GenerateReflectQuestionResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var question: String = String()
+
+  public var relatedNoteIds: [String] = []
+
+  public var insufficientNotes: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Reflectionread_V1_SuggestActionOptionsRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var profile: Reflectionread_V1_StatelessReaderProfile {
+    get {_profile ?? Reflectionread_V1_StatelessReaderProfile()}
+    set {_profile = newValue}
+  }
+  /// Returns true if `profile` has been explicitly set.
+  public var hasProfile: Bool {self._profile != nil}
+  /// Clears the value of `profile`. Subsequent reads from it will return its default value.
+  public mutating func clearProfile() {self._profile = nil}
+
+  public var bookTitle: String = String()
+
+  public var bookAuthor: String = String()
+
+  public var notes: [Reflectionread_V1_StatelessBookNote] = []
+
+  public var reflectAnswers: [Reflectionread_V1_StatelessReflectAnswer] = []
+
+  public var existingActions: [String] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _profile: Reflectionread_V1_StatelessReaderProfile? = nil
+}
+
+public nonisolated struct Reflectionread_V1_SuggestActionOptionsResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var options: [String] = []
+
+  public var insufficientNotes: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 // MARK: - Code below here is support for the SwiftProtobuf runtime.
 
 fileprivate nonisolated let _protobuf_package = "reflectionread.v1"
@@ -538,7 +711,7 @@ nonisolated extension Reflectionread_V1_StatelessReaderProfile: SwiftProtobuf.Me
 
 nonisolated extension Reflectionread_V1_StatelessBookNote: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".StatelessBookNote"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}kind\0\u{1}content\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}kind\0\u{1}content\0\u{1}id\0\u{3}created_at\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -548,24 +721,192 @@ nonisolated extension Reflectionread_V1_StatelessBookNote: SwiftProtobuf.Message
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularEnumField(value: &self.kind) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.content) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.id) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._createdAt) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if self.kind != .unspecified {
       try visitor.visitSingularEnumField(value: self.kind, fieldNumber: 1)
     }
     if !self.content.isEmpty {
       try visitor.visitSingularStringField(value: self.content, fieldNumber: 2)
     }
+    if !self.id.isEmpty {
+      try visitor.visitSingularStringField(value: self.id, fieldNumber: 3)
+    }
+    try { if let v = self._createdAt {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Reflectionread_V1_StatelessBookNote, rhs: Reflectionread_V1_StatelessBookNote) -> Bool {
     if lhs.kind != rhs.kind {return false}
     if lhs.content != rhs.content {return false}
+    if lhs.id != rhs.id {return false}
+    if lhs._createdAt != rhs._createdAt {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Reflectionread_V1_StatelessReflectAnswer: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".StatelessReflectAnswer"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}question\0\u{1}answer\0\u{3}answered_at\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.id) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.question) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.answer) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._answeredAt) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.id.isEmpty {
+      try visitor.visitSingularStringField(value: self.id, fieldNumber: 1)
+    }
+    if !self.question.isEmpty {
+      try visitor.visitSingularStringField(value: self.question, fieldNumber: 2)
+    }
+    if !self.answer.isEmpty {
+      try visitor.visitSingularStringField(value: self.answer, fieldNumber: 3)
+    }
+    try { if let v = self._answeredAt {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Reflectionread_V1_StatelessReflectAnswer, rhs: Reflectionread_V1_StatelessReflectAnswer) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs.question != rhs.question {return false}
+    if lhs.answer != rhs.answer {return false}
+    if lhs._answeredAt != rhs._answeredAt {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Reflectionread_V1_ReflectionTheme: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ReflectionTheme"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}title\0\u{1}headline\0\u{1}explanation\0\u{3}source_note_ids\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.id) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.title) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.headline) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.explanation) }()
+      case 5: try { try decoder.decodeRepeatedStringField(value: &self.sourceNoteIds) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.id.isEmpty {
+      try visitor.visitSingularStringField(value: self.id, fieldNumber: 1)
+    }
+    if !self.title.isEmpty {
+      try visitor.visitSingularStringField(value: self.title, fieldNumber: 2)
+    }
+    if !self.headline.isEmpty {
+      try visitor.visitSingularStringField(value: self.headline, fieldNumber: 3)
+    }
+    if !self.explanation.isEmpty {
+      try visitor.visitSingularStringField(value: self.explanation, fieldNumber: 4)
+    }
+    if !self.sourceNoteIds.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.sourceNoteIds, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Reflectionread_V1_ReflectionTheme, rhs: Reflectionread_V1_ReflectionTheme) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs.title != rhs.title {return false}
+    if lhs.headline != rhs.headline {return false}
+    if lhs.explanation != rhs.explanation {return false}
+    if lhs.sourceNoteIds != rhs.sourceNoteIds {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Reflectionread_V1_ExistingReflectionTheme: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ExistingReflectionTheme"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}title\0\u{1}headline\0\u{1}explanation\0\u{3}source_note_ids\0\u{1}affected\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.id) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.title) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.headline) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.explanation) }()
+      case 5: try { try decoder.decodeRepeatedStringField(value: &self.sourceNoteIds) }()
+      case 6: try { try decoder.decodeSingularBoolField(value: &self.affected) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.id.isEmpty {
+      try visitor.visitSingularStringField(value: self.id, fieldNumber: 1)
+    }
+    if !self.title.isEmpty {
+      try visitor.visitSingularStringField(value: self.title, fieldNumber: 2)
+    }
+    if !self.headline.isEmpty {
+      try visitor.visitSingularStringField(value: self.headline, fieldNumber: 3)
+    }
+    if !self.explanation.isEmpty {
+      try visitor.visitSingularStringField(value: self.explanation, fieldNumber: 4)
+    }
+    if !self.sourceNoteIds.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.sourceNoteIds, fieldNumber: 5)
+    }
+    if self.affected != false {
+      try visitor.visitSingularBoolField(value: self.affected, fieldNumber: 6)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Reflectionread_V1_ExistingReflectionTheme, rhs: Reflectionread_V1_ExistingReflectionTheme) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs.title != rhs.title {return false}
+    if lhs.headline != rhs.headline {return false}
+    if lhs.explanation != rhs.explanation {return false}
+    if lhs.sourceNoteIds != rhs.sourceNoteIds {return false}
+    if lhs.affected != rhs.affected {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -613,7 +954,7 @@ nonisolated extension Reflectionread_V1_StatelessPriorReflection: SwiftProtobuf.
 
 nonisolated extension Reflectionread_V1_GenerateReflectionRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GenerateReflectionRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}profile\0\u{3}book_title\0\u{3}book_author\0\u{3}book_skills\0\u{1}notes\0\u{3}prior_reflections\0\u{3}existing_actions\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}profile\0\u{3}book_title\0\u{3}book_author\0\u{3}book_skills\0\u{1}notes\0\u{3}prior_reflections\0\u{3}existing_actions\0\u{3}existing_themes\0\u{3}reflect_answers\0\u{3}skip_suggested_actions\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -628,6 +969,9 @@ nonisolated extension Reflectionread_V1_GenerateReflectionRequest: SwiftProtobuf
       case 5: try { try decoder.decodeRepeatedMessageField(value: &self.notes) }()
       case 6: try { try decoder.decodeRepeatedMessageField(value: &self.priorReflections) }()
       case 7: try { try decoder.decodeRepeatedStringField(value: &self.existingActions) }()
+      case 8: try { try decoder.decodeRepeatedMessageField(value: &self.existingThemes) }()
+      case 9: try { try decoder.decodeRepeatedMessageField(value: &self.reflectAnswers) }()
+      case 10: try { try decoder.decodeSingularBoolField(value: &self.skipSuggestedActions) }()
       default: break
       }
     }
@@ -659,6 +1003,15 @@ nonisolated extension Reflectionread_V1_GenerateReflectionRequest: SwiftProtobuf
     if !self.existingActions.isEmpty {
       try visitor.visitRepeatedStringField(value: self.existingActions, fieldNumber: 7)
     }
+    if !self.existingThemes.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.existingThemes, fieldNumber: 8)
+    }
+    if !self.reflectAnswers.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.reflectAnswers, fieldNumber: 9)
+    }
+    if self.skipSuggestedActions != false {
+      try visitor.visitSingularBoolField(value: self.skipSuggestedActions, fieldNumber: 10)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -670,6 +1023,9 @@ nonisolated extension Reflectionread_V1_GenerateReflectionRequest: SwiftProtobuf
     if lhs.notes != rhs.notes {return false}
     if lhs.priorReflections != rhs.priorReflections {return false}
     if lhs.existingActions != rhs.existingActions {return false}
+    if lhs.existingThemes != rhs.existingThemes {return false}
+    if lhs.reflectAnswers != rhs.reflectAnswers {return false}
+    if lhs.skipSuggestedActions != rhs.skipSuggestedActions {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -677,7 +1033,7 @@ nonisolated extension Reflectionread_V1_GenerateReflectionRequest: SwiftProtobuf
 
 nonisolated extension Reflectionread_V1_GenerateReflectionResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GenerateReflectionResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}what_stayed\0\u{3}where_stuck\0\u{3}aha_moments\0\u{3}personal_connections\0\u{3}suggested_actions\0\u{3}summary_short\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}what_stayed\0\u{3}where_stuck\0\u{3}aha_moments\0\u{3}personal_connections\0\u{3}suggested_actions\0\u{3}summary_short\0\u{1}themes\0\u{3}personal_connections_answer_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -691,6 +1047,8 @@ nonisolated extension Reflectionread_V1_GenerateReflectionResponse: SwiftProtobu
       case 4: try { try decoder.decodeSingularStringField(value: &self.personalConnections) }()
       case 5: try { try decoder.decodeRepeatedStringField(value: &self.suggestedActions) }()
       case 6: try { try decoder.decodeSingularStringField(value: &self.summaryShort) }()
+      case 7: try { try decoder.decodeRepeatedMessageField(value: &self.themes) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self.personalConnectionsAnswerID) }()
       default: break
       }
     }
@@ -715,6 +1073,12 @@ nonisolated extension Reflectionread_V1_GenerateReflectionResponse: SwiftProtobu
     if !self.summaryShort.isEmpty {
       try visitor.visitSingularStringField(value: self.summaryShort, fieldNumber: 6)
     }
+    if !self.themes.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.themes, fieldNumber: 7)
+    }
+    if !self.personalConnectionsAnswerID.isEmpty {
+      try visitor.visitSingularStringField(value: self.personalConnectionsAnswerID, fieldNumber: 8)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -725,6 +1089,8 @@ nonisolated extension Reflectionread_V1_GenerateReflectionResponse: SwiftProtobu
     if lhs.personalConnections != rhs.personalConnections {return false}
     if lhs.suggestedActions != rhs.suggestedActions {return false}
     if lhs.summaryShort != rhs.summaryShort {return false}
+    if lhs.themes != rhs.themes {return false}
+    if lhs.personalConnectionsAnswerID != rhs.personalConnectionsAnswerID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1218,6 +1584,190 @@ nonisolated extension Reflectionread_V1_AskBookNotesResponse: SwiftProtobuf.Mess
     if lhs.answer != rhs.answer {return false}
     if lhs.directQuotes != rhs.directQuotes {return false}
     if lhs.relatedNoteIds != rhs.relatedNoteIds {return false}
+    if lhs.insufficientNotes != rhs.insufficientNotes {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Reflectionread_V1_GenerateReflectQuestionRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".GenerateReflectQuestionRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}book_title\0\u{3}book_author\0\u{1}notes\0\u{3}previous_questions\0\u{3}prior_answers\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.bookTitle) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.bookAuthor) }()
+      case 3: try { try decoder.decodeRepeatedMessageField(value: &self.notes) }()
+      case 4: try { try decoder.decodeRepeatedStringField(value: &self.previousQuestions) }()
+      case 5: try { try decoder.decodeRepeatedMessageField(value: &self.priorAnswers) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.bookTitle.isEmpty {
+      try visitor.visitSingularStringField(value: self.bookTitle, fieldNumber: 1)
+    }
+    if !self.bookAuthor.isEmpty {
+      try visitor.visitSingularStringField(value: self.bookAuthor, fieldNumber: 2)
+    }
+    if !self.notes.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.notes, fieldNumber: 3)
+    }
+    if !self.previousQuestions.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.previousQuestions, fieldNumber: 4)
+    }
+    if !self.priorAnswers.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.priorAnswers, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Reflectionread_V1_GenerateReflectQuestionRequest, rhs: Reflectionread_V1_GenerateReflectQuestionRequest) -> Bool {
+    if lhs.bookTitle != rhs.bookTitle {return false}
+    if lhs.bookAuthor != rhs.bookAuthor {return false}
+    if lhs.notes != rhs.notes {return false}
+    if lhs.previousQuestions != rhs.previousQuestions {return false}
+    if lhs.priorAnswers != rhs.priorAnswers {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Reflectionread_V1_GenerateReflectQuestionResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".GenerateReflectQuestionResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}question\0\u{3}related_note_ids\0\u{3}insufficient_notes\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.question) }()
+      case 2: try { try decoder.decodeRepeatedStringField(value: &self.relatedNoteIds) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.insufficientNotes) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.question.isEmpty {
+      try visitor.visitSingularStringField(value: self.question, fieldNumber: 1)
+    }
+    if !self.relatedNoteIds.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.relatedNoteIds, fieldNumber: 2)
+    }
+    if self.insufficientNotes != false {
+      try visitor.visitSingularBoolField(value: self.insufficientNotes, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Reflectionread_V1_GenerateReflectQuestionResponse, rhs: Reflectionread_V1_GenerateReflectQuestionResponse) -> Bool {
+    if lhs.question != rhs.question {return false}
+    if lhs.relatedNoteIds != rhs.relatedNoteIds {return false}
+    if lhs.insufficientNotes != rhs.insufficientNotes {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Reflectionread_V1_SuggestActionOptionsRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SuggestActionOptionsRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}profile\0\u{3}book_title\0\u{3}book_author\0\u{1}notes\0\u{3}reflect_answers\0\u{3}existing_actions\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._profile) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.bookTitle) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.bookAuthor) }()
+      case 4: try { try decoder.decodeRepeatedMessageField(value: &self.notes) }()
+      case 5: try { try decoder.decodeRepeatedMessageField(value: &self.reflectAnswers) }()
+      case 6: try { try decoder.decodeRepeatedStringField(value: &self.existingActions) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._profile {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    if !self.bookTitle.isEmpty {
+      try visitor.visitSingularStringField(value: self.bookTitle, fieldNumber: 2)
+    }
+    if !self.bookAuthor.isEmpty {
+      try visitor.visitSingularStringField(value: self.bookAuthor, fieldNumber: 3)
+    }
+    if !self.notes.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.notes, fieldNumber: 4)
+    }
+    if !self.reflectAnswers.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.reflectAnswers, fieldNumber: 5)
+    }
+    if !self.existingActions.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.existingActions, fieldNumber: 6)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Reflectionread_V1_SuggestActionOptionsRequest, rhs: Reflectionread_V1_SuggestActionOptionsRequest) -> Bool {
+    if lhs._profile != rhs._profile {return false}
+    if lhs.bookTitle != rhs.bookTitle {return false}
+    if lhs.bookAuthor != rhs.bookAuthor {return false}
+    if lhs.notes != rhs.notes {return false}
+    if lhs.reflectAnswers != rhs.reflectAnswers {return false}
+    if lhs.existingActions != rhs.existingActions {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Reflectionread_V1_SuggestActionOptionsResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SuggestActionOptionsResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}options\0\u{3}insufficient_notes\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedStringField(value: &self.options) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.insufficientNotes) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.options.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.options, fieldNumber: 1)
+    }
+    if self.insufficientNotes != false {
+      try visitor.visitSingularBoolField(value: self.insufficientNotes, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Reflectionread_V1_SuggestActionOptionsResponse, rhs: Reflectionread_V1_SuggestActionOptionsResponse) -> Bool {
+    if lhs.options != rhs.options {return false}
     if lhs.insufficientNotes != rhs.insufficientNotes {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
