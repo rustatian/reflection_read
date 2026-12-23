@@ -41,6 +41,7 @@ extension SyncEngine {
                     record: record,
                     userID: credentials.userID,
                     pendingEntityKeys: pendingKeys,
+                    ignoredTombstonedNoteIDs: missingTombstonedNoteIDs,
                     onMissingNoteTombstone: { missingTombstonedNoteIDs.insert($0) }
                 ) {
                     touchedNoteBookIDs.insert(touchedBookID)
@@ -48,11 +49,16 @@ extension SyncEngine {
             }
 
             if !missingTombstonedNoteIDs.isEmpty {
-                var stillTombstonedNoteIDs: Set<String> = []
-                for noteID in missingTombstonedNoteIDs {
-                    if try fetchNote(id: noteID)?.deletedAt != nil {
-                        stillTombstonedNoteIDs.insert(noteID)
-                    }
+                let candidateIDs = Array(missingTombstonedNoteIDs)
+                var descriptor = FetchDescriptor<LocalNote>(
+                    predicate: #Predicate { candidateIDs.contains($0.id) && $0.deletedAt != nil }
+                )
+                descriptor.propertiesToFetch = [\.id]
+                let stillTombstonedNoteIDs: Set<String>
+                do {
+                    stillTombstonedNoteIDs = Set(try modelContext.fetch(descriptor).map(\.id))
+                } catch {
+                    throw .localStorageFailed("Could not fetch notes.")
                 }
                 if !stillTombstonedNoteIDs.isEmpty {
                     try pruneReflectionThemesAfterNoteDeletions(
@@ -97,6 +103,7 @@ extension SyncEngine {
         record: EncryptedRecordDTO,
         userID: String,
         pendingEntityKeys: Set<String>,
+        ignoredTombstonedNoteIDs: Set<String> = [],
         onMissingNoteTombstone: ((String) -> Void)? = nil
     ) throws(APIError) -> String? {
         guard let entityType = envelope.entityType else {
@@ -163,7 +170,8 @@ extension SyncEngine {
                 record: record,
                 isTombstone: isTombstone,
                 deletedAt: effectiveDeletedAt,
-                pendingEntityKeys: pendingEntityKeys
+                pendingEntityKeys: pendingEntityKeys,
+                ignoredTombstonedNoteIDs: ignoredTombstonedNoteIDs
             )
             return nil
 
@@ -558,7 +566,8 @@ extension SyncEngine {
         record: EncryptedRecordDTO,
         isTombstone: Bool,
         deletedAt: Date?,
-        pendingEntityKeys: Set<String>
+        pendingEntityKeys: Set<String>,
+        ignoredTombstonedNoteIDs: Set<String> = []
     ) throws(APIError) {
         let decision = try prepareRemoteMerge(
             existing: try fetchReflection(id: record.recordID),
@@ -580,6 +589,7 @@ extension SyncEngine {
             }()
 
         let tombstoned = try tombstonedNoteIDs(forBookID: payload.userBookID)
+            .subtracting(ignoredTombstonedNoteIDs)
         let rawThemes = payload.themes ?? []
         let filteredThemes = filterThemes(rawThemes, tombstonedNoteIDs: tombstoned)
         let fingerprints = payload.sourceNoteFingerprints ?? [:]

@@ -1969,6 +1969,8 @@ struct DeltaSyncMergeTests {
         let revivedNote = "01950000-0000-7000-8000-000000001223"
         let batchRefID = "01950000-0000-7000-8000-000000001224"
         let revivedRefID = "01950000-0000-7000-8000-000000001225"
+        let betweenNote = "01950000-0000-7000-8000-000000001226"
+        let betweenRefID = "01950000-0000-7000-8000-000000001227"
         let t1 = Self.baseTime.addingTimeInterval(30)
         let t2 = Self.baseTime.addingTimeInterval(60)
 
@@ -2040,14 +2042,52 @@ struct DeltaSyncMergeTests {
                 ),
                 recordID: revivedNote, version: 3, syncSeq: 965
             ),
+            // Tombstone -> reflection -> revive in the same pull page keeps the topic and stale == false.
+            try Self.encrypt(
+                EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+                recordID: betweenNote, version: 2, syncSeq: 966, deletedAt: t1
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .reflection, updatedAt: t1,
+                    payload: .reflection(
+                        ReflectionRecordPayload(
+                            id: betweenRefID, userBookID: bookID, version: 3,
+                            statusRaw: ReflectionStatusValue.ready.rawValue,
+                            usesStructuredThemes: true,
+                            themes: [
+                                ReflectionTheme(
+                                    id: "t-between", title: "Between", headline: "H", sourceNoteIDs: [betweenNote])
+                            ],
+                            stale: false,
+                            generatedAt: t1
+                        )
+                    )
+                ),
+                recordID: betweenRefID, version: 1, syncSeq: 967
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .note, updatedAt: t2,
+                    payload: .note(
+                        NoteRecordPayload(
+                            id: betweenNote, userBookID: bookID, kindRaw: NoteKindValue.text.rawValue,
+                            content: "Revived after reflection",
+                            transcriptionStatusRaw: TranscriptionStatusValue.ready.rawValue,
+                            createdAt: t1
+                        )
+                    )
+                ),
+                recordID: betweenNote, version: 3, syncSeq: 968
+            ),
         ]
 
         let apiClient = FakeAPIClient(
             pullRecordsHandler: { cursor, _ in
-                guard cursor < 965 else {
+                guard cursor < 968 else {
                     return PullRecordsPageDTO(nextCursor: cursor, hasMore: false, serverTime: t2)
                 }
-                return PullRecordsPageDTO(nextCursor: 965, hasMore: false, serverTime: t2, records: records)
+                return PullRecordsPageDTO(nextCursor: 968, hasMore: false, serverTime: t2, records: records)
             }
         )
         let engine = await SyncEngine.create(
@@ -2069,6 +2109,10 @@ struct DeltaSyncMergeTests {
         let revivedRef = try #require(reflections.first(where: { $0.id == revivedRefID }))
         #expect(revivedRef.themes.map(\.id) == ["t-revived"])
         #expect(revivedRef.stale == false)
+
+        let betweenRef = try #require(reflections.first(where: { $0.id == betweenRefID }))
+        #expect(betweenRef.themes.map(\.id) == ["t-between"])
+        #expect(betweenRef.stale == false)
 
         let outbox = try readCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
         #expect(outbox.filter { $0.entityTypeRaw == OutboxEntityType.reflection.rawValue }.isEmpty)
