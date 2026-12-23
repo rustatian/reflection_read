@@ -21,16 +21,11 @@ struct DismissedReflectQuestionStore {
         let cleanBookID = bookID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanBookID.isEmpty else { return }
 
-        let clipped = ReflectAnswerValidator.clipScalars(
-            question.trimmingCharacters(in: .whitespacesAndNewlines),
-            limit: ReflectAnswerValidator.maxQuestionScalars
-        )
-        let normalized = ReflectAnswerValidator.normalizeQuestion(clipped)
-        guard !clipped.isEmpty, !normalized.isEmpty else { return }
+        guard let sanitized = ReflectAnswerValidator.sanitizeQuestion(question) else { return }
 
         var existing = questions(for: cleanBookID)
-        existing.removeAll { ReflectAnswerValidator.normalizeQuestion($0) == normalized }
-        existing.append(clipped)
+        existing.removeAll { ReflectAnswerValidator.normalizeQuestion($0) == sanitized.normalized }
+        existing.append(sanitized.clipped)
         if existing.count > ReflectAnswerValidator.maxDismissedQuestionsPerBook {
             existing = Array(existing.suffix(ReflectAnswerValidator.maxDismissedQuestionsPerBook))
         }

@@ -17,7 +17,6 @@ struct MyAnswersSheetView: View {
     let syncCoordinator: AppSyncCoordinator?
 
     @State private var answerPendingDeletion: LocalReflectAnswer?
-    @State private var activeHighlightID: String?
     @State private var errorMessage: String?
 
     init(
@@ -33,38 +32,18 @@ struct MyAnswersSheetView: View {
             filter: #Predicate<LocalReflectAnswer> { $0.userBookID == bookID && $0.deletedAt == nil },
             sort: [SortDescriptor(\LocalReflectAnswer.answeredAt, order: .reverse)]
         )
-        _activeHighlightID = State(initialValue: highlightedAnswerID)
     }
 
     var body: some View {
         let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
 
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: 10) {
-                Label("My answers", systemImage: "clock.arrow.circlepath")
-                    .font(AppTypography.cardTitle)
-                    .foregroundStyle(palette.textPrimary)
-
-                Spacer(minLength: 8)
-
-                Button {
-                    dismiss()
-                } label: {
-                    Label("Close", systemImage: "xmark")
-                        .labelStyle(.iconOnly)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(palette.textSecondary)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .background(palette.surfaceSecondary, in: .circle)
-                        .contentShape(.circle)
-                }
-                .buttonStyle(.plain)
-            }
-
-            Label(bookTitle, systemImage: "book")
-                .font(AppTypography.footnote)
-                .foregroundStyle(palette.accentText)
-                .lineLimit(2)
+            BookDetailSheetHeaderView(
+                title: "My answers",
+                systemImage: "clock.arrow.circlepath",
+                bookTitle: bookTitle,
+                onClose: { dismiss() }
+            )
 
             if let errorMessage {
                 InlineErrorBannerView(
@@ -90,7 +69,7 @@ struct MyAnswersSheetView: View {
                                     question: answer.question,
                                     answer: answer.answer,
                                     answeredAt: answer.answeredAt,
-                                    isHighlighted: answer.id == activeHighlightID,
+                                    isHighlighted: answer.id == highlightedAnswerID,
                                     isReadOnly: isReadOnly,
                                     onDelete: { answerPendingDeletion = answer }
                                 )
@@ -106,7 +85,6 @@ struct MyAnswersSheetView: View {
                         else {
                             return
                         }
-                        activeHighlightID = targetID
                         if reduceMotion {
                             proxy.scrollTo(targetID, anchor: .top)
                         } else {
@@ -151,12 +129,16 @@ struct MyAnswersSheetView: View {
                 errorMessage = AppErrorMapper.message(for: error, context: .deleteReflectAnswer)
             }
         } else {
+            let previousDeletedAt = answer.deletedAt
+            let previousUpdatedAt = answer.updatedAt
             let now = Date.now
             answer.deletedAt = now
             answer.updatedAt = now
             do {
                 try modelContext.save()
             } catch {
+                answer.deletedAt = previousDeletedAt
+                answer.updatedAt = previousUpdatedAt
                 errorMessage = AppErrorMapper.message(for: error, context: .deleteReflectAnswer)
             }
         }

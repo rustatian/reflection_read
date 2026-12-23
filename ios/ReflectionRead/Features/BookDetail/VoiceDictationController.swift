@@ -26,7 +26,7 @@ final class VoiceDictationController {
 
     private(set) var state: State = .idle
     private(set) var errorMessage: String?
-    let recorder: VoiceRecorderController
+    let recorder: any VoiceDictationRecording
 
     private var transcriptionTask: Task<Void, Never>?
     private var activeTranscriptionFileURL: URL?
@@ -36,12 +36,16 @@ final class VoiceDictationController {
     private var isStarting = false
     private var startGeneration: UInt64 = 0
 
-    init(audioDirectory: URL = VoiceDictationController.temporaryDirectoryURL) {
-        let store = VoiceAudioFileStore(audioDirectory: audioDirectory)
-        self.recorder = VoiceRecorderController(audioFileStore: store)
+    init(recorder: any VoiceDictationRecording) {
+        self.recorder = recorder
         self.recorder.onAutoFinalize = { [weak self] completed in
             self?.handleAutoFinalize(completed)
         }
+    }
+
+    convenience init(audioDirectory: URL = VoiceDictationController.temporaryDirectoryURL) {
+        let store = VoiceAudioFileStore(audioDirectory: audioDirectory)
+        self.init(recorder: VoiceRecorderController(audioFileStore: store))
     }
 
     isolated deinit {
@@ -52,10 +56,9 @@ final class VoiceDictationController {
         }
     }
 
-    static func wipeAllTemporaryDictationFiles() {
-        let dir = temporaryDirectoryURL
-        guard FileManager.default.fileExists(atPath: dir.path) else { return }
-        try? FileManager.default.removeItem(at: dir)
+    static func wipeAllTemporaryDictationFiles(in directory: URL = temporaryDirectoryURL) {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return }
+        try? FileManager.default.removeItem(at: directory)
     }
 
     @discardableResult
@@ -67,10 +70,9 @@ final class VoiceDictationController {
         isStarting = true
         startGeneration &+= 1
         let generation = startGeneration
+        // Keep isStarting true until recorder.startRecording() finishes so cancel() plus restart stays serialized.
         defer {
-            if startGeneration == generation {
-                isStarting = false
-            }
+            isStarting = false
         }
         errorMessage = nil
         pendingTranscribe = transcribe
@@ -81,7 +83,9 @@ final class VoiceDictationController {
             if started {
                 recorder.cancelRecording()
             }
-            clearPending()
+            if startGeneration == generation {
+                clearPending()
+            }
             return false
         }
         guard started else {
@@ -131,14 +135,20 @@ final class VoiceDictationController {
 
         let task = Task { @MainActor [weak self] in
             defer {
-                try? FileManager.default.removeItem(at: completed.fileURL)
-                if let self, self.transcriptionGeneration == generation {
-                    self.activeTranscriptionFileURL = nil
-                    self.transcriptionTask = nil
-                    self.clearPending()
-                    if self.state == .transcribing {
-                        self.state = .idle
+                if let self {
+                    if self.transcriptionGeneration == generation {
+                        try? FileManager.default.removeItem(at: completed.fileURL)
+                        self.activeTranscriptionFileURL = nil
+                        self.transcriptionTask = nil
+                        self.clearPending()
+                        if self.state == .transcribing {
+                            self.state = .idle
+                        }
+                    } else if self.activeTranscriptionFileURL != completed.fileURL {
+                        try? FileManager.default.removeItem(at: completed.fileURL)
                     }
+                } else {
+                    try? FileManager.default.removeItem(at: completed.fileURL)
                 }
             }
 
@@ -177,7 +187,6 @@ final class VoiceDictationController {
 
     func cancel() {
         startGeneration &+= 1
-        isStarting = false
         transcriptionGeneration &+= 1
         transcriptionTask?.cancel()
         transcriptionTask = nil

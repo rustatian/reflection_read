@@ -37,7 +37,7 @@ struct MyAnswerRowView: View {
                     } label: {
                         Label("Answer options", systemImage: "ellipsis")
                             .labelStyle(.iconOnly)
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.footnote.weight(.semibold))
                             .foregroundStyle(palette.textSecondary)
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(.rect)

@@ -209,16 +209,7 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
             $0.bookTitle = input.bookTitle
             $0.bookAuthor = input.bookAuthor
             $0.bookSkills = input.bookSkills
-            $0.notes = input.notes.map { note in
-                Reflectionread_V1_StatelessBookNote.with { n in
-                    n.id = note.id
-                    n.kind = note.kind == .voice ? .voice : .text
-                    n.content = note.content
-                    if let createdAt = note.createdAt {
-                        n.createdAt = Google_Protobuf_Timestamp(date: createdAt)
-                    }
-                }
-            }
+            $0.notes = input.notes.map(SyncProtoMapper.toProtoStatelessBookNote)
             $0.priorReflections = input.priorReflections.map { prior in
                 Reflectionread_V1_StatelessPriorReflection.with { pr in
                     pr.bookTitle = prior.bookTitle
@@ -237,16 +228,7 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
                     th.affected = theme.affected
                 }
             }
-            $0.reflectAnswers = input.reflectAnswers.map { answer in
-                Reflectionread_V1_StatelessReflectAnswer.with { ra in
-                    ra.id = answer.id
-                    ra.question = answer.question
-                    ra.answer = answer.answer
-                    if let answeredAt = answer.answeredAt {
-                        ra.answeredAt = Google_Protobuf_Timestamp(date: answeredAt)
-                    }
-                }
-            }
+            $0.reflectAnswers = input.reflectAnswers.map(SyncProtoMapper.toProtoStatelessReflectAnswer)
             $0.skipSuggestedActions = input.skipSuggestedActions
         }
         let options = callOptions(timeout: max(timeout, .seconds(60)))
@@ -376,49 +358,20 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
         )
     }
 
+    public static func reflectQuestionTimeout(base: Duration) -> Duration {
+        max(base, .seconds(50))
+    }
+
     public func generateReflectQuestion(
         _ input: GenerateReflectQuestionInput
     ) async throws(APIError) -> ReflectQuestionResult {
-        let request = Reflectionread_V1_GenerateReflectQuestionRequest.with {
-            $0.bookTitle = input.bookTitle
-            $0.bookAuthor = input.bookAuthor
-            $0.notes = input.notes.map { note in
-                Reflectionread_V1_StatelessBookNote.with { n in
-                    n.id = note.id
-                    n.kind = note.kind == .voice ? .voice : .text
-                    n.content = note.content
-                    if let createdAt = note.createdAt {
-                        n.createdAt = Google_Protobuf_Timestamp(date: createdAt)
-                    }
-                }
-            }
-            $0.previousQuestions = input.previousQuestions
-            $0.priorAnswers = input.priorAnswers.map { answer in
-                Reflectionread_V1_StatelessReflectAnswer.with { ra in
-                    ra.id = answer.id
-                    ra.question = answer.question
-                    ra.answer = answer.answer
-                    if let answeredAt = answer.answeredAt {
-                        ra.answeredAt = Google_Protobuf_Timestamp(date: answeredAt)
-                    }
-                }
-            }
-        }
-        let options = callOptions(timeout: max(timeout, .seconds(50)))
+        let request = SyncProtoMapper.toProtoGenerateReflectQuestionRequest(input)
+        let options = callOptions(timeout: Self.reflectQuestionTimeout(base: timeout))
         let response = try await runAuthenticatedRPC { grpcClient in
             let client = Reflectionread_V1_AiService.Client(wrapping: grpcClient)
             return try await client.generateReflectQuestion(request, options: options)
         }
-        if response.insufficientNotes {
-            return ReflectQuestionResult(question: "", relatedNoteIDs: [], insufficientNotes: true)
-        }
-        let question = try requireNonEmpty(
-            response.question, emptyMessage: "Received an empty reflection question from the server.")
-        return ReflectQuestionResult(
-            question: question,
-            relatedNoteIDs: response.relatedNoteIds,
-            insufficientNotes: false
-        )
+        return try SyncProtoMapper.mapGenerateReflectQuestionResponse(response)
     }
 
     private func requireVault(

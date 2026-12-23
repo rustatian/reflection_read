@@ -27,7 +27,8 @@ final class AppSyncCoordinator {
     let speechTranscriber: any OnDeviceSpeechTranscribing
     let coverFileStore: BookCoverFileStore
     let voiceAudioFileStore: VoiceAudioFileStore
-    let dismissedReflectQuestionStore: DismissedReflectQuestionStore
+    private let dismissedReflectQuestionStore: DismissedReflectQuestionStore
+    private let dictationDirectory: URL
 
     private let vaultKeyStore: (any VaultKeyStore)?
     private let syncPreferences: UserDefaults
@@ -54,7 +55,7 @@ final class AppSyncCoordinator {
         speechTranscriber: any OnDeviceSpeechTranscribing = AppleSpeechAnalyzerTranscriber.shared,
         coverFileStore: BookCoverFileStore = .shared,
         voiceAudioFileStore: VoiceAudioFileStore = .shared,
-        dismissedReflectQuestionStore: DismissedReflectQuestionStore? = nil
+        dictationDirectory: URL = VoiceDictationController.temporaryDirectoryURL
     ) {
         self.modelContainer = modelContainer
         self.apiClient = apiClient
@@ -65,8 +66,8 @@ final class AppSyncCoordinator {
         self.speechTranscriber = speechTranscriber
         self.coverFileStore = coverFileStore
         self.voiceAudioFileStore = voiceAudioFileStore
-        self.dismissedReflectQuestionStore =
-            dismissedReflectQuestionStore ?? DismissedReflectQuestionStore(userDefaults: syncPreferences)
+        self.dictationDirectory = dictationDirectory
+        self.dismissedReflectQuestionStore = DismissedReflectQuestionStore(userDefaults: syncPreferences)
         if let initialUserID { setActiveUserID(initialUserID) }
     }
 
@@ -302,7 +303,15 @@ final class AppSyncCoordinator {
         }
     }
 
-    func recordDismissedReflectQuestion(_ question: String, for userBookID: String) {
+    func recordDismissedReflectQuestion(
+        _ question: String,
+        for userBookID: String,
+        expectedSessionGeneration: UInt64? = nil
+    ) {
+        guard hasActiveUser else { return }
+        if let expectedSessionGeneration, sessionGeneration != expectedSessionGeneration {
+            return
+        }
         dismissedReflectQuestionStore.record(question, for: userBookID)
     }
 
@@ -500,7 +509,7 @@ final class AppSyncCoordinator {
         }
         await coverFileStore.wipeAllStoredCovers()
         voiceAudioFileStore.wipeAllStoredAudio()
-        VoiceDictationController.wipeAllTemporaryDictationFiles()
+        VoiceDictationController.wipeAllTemporaryDictationFiles(in: dictationDirectory)
         DataExportFileWriter.wipeAllTemporaryExports()
         dismissedReflectQuestionStore.clearAll()
     }

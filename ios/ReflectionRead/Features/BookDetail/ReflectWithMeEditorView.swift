@@ -8,6 +8,7 @@ struct ReflectWithMeEditorView: View {
     @Binding var answerText: String
     let usedVoiceDictation: Bool
     let isSaving: Bool
+    let isReadOnly: Bool
     let canSave: Bool
     let onRecord: () -> Void
     let onSave: () -> Void
@@ -16,7 +17,8 @@ struct ReflectWithMeEditorView: View {
 
     var body: some View {
         let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
-        let answerScalarCount = answerText.unicodeScalars.count
+        let trimmedScalarCount = ReflectAnswerValidator.trimmedScalarCount(answerText)
+        let controlsDisabled = isSaving || isReadOnly
 
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
@@ -51,7 +53,7 @@ struct ReflectWithMeEditorView: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .disabled(isSaving)
+                .disabled(controlsDisabled)
             }
 
             TextField("Write what came to mind...", text: $answerText, axis: .vertical)
@@ -63,13 +65,13 @@ struct ReflectWithMeEditorView: View {
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .editorialCard(cornerRadius: 16)
                 .accessibilityLabel("My answer")
-                .disabled(isSaving)
+                .disabled(controlsDisabled)
 
-            if answerScalarCount >= 3_600 {
-                Text("\(answerScalarCount) / \(ReflectAnswerValidator.maxAnswerScalars) characters")
+            if trimmedScalarCount >= ReflectAnswerValidator.answerWarningThreshold {
+                Text("\(trimmedScalarCount) / \(ReflectAnswerValidator.maxAnswerScalars) characters")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(
-                        answerScalarCount > ReflectAnswerValidator.maxAnswerScalars
+                        trimmedScalarCount > ReflectAnswerValidator.maxAnswerScalars
                             ? palette.destructive
                             : palette.textSecondary
                     )

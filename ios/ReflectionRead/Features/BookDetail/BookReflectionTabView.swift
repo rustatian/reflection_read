@@ -6,7 +6,7 @@ private enum ReflectionSheet: Identifiable {
     case addAction
     case editAction(LocalReflectionAction)
     case viewTheme(ReflectionTheme)
-    case reflectWithMe
+    case reflectWithMe(ReflectWithMeSession)
     case myAnswers(highlightedAnswerID: String?)
 
     var id: String {
@@ -161,15 +161,10 @@ struct BookReflectionTabView: View {
                 switch sheet {
                 case let .viewTheme(theme):
                     ReflectionThemeSheetView(theme: theme)
-                case .reflectWithMe:
+                case let .reflectWithMe(session):
                     ReflectWithMeSheetView(
-                        bookID: book.id,
-                        bookTitle: book.title,
-                        bookAuthor: book.author,
-                        syncCoordinator: syncCoordinator,
-                        hasAIConsent: hasAIConsent,
-                        onRequestAIConsent: { queueSheetAction(.requestAIConsent) },
-                        onUpgradeToPro: { message in queueSheetAction(.upgradeToPro(message)) }
+                        session: session,
+                        hasAIConsent: hasAIConsent
                     )
                 case let .myAnswers(highlightedAnswerID):
                     MyAnswersSheetView(
@@ -235,7 +230,15 @@ struct BookReflectionTabView: View {
             onRequestAIConsent()
             return
         }
-        activeSheet = .reflectWithMe
+        let session = ReflectWithMeSession(
+            bookID: book.id,
+            bookTitle: book.title,
+            bookAuthor: book.author,
+            syncCoordinator: syncCoordinator,
+            onRequestAIConsent: { queueSheetAction(.requestAIConsent) },
+            onUpgradeToPro: { message in queueSheetAction(.upgradeToPro(message)) }
+        )
+        activeSheet = .reflectWithMe(session)
     }
 
     private func queueSheetAction(_ action: PendingReflectionSheetAction) {

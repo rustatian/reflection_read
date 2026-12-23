@@ -4,7 +4,7 @@ struct ReflectWithMeRecordingCardView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.bookPaletteOverride) private var bookPaletteOverride
 
-    let recorder: VoiceRecorderController
+    let recorder: any VoiceDictationRecording
     let onStopAndTranscribe: () -> Void
     let onCancelRecording: () -> Void
 

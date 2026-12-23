@@ -159,12 +159,15 @@ extension AppSyncCoordinator {
         }
 
         let startSessionGeneration = sessionGeneration
-        let dismissed = dismissedReflectQuestionStore.questions(for: userBookID)
+        let dismissed = dismissedReflectQuestions(for: userBookID)
         let input = try await buildReflectQuestionInput(
             userBookID: userBookID,
             sessionExcludedQuestions: sessionExcludedQuestions,
             dismissedQuestions: dismissed
         )
+        guard !Task.isCancelled, sessionGeneration == startSessionGeneration else {
+            throw .cancelled
+        }
         let result = try await runAPICall { () async throws(APIError) in
             try await aiClient.generateReflectQuestion(input)
         }
@@ -282,21 +285,7 @@ extension AppSyncCoordinator {
             let reflectAnswers: [LocalReflectAnswer]
             let localProfile: LocalReaderProfile?
             do {
-                guard
-                    let foundBook = try context.fetch(
-                        FetchDescriptor<LocalBook>(
-                            predicate: #Predicate { $0.id == targetBookID && $0.deletedAt == nil })
-                    ).first
-                else {
-                    throw APIError.notFound("Book not found locally.")
-                }
-                book = foundBook
-                notes = try context.fetch(
-                    FetchDescriptor<LocalNote>(
-                        predicate: #Predicate { $0.userBookID == targetBookID && $0.deletedAt == nil },
-                        sortBy: [SortDescriptor(\.createdAt, order: .forward)]
-                    )
-                )
+                (book, notes) = try Self.fetchBookAndNotes(in: context, userBookID: targetBookID)
                 allBooks = try context.fetch(
                     FetchDescriptor<LocalBook>(predicate: #Predicate { $0.deletedAt == nil })
                 )
@@ -312,12 +301,7 @@ extension AppSyncCoordinator {
                         sortBy: [SortDescriptor(\.sortOrder, order: .forward)]
                     )
                 )
-                reflectAnswers = try context.fetch(
-                    FetchDescriptor<LocalReflectAnswer>(
-                        predicate: #Predicate { $0.userBookID == targetBookID && $0.deletedAt == nil },
-                        sortBy: [SortDescriptor(\.answeredAt, order: .reverse)]
-                    )
-                )
+                reflectAnswers = try Self.fetchReflectAnswers(in: context, userBookID: targetBookID)
                 localProfile = try context.fetch(FetchDescriptor<LocalReaderProfile>()).first
             } catch let apiError as APIError {
                 throw apiError
@@ -410,27 +394,8 @@ extension AppSyncCoordinator {
             let notes: [LocalNote]
             let reflectAnswers: [LocalReflectAnswer]
             do {
-                guard
-                    let foundBook = try context.fetch(
-                        FetchDescriptor<LocalBook>(
-                            predicate: #Predicate { $0.id == targetBookID && $0.deletedAt == nil })
-                    ).first
-                else {
-                    throw APIError.notFound("Book not found locally.")
-                }
-                book = foundBook
-                notes = try context.fetch(
-                    FetchDescriptor<LocalNote>(
-                        predicate: #Predicate { $0.userBookID == targetBookID && $0.deletedAt == nil },
-                        sortBy: [SortDescriptor(\.createdAt, order: .forward)]
-                    )
-                )
-                reflectAnswers = try context.fetch(
-                    FetchDescriptor<LocalReflectAnswer>(
-                        predicate: #Predicate { $0.userBookID == targetBookID && $0.deletedAt == nil },
-                        sortBy: [SortDescriptor(\.answeredAt, order: .reverse)]
-                    )
-                )
+                (book, notes) = try Self.fetchBookAndNotes(in: context, userBookID: targetBookID)
+                reflectAnswers = try Self.fetchReflectAnswers(in: context, userBookID: targetBookID)
             } catch let apiError as APIError {
                 throw apiError
             } catch {
@@ -537,17 +502,47 @@ extension AppSyncCoordinator {
 
         for raw in candidates {
             guard result.count < ReflectAnswerValidator.maxPreviousQuestions else { break }
-            let clipped = ReflectAnswerValidator.clipScalars(
-                raw.trimmingCharacters(in: .whitespacesAndNewlines),
-                limit: ReflectAnswerValidator.maxQuestionScalars
-            )
-            let normalized = ReflectAnswerValidator.normalizeQuestion(clipped)
-            guard !clipped.isEmpty, !normalized.isEmpty, seenNormalized.insert(normalized).inserted else {
+            guard let sanitized = ReflectAnswerValidator.sanitizeQuestion(raw),
+                seenNormalized.insert(sanitized.normalized).inserted
+            else {
                 continue
             }
-            result.append(clipped)
+            result.append(sanitized.clipped)
         }
         return result
+    }
+
+    nonisolated private static func fetchBookAndNotes(
+        in context: ModelContext,
+        userBookID: String
+    ) throws -> (book: LocalBook, notes: [LocalNote]) {
+        guard
+            let book = try context.fetch(
+                FetchDescriptor<LocalBook>(
+                    predicate: #Predicate { $0.id == userBookID && $0.deletedAt == nil })
+            ).first
+        else {
+            throw APIError.notFound("Book not found locally.")
+        }
+        let notes = try context.fetch(
+            FetchDescriptor<LocalNote>(
+                predicate: #Predicate { $0.userBookID == userBookID && $0.deletedAt == nil },
+                sortBy: [SortDescriptor(\.createdAt, order: .forward)]
+            )
+        )
+        return (book: book, notes: notes)
+    }
+
+    nonisolated private static func fetchReflectAnswers(
+        in context: ModelContext,
+        userBookID: String
+    ) throws -> [LocalReflectAnswer] {
+        try context.fetch(
+            FetchDescriptor<LocalReflectAnswer>(
+                predicate: #Predicate { $0.userBookID == userBookID && $0.deletedAt == nil },
+                sortBy: [SortDescriptor(\.answeredAt, order: .reverse)]
+            )
+        )
     }
 
     private func buildAskBookNotesInput(
@@ -572,21 +567,7 @@ extension AppSyncCoordinator {
             let book: LocalBook
             let notes: [LocalNote]
             do {
-                guard
-                    let foundBook = try context.fetch(
-                        FetchDescriptor<LocalBook>(
-                            predicate: #Predicate { $0.id == targetBookID && $0.deletedAt == nil })
-                    ).first
-                else {
-                    throw APIError.notFound("Book not found locally.")
-                }
-                book = foundBook
-                notes = try context.fetch(
-                    FetchDescriptor<LocalNote>(
-                        predicate: #Predicate { $0.userBookID == targetBookID && $0.deletedAt == nil },
-                        sortBy: [SortDescriptor(\.createdAt, order: .forward)]
-                    )
-                )
+                (book, notes) = try Self.fetchBookAndNotes(in: context, userBookID: targetBookID)
             } catch let apiError as APIError {
                 throw apiError
             } catch {
