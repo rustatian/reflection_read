@@ -95,8 +95,12 @@ struct BookCoverFileStore: Sendable {
     }
 
     nonisolated func wipeAllStoredCovers() async {
-        memoryCache.removeAll()
+        memoryCache.beginWipe()
         paletteCache.removeAll()
+        defer {
+            memoryCache.endWipe()
+            paletteCache.removeAll()
+        }
         await remoteDownloadCoordinator.performWipe {
             let fileManager = FileManager.default
             for directory in [
@@ -106,8 +110,6 @@ struct BookCoverFileStore: Sendable {
             ].compactMap({ $0 }) {
                 try? fileManager.removeItem(at: directory)
             }
-            memoryCache.removeAll()
-            paletteCache.removeAll()
         }
     }
 
@@ -216,6 +218,7 @@ struct BookCoverFileStore: Sendable {
             for _ in 0..<2 {
                 guard !Task.isCancelled else { return .aborted }
                 let lookup = memoryCache.lookup(forSourceKey: localKey, maxPixelSize: boundedPixelSize)
+                guard !lookup.isWiping else { return .aborted }
                 if let cached = lookup.asset {
                     return .loaded(cached)
                 }
@@ -247,6 +250,7 @@ struct BookCoverFileStore: Sendable {
         guard let remoteURL else { return .missingOrUnreadable }
         let remoteKey = Self.remoteSourceKey(for: remoteURL)
         let remoteLookup = memoryCache.lookup(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize)
+        guard !remoteLookup.isWiping else { return .aborted }
         if let cached = remoteLookup.asset {
             return .loaded(cached)
         }
@@ -271,10 +275,8 @@ struct BookCoverFileStore: Sendable {
         }
 
         guard !Task.isCancelled else { return .aborted }
-        guard
-            memoryCache.lookup(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize).generation
-                == remoteLookup.generation
-        else {
+        let preDownloadLookup = memoryCache.lookup(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize)
+        guard !preDownloadLookup.isWiping, preDownloadLookup.generation == remoteLookup.generation else {
             return .aborted
         }
         guard allowDownload else { return .missingOrUnreadable }
@@ -289,7 +291,9 @@ struct BookCoverFileStore: Sendable {
 
         guard !Task.isCancelled else { return .aborted }
         let postDownloadLookup = memoryCache.lookup(forSourceKey: remoteKey, maxPixelSize: boundedPixelSize)
-        guard postDownloadLookup.generation == remoteLookup.generation else { return .aborted }
+        guard !postDownloadLookup.isWiping, postDownloadLookup.generation == remoteLookup.generation else {
+            return .aborted
+        }
         let data: Data
         switch downloadResult {
         case let .data(downloaded):
@@ -435,7 +439,7 @@ struct BookCoverFileStore: Sendable {
     }
 
     private nonisolated func cachedFileURL(for remoteURL: URL) -> URL? {
-        guard let directory = try? remoteCacheDirectory(create: true) else { return nil }
+        guard let directory = try? remoteCacheDirectory(create: false) else { return nil }
         let cacheKey = Self.normalizedRemoteCacheKey(for: remoteURL)
         let digest = SHA256.hash(data: Data(cacheKey.utf8))
         let name = digest.map { String(format: "%02x", $0) }.joined()
@@ -453,6 +457,7 @@ final class CoverImageMemoryCache: @unchecked Sendable {
         var keysBySource: [String: Set<String>] = [:]
         var sourceInsertionOrder: [String] = []
         var wipeGeneration: UInt64 = 0
+        var activeWipeCount = 0
         var sourceGenerations: [String: UInt64] = [:]
     }
 
@@ -473,17 +478,21 @@ final class CoverImageMemoryCache: @unchecked Sendable {
         state.withLock(\.wipeGeneration)
     }
 
+    var isWipeActive: Bool {
+        state.withLock { $0.activeWipeCount > 0 }
+    }
+
     func lookup(
         forSourceKey sourceKey: String,
         maxPixelSize: Int
-    ) -> (asset: LoadedCoverAsset?, generation: GenerationToken) {
+    ) -> (asset: LoadedCoverAsset?, generation: GenerationToken, isWiping: Bool) {
         let key = Self.cacheKey(sourceKey: sourceKey, maxPixelSize: maxPixelSize) as NSString
         return state.withLock { state in
             let token = GenerationToken(
                 wipe: state.wipeGeneration,
                 source: state.sourceGenerations[sourceKey, default: 0]
             )
-            return (cache.object(forKey: key), token)
+            return (cache.object(forKey: key), token, state.activeWipeCount > 0)
         }
     }
 
@@ -504,7 +513,7 @@ final class CoverImageMemoryCache: @unchecked Sendable {
                 wipe: state.wipeGeneration,
                 source: state.sourceGenerations[sourceKey, default: 0]
             )
-            guard expectedGeneration == current else {
+            guard state.activeWipeCount == 0, expectedGeneration == current else {
                 return false
             }
             if state.keysBySource[sourceKey] == nil {
@@ -542,14 +551,32 @@ final class CoverImageMemoryCache: @unchecked Sendable {
         }
     }
 
+    func beginWipe() {
+        state.withLock { state in
+            state.activeWipeCount += 1
+            resetLocked(&state)
+        }
+    }
+
+    func endWipe() {
+        state.withLock { state in
+            resetLocked(&state)
+            state.activeWipeCount = max(0, state.activeWipeCount - 1)
+        }
+    }
+
     func removeAll() {
         state.withLock { state in
-            state.wipeGeneration &+= 1
-            state.sourceGenerations.removeAll()
-            state.keysBySource.removeAll()
-            state.sourceInsertionOrder.removeAll()
-            cache.removeAllObjects()
+            resetLocked(&state)
         }
+    }
+
+    private func resetLocked(_ state: inout State) {
+        state.wipeGeneration &+= 1
+        state.sourceGenerations.removeAll()
+        state.keysBySource.removeAll()
+        state.sourceInsertionOrder.removeAll()
+        cache.removeAllObjects()
     }
 
     private static func cacheKey(sourceKey: String, maxPixelSize: Int) -> String {
@@ -567,7 +594,7 @@ final class CoverImageMemoryCache: @unchecked Sendable {
 }
 
 actor RemoteCoverDownloadCoordinator {
-    enum DownloadResult: Sendable {
+    enum DownloadResult: Sendable, Equatable {
         case data(Data)
         case missingOrFailed
         case aborted
@@ -584,9 +611,18 @@ actor RemoteCoverDownloadCoordinator {
         var waiters: [UUID: CheckedContinuation<DownloadResult, Never>]
     }
 
+    private let fetchData: @Sendable (URLRequest, URLSession) async throws -> (Data, URLResponse)
     private var inFlight: [InFlightKey: InFlightEntry] = [:]
     private var drainingTasks: [UUID: Task<Void, Never>] = [:]
-    private var activeWipeCount = 0
+    private(set) var activeWipeCount = 0
+
+    init(
+        fetchData: @escaping @Sendable (URLRequest, URLSession) async throws -> (Data, URLResponse) = {
+            try await $1.data(for: $0)
+        }
+    ) {
+        self.fetchData = fetchData
+    }
 
     func download(
         remoteURL: URL,
@@ -635,20 +671,22 @@ actor RemoteCoverDownloadCoordinator {
         session: URLSession,
         memoryCache: CoverImageMemoryCache
     ) -> UUID? {
-        guard activeWipeCount == 0, key.wipeGeneration == memoryCache.wipeGeneration else {
+        guard activeWipeCount == 0, !memoryCache.isWipeActive, key.wipeGeneration == memoryCache.wipeGeneration else {
             return nil
         }
         if let existing = inFlight[key] {
             return existing.attemptID
         }
         let attemptID = UUID()
+        let fetchData = self.fetchData
         let task = Task<Void, Never> {
             let result = await Self.fetchAndPersist(
                 remoteURL: remoteURL,
                 destinationURL: destinationURL,
                 session: session,
                 expectedWipeGeneration: key.wipeGeneration,
-                memoryCache: memoryCache
+                memoryCache: memoryCache,
+                fetchData: fetchData
             )
             self.finishAttempt(key: key, attemptID: attemptID, result: result)
         }
@@ -694,21 +732,18 @@ actor RemoteCoverDownloadCoordinator {
     func performWipe(_ operation: @Sendable () async -> Void) async {
         activeWipeCount += 1
         defer { activeWipeCount -= 1 }
-        repeat {
-            let entries = Array(inFlight.values)
-            inFlight.removeAll()
-            for entry in entries {
-                drainingTasks[entry.attemptID] = entry.task
-                entry.task.cancel()
-                for continuation in entry.waiters.values {
-                    continuation.resume(returning: .aborted)
-                }
+        let entries = Array(inFlight.values)
+        inFlight.removeAll()
+        for entry in entries {
+            drainingTasks[entry.attemptID] = entry.task
+            entry.task.cancel()
+            for continuation in entry.waiters.values {
+                continuation.resume(returning: .aborted)
             }
-            let tasksToAwait = Array(drainingTasks.values)
-            for task in tasksToAwait {
-                _ = await task.value
-            }
-        } while !inFlight.isEmpty || !drainingTasks.isEmpty
+        }
+        for task in Array(drainingTasks.values) {
+            await task.value
+        }
         await operation()
     }
 
@@ -728,13 +763,15 @@ actor RemoteCoverDownloadCoordinator {
         destinationURL: URL?,
         session: URLSession,
         expectedWipeGeneration: UInt64,
-        memoryCache: CoverImageMemoryCache
+        memoryCache: CoverImageMemoryCache,
+        fetchData: @Sendable (URLRequest, URLSession) async throws -> (Data, URLResponse)
     ) async -> DownloadResult {
         do {
             var request = URLRequest(url: remoteURL)
             request.timeoutInterval = 15
-            let (data, response) = try await session.data(for: request)
-            guard !Task.isCancelled, memoryCache.wipeGeneration == expectedWipeGeneration else {
+            let (data, response) = try await fetchData(request, session)
+            guard !Task.isCancelled, !memoryCache.isWipeActive, memoryCache.wipeGeneration == expectedWipeGeneration
+            else {
                 return .aborted
             }
             guard let http = response as? HTTPURLResponse,
@@ -745,10 +782,15 @@ actor RemoteCoverDownloadCoordinator {
             else {
                 return .missingOrFailed
             }
-            guard !Task.isCancelled, memoryCache.wipeGeneration == expectedWipeGeneration else {
+            guard !Task.isCancelled, !memoryCache.isWipeActive, memoryCache.wipeGeneration == expectedWipeGeneration
+            else {
                 return .aborted
             }
             if let destinationURL {
+                try? FileManager.default.createDirectory(
+                    at: destinationURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
                 try? data.write(
                     to: destinationURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                 try? LocalMediaFileProtection.apply(to: destinationURL)

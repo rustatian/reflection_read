@@ -243,8 +243,6 @@ struct BookCoverView: View {
 
             if let localPath, !localPath.isEmpty {
                 if await attemptLoad(
-                    localPath: localPath,
-                    remoteURL: nil,
                     source: .local(path: localPath),
                     generation: initialGeneration,
                     pixelSize: pixelSize,
@@ -263,8 +261,6 @@ struct BookCoverView: View {
                 guard !Task.isCancelled else { return }
                 let encryptedGeneration = currentPaletteGeneration()
                 if await attemptLoad(
-                    localPath: decryptedPath,
-                    remoteURL: nil,
                     source: .encryptedBlob(blobID: encryptedBlobID, localPath: decryptedPath),
                     generation: encryptedGeneration,
                     pixelSize: pixelSize,
@@ -278,8 +274,6 @@ struct BookCoverView: View {
             if let remoteURL {
                 let remoteGeneration = currentPaletteGeneration()
                 if await attemptLoad(
-                    localPath: nil,
-                    remoteURL: remoteURL,
                     allowDownload: currentTaskKey.allowCatalogDownload,
                     source: .remote(url: remoteURL),
                     generation: remoteGeneration,
@@ -295,14 +289,24 @@ struct BookCoverView: View {
     }
 
     private func attemptLoad(
-        localPath: String?,
-        remoteURL: URL?,
         allowDownload: Bool = true,
         source: LoadedCoverSource,
         generation: BookCoverPaletteCache.GenerationToken?,
         pixelSize: Int,
         for key: CoverLoadKey
     ) async -> Bool {
+        let localPath: String?
+        let remoteURL: URL?
+        switch source {
+        case let .local(path), let .encryptedBlob(_, path):
+            localPath = path
+            remoteURL = nil
+        case let .remote(url):
+            localPath = nil
+            remoteURL = url
+        case .inline, .none:
+            return false
+        }
         switch await fileStore.loadOrFetchCoverAssetOutcome(
             localPath: localPath,
             remoteURL: remoteURL,
