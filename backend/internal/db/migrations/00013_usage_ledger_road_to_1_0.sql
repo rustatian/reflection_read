@@ -1,4 +1,5 @@
 -- +goose Up
+SET LOCAL lock_timeout = '3s';
 
 ALTER TABLE usage_ledger
     DROP CONSTRAINT IF EXISTS usage_ledger_operation_check;
