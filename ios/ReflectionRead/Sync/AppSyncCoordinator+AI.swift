@@ -156,49 +156,48 @@ extension AppSyncCoordinator {
         userBookID: String,
         sessionExcludedQuestions: [String] = []
     ) async throws(APIError) -> ReflectQuestionResult {
-        guard let aiClient else {
-            throw .unavailable("AI reflection service is not available.")
-        }
-
-        let startSessionGeneration = sessionGeneration
-        let dismissed = dismissedReflectQuestions(for: userBookID)
-        let input = try await buildReflectQuestionInput(
-            userBookID: userBookID,
-            sessionExcludedQuestions: sessionExcludedQuestions,
-            dismissedQuestions: dismissed
+        try await runSessionScopedAICall(
+            prepare: { () async throws(APIError) in
+                let dismissed = dismissedReflectQuestions(for: userBookID)
+                return try await buildReflectQuestionInput(
+                    userBookID: userBookID,
+                    sessionExcludedQuestions: sessionExcludedQuestions,
+                    dismissedQuestions: dismissed
+                )
+            },
+            execute: { client, input async throws(APIError) in
+                try await client.generateReflectQuestion(input)
+            }
         )
-        guard !Task.isCancelled, sessionGeneration == startSessionGeneration else {
-            throw .cancelled
-        }
-        do throws(APIError) {
-            let result = try await runAPICall { () async throws(APIError) in
-                try await aiClient.generateReflectQuestion(input)
-            }
-            guard !Task.isCancelled, sessionGeneration == startSessionGeneration else {
-                throw .cancelled
-            }
-            return result
-        } catch {
-            guard !Task.isCancelled, sessionGeneration == startSessionGeneration else {
-                throw .cancelled
-            }
-            throw error
-        }
     }
 
     func suggestActionOptions(userBookID: String) async throws(APIError) -> ActionOptionsResult {
+        try await runSessionScopedAICall(
+            prepare: { () async throws(APIError) in
+                try await buildActionOptionsInput(userBookID: userBookID)
+            },
+            execute: { client, input async throws(APIError) in
+                try await client.suggestActionOptions(input)
+            }
+        )
+    }
+
+    private func runSessionScopedAICall<Input: Sendable, Output: Sendable>(
+        prepare: () async throws(APIError) -> Input,
+        execute: (any AiAPIClientProtocol, Input) async throws(APIError) -> Output
+    ) async throws(APIError) -> Output {
         guard let aiClient else {
             throw .unavailable("AI reflection service is not available.")
         }
 
         let startSessionGeneration = sessionGeneration
-        let input = try await buildActionOptionsInput(userBookID: userBookID)
+        let input = try await prepare()
         guard !Task.isCancelled, sessionGeneration == startSessionGeneration else {
             throw .cancelled
         }
         do throws(APIError) {
             let result = try await runAPICall { () async throws(APIError) in
-                try await aiClient.suggestActionOptions(input)
+                try await execute(aiClient, input)
             }
             guard !Task.isCancelled, sessionGeneration == startSessionGeneration else {
                 throw .cancelled
@@ -329,14 +328,9 @@ extension AppSyncCoordinator {
                         sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]
                     )
                 )
-                bookActions = try context.fetch(
-                    FetchDescriptor<LocalReflectionAction>(
-                        predicate: #Predicate { $0.userBookID == targetBookID && $0.deletedAt == nil },
-                        sortBy: [SortDescriptor(\.sortOrder, order: .forward)]
-                    )
-                )
+                bookActions = try Self.fetchActiveActions(in: context, userBookID: targetBookID)
                 reflectAnswers = try Self.fetchReflectAnswers(in: context, userBookID: targetBookID)
-                localProfile = try context.fetch(FetchDescriptor<LocalReaderProfile>()).first
+                localProfile = try Self.fetchLocalProfile(in: context)
             } catch let apiError as APIError {
                 throw apiError
             } catch {
@@ -429,42 +423,21 @@ extension AppSyncCoordinator {
             do {
                 (book, notes) = try Self.fetchBookAndNotes(in: context, userBookID: targetBookID)
                 reflectAnswers = try Self.fetchReflectAnswers(in: context, userBookID: targetBookID)
-                bookActions = try context.fetch(
-                    FetchDescriptor<LocalReflectionAction>(
-                        predicate: #Predicate { $0.userBookID == targetBookID && $0.deletedAt == nil },
-                        sortBy: [SortDescriptor(\.sortOrder, order: .forward)]
-                    )
-                )
-                localProfile = try context.fetch(FetchDescriptor<LocalReaderProfile>()).first
+                bookActions = try Self.fetchActiveActions(in: context, userBookID: targetBookID)
+                localProfile = try Self.fetchLocalProfile(in: context)
             } catch let apiError as APIError {
                 throw apiError
             } catch {
                 throw .localStorageFailed("Could not read book notes for action ideas.")
             }
 
-            let bookTitle = ReflectAnswerValidator.clipScalars(
-                book.title.trimmingCharacters(in: .whitespacesAndNewlines),
-                limit: ReflectAnswerValidator.maxBookTitleScalars
+            let preparedContext = try Self.prepareBoundedBookContext(
+                book: book,
+                notes: notes,
+                emptyTitleMessage: "Add a book title before asking for action ideas."
             )
-            guard !bookTitle.isEmpty else {
-                throw .failedPrecondition("Add a book title before asking for action ideas.")
-            }
-            let bookAuthor = ReflectAnswerValidator.clipScalars(
-                book.author.trimmingCharacters(in: .whitespacesAndNewlines),
-                limit: ReflectAnswerValidator.maxBookAuthorScalars
-            )
-
-            let rawNotes = notes.map {
-                StatelessBookNoteInput(
-                    id: $0.id,
-                    kind: $0.kind,
-                    content: $0.content,
-                    createdAt: $0.createdAt
-                )
-            }
-            let boundedNotes = ReflectQuestionNoteBudget.selectBalancedNotes(rawNotes)
             let priorAnswers = Self.buildPriorAnswerInputs(from: reflectAnswers)
-            guard !boundedNotes.isEmpty || !priorAnswers.isEmpty else {
+            guard !preparedContext.boundedNotes.isEmpty || !priorAnswers.isEmpty else {
                 throw .failedPrecondition("Add at least one note or saved answer before asking for action ideas.")
             }
 
@@ -484,9 +457,9 @@ extension AppSyncCoordinator {
 
             return SuggestActionOptionsInput(
                 profile: profileInput,
-                bookTitle: bookTitle,
-                bookAuthor: bookAuthor,
-                notes: boundedNotes,
+                bookTitle: preparedContext.bookTitle,
+                bookAuthor: preparedContext.bookAuthor,
+                notes: preparedContext.boundedNotes,
                 reflectAnswers: priorAnswers,
                 existingActions: existingActions
             )
@@ -516,28 +489,12 @@ extension AppSyncCoordinator {
                 throw .localStorageFailed("Could not read book notes for Reflect with me.")
             }
 
-            let bookTitle = ReflectAnswerValidator.clipScalars(
-                book.title.trimmingCharacters(in: .whitespacesAndNewlines),
-                limit: ReflectAnswerValidator.maxBookTitleScalars
+            let preparedContext = try Self.prepareBoundedBookContext(
+                book: book,
+                notes: notes,
+                emptyTitleMessage: "Add a book title before requesting a reflection question."
             )
-            guard !bookTitle.isEmpty else {
-                throw .failedPrecondition("Add a book title before requesting a reflection question.")
-            }
-            let bookAuthor = ReflectAnswerValidator.clipScalars(
-                book.author.trimmingCharacters(in: .whitespacesAndNewlines),
-                limit: ReflectAnswerValidator.maxBookAuthorScalars
-            )
-
-            let rawNotes = notes.map {
-                StatelessBookNoteInput(
-                    id: $0.id,
-                    kind: $0.kind,
-                    content: $0.content,
-                    createdAt: $0.createdAt
-                )
-            }
-            let boundedNotes = ReflectQuestionNoteBudget.selectBalancedNotes(rawNotes)
-            guard !boundedNotes.isEmpty else {
+            guard !preparedContext.boundedNotes.isEmpty else {
                 throw .failedPrecondition("Add at least one note before requesting a reflection question.")
             }
 
@@ -549,9 +506,9 @@ extension AppSyncCoordinator {
             )
 
             return GenerateReflectQuestionInput(
-                bookTitle: bookTitle,
-                bookAuthor: bookAuthor,
-                notes: boundedNotes,
+                bookTitle: preparedContext.bookTitle,
+                bookAuthor: preparedContext.bookAuthor,
+                notes: preparedContext.boundedNotes,
                 previousQuestions: previousQuestions,
                 priorAnswers: priorAnswers
             )
@@ -647,6 +604,52 @@ extension AppSyncCoordinator {
         return (book: book, notes: notes)
     }
 
+    nonisolated private static func fetchActiveActions(
+        in context: ModelContext,
+        userBookID: String
+    ) throws -> [LocalReflectionAction] {
+        try context.fetch(
+            FetchDescriptor<LocalReflectionAction>(
+                predicate: #Predicate { $0.userBookID == userBookID && $0.deletedAt == nil },
+                sortBy: [SortDescriptor(\.sortOrder, order: .forward)]
+            )
+        )
+    }
+
+    nonisolated private static func fetchLocalProfile(in context: ModelContext) throws -> LocalReaderProfile? {
+        var descriptor = FetchDescriptor<LocalReaderProfile>()
+        descriptor.fetchLimit = 1
+        return try context.fetch(descriptor).first
+    }
+
+    nonisolated private static func prepareBoundedBookContext(
+        book: LocalBook,
+        notes: [LocalNote],
+        emptyTitleMessage: String
+    ) throws(APIError) -> (bookTitle: String, bookAuthor: String, boundedNotes: [StatelessBookNoteInput]) {
+        let bookTitle = ReflectAnswerValidator.clipScalars(
+            book.title.trimmingCharacters(in: .whitespacesAndNewlines),
+            limit: ReflectAnswerValidator.maxBookTitleScalars
+        )
+        guard !bookTitle.isEmpty else {
+            throw .failedPrecondition(emptyTitleMessage)
+        }
+        let bookAuthor = ReflectAnswerValidator.clipScalars(
+            book.author.trimmingCharacters(in: .whitespacesAndNewlines),
+            limit: ReflectAnswerValidator.maxBookAuthorScalars
+        )
+        let rawNotes = notes.map {
+            StatelessBookNoteInput(
+                id: $0.id,
+                kind: $0.kind,
+                content: $0.content,
+                createdAt: $0.createdAt
+            )
+        }
+        let boundedNotes = ReflectQuestionNoteBudget.selectBalancedNotes(rawNotes)
+        return (bookTitle: bookTitle, bookAuthor: bookAuthor, boundedNotes: boundedNotes)
+    }
+
     nonisolated private static func fetchReflectAnswers(
         in context: ModelContext,
         userBookID: String
@@ -735,7 +738,7 @@ extension AppSyncCoordinator {
                         sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]
                     )
                 )
-                localProfile = try context.fetch(FetchDescriptor<LocalReaderProfile>()).first
+                localProfile = try Self.fetchLocalProfile(in: context)
             } catch {
                 throw .localStorageFailed("Could not read local reading data for insights.")
             }

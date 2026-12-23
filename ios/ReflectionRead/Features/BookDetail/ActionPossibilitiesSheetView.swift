@@ -6,7 +6,7 @@ struct ActionPossibilitiesSheetView: View {
     @Environment(\.bookPaletteOverride) private var bookPaletteOverride
     @Environment(\.libraryIsReadOnly) private var isReadOnly
 
-    @Bindable var session: ActionPossibilitiesSession
+    let session: ActionPossibilitiesSession
     let hasAIConsent: Bool
     let onSelectIdea: (String) -> Void
 

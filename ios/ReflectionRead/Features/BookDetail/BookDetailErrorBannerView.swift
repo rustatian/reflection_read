@@ -1,29 +1,29 @@
 import SwiftUI
 
 struct BookDetailErrorBannerView: View {
-    let message: String
-    let opensSettings: Bool
-    let followUpTitle: String?
+    let error: BookDetailInlineErrorState
     let onDismiss: () -> Void
     let onOpenSettings: () -> Void
-    var onFollowUp: (() -> Void)?
+    let onFollowUp: (BookDetailFollowUpAction) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             InlineErrorBannerView(
-                message: message,
+                message: error.message,
                 style: .error,
                 onDismiss: onDismiss
             )
 
-            if opensSettings {
+            if error.opensSettings {
                 Button("Open Settings", action: onOpenSettings)
                     .buttonStyle(SecondaryButtonStyle())
             }
 
-            if let followUpTitle, let onFollowUp {
-                Button(followUpTitle, action: onFollowUp)
-                    .buttonStyle(SecondaryButtonStyle())
+            if let followUp = error.followUp {
+                Button(followUp.title) {
+                    onFollowUp(followUp)
+                }
+                .buttonStyle(SecondaryButtonStyle())
             }
         }
     }

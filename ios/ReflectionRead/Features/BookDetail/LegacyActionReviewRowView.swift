@@ -21,38 +21,48 @@ struct LegacyActionReviewRowView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             if !isReadOnly {
-                HStack(spacing: 12) {
-                    Button(action: onConfirm) {
-                        Label("Confirm", systemImage: "checkmark")
-                            .font(.system(.footnote, design: .default, weight: .semibold))
-                            .foregroundStyle(palette.accentText)
-                            .frame(minHeight: 44)
-                            .contentShape(.rect)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        actionButtons(palette: palette)
                     }
-                    .buttonStyle(.plain)
-
-                    Button(action: onEdit) {
-                        Label("Edit", systemImage: "pencil")
-                            .font(.system(.footnote, design: .default, weight: .semibold))
-                            .foregroundStyle(palette.textSecondary)
-                            .frame(minHeight: 44)
-                            .contentShape(.rect)
+                    VStack(alignment: .leading, spacing: 4) {
+                        actionButtons(palette: palette)
                     }
-                    .buttonStyle(.plain)
-
-                    Button(role: .destructive, action: onRemove) {
-                        Label("Remove", systemImage: "trash")
-                            .font(.system(.footnote, design: .default, weight: .semibold))
-                            .foregroundStyle(palette.destructive)
-                            .frame(minHeight: 44)
-                            .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
                 }
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .editorialCard(cornerRadius: 12, background: palette.surface)
+    }
+
+    @ViewBuilder
+    private func actionButtons(palette: AppPalette) -> some View {
+        Button(action: onConfirm) {
+            Label("Confirm", systemImage: "checkmark")
+                .font(.system(.footnote, design: .default, weight: .semibold))
+                .foregroundStyle(palette.accentText)
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+
+        Button(action: onEdit) {
+            Label("Edit", systemImage: "pencil")
+                .font(.system(.footnote, design: .default, weight: .semibold))
+                .foregroundStyle(palette.textSecondary)
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+
+        Button(role: .destructive, action: onRemove) {
+            Label("Remove", systemImage: "trash")
+                .font(.system(.footnote, design: .default, weight: .semibold))
+                .foregroundStyle(palette.destructive)
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
     }
 }

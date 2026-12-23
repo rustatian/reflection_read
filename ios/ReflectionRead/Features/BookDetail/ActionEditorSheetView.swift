@@ -32,15 +32,11 @@ struct ActionEditorSheetView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     if let error = session.inlineError {
                         BookDetailErrorBannerView(
-                            message: error.message,
-                            opensSettings: error.opensSettings,
-                            followUpTitle: error.followUp.map {
-                                $0 == .requestAIConsent ? "Enable Cloud AI" : "Upgrade to Pro"
-                            },
+                            error: error,
                             onDismiss: { session.clearError() },
                             onOpenSettings: handleOpenSettings,
-                            onFollowUp: error.followUp.map { followUp in
-                                { session.requestAction(.followUp(followUp)) }
+                            onFollowUp: { followUp in
+                                session.requestAction(.followUp(followUp))
                             }
                         )
                     }
@@ -170,7 +166,9 @@ struct ActionEditorSheetView: View {
                     dismiss()
                 }
             }
-            Button(action == .cancelDictation ? "Keep recording" : "Keep editing", role: .cancel) {}
+            Button(action == .cancelDictation ? "Keep recording" : "Keep editing", role: .cancel) {
+                session.cancelPendingDiscard()
+            }
         } message: { action in
             Text(
                 action == .cancelDictation
@@ -192,14 +190,8 @@ struct ActionEditorSheetView: View {
 
     private func handleStartDictation() {
         let preferOnDevice = preferOnDeviceSpeech
-        let consent = hasAIConsent
-        let readOnly = isReadOnly
         Task {
-            await session.startVoiceDictation(
-                preferOnDevice: preferOnDevice,
-                hasAIConsent: consent,
-                isReadOnly: readOnly
-            )
+            await session.startVoiceDictation(preferOnDevice: preferOnDevice)
         }
     }
 

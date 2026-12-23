@@ -10,30 +10,10 @@ final class ActionEditorSession {
         case edit(actionID: String)
     }
 
-    enum FollowUpAction: Equatable, Sendable {
-        case requestAIConsent
-        case upgradeToPro(String?)
-    }
-
-    struct InlineErrorState: Equatable, Sendable {
-        let message: String
-        let opensSettings: Bool
-        let followUp: FollowUpAction?
-    }
-
-    enum PendingDiscardAction: Equatable, Identifiable, Sendable {
+    enum PendingDiscardAction: Equatable, Sendable {
         case close
         case cancelDictation
-        case followUp(FollowUpAction)
-
-        var id: String {
-            switch self {
-            case .close: "close"
-            case .cancelDictation: "cancel-dictation"
-            case .followUp(.requestAIConsent): "follow-up-consent"
-            case .followUp(.upgradeToPro): "follow-up-upgrade"
-            }
-        }
+        case followUp(BookDetailFollowUpAction)
     }
 
     let bookID: String
@@ -51,11 +31,12 @@ final class ActionEditorSession {
 
     var text: String
     private(set) var isSaving = false
-    private(set) var inlineError: InlineErrorState?
+    private(set) var inlineError: BookDetailInlineErrorState?
     var pendingDiscardAction: PendingDiscardAction?
 
     @ObservationIgnored private var latestHasAIConsent = false
     @ObservationIgnored private var latestIsReadOnly = false
+    @ObservationIgnored private var textBeforeDiscard: String?
 
     init(
         bookID: String,
@@ -126,9 +107,15 @@ final class ActionEditorSession {
 
     func startVoiceDictation(preferOnDevice: Bool, hasAIConsent: Bool, isReadOnly: Bool) async {
         updateAccessState(hasAIConsent: hasAIConsent, isReadOnly: isReadOnly)
+        await startVoiceDictation(preferOnDevice: preferOnDevice)
+    }
+
+    func startVoiceDictation(preferOnDevice: Bool) async {
+        let hasAIConsent = latestHasAIConsent
+        let isReadOnly = latestIsReadOnly
         guard !isReadOnly, !isSaving else { return }
         if !preferOnDevice && !hasAIConsent {
-            inlineError = InlineErrorState(
+            inlineError = BookDetailInlineErrorState(
                 message: AppErrorMapper.message(for: APIError.consentRequired, context: .transcribeVoice),
                 opensSettings: false,
                 followUp: .requestAIConsent
@@ -136,7 +123,7 @@ final class ActionEditorSession {
             return
         }
         guard let syncCoordinator else {
-            inlineError = InlineErrorState(
+            inlineError = BookDetailInlineErrorState(
                 message: "Transcription is unavailable right now. Type your action instead.",
                 opensSettings: false,
                 followUp: nil
@@ -144,6 +131,7 @@ final class ActionEditorSession {
             return
         }
 
+        textBeforeDiscard = nil
         clearError()
         let targetTitle = bookTitle
         let targetAuthor = bookAuthor
@@ -191,7 +179,7 @@ final class ActionEditorSession {
             }
         )
         if !started, let message = dictation.errorMessage {
-            inlineError = InlineErrorState(
+            inlineError = BookDetailInlineErrorState(
                 message: message,
                 opensSettings: AppErrorMapper.fromMessage(message, context: .recordVoice).opensSettings,
                 followUp: nil
@@ -203,7 +191,7 @@ final class ActionEditorSession {
         guard !isReadOnly else { return }
         dictation.stopAndTranscribe()
         if dictation.state == .idle, let message = dictation.errorMessage {
-            inlineError = InlineErrorState(
+            inlineError = BookDetailInlineErrorState(
                 message: message,
                 opensSettings: false,
                 followUp: nil
@@ -224,7 +212,7 @@ final class ActionEditorSession {
 
         case let .failure(.api(apiError)):
             let message = AppErrorMapper.message(for: apiError, context: .transcribeVoice)
-            let followUp: FollowUpAction? =
+            let followUp: BookDetailFollowUpAction? =
                 if apiError == .consentRequired {
                     .requestAIConsent
                 } else if apiError.isMonthlyQuotaExceeded {
@@ -232,14 +220,14 @@ final class ActionEditorSession {
                 } else {
                     nil
                 }
-            inlineError = InlineErrorState(
+            inlineError = BookDetailInlineErrorState(
                 message: message,
                 opensSettings: false,
                 followUp: followUp
             )
 
         case .failure(.emptyTranscript), .failure(.unavailable), .failure(.localOnlyNoCloud):
-            inlineError = InlineErrorState(
+            inlineError = BookDetailInlineErrorState(
                 message: dictation.errorMessage ?? "Transcription is unavailable right now. Type your action instead.",
                 opensSettings: false,
                 followUp: nil
@@ -252,31 +240,38 @@ final class ActionEditorSession {
         guard !isSaving else { return false }
         if action == .cancelDictation {
             if dictation.state == .recording || dictation.state == .transcribing {
+                textBeforeDiscard = text
                 pendingDiscardAction = .cancelDictation
             }
             return false
         }
         if hasUnsavedWork {
+            textBeforeDiscard = text
             pendingDiscardAction = action
             return false
         }
         return executeAction(action)
     }
 
+    func cancelPendingDiscard() {
+        pendingDiscardAction = nil
+        textBeforeDiscard = nil
+    }
+
     @discardableResult
     func confirmPendingDiscard(_ action: PendingDiscardAction) -> Bool {
-        if action == .cancelDictation {
-            dictation.cancel()
-            inlineError = nil
-            return false
+        if let textBeforeDiscard {
+            text = textBeforeDiscard
+            self.textBeforeDiscard = nil
         }
+        pendingDiscardAction = nil
         dictation.cancel()
         inlineError = nil
         return executeAction(action)
     }
 
     func save(isReadOnly: Bool) async -> Bool {
-        guard !isReadOnly, !isSaving else { return false }
+        guard !isReadOnly, !latestIsReadOnly, !isSaving else { return false }
         inlineError = nil
 
         let validatedText: String
@@ -284,7 +279,7 @@ final class ActionEditorSession {
         case let .success(trimmed):
             validatedText = trimmed
         case let .failure(error):
-            inlineError = InlineErrorState(
+            inlineError = BookDetailInlineErrorState(
                 message: error.localizedDescription,
                 opensSettings: false,
                 followUp: nil
@@ -293,8 +288,8 @@ final class ActionEditorSession {
         }
 
         guard let syncCoordinator else {
-            inlineError = InlineErrorState(
-                message: "Could not save your action on this device. Try again.",
+            inlineError = BookDetailInlineErrorState(
+                message: AppErrorMapper.message(for: APIError.unavailable("Sync unavailable."), context: .saveAction),
                 opensSettings: false,
                 followUp: nil
             )
@@ -326,7 +321,7 @@ final class ActionEditorSession {
             return true
         } catch {
             guard !AppErrorMapper.isCancellation(error) else { return false }
-            inlineError = InlineErrorState(
+            inlineError = BookDetailInlineErrorState(
                 message: AppErrorMapper.message(for: error, context: .saveAction),
                 opensSettings: false,
                 followUp: nil

@@ -5,8 +5,7 @@ struct BookActionsSectionView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.bookPaletteOverride) private var bookPaletteOverride
 
-    let confirmedActions: [LocalReflectionAction]
-    let reviewActions: [LocalReflectionAction]
+    let actions: [LocalReflectionAction]
     let isReadOnly: Bool
     let canSuggestPossibilities: Bool
     let onToggle: (LocalReflectionAction) -> Void
@@ -18,8 +17,18 @@ struct BookActionsSectionView: View {
 
     var body: some View {
         let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
+        var confirmedActions: [LocalReflectionAction] = []
+        var reviewActions: [LocalReflectionAction] = []
+        for action in actions {
+            switch action.confirmationState {
+            case .confirmed:
+                confirmedActions.append(action)
+            case .needsReview:
+                reviewActions.append(action)
+            }
+        }
 
-        VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 Image(systemName: "target")
                     .font(.headline)

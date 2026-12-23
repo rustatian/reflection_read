@@ -47,7 +47,9 @@ final class ActionPossibilitiesSession {
             return
         }
         guard let syncCoordinator else {
-            loadState = .failed("The AI service is unavailable right now. You can still write your own action.")
+            loadState = .failed(
+                AppErrorMapper.message(for: APIError.unavailable("AI unavailable."), context: .suggestActionOptions)
+            )
             return
         }
 

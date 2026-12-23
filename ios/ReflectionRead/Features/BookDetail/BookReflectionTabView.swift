@@ -88,14 +88,6 @@ struct BookReflectionTabView: View {
         !isReadOnly && (hasUsableNotes || !reflectAnswers.isEmpty)
     }
 
-    private var confirmedActions: [LocalReflectionAction] {
-        actions.filter { $0.confirmationState == .confirmed }
-    }
-
-    private var reviewActions: [LocalReflectionAction] {
-        actions.filter { $0.confirmationState == .needsReview }
-    }
-
     private var canReflectWithMe: Bool {
         !isReadOnly && hasUsableNotes
     }
@@ -169,8 +161,7 @@ struct BookReflectionTabView: View {
 
             if !actions.isEmpty || !isReadOnly {
                 BookActionsSectionView(
-                    confirmedActions: confirmedActions,
-                    reviewActions: reviewActions,
+                    actions: actions,
                     isReadOnly: isReadOnly,
                     canSuggestPossibilities: canSuggestPossibilities,
                     onToggle: { action in
@@ -527,69 +518,64 @@ struct BookReflectionTabView: View {
     }
 
     private func toggleAction(_ action: LocalReflectionAction) async {
-        guard !isReadOnly else { return }
-        activeError = nil
         let nextCompleted = !action.isCompleted
-        let now = Date.now
         let mutation = UpdateActionMutation(
             id: action.id,
             isCompleted: nextCompleted,
-            completedAt: nextCompleted ? .set(now) : .clear
+            completedAt: nextCompleted ? .set(.now) : .clear
         )
-
-        if let syncCoordinator {
-            do {
-                try await syncCoordinator.updateAction(mutation)
-            } catch {
-                guard !AppErrorMapper.isCancellation(error) else { return }
-                activeError = AppErrorMapper.map(error, context: .saveAction)
-                    .withRetry { await toggleAction(action) }
-            }
-        } else {
-            let previousCompleted = action.isCompleted
-            let previousCompletedAt = action.completedAt
-            let previousUpdatedAt = action.updatedAt
-            let previousConfirmationRaw = action.confirmationStateRaw
-            action.isCompleted = nextCompleted
-            action.completedAt = nextCompleted ? now : nil
-            if nextCompleted {
-                action.confirmationState = .confirmed
-            }
-            action.updatedAt = now
-            do {
-                try modelContext.save()
-            } catch {
-                action.isCompleted = previousCompleted
-                action.completedAt = previousCompletedAt
-                action.updatedAt = previousUpdatedAt
-                action.confirmationStateRaw = previousConfirmationRaw
-                activeError = AppErrorMapper.map(error, context: .saveAction)
-            }
-        }
+        await updateAction(action, mutation: mutation)
     }
 
     private func confirmAction(_ action: LocalReflectionAction) async {
+        let mutation = UpdateActionMutation(id: action.id, confirmationState: .confirmed)
+        await updateAction(action, mutation: mutation)
+    }
+
+    private func updateAction(_ action: LocalReflectionAction, mutation: UpdateActionMutation) async {
         guard !isReadOnly else { return }
         activeError = nil
-        let mutation = UpdateActionMutation(id: action.id, confirmationState: .confirmed)
         if let syncCoordinator {
             do {
                 try await syncCoordinator.updateAction(mutation)
             } catch {
                 guard !AppErrorMapper.isCancellation(error) else { return }
                 activeError = AppErrorMapper.map(error, context: .saveAction)
-                    .withRetry { await confirmAction(action) }
+                    .withRetry { await updateAction(action, mutation: mutation) }
             }
         } else {
-            let previousConfirmationRaw = action.confirmationStateRaw
+            let previousText = action.text
+            let previousCompleted = action.isCompleted
+            let previousCompletedAt = action.completedAt
+            let previousIsUserEdited = action.isUserEdited
             let previousUpdatedAt = action.updatedAt
-            action.confirmationState = .confirmed
+            let previousConfirmationRaw = action.confirmationStateRaw
+            let previousSortOrder = action.sortOrder
+            if let text = mutation.text { action.text = text }
+            if let isCompleted = mutation.isCompleted { action.isCompleted = isCompleted }
+            switch mutation.completedAt {
+            case .unchanged: break
+            case let .set(date): action.completedAt = date
+            case .clear: action.completedAt = nil
+            }
+            if let isUserEdited = mutation.isUserEdited { action.isUserEdited = isUserEdited }
+            if let confirmationState = mutation.confirmationState {
+                action.confirmationState = confirmationState
+            } else if mutation.text != nil || mutation.isCompleted == true || mutation.isUserEdited == true {
+                action.confirmationState = .confirmed
+            }
+            if let sortOrder = mutation.sortOrder { action.sortOrder = sortOrder }
             action.updatedAt = .now
             do {
                 try modelContext.save()
             } catch {
-                action.confirmationStateRaw = previousConfirmationRaw
+                action.text = previousText
+                action.isCompleted = previousCompleted
+                action.completedAt = previousCompletedAt
+                action.isUserEdited = previousIsUserEdited
                 action.updatedAt = previousUpdatedAt
+                action.confirmationStateRaw = previousConfirmationRaw
+                action.sortOrder = previousSortOrder
                 activeError = AppErrorMapper.map(error, context: .saveAction)
             }
         }

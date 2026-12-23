@@ -8,7 +8,7 @@ struct ReflectWithMeReadyContentView: View {
     let question: String
     let isReadOnly: Bool
     let onOpenSettings: () -> Void
-    let onFollowUp: (ReflectWithMeSession.FollowUpAction) -> Void
+    let onFollowUp: (BookDetailFollowUpAction) -> Void
     let onCancelDictation: () -> Void
     let onStartDictation: () -> Void
     let onStartTyping: () -> Void
@@ -27,16 +27,10 @@ struct ReflectWithMeReadyContentView: View {
 
             if let error = session.inlineError {
                 BookDetailErrorBannerView(
-                    message: error.message,
-                    opensSettings: error.opensSettings,
-                    followUpTitle: error.followUp.map {
-                        $0 == .requestAIConsent ? "Enable Cloud AI" : "Upgrade to Pro"
-                    },
+                    error: error,
                     onDismiss: { session.clearError() },
                     onOpenSettings: onOpenSettings,
-                    onFollowUp: error.followUp.map { followUp in
-                        { onFollowUp(followUp) }
-                    }
+                    onFollowUp: onFollowUp
                 )
             }
 
