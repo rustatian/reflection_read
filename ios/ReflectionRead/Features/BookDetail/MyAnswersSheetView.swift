@@ -120,6 +120,7 @@ struct MyAnswersSheetView: View {
     }
 
     private func deleteAnswer(_ answer: LocalReflectAnswer) async {
+        guard !isReadOnly else { return }
         errorMessage = nil
         if let syncCoordinator {
             do {

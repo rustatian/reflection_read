@@ -168,14 +168,20 @@ extension AppSyncCoordinator {
         guard !Task.isCancelled, sessionGeneration == startSessionGeneration else {
             throw .cancelled
         }
-        let result = try await runAPICall { () async throws(APIError) in
-            try await aiClient.generateReflectQuestion(input)
+        do throws(APIError) {
+            let result = try await runAPICall { () async throws(APIError) in
+                try await aiClient.generateReflectQuestion(input)
+            }
+            guard !Task.isCancelled, sessionGeneration == startSessionGeneration else {
+                throw .cancelled
+            }
+            return result
+        } catch {
+            guard !Task.isCancelled, sessionGeneration == startSessionGeneration else {
+                throw .cancelled
+            }
+            throw error
         }
-
-        guard !Task.isCancelled, sessionGeneration == startSessionGeneration else {
-            throw .cancelled
-        }
-        return result
     }
 
     func askBookNotes(

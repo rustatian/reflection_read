@@ -90,6 +90,12 @@ struct ReflectWithMeSheetView: View {
         .task(id: session.loadTrigger) {
             await session.loadQuestionIfNeeded(hasAIConsent: hasAIConsent, isReadOnly: isReadOnly)
         }
+        .onChange(of: hasAIConsent, initial: true) {
+            session.updateAccessState(hasAIConsent: hasAIConsent, isReadOnly: isReadOnly)
+        }
+        .onChange(of: isReadOnly, initial: true) {
+            session.updateAccessState(hasAIConsent: hasAIConsent, isReadOnly: isReadOnly)
+        }
         .onDisappear {
             session.handleDisappear()
         }
@@ -131,15 +137,15 @@ struct ReflectWithMeSheetView: View {
     }
 
     private func handleAnotherQuestion() {
-        _ = session.requestAction(.anotherQuestion, hasAIConsent: hasAIConsent, isReadOnly: isReadOnly)
+        session.requestAction(.anotherQuestion, hasAIConsent: hasAIConsent, isReadOnly: isReadOnly)
     }
 
     private func handleCancelDictation() {
-        _ = session.requestAction(.cancelDictation, hasAIConsent: hasAIConsent, isReadOnly: isReadOnly)
+        session.requestAction(.cancelDictation, hasAIConsent: hasAIConsent, isReadOnly: isReadOnly)
     }
 
     private func handleFollowUp(_ action: ReflectWithMeSession.FollowUpAction) {
-        _ = session.requestAction(.followUp(action), hasAIConsent: hasAIConsent, isReadOnly: isReadOnly)
+        session.requestAction(.followUp(action), hasAIConsent: hasAIConsent, isReadOnly: isReadOnly)
     }
 
     private func handleRetry() {

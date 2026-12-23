@@ -3,7 +3,6 @@ import Observation
 
 @MainActor
 protocol VoiceDictationRecording: AnyObject, Observable {
-    var isRecording: Bool { get }
     var elapsedSeconds: Int { get }
     var liveWaveform: [Float] { get }
     var errorMessage: String? { get }

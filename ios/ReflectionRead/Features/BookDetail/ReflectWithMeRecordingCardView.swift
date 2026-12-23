@@ -5,6 +5,7 @@ struct ReflectWithMeRecordingCardView: View {
     @Environment(\.bookPaletteOverride) private var bookPaletteOverride
 
     let recorder: any VoiceDictationRecording
+    let isReadOnly: Bool
     let onStopAndTranscribe: () -> Void
     let onCancelRecording: () -> Void
 
@@ -52,6 +53,7 @@ struct ReflectWithMeRecordingCardView: View {
                 Label("Stop and transcribe", systemImage: "stop.fill")
             }
             .buttonStyle(PrimaryButtonStyle())
+            .disabled(isReadOnly)
 
             Button("Cancel recording", action: onCancelRecording)
                 .buttonStyle(SecondaryButtonStyle())

@@ -41,8 +41,17 @@ public enum ReflectAnswerValidator {
     public static func sanitizeQuestion(_ raw: String) -> (clipped: String, normalized: String)? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let clipped = clipScalars(trimmed, limit: maxQuestionScalars)
-        let normalized = normalizeQuestion(trimmed)
+        let clipped: String =
+            if trimmed.unicodeScalars.count <= maxQuestionScalars {
+                trimmed
+            } else {
+                clipScalars(
+                    trimmed.split(whereSeparator: \.isWhitespace).joined(separator: " "),
+                    limit: maxQuestionScalars
+                )
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        let normalized = normalizeQuestion(clipped)
         guard !normalized.isEmpty else { return nil }
         return (clipped, normalized)
     }

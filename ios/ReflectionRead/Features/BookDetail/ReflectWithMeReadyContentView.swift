@@ -38,7 +38,8 @@ struct ReflectWithMeReadyContentView: View {
             case .recording:
                 ReflectWithMeRecordingCardView(
                     recorder: session.dictation.recorder,
-                    onStopAndTranscribe: { session.dictation.stopAndTranscribe() },
+                    isReadOnly: isReadOnly,
+                    onStopAndTranscribe: { session.stopVoiceDictation(isReadOnly: isReadOnly) },
                     onCancelRecording: onCancelDictation
                 )
 

@@ -134,21 +134,18 @@ final class VoiceDictationController {
         state = .transcribing
 
         let task = Task { @MainActor [weak self] in
+            var didFinish = false
             defer {
-                if let self {
-                    if self.transcriptionGeneration == generation {
-                        try? FileManager.default.removeItem(at: completed.fileURL)
-                        self.activeTranscriptionFileURL = nil
-                        self.transcriptionTask = nil
-                        self.clearPending()
-                        if self.state == .transcribing {
-                            self.state = .idle
+                if !didFinish {
+                    if let self {
+                        if self.transcriptionGeneration == generation {
+                            self.finishTranscription(fileURL: completed.fileURL)
+                        } else if self.activeTranscriptionFileURL != completed.fileURL {
+                            try? FileManager.default.removeItem(at: completed.fileURL)
                         }
-                    } else if self.activeTranscriptionFileURL != completed.fileURL {
+                    } else {
                         try? FileManager.default.removeItem(at: completed.fileURL)
                     }
-                } else {
-                    try? FileManager.default.removeItem(at: completed.fileURL)
                 }
             }
 
@@ -156,6 +153,9 @@ final class VoiceDictationController {
             guard !Task.isCancelled, let self, self.transcriptionGeneration == generation else {
                 return
             }
+
+            didFinish = true
+            self.finishTranscription(fileURL: completed.fileURL)
 
             switch outcome {
             case let .transcribed(rawTranscript, _):
@@ -210,6 +210,16 @@ final class VoiceDictationController {
             return
         }
         _ = processCompletedRecording(completed, transcribe: transcribe, onResult: onResult)
+    }
+
+    private func finishTranscription(fileURL: URL) {
+        try? FileManager.default.removeItem(at: fileURL)
+        activeTranscriptionFileURL = nil
+        transcriptionTask = nil
+        clearPending()
+        if state == .transcribing {
+            state = .idle
+        }
     }
 
     private func clearPending() {

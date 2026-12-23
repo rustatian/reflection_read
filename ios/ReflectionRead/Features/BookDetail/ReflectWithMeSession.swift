@@ -67,6 +67,8 @@ final class ReflectWithMeSession {
     private var recordedDismissedKeys: Set<String> = []
     private var didSaveCurrentQuestion = false
     private var suppressDismissalRecord = false
+    @ObservationIgnored private var latestHasAIConsent = false
+    @ObservationIgnored private var latestIsReadOnly = false
 
     init(
         bookID: String,
@@ -107,6 +109,11 @@ final class ReflectWithMeSession {
         dictation.clearError()
     }
 
+    func updateAccessState(hasAIConsent: Bool, isReadOnly: Bool) {
+        latestHasAIConsent = hasAIConsent
+        latestIsReadOnly = isReadOnly
+    }
+
     func loadQuestionIfNeeded(hasAIConsent: Bool, isReadOnly: Bool) async {
         guard loadState == .loading else { return }
         guard !isReadOnly else {
@@ -114,8 +121,7 @@ final class ReflectWithMeSession {
             return
         }
         guard hasAIConsent else {
-            suppressDismissalRecord = true
-            onRequestAIConsent()
+            triggerFollowUp(.requestAIConsent)
             return
         }
         guard let syncCoordinator else {
@@ -141,17 +147,16 @@ final class ReflectWithMeSession {
                 relatedNoteIDs = result.relatedNoteIDs
                 questionSessionGeneration = requestSessionGeneration
                 didSaveCurrentQuestion = false
+                suppressDismissalRecord = false
                 loadState = .ready
             }
         } catch APIError.consentRequired {
             guard !Task.isCancelled else { return }
-            suppressDismissalRecord = true
-            onRequestAIConsent()
+            triggerFollowUp(.requestAIConsent)
         } catch {
             guard !Task.isCancelled, !AppErrorMapper.isCancellation(error) else { return }
             if error.isMonthlyQuotaExceeded {
-                suppressDismissalRecord = true
-                onUpgradeToPro(AppErrorMapper.message(for: error, context: .generateReflectQuestion))
+                triggerFollowUp(.upgradeToPro(AppErrorMapper.message(for: error, context: .generateReflectQuestion)))
             } else {
                 loadState = .failed(AppErrorMapper.message(for: error, context: .generateReflectQuestion))
             }
@@ -161,16 +166,14 @@ final class ReflectWithMeSession {
     func retryLoad(hasAIConsent: Bool, isReadOnly: Bool) {
         guard !isReadOnly else { return }
         guard hasAIConsent else {
-            suppressDismissalRecord = true
-            onRequestAIConsent()
+            triggerFollowUp(.requestAIConsent)
             return
         }
-        clearError()
-        loadState = .loading
-        loadTrigger &+= 1
+        triggerReload()
     }
 
     func startVoiceDictation(preferOnDevice: Bool, hasAIConsent: Bool, isReadOnly: Bool) async {
+        updateAccessState(hasAIConsent: hasAIConsent, isReadOnly: isReadOnly)
         guard !isReadOnly, !isSaving else { return }
         if !preferOnDevice && !hasAIConsent {
             inlineError = InlineErrorState(
@@ -194,14 +197,24 @@ final class ReflectWithMeSession {
         let targetAuthor = bookAuthor
 
         let started = await dictation.startRecording(
-            transcribe: { audioURL, durationSeconds in
-                await syncCoordinator.transcribeVoiceNote(
+            transcribe: { [weak self] audioURL, durationSeconds in
+                guard let self else {
+                    return .failed(.cancelled)
+                }
+                guard !self.latestIsReadOnly else {
+                    return .failed(.failedPrecondition("This library is read-only right now."))
+                }
+                let allowCloudAI = self.latestHasAIConsent
+                if !preferOnDevice && !allowCloudAI {
+                    return .failed(.consentRequired)
+                }
+                return await syncCoordinator.transcribeVoiceNote(
                     audioURL: audioURL,
                     durationSeconds: durationSeconds,
                     bookTitle: targetTitle,
                     bookAuthor: targetAuthor,
                     preferOnDevice: preferOnDevice,
-                    allowCloudAI: hasAIConsent
+                    allowCloudAI: allowCloudAI
                 )
             },
             onResult: { [weak self] result in
@@ -212,6 +225,18 @@ final class ReflectWithMeSession {
             inlineError = InlineErrorState(
                 message: message,
                 opensSettings: AppErrorMapper.fromMessage(message, context: .recordVoice).opensSettings,
+                followUp: nil
+            )
+        }
+    }
+
+    func stopVoiceDictation(isReadOnly: Bool) {
+        guard !isReadOnly else { return }
+        dictation.stopAndTranscribe()
+        if dictation.state == .idle, let message = dictation.errorMessage {
+            inlineError = InlineErrorState(
+                message: message,
+                opensSettings: false,
                 followUp: nil
             )
         }
@@ -259,6 +284,9 @@ final class ReflectWithMeSession {
     @discardableResult
     func requestAction(_ action: PendingDiscardAction, hasAIConsent: Bool, isReadOnly: Bool) -> Bool {
         guard !isSaving else { return false }
+        if action == .anotherQuestion && isReadOnly {
+            return false
+        }
         if action == .cancelDictation {
             if dictation.state == .recording || dictation.state == .transcribing {
                 pendingDiscardAction = .cancelDictation
@@ -269,7 +297,7 @@ final class ReflectWithMeSession {
             pendingDiscardAction = action
             return false
         }
-        return executeAction(action, hasAIConsent: hasAIConsent, isReadOnly: isReadOnly)
+        return executeAction(action, hasAIConsent: hasAIConsent)
     }
 
     @discardableResult
@@ -278,6 +306,9 @@ final class ReflectWithMeSession {
         hasAIConsent: Bool,
         isReadOnly: Bool
     ) -> Bool {
+        if action == .anotherQuestion && isReadOnly {
+            return false
+        }
         if action == .cancelDictation {
             dictation.cancel()
             inlineError = nil
@@ -288,11 +319,13 @@ final class ReflectWithMeSession {
         inlineError = nil
         usedVoiceDictation = false
         isEditing = false
-        return executeAction(action, hasAIConsent: hasAIConsent, isReadOnly: isReadOnly)
+        return executeAction(action, hasAIConsent: hasAIConsent)
     }
 
     func saveAnswer(isReadOnly: Bool) async -> Bool {
-        guard !isReadOnly, !isSaving, let question = currentQuestion else { return false }
+        guard !isReadOnly, !isSaving, let question = currentQuestion, let syncCoordinator else {
+            return false
+        }
         inlineError = nil
 
         let validatedAnswer: String
@@ -302,15 +335,6 @@ final class ReflectWithMeSession {
         case let .failure(error):
             inlineError = InlineErrorState(
                 message: error.localizedDescription,
-                opensSettings: false,
-                followUp: nil
-            )
-            return false
-        }
-
-        guard let syncCoordinator else {
-            inlineError = InlineErrorState(
-                message: "Could not save your answer right now. Keep your draft and try again.",
                 opensSettings: false,
                 followUp: nil
             )
@@ -355,8 +379,7 @@ final class ReflectWithMeSession {
 
     private func executeAction(
         _ action: PendingDiscardAction,
-        hasAIConsent: Bool,
-        isReadOnly: Bool
+        hasAIConsent: Bool
     ) -> Bool {
         switch action {
         case .close, .skip:
@@ -367,11 +390,9 @@ final class ReflectWithMeSession {
             return false
 
         case .anotherQuestion:
-            guard !isReadOnly else { return false }
             recordCurrentQuestionAsDismissed()
             guard hasAIConsent else {
-                suppressDismissalRecord = true
-                onRequestAIConsent()
+                triggerFollowUp(.requestAIConsent)
                 return false
             }
             currentQuestion = nil
@@ -381,21 +402,29 @@ final class ReflectWithMeSession {
             isEditing = false
             usedVoiceDictation = false
             didSaveCurrentQuestion = false
-            clearError()
-            loadState = .loading
-            loadTrigger &+= 1
+            triggerReload()
             return false
 
         case let .followUp(followUp):
-            suppressDismissalRecord = true
-            switch followUp {
-            case .requestAIConsent:
-                onRequestAIConsent()
-            case let .upgradeToPro(message):
-                onUpgradeToPro(message)
-            }
+            triggerFollowUp(followUp)
             return false
         }
+    }
+
+    private func triggerFollowUp(_ action: FollowUpAction) {
+        suppressDismissalRecord = true
+        switch action {
+        case .requestAIConsent:
+            onRequestAIConsent()
+        case let .upgradeToPro(message):
+            onUpgradeToPro(message)
+        }
+    }
+
+    private func triggerReload() {
+        clearError()
+        loadState = .loading
+        loadTrigger &+= 1
     }
 
     private func recordCurrentQuestionAsDismissed() {
