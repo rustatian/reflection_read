@@ -31,7 +31,7 @@ struct BookCoverFileStore: Sendable {
     private let applyFileProtection: @Sendable (URL) throws -> Void
     private let memoryCache: CoverImageMemoryCache
     private let fileStampProvider: @Sendable (String) -> String?
-    private let decodeThumbnailAtURL: @Sendable (URL, Int) -> UIImage?
+    private let decodeThumbnailAtURL: @Sendable (URL, Int) async -> UIImage?
     private let decodeThumbnailFromData: @Sendable (Data, Int) -> UIImage?
     private let remoteDownloadCoordinator: RemoteCoverDownloadCoordinator
 
@@ -42,9 +42,9 @@ struct BookCoverFileStore: Sendable {
         applyFileProtection: @escaping @Sendable (URL) throws -> Void = LocalMediaFileProtection.apply(to:),
         memoryCache: CoverImageMemoryCache = CoverImageMemoryCache(),
         fileStampProvider: @escaping @Sendable (String) -> String? = BookCoverPaletteCache.localFileStamp(forPath:),
-        decodeThumbnailAtURL: @escaping @Sendable (URL, Int) -> UIImage? = BookCoverFileStore.decodeThumbnail(
-            at:maxPixelSize:
-        ),
+        decodeThumbnailAtURL: @escaping @Sendable (URL, Int) async -> UIImage? = {
+            BookCoverFileStore.decodeThumbnail(at: $0, maxPixelSize: $1)
+        },
         decodeThumbnailFromData: @escaping @Sendable (Data, Int) -> UIImage? = BookCoverFileStore.decodeThumbnail(
             from:maxPixelSize:
         ),
@@ -105,7 +105,7 @@ struct BookCoverFileStore: Sendable {
             let fileManager = FileManager.default
             for directory in [
                 try? customCoversDirectory(create: false),
-                try? remoteCacheDirectory(create: false),
+                try? remoteCacheDirectory(),
                 try? avatarsDirectory(create: false),
             ].compactMap({ $0 }) {
                 try? fileManager.removeItem(at: directory)
@@ -223,7 +223,11 @@ struct BookCoverFileStore: Sendable {
                     return .loaded(cached)
                 }
                 let stampBefore = fileStampProvider(localURL.path)
-                guard let image = decodeThumbnailAtURL(localURL, boundedPixelSize) else {
+                guard let image = await decodeThumbnailAtURL(localURL, boundedPixelSize) else {
+                    let postLookup = memoryCache.lookup(forSourceKey: localKey, maxPixelSize: boundedPixelSize)
+                    if postLookup.isWiping || postLookup.generation != lookup.generation {
+                        return .aborted
+                    }
                     break
                 }
                 localDecodeSucceeded = true
@@ -257,7 +261,7 @@ struct BookCoverFileStore: Sendable {
 
         let cachedURL = cachedFileURL(for: remoteURL)
         if let cachedURL,
-            let image = decodeThumbnailAtURL(cachedURL, boundedPixelSize)
+            let image = await decodeThumbnailAtURL(cachedURL, boundedPixelSize)
         {
             guard !Task.isCancelled else { return .aborted }
             let asset = LoadedCoverAsset(image: image, fileStamp: nil)
@@ -407,11 +411,11 @@ struct BookCoverFileStore: Sendable {
         )
     }
 
-    private nonisolated func remoteCacheDirectory(create: Bool) throws -> URL {
+    private nonisolated func remoteCacheDirectory() throws -> URL {
         try resolveDirectory(
             subdirectory: "CoverCache",
             searchPath: .cachesDirectory,
-            create: create
+            create: false
         )
     }
 
@@ -439,7 +443,7 @@ struct BookCoverFileStore: Sendable {
     }
 
     private nonisolated func cachedFileURL(for remoteURL: URL) -> URL? {
-        guard let directory = try? remoteCacheDirectory(create: false) else { return nil }
+        guard let directory = try? remoteCacheDirectory() else { return nil }
         let cacheKey = Self.normalizedRemoteCacheKey(for: remoteURL)
         let digest = SHA256.hash(data: Data(cacheKey.utf8))
         let name = digest.map { String(format: "%02x", $0) }.joined()
@@ -562,12 +566,6 @@ final class CoverImageMemoryCache: @unchecked Sendable {
         state.withLock { state in
             resetLocked(&state)
             state.activeWipeCount = max(0, state.activeWipeCount - 1)
-        }
-    }
-
-    func removeAll() {
-        state.withLock { state in
-            resetLocked(&state)
         }
     }
 
