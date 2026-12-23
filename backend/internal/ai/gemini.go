@@ -245,28 +245,27 @@ func (g *GeminiClient) TranscribeAudio(ctx context.Context, in *TranscribeInput)
 	}, nil
 }
 
-// GenerateReflection synthesizes a structured book reflection with LOW thinking level using 8192 output tokens for themed requests and 4096 for legacy requests without note IDs.
+// GenerateReflection synthesizes a structured book reflection with LOW thinking level using 8192 output tokens when generating themes and 4096 when theme generation is omitted.
 func (g *GeminiClient) GenerateReflection(ctx context.Context, in *ReflectInput) (*ReflectResult, error) {
-	prompt, noteRefToID, themeRefToExisting, answerRefToID := buildReflectionPrompt(in)
-	includeThemes := len(noteRefToID) > 0
-	maxOutputTokens := int32(reflectionMaxOutputTokens)
-	if includeThemes {
-		maxOutputTokens = reflectionGenerateMaxOutputTokens
+	p := buildReflectionPrompt(in)
+	maxOutputTokens := int32(defaultAIMaxOutputTokens)
+	if p.includeThemes {
+		maxOutputTokens = themedReflectionMaxOutputTokens
 	}
 
 	parsed, usage, err := g.generateStructuredJSON[structuredReflectionJSON](
 		ctx,
 		"generate reflection",
-		reflectionSystemInstruction(includeThemes),
-		prompt,
-		reflectionResponseSchema(in.SkipSuggestedActions, includeThemes),
+		reflectionSystemInstruction(p.includeThemes),
+		p.prompt,
+		reflectionResponseSchema(in.SkipSuggestedActions, p.includeThemes, len(p.noteRefToID), maxReflectionThemes-p.preservedCount),
 		maxOutputTokens,
 	)
 	if err != nil {
 		return nil, err
 	}
 
-	res, err := normalizeReflectionResult(&parsed, in, noteRefToID, themeRefToExisting, answerRefToID, usage)
+	res, err := normalizeReflectionResult(&parsed, in, p.noteRefToID, p.themeRefToExisting, p.answerRefToID, usage)
 	if err != nil {
 		return nil, wrapUsageError(usage, err)
 	}
@@ -291,7 +290,7 @@ func (g *GeminiClient) GenerateInsight(ctx context.Context, in *InsightInput) (*
 		Required: []string{"key_insight"},
 	}
 
-	parsed, usage, err := g.generateStructuredJSON[structuredInsightJSON](ctx, "generate insight", "", prompt, schema, 4096)
+	parsed, usage, err := g.generateStructuredJSON[structuredInsightJSON](ctx, "generate insight", "", prompt, schema, defaultAIMaxOutputTokens)
 	if err != nil {
 		return nil, err
 	}

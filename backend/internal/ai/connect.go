@@ -4,6 +4,7 @@ package ai
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -18,8 +19,11 @@ import (
 	"github.com/rustatian/reflection_read/backend/internal/me"
 )
 
-// Allow up to 4 MiB messages so inline <= 2 MiB audio payloads plus protobuf framing fit comfortably.
-const maxRPCMessageBytes = 4 << 20
+// Allow up to 4 MiB on TranscribeAudio for inline <= 2 MiB audio plus framing; cap text-only RPCs at 1 MiB.
+const (
+	maxRPCMessageBytes     = 4 << 20
+	maxTextRPCMessageBytes = 1 << 20
+)
 
 type connectHandler struct {
 	svc *Service
@@ -41,7 +45,12 @@ func RegisterConnectRoutes(
 		),
 		connect.WithReadMaxBytes(maxRPCMessageBytes),
 	)
-	mux.Handle(path, handler)
+	mux.Handle(path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != reflectionreadv1connect.AiServiceTranscribeAudioProcedure {
+			r.Body = http.MaxBytesReader(w, r.Body, maxTextRPCMessageBytes)
+		}
+		handler.ServeHTTP(w, r)
+	}))
 }
 
 func (h *connectHandler) TranscribeAudio(
@@ -77,10 +86,15 @@ func (h *connectHandler) GenerateReflection(
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
 	}
 
-	notes := fromProtoStatelessNotes(req.Msg.GetNotes())
+	notes, err := fromProtoStatelessNotes(req.Msg.GetNotes())
+	if err != nil {
+		return nil, h.mapError(ctx, "generate reflection", err)
+	}
 
-	priors := make([]PriorReflectionInput, 0, len(req.Msg.GetPriorReflections()))
-	for _, pr := range req.Msg.GetPriorReflections() {
+	rawPriors := req.Msg.GetPriorReflections()
+	priorsCap := min(len(rawPriors), maxPriorReflections)
+	priors := make([]PriorReflectionInput, 0, priorsCap)
+	for _, pr := range rawPriors[:priorsCap] {
 		priors = append(priors, PriorReflectionInput{
 			BookTitle:    pr.GetBookTitle(),
 			BookAuthor:   pr.GetBookAuthor(),
@@ -88,8 +102,12 @@ func (h *connectHandler) GenerateReflection(
 		})
 	}
 
-	existingThemes := make([]ExistingThemeInput, 0, len(req.Msg.GetExistingThemes()))
-	for _, th := range req.Msg.GetExistingThemes() {
+	rawExistingThemes := req.Msg.GetExistingThemes()
+	if len(rawExistingThemes) > maxExistingThemes {
+		return nil, h.mapError(ctx, "generate reflection", fmt.Errorf("%w: existing_themes must contain at most %d items", ErrInvalidInput, maxExistingThemes))
+	}
+	existingThemes := make([]ExistingThemeInput, 0, len(rawExistingThemes))
+	for _, th := range rawExistingThemes {
 		existingThemes = append(existingThemes, ExistingThemeInput{
 			ID:            th.GetId(),
 			Title:         th.GetTitle(),
@@ -98,6 +116,11 @@ func (h *connectHandler) GenerateReflection(
 			SourceNoteIDs: th.GetSourceNoteIds(),
 			Affected:      th.GetAffected(),
 		})
+	}
+
+	reflectAnswers, err := fromProtoReflectAnswers(req.Msg.GetReflectAnswers())
+	if err != nil {
+		return nil, h.mapError(ctx, "generate reflection", err)
 	}
 
 	prof := req.Msg.GetProfile()
@@ -110,7 +133,7 @@ func (h *connectHandler) GenerateReflection(
 		PriorReflections:     priors,
 		ExistingActions:      req.Msg.GetExistingActions(),
 		ExistingThemes:       existingThemes,
-		ReflectAnswers:       fromProtoReflectAnswers(req.Msg.GetReflectAnswers()),
+		ReflectAnswers:       reflectAnswers,
 		SkipSuggestedActions: req.Msg.GetSkipSuggestedActions(),
 	})
 	if err != nil {
@@ -149,8 +172,10 @@ func (h *connectHandler) GenerateInsight(
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
 	}
 
-	themes := make([]ThemeShareInput, 0, len(req.Msg.GetThemes()))
-	for _, th := range req.Msg.GetThemes() {
+	rawThemes := req.Msg.GetThemes()
+	themesCap := min(len(rawThemes), maxThemes)
+	themes := make([]ThemeShareInput, 0, themesCap)
+	for _, th := range rawThemes[:themesCap] {
 		themes = append(themes, ThemeShareInput{
 			Name:       th.GetName(),
 			Percentage: th.GetPercentage(),
@@ -158,8 +183,10 @@ func (h *connectHandler) GenerateInsight(
 		})
 	}
 
-	reflections := make([]PriorReflectionInput, 0, len(req.Msg.GetReflections()))
-	for _, r := range req.Msg.GetReflections() {
+	rawReflections := req.Msg.GetReflections()
+	reflectionsCap := min(len(rawReflections), maxPriorReflections)
+	reflections := make([]PriorReflectionInput, 0, reflectionsCap)
+	for _, r := range rawReflections[:reflectionsCap] {
 		reflections = append(reflections, PriorReflectionInput{
 			BookTitle:    r.GetBookTitle(),
 			BookAuthor:   r.GetBookAuthor(),
@@ -239,8 +266,12 @@ func (h *connectHandler) AskBookNotes(
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
 	}
 
-	notes := make([]AskBookNoteInput, 0, len(req.Msg.GetNotes()))
-	for _, n := range req.Msg.GetNotes() {
+	rawNotes := req.Msg.GetNotes()
+	if len(rawNotes) > maxNotesPerRequest {
+		return nil, h.mapError(ctx, "ask book notes", fmt.Errorf("%w: notes must contain 1 to %d items", ErrInvalidInput, maxNotesPerRequest))
+	}
+	notes := make([]AskBookNoteInput, 0, len(rawNotes))
+	for _, n := range rawNotes {
 		notes = append(notes, AskBookNoteInput{
 			ID:        n.GetId(),
 			Kind:      fromProtoNoteKind(n.GetKind()),
@@ -249,8 +280,12 @@ func (h *connectHandler) AskBookNotes(
 		})
 	}
 
-	history := make([]ChatTurnInput, 0, len(req.Msg.GetHistory()))
-	for _, turn := range req.Msg.GetHistory() {
+	rawHistory := req.Msg.GetHistory()
+	if len(rawHistory) > maxChatHistoryTurns {
+		return nil, h.mapError(ctx, "ask book notes", fmt.Errorf("%w: history exceeds %d turns", ErrInvalidInput, maxChatHistoryTurns))
+	}
+	history := make([]ChatTurnInput, 0, len(rawHistory))
+	for _, turn := range rawHistory {
 		history = append(history, ChatTurnInput{
 			Role:    fromProtoChatRole(turn.GetRole()),
 			Content: turn.GetContent(),
@@ -293,12 +328,24 @@ func (h *connectHandler) GenerateReflectQuestion(
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
 	}
 
+	notes, err := fromProtoStatelessNotes(req.Msg.GetNotes())
+	if err != nil {
+		return nil, h.mapError(ctx, "generate reflect question", err)
+	}
+	if len(req.Msg.GetPreviousQuestions()) > maxPreviousQuestions {
+		return nil, h.mapError(ctx, "generate reflect question", fmt.Errorf("%w: previous_questions must contain at most %d items", ErrInvalidInput, maxPreviousQuestions))
+	}
+	priorAnswers, err := fromProtoReflectAnswers(req.Msg.GetPriorAnswers())
+	if err != nil {
+		return nil, h.mapError(ctx, "generate reflect question", err)
+	}
+
 	res, err := h.svc.GenerateReflectQuestion(ctx, userID, &ReflectQuestionInput{
 		BookTitle:         req.Msg.GetBookTitle(),
 		BookAuthor:        req.Msg.GetBookAuthor(),
-		Notes:             fromProtoStatelessNotes(req.Msg.GetNotes()),
+		Notes:             notes,
 		PreviousQuestions: req.Msg.GetPreviousQuestions(),
-		PriorAnswers:      fromProtoReflectAnswers(req.Msg.GetPriorAnswers()),
+		PriorAnswers:      priorAnswers,
 	})
 	if err != nil {
 		return nil, h.mapError(ctx, "generate reflect question", err)
@@ -319,12 +366,21 @@ func (h *connectHandler) SuggestActionOptions(
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
 	}
 
+	notes, err := fromProtoStatelessNotes(req.Msg.GetNotes())
+	if err != nil {
+		return nil, h.mapError(ctx, "suggest action options", err)
+	}
+	reflectAnswers, err := fromProtoReflectAnswers(req.Msg.GetReflectAnswers())
+	if err != nil {
+		return nil, h.mapError(ctx, "suggest action options", err)
+	}
+
 	res, err := h.svc.SuggestActionOptions(ctx, userID, &ActionOptionsInput{
 		Profile:         fromProtoReaderProfile(req.Msg.GetProfile()),
 		BookTitle:       req.Msg.GetBookTitle(),
 		BookAuthor:      req.Msg.GetBookAuthor(),
-		Notes:           fromProtoStatelessNotes(req.Msg.GetNotes()),
-		ReflectAnswers:  fromProtoReflectAnswers(req.Msg.GetReflectAnswers()),
+		Notes:           notes,
+		ReflectAnswers:  reflectAnswers,
 		ExistingActions: req.Msg.GetExistingActions(),
 	})
 	if err != nil {
@@ -359,7 +415,10 @@ func fromProtoTimestamp(ts *timestamppb.Timestamp) time.Time {
 	return time.Time{}
 }
 
-func fromProtoStatelessNotes(protoNotes []*reflectionreadv1.StatelessBookNote) []NoteInput {
+func fromProtoStatelessNotes(protoNotes []*reflectionreadv1.StatelessBookNote) ([]NoteInput, error) {
+	if len(protoNotes) > maxNotesPerRequest {
+		return nil, fmt.Errorf("%w: notes must contain at most %d items", ErrInvalidInput, maxNotesPerRequest)
+	}
 	notes := make([]NoteInput, 0, len(protoNotes))
 	for _, n := range protoNotes {
 		notes = append(notes, NoteInput{
@@ -369,10 +428,13 @@ func fromProtoStatelessNotes(protoNotes []*reflectionreadv1.StatelessBookNote) [
 			CreatedAt: fromProtoTimestamp(n.GetCreatedAt()),
 		})
 	}
-	return notes
+	return notes, nil
 }
 
-func fromProtoReflectAnswers(protoAnswers []*reflectionreadv1.StatelessReflectAnswer) []ReflectAnswerInput {
+func fromProtoReflectAnswers(protoAnswers []*reflectionreadv1.StatelessReflectAnswer) ([]ReflectAnswerInput, error) {
+	if len(protoAnswers) > maxReflectAnswersPerRequest {
+		return nil, fmt.Errorf("%w: reflect_answers must contain at most %d items", ErrInvalidInput, maxReflectAnswersPerRequest)
+	}
 	answers := make([]ReflectAnswerInput, 0, len(protoAnswers))
 	for _, a := range protoAnswers {
 		answers = append(answers, ReflectAnswerInput{
@@ -382,7 +444,7 @@ func fromProtoReflectAnswers(protoAnswers []*reflectionreadv1.StatelessReflectAn
 			AnsweredAt: fromProtoTimestamp(a.GetAnsweredAt()),
 		})
 	}
-	return answers
+	return answers, nil
 }
 
 func (h *connectHandler) mapError(ctx context.Context, op string, err error) error {

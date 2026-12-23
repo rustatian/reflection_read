@@ -25,20 +25,20 @@ const (
 	providerApple  = "apple"
 	providerGoogle = "google"
 
-	freeVoiceMinutesLimit   = 5
-	freeReflectionsLimit    = 2
-	freeInsightsLimit       = 2
-	freeNoteSummariesLimit  = 60
-	freeNoteQuestionsLimit  = 15
-	freeReflectQuestionsLim = 15
-	freeActionOptionsLimit  = 10
-	proVoiceMinutesLimit    = 120
-	proReflectionsLimit     = 30
-	proInsightsLimit        = 30
-	proNoteSummariesLimit   = 600
-	proNoteQuestionsLimit   = 200
-	proReflectQuestionsLim  = 200
-	proActionOptionsLimit   = 100
+	freeVoiceMinutesLimit     = 5
+	freeReflectionsLimit      = 2
+	freeInsightsLimit         = 2
+	freeNoteSummariesLimit    = 60
+	freeNoteQuestionsLimit    = 15
+	freeReflectQuestionsLimit = 15
+	freeActionOptionsLimit    = 10
+	proVoiceMinutesLimit      = 120
+	proReflectionsLimit       = 30
+	proInsightsLimit          = 30
+	proNoteSummariesLimit     = 600
+	proNoteQuestionsLimit     = 200
+	proReflectQuestionsLimit  = 200
+	proActionOptionsLimit     = 100
 
 	pgUniqueViolationCode = "23505"
 )
@@ -74,8 +74,8 @@ func DefaultQuotaLimits() QuotaLimits {
 		ProNoteSummaries:     proNoteSummariesLimit,
 		FreeNoteQuestions:    freeNoteQuestionsLimit,
 		ProNoteQuestions:     proNoteQuestionsLimit,
-		FreeReflectQuestions: freeReflectQuestionsLim,
-		ProReflectQuestions:  proReflectQuestionsLim,
+		FreeReflectQuestions: freeReflectQuestionsLimit,
+		ProReflectQuestions:  proReflectQuestionsLimit,
 		FreeActionOptions:    freeActionOptionsLimit,
 		ProActionOptions:     proActionOptionsLimit,
 	}
@@ -114,10 +114,10 @@ func (q QuotaLimits) Normalize() QuotaLimits {
 		q.ProNoteQuestions = proNoteQuestionsLimit
 	}
 	if q.FreeReflectQuestions <= 0 {
-		q.FreeReflectQuestions = freeReflectQuestionsLim
+		q.FreeReflectQuestions = freeReflectQuestionsLimit
 	}
 	if q.ProReflectQuestions <= 0 {
-		q.ProReflectQuestions = proReflectQuestionsLim
+		q.ProReflectQuestions = proReflectQuestionsLimit
 	}
 	if q.FreeActionOptions <= 0 {
 		q.FreeActionOptions = freeActionOptionsLimit

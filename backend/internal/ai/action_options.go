@@ -50,7 +50,7 @@ func (s *Service) SuggestActionOptions(ctx context.Context, userID uuid.UUID, in
 		0,
 		noteChatTimeout,
 		func(now time.Time) (uuid.UUID, error) {
-			return s.reserveOperationCountQuotaAndDailyCost(ctx, userID, now, "suggest_actions", DefaultAIModel, s.quotaLimits.FreeActionOptions, s.quotaLimits.ProActionOptions, "monthly action suggestion quota reached")
+			return s.reserveOperationCountQuotaAndDailyCost(ctx, userID, now, "suggest_actions", s.quotaLimits.FreeActionOptions, s.quotaLimits.ProActionOptions, noteChatTimeout+reservationLeaseBuffer, "monthly action suggestion quota reached")
 		},
 		func(callCtx context.Context) (*ActionOptionsResult, Usage, error) {
 			res, err := s.provider.SuggestActionOptions(callCtx, validated)
@@ -71,7 +71,7 @@ func (g *GeminiClient) SuggestActionOptions(ctx context.Context, in *ActionOptio
 		actionOptionsSystemInstruction(),
 		prompt,
 		actionOptionsResponseSchema(),
-		reflectionMaxOutputTokens,
+		defaultAIMaxOutputTokens,
 	)
 	if err != nil {
 		return nil, err

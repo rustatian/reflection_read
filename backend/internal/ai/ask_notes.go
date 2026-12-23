@@ -1,7 +1,6 @@
 package ai
 
 import (
-	"cmp"
 	"context"
 	"encoding/xml"
 	"errors"
@@ -24,7 +23,6 @@ const (
 	maxDirectQuoteRunes      = 600
 	maxDirectQuotesCount     = 4
 	maxRelatedNoteIDsCount   = 8
-	askBookNotesMaxTokens    = 4096
 )
 
 // AskBookNoteInput carries one client note or transcript scoped to a single book.
@@ -94,7 +92,7 @@ func (s *Service) AskBookNotes(ctx context.Context, userID uuid.UUID, in *AskBoo
 		0,
 		noteChatTimeout,
 		func(now time.Time) (uuid.UUID, error) {
-			return s.reserveOperationCountQuotaAndDailyCost(ctx, userID, now, "ask_notes", DefaultAIModel, s.quotaLimits.FreeNoteQuestions, s.quotaLimits.ProNoteQuestions, "monthly note chat quota reached")
+			return s.reserveOperationCountQuotaAndDailyCost(ctx, userID, now, "ask_notes", s.quotaLimits.FreeNoteQuestions, s.quotaLimits.ProNoteQuestions, noteChatTimeout+reservationLeaseBuffer, "monthly note chat quota reached")
 		},
 		func(callCtx context.Context) (*AskBookNotesResult, Usage, error) {
 			res, err := s.provider.AskBookNotes(callCtx, validated)
@@ -115,7 +113,7 @@ func (g *GeminiClient) AskBookNotes(ctx context.Context, in *AskBookNotesInput) 
 		askBookNotesSystemInstruction(),
 		prompt,
 		askBookNotesResponseSchema(),
-		askBookNotesMaxTokens,
+		defaultAIMaxOutputTokens,
 	)
 	if err != nil {
 		return nil, err
@@ -279,18 +277,7 @@ func buildAskBookNotesPrompt(in *AskBookNotesInput) (string, map[string]string) 
 	for i, n := range in.Notes {
 		ref := fmt.Sprintf("N%d", i+1)
 		refToID[ref] = n.ID
-
-		b.WriteString("<note ref=\"")
-		b.WriteString(ref)
-		b.WriteString("\" kind=\"")
-		writeEscapedXMLText(&b, cmp.Or(n.Kind, "text"))
-		if !n.CreatedAt.IsZero() {
-			b.WriteString("\" created_at=\"")
-			b.WriteString(n.CreatedAt.UTC().Format(time.RFC3339))
-		}
-		b.WriteString("\">")
-		writeEscapedXMLText(&b, n.Content)
-		b.WriteString("</note>\n")
+		writeNoteXML(&b, ref, n.Kind, n.CreatedAt, n.Content)
 	}
 	b.WriteString("</reader_notes>\n")
 

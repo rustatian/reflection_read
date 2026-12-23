@@ -15,21 +15,21 @@ import (
 )
 
 const (
-	maxReflectionThemes               = 8
-	maxExistingThemes                 = 20
-	maxThemeIDRunes                   = 64
-	maxThemeTitleRunes                = 120
-	maxThemeHeadlineRunes             = 300
-	maxThemeExplanationRunes          = 1_000
-	maxReflectAnswersPerRequest       = 20
-	maxReflectAnswerIDRunes           = 64
-	maxReflectQuestionRunes           = 400
-	maxReflectAnswerRunes             = 4_000
-	maxTotalReflectAnswerRunes        = 30_000
-	maxPreviousQuestions              = 50
-	maxExistingActionsForDedup        = 500
-	reflectionMaxOutputTokens         = 4096
-	reflectionGenerateMaxOutputTokens = 8192
+	maxReflectionThemes             = 8
+	maxExistingThemes               = 20
+	maxThemeIDRunes                 = 64
+	maxThemeTitleRunes              = 120
+	maxThemeHeadlineRunes           = 300
+	maxThemeExplanationRunes        = 1_000
+	maxReflectAnswersPerRequest     = 20
+	maxReflectAnswerIDRunes         = 64
+	maxReflectQuestionRunes         = 400
+	maxReflectAnswerRunes           = 4_000
+	maxTotalReflectAnswerRunes      = 30_000
+	maxPreviousQuestions            = 50
+	maxExistingActionsForDedup      = 500
+	defaultAIMaxOutputTokens        = 4096
+	themedReflectionMaxOutputTokens = 8192
 )
 
 // ReflectAnswerInput carries one saved Q&A answer from Reflect with me for prompt context.
@@ -61,7 +61,6 @@ type ReflectionTheme struct {
 
 type structuredReflectionThemeJSON struct {
 	ExistingThemeRef string   `json:"existing_theme_ref"`
-	Unchanged        bool     `json:"unchanged"`
 	Title            string   `json:"title"`
 	Headline         string   `json:"headline"`
 	Explanation      string   `json:"explanation"`
@@ -307,7 +306,16 @@ Rules:
 7. Write a concise 2 to 3 sentence "summary_short" for cross-book memory.`)
 }
 
-func reflectionResponseSchema(skipSuggestedActions, includeThemes bool) *genai.Schema {
+type reflectionPromptData struct {
+	prompt             string
+	noteRefToID        map[string]string
+	themeRefToExisting map[string]ExistingThemeInput
+	answerRefToID      map[string]string
+	includeThemes      bool
+	preservedCount     int
+}
+
+func reflectionResponseSchema(skipSuggestedActions, includeThemes bool, noteCount, maxGeneratedThemes int) *genai.Schema {
 	minActions := int64(minSuggestedActionsCount)
 	if skipSuggestedActions {
 		minActions = 0
@@ -355,20 +363,17 @@ func reflectionResponseSchema(skipSuggestedActions, includeThemes bool) *genai.S
 		"personal_connections_answer_ref",
 	}
 	if includeThemes {
+		maxRefs := int64(max(1, min(noteCount, maxNotesPerRequest)))
 		properties["themes"] = &genai.Schema{
 			Type:        genai.TypeArray,
-			Description: "Up to 8 distinct topic reflections grounded in reader_notes.",
-			MaxItems:    new(int64(maxReflectionThemes)),
+			Description: "Up to the remaining theme slots of distinct updated or new topic reflections grounded in reader_notes.",
+			MaxItems:    new(int64(maxGeneratedThemes)),
 			Items: &genai.Schema{
 				Type: genai.TypeObject,
 				Properties: map[string]*genai.Schema{
 					"existing_theme_ref": {
 						Type:        genai.TypeString,
-						Description: "Optional ref attribute from <existing_themes> (for example T1).",
-					},
-					"unchanged": {
-						Type:        genai.TypeBoolean,
-						Description: "True only when referring to an unaffected existing theme without rewriting its text.",
+						Description: "Optional ref attribute from <existing_themes> (for example T1) when updating an affected theme.",
 					},
 					"title": {
 						Type:        genai.TypeString,
@@ -384,11 +389,13 @@ func reflectionResponseSchema(skipSuggestedActions, includeThemes bool) *genai.S
 					},
 					"source_note_refs": {
 						Type:        genai.TypeArray,
-						Description: "Note ref attributes from <reader_notes> supporting this theme.",
-						MaxItems:    new(int64(maxNotesPerRequest)),
+						Description: "Distinct note ref attributes from <reader_notes> supporting this theme.",
+						MinItems:    new(int64(1)),
+						MaxItems:    new(maxRefs),
 						Items:       &genai.Schema{Type: genai.TypeString},
 					},
 				},
+				Required: []string{"title", "headline", "explanation", "source_note_refs"},
 			},
 		}
 		required = append(required, "themes")
@@ -400,7 +407,51 @@ func reflectionResponseSchema(skipSuggestedActions, includeThemes bool) *genai.S
 	}
 }
 
-func buildReflectionPrompt(in *ReflectInput) (string, map[string]string, map[string]ExistingThemeInput, map[string]string) {
+func validNoteIDSet(noteRefToID map[string]string) map[string]struct{} {
+	validNoteIDs := make(map[string]struct{}, len(noteRefToID))
+	for noteID := range maps.Values(noteRefToID) {
+		validNoteIDs[noteID] = struct{}{}
+	}
+	return validNoteIDs
+}
+
+func selectPreservedThemes(
+	existingThemes []ExistingThemeInput,
+	validNoteIDs map[string]struct{},
+) ([]ReflectionTheme, map[string]struct{}, map[string]struct{}) {
+	preserved := make([]ReflectionTheme, 0, min(len(existingThemes), maxReflectionThemes))
+	preservedIDs := make(map[string]struct{}, min(len(existingThemes), maxReflectionThemes))
+	seenTitles := make(map[string]struct{}, min(len(existingThemes), maxReflectionThemes))
+
+	// Preserve valid unaffected themes in Go before processing generated items so the model cannot drop or alter them.
+	for _, th := range existingThemes {
+		if len(preserved) == maxReflectionThemes {
+			break
+		}
+		if th.Affected || !allIDsPresent(th.SourceNoteIDs, validNoteIDs) {
+			continue
+		}
+		titleKey := strings.ToLower(th.Title)
+		if _, dupTitle := seenTitles[titleKey]; dupTitle {
+			continue
+		}
+		if _, dupID := preservedIDs[th.ID]; dupID {
+			continue
+		}
+		seenTitles[titleKey] = struct{}{}
+		preservedIDs[th.ID] = struct{}{}
+		preserved = append(preserved, ReflectionTheme{
+			ID:            th.ID,
+			Title:         th.Title,
+			Headline:      th.Headline,
+			Explanation:   th.Explanation,
+			SourceNoteIDs: slices.Clone(th.SourceNoteIDs),
+		})
+	}
+	return preserved, preservedIDs, seenTitles
+}
+
+func buildReflectionPrompt(in *ReflectInput) reflectionPromptData {
 	var b strings.Builder
 	writeReaderProfileXML(&b, &in.Profile)
 	writeBookXML(&b, in.BookTitle, in.BookAuthor, in.BookSkills)
@@ -423,8 +474,18 @@ func buildReflectionPrompt(in *ReflectInput) (string, map[string]string, map[str
 
 	writeExistingActionsXML(&b, in.ExistingActions)
 
-	themeRefToExisting := make(map[string]ExistingThemeInput, len(in.ExistingThemes))
+	var preservedIDs map[string]struct{}
+	preservedCount := 0
 	if len(noteRefToID) > 0 && len(in.ExistingThemes) > 0 {
+		validNoteIDs := validNoteIDSet(noteRefToID)
+		var preserved []ReflectionTheme
+		preserved, preservedIDs, _ = selectPreservedThemes(in.ExistingThemes, validNoteIDs)
+		preservedCount = len(preserved)
+	}
+	includeThemes := len(noteRefToID) > 0 && preservedCount < maxReflectionThemes
+
+	themeRefToExisting := make(map[string]ExistingThemeInput, len(in.ExistingThemes))
+	if includeThemes && len(in.ExistingThemes) > 0 {
 		b.WriteString("\n<existing_themes>\n")
 		for i, th := range in.ExistingThemes {
 			ref := fmt.Sprintf("T%d", i+1)
@@ -432,10 +493,10 @@ func buildReflectionPrompt(in *ReflectInput) (string, map[string]string, map[str
 			b.WriteString("<theme ref=\"")
 			b.WriteString(ref)
 			b.WriteString("\" affected=\"")
-			if th.Affected {
-				b.WriteString("true")
-			} else {
+			if _, keep := preservedIDs[th.ID]; keep {
 				b.WriteString("false")
+			} else {
+				b.WriteString("true")
 			}
 			b.WriteString("\">\n<title>")
 			writeEscapedXMLText(&b, th.Title)
@@ -458,7 +519,14 @@ func buildReflectionPrompt(in *ReflectInput) (string, map[string]string, map[str
 		b.WriteString("\n<options skip_suggested_actions=\"true\"/>\n")
 	}
 
-	return b.String(), noteRefToID, themeRefToExisting, answerRefToID
+	return reflectionPromptData{
+		prompt:             b.String(),
+		noteRefToID:        noteRefToID,
+		themeRefToExisting: themeRefToExisting,
+		answerRefToID:      answerRefToID,
+		includeThemes:      includeThemes,
+		preservedCount:     preservedCount,
+	}
 }
 
 func normalizeReflectionResult(
@@ -494,44 +562,18 @@ func normalizeReflectionResult(
 
 	var themes []ReflectionTheme
 	if len(noteRefToID) > 0 {
-		var validNoteIDs map[string]struct{}
+		var (
+			preservedIDs map[string]struct{}
+			seenTitles   = make(map[string]struct{}, maxReflectionThemes)
+		)
 		if len(in.ExistingThemes) > 0 {
-			validNoteIDs = make(map[string]struct{}, len(noteRefToID))
-			for noteID := range maps.Values(noteRefToID) {
-				validNoteIDs[noteID] = struct{}{}
-			}
+			themes, preservedIDs, seenTitles = selectPreservedThemes(in.ExistingThemes, validNoteIDSet(noteRefToID))
+		} else {
+			themes = make([]ReflectionTheme, 0, min(len(parsed.Themes), maxReflectionThemes))
 		}
-
-		themes = make([]ReflectionTheme, 0, min(len(in.ExistingThemes)+len(parsed.Themes), maxReflectionThemes))
-		preservedThemeIDs := make(map[string]struct{}, len(in.ExistingThemes))
-		usedThemeIDs := make(map[string]struct{}, maxReflectionThemes)
-		seenTitles := make(map[string]struct{}, maxReflectionThemes)
-
-		// Preserve valid unaffected themes in Go before processing generated items so the model cannot drop or alter them.
-		for _, th := range in.ExistingThemes {
-			if len(themes) == maxReflectionThemes {
-				break
-			}
-			if th.Affected || !allIDsPresent(th.SourceNoteIDs, validNoteIDs) {
-				continue
-			}
-			titleKey := strings.ToLower(th.Title)
-			if _, dupTitle := seenTitles[titleKey]; dupTitle {
-				continue
-			}
-			if _, dupID := usedThemeIDs[th.ID]; dupID {
-				continue
-			}
-			seenTitles[titleKey] = struct{}{}
-			usedThemeIDs[th.ID] = struct{}{}
-			preservedThemeIDs[th.ID] = struct{}{}
-			themes = append(themes, ReflectionTheme{
-				ID:            th.ID,
-				Title:         th.Title,
-				Headline:      th.Headline,
-				Explanation:   th.Explanation,
-				SourceNoteIDs: slices.Clone(th.SourceNoteIDs),
-			})
+		usedThemeIDs := maps.Clone(preservedIDs)
+		if usedThemeIDs == nil {
+			usedThemeIDs = make(map[string]struct{}, maxReflectionThemes)
 		}
 
 		for _, raw := range parsed.Themes {
@@ -540,7 +582,7 @@ func normalizeReflectionResult(
 			}
 			existing, hasExisting := themeRefToExisting[strings.TrimSpace(raw.ExistingThemeRef)]
 			if hasExisting {
-				if _, preserved := preservedThemeIDs[existing.ID]; preserved {
+				if _, preserved := preservedIDs[existing.ID]; preserved {
 					continue
 				}
 			}
@@ -621,6 +663,20 @@ func writeReaderProfileXML(b *strings.Builder, profile *ReaderProfileInput) {
 	b.WriteString("</reader_profile>\n\n")
 }
 
+func writeNoteXML(b *strings.Builder, ref, kind string, createdAt time.Time, content string) {
+	b.WriteString("<note ref=\"")
+	b.WriteString(ref)
+	b.WriteString("\" kind=\"")
+	writeEscapedXMLText(b, cmp.Or(kind, "text"))
+	if !createdAt.IsZero() {
+		b.WriteString("\" created_at=\"")
+		b.WriteString(createdAt.UTC().Format(time.RFC3339))
+	}
+	b.WriteString("\">")
+	writeEscapedXMLText(b, content)
+	b.WriteString("</note>\n")
+}
+
 func writeReaderNotesXML(b *strings.Builder, notes []NoteInput) map[string]string {
 	noteRefToID := make(map[string]string, len(notes))
 	if len(notes) == 0 {
@@ -632,17 +688,7 @@ func writeReaderNotesXML(b *strings.Builder, notes []NoteInput) map[string]strin
 		if n.ID != "" {
 			noteRefToID[ref] = n.ID
 		}
-		b.WriteString("<note ref=\"")
-		b.WriteString(ref)
-		b.WriteString("\" kind=\"")
-		writeEscapedXMLText(b, cmp.Or(n.Kind, "text"))
-		if !n.CreatedAt.IsZero() {
-			b.WriteString("\" created_at=\"")
-			b.WriteString(n.CreatedAt.UTC().Format(time.RFC3339))
-		}
-		b.WriteString("\">")
-		writeEscapedXMLText(b, n.Content)
-		b.WriteString("</note>\n")
+		writeNoteXML(b, ref, n.Kind, n.CreatedAt, n.Content)
 	}
 	b.WriteString("</reader_notes>\n")
 	return noteRefToID

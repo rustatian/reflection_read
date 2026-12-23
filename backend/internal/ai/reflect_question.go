@@ -51,7 +51,7 @@ func (s *Service) GenerateReflectQuestion(ctx context.Context, userID uuid.UUID,
 		0,
 		noteChatTimeout,
 		func(now time.Time) (uuid.UUID, error) {
-			return s.reserveOperationCountQuotaAndDailyCost(ctx, userID, now, "reflect_question", DefaultAIModel, s.quotaLimits.FreeReflectQuestions, s.quotaLimits.ProReflectQuestions, "monthly reflect question quota reached")
+			return s.reserveOperationCountQuotaAndDailyCost(ctx, userID, now, "reflect_question", s.quotaLimits.FreeReflectQuestions, s.quotaLimits.ProReflectQuestions, noteChatTimeout+reservationLeaseBuffer, "monthly reflect question quota reached")
 		},
 		func(callCtx context.Context) (*ReflectQuestionResult, Usage, error) {
 			res, err := s.provider.GenerateReflectQuestion(callCtx, validated)
@@ -72,7 +72,7 @@ func (g *GeminiClient) GenerateReflectQuestion(ctx context.Context, in *ReflectQ
 		reflectQuestionSystemInstruction(),
 		prompt,
 		reflectQuestionResponseSchema(),
-		reflectionMaxOutputTokens,
+		defaultAIMaxOutputTokens,
 	)
 	if err != nil {
 		return nil, err
