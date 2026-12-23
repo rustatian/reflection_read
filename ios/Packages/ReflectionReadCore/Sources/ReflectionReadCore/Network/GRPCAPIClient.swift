@@ -376,6 +376,51 @@ public struct GRPCAPIClient: APIClientProtocol, VaultAPIClientProtocol, AiAPICli
         )
     }
 
+    public func generateReflectQuestion(
+        _ input: GenerateReflectQuestionInput
+    ) async throws(APIError) -> ReflectQuestionResult {
+        let request = Reflectionread_V1_GenerateReflectQuestionRequest.with {
+            $0.bookTitle = input.bookTitle
+            $0.bookAuthor = input.bookAuthor
+            $0.notes = input.notes.map { note in
+                Reflectionread_V1_StatelessBookNote.with { n in
+                    n.id = note.id
+                    n.kind = note.kind == .voice ? .voice : .text
+                    n.content = note.content
+                    if let createdAt = note.createdAt {
+                        n.createdAt = Google_Protobuf_Timestamp(date: createdAt)
+                    }
+                }
+            }
+            $0.previousQuestions = input.previousQuestions
+            $0.priorAnswers = input.priorAnswers.map { answer in
+                Reflectionread_V1_StatelessReflectAnswer.with { ra in
+                    ra.id = answer.id
+                    ra.question = answer.question
+                    ra.answer = answer.answer
+                    if let answeredAt = answer.answeredAt {
+                        ra.answeredAt = Google_Protobuf_Timestamp(date: answeredAt)
+                    }
+                }
+            }
+        }
+        let options = callOptions(timeout: max(timeout, .seconds(50)))
+        let response = try await runAuthenticatedRPC { grpcClient in
+            let client = Reflectionread_V1_AiService.Client(wrapping: grpcClient)
+            return try await client.generateReflectQuestion(request, options: options)
+        }
+        if response.insufficientNotes {
+            return ReflectQuestionResult(question: "", relatedNoteIDs: [], insufficientNotes: true)
+        }
+        let question = try requireNonEmpty(
+            response.question, emptyMessage: "Received an empty reflection question from the server.")
+        return ReflectQuestionResult(
+            question: question,
+            relatedNoteIDs: response.relatedNoteIds,
+            insufficientNotes: false
+        )
+    }
+
     private func requireVault(
         hasVault: Bool,
         vault: Reflectionread_V1_UserVault
