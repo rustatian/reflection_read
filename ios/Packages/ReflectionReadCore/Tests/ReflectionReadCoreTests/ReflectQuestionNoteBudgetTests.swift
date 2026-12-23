@@ -250,7 +250,7 @@ struct ReflectQuestionNoteBudgetTests {
     }
 
     @Test
-    func normalizesAndSanitizesQuestionsCollapsingWhitespaceBeforeClipping() {
+    func normalizesAndSanitizesQuestionsCollapsingWhitespaceBeforeClipping() throws {
         #expect(ReflectAnswerValidator.sanitizeQuestion("   \n\t  ") == nil)
         #expect(ReflectAnswerValidator.normalizeQuestion("   \n\t  ").isEmpty)
 
@@ -259,9 +259,18 @@ struct ReflectQuestionNoteBudgetTests {
         #expect(spaced.unicodeScalars.count > ReflectAnswerValidator.maxQuestionScalars)
         #expect(ReflectAnswerValidator.normalizeQuestion(spaced) == ReflectAnswerValidator.normalizeQuestion(compact))
 
-        let sanitized = ReflectAnswerValidator.sanitizeQuestion(spaced)
-        #expect(sanitized?.normalized == compact)
-        #expect(sanitized?.clipped.unicodeScalars.count == ReflectAnswerValidator.maxQuestionScalars)
+        let sanitized = try #require(ReflectAnswerValidator.sanitizeQuestion(spaced))
+        #expect(sanitized.normalized == compact)
+        #expect(sanitized.clipped.unicodeScalars.count == ReflectAnswerValidator.maxQuestionScalars)
+        #expect(ReflectAnswerValidator.normalizeQuestion(sanitized.clipped) == sanitized.normalized)
+
+        // When clipping lands on a collapsed space at the limit, trailing whitespace is trimmed.
+        let boundaryRaw = String(repeating: "a", count: ReflectAnswerValidator.maxQuestionScalars - 1) + "    Z"
+        let boundarySanitized = try #require(ReflectAnswerValidator.sanitizeQuestion(boundaryRaw))
+        let expectedBoundary = String(repeating: "a", count: ReflectAnswerValidator.maxQuestionScalars - 1)
+        #expect(boundarySanitized.clipped == expectedBoundary)
+        #expect(boundarySanitized.normalized == expectedBoundary)
+        #expect(ReflectAnswerValidator.normalizeQuestion(boundarySanitized.clipped) == boundarySanitized.normalized)
 
         let exact400 = String(repeating: "q", count: ReflectAnswerValidator.maxQuestionScalars)
         let over401 = exact400 + "z"

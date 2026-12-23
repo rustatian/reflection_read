@@ -1,35 +1,150 @@
 import Foundation
+import Observation
 import ReflectionReadCore
 import SwiftData
 import Testing
 @testable import ReflectionRead
 
+private actor SessionStubAiClient: AiAPIClientProtocol {
+    private(set) var transcribeCalls = 0
+    private let questionResult: ReflectQuestionResult
+
+    init(
+        questionResult: ReflectQuestionResult = ReflectQuestionResult(
+            question: "What stayed with you?",
+            relatedNoteIDs: ["n1"]
+        )
+    ) {
+        self.questionResult = questionResult
+    }
+
+    func transcribeAudio(_ input: TranscribeAudioInput) async throws(APIError) -> String {
+        transcribeCalls += 1
+        throw .unavailable("not expected")
+    }
+
+    func generateReflection(_ input: GenerateReflectionInput) async throws(APIError) -> StatelessReflectionResult {
+        throw .unavailable("unused")
+    }
+
+    func generateInsight(_ input: GenerateInsightInput) async throws(APIError) -> String {
+        throw .unavailable("unused")
+    }
+
+    func suggestBookSkills(title: String, author: String, subjects: [String]) async throws(APIError) -> [String] {
+        throw .unavailable("unused")
+    }
+
+    func summarizeNote(_ input: SummarizeNoteInput) async throws(APIError) -> String {
+        throw .unavailable("unused")
+    }
+
+    func askBookNotes(_ input: AskBookNotesInput) async throws(APIError) -> AskBookNotesResult {
+        throw .unavailable("unused")
+    }
+
+    func generateReflectQuestion(_ input: GenerateReflectQuestionInput) async throws(APIError) -> ReflectQuestionResult
+    {
+        questionResult
+    }
+}
+
+@MainActor
+@Observable
+private final class SessionStubVoiceRecorder: VoiceDictationRecording {
+    var elapsedSeconds = 0
+    var liveWaveform: [Float] = []
+    var errorMessage: String?
+    var onAutoFinalize: (@MainActor (CompletedVoiceRecording) -> Void)?
+
+    var startResult = true
+    var stopResult: CompletedVoiceRecording?
+
+    func startRecording() async -> Bool {
+        startResult
+    }
+
+    func stopAndFinalize() -> CompletedVoiceRecording? {
+        stopResult
+    }
+
+    func cancelRecording() {}
+}
+
 @MainActor
 struct ReflectWithMeSessionTests {
+    private func makeTempDirectory(_ prefix: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "\(prefix)-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func makeIsolatedDefaults() throws -> (UserDefaults, String) {
+        let suiteName = "session-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        return (defaults, suiteName)
+    }
+
     private func makeSession(
+        dir: URL,
+        bookID: String = "book-1",
         syncCoordinator: AppSyncCoordinator? = nil,
+        dictation: VoiceDictationController? = nil,
         onConsent: @escaping () -> Void = {},
         onUpgrade: @escaping (String?) -> Void = { _ in }
     ) -> ReflectWithMeSession {
         ReflectWithMeSession(
-            bookID: "book-1",
+            bookID: bookID,
             bookTitle: "The Culture Code",
             bookAuthor: "Daniel Coyle",
             syncCoordinator: syncCoordinator,
-            dictation: VoiceDictationController(
-                audioDirectory: FileManager.default.temporaryDirectory
-                    .appending(path: "session-test-\(UUID().uuidString)", directoryHint: .isDirectory)
-            ),
+            dictation: dictation ?? VoiceDictationController(audioDirectory: dir),
             onRequestAIConsent: onConsent,
             onUpgradeToPro: onUpgrade
         )
     }
 
+    private func makeCoordinator(
+        container: ModelContainer,
+        aiClient: SessionStubAiClient,
+        tempDir: URL,
+        defaults: UserDefaults
+    ) -> AppSyncCoordinator {
+        AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: AppStubAPIClient(),
+            aiClient: aiClient,
+            mediaClient: AppStubMediaClient(),
+            initialUserID: "user-session-test",
+            syncPreferences: defaults,
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
+        )
+    }
+
+    private func waitUntilDictationIdle(_ dictation: VoiceDictationController) async {
+        while dictation.state == .transcribing {
+            await withCheckedContinuation { continuation in
+                withObservationTracking {
+                    _ = dictation.state
+                } onChange: {
+                    continuation.resume()
+                }
+            }
+        }
+    }
+
     @Test
-    func dictationConsentAndQuotaErrorsPreserveDraftWithoutClosingSheet() {
+    func dictationConsentAndQuotaErrorsPreserveDraftWithoutClosingSheet() throws {
+        let dir = try makeTempDirectory("session-quota")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
         var consentCalls = 0
         var upgradeCalls = 0
         let session = makeSession(
+            dir: dir,
             onConsent: { consentCalls += 1 },
             onUpgrade: { _ in upgradeCalls += 1 }
         )
@@ -62,9 +177,7 @@ struct ReflectWithMeSessionTests {
 
     @Test
     func cancelDictationRequiresConfirmationAndPreservesTypedDraft() async throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appending(path: "session-cancel-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try makeTempDirectory("session-cancel")
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let fileURL = dir.appending(path: "active.m4a")
@@ -73,15 +186,7 @@ struct ReflectWithMeSessionTests {
             noteID: "active", fileURL: fileURL, durationSec: 2, sizeBytes: 3, waveformPeaks: [0.4], createdAt: .now
         )
         let dictation = VoiceDictationController(audioDirectory: dir)
-        let session = ReflectWithMeSession(
-            bookID: "book-1",
-            bookTitle: "Title",
-            bookAuthor: "Author",
-            syncCoordinator: nil,
-            dictation: dictation,
-            onRequestAIConsent: {},
-            onUpgradeToPro: { _ in }
-        )
+        let session = makeSession(dir: dir, dictation: dictation)
         session.answerText = "Keep this text."
 
         let (started, startedCont) = AsyncStream<Void>.makeStream()
@@ -118,9 +223,12 @@ struct ReflectWithMeSessionTests {
     }
 
     @Test
-    func guardsConsentReadOnlyTrimmedValidationAndNilCoordinatorSave() async {
+    func guardsConsentReadOnlyAndTrimmedValidation() async throws {
+        let dir = try makeTempDirectory("session-guards")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
         var consentCalls = 0
-        let session = makeSession(onConsent: { consentCalls += 1 })
+        let session = makeSession(dir: dir, onConsent: { consentCalls += 1 })
 
         await session.loadQuestionIfNeeded(hasAIConsent: false, isReadOnly: false)
         #expect(consentCalls == 1)
@@ -148,24 +256,11 @@ struct ReflectWithMeSessionTests {
     }
 
     @Test
-    func saveAnswerWithoutCoordinatorRetainsDraftAndShowsError() async throws {
-        let container = try ModelContainerFactory.makeInMemoryContainer()
-        let bookID = "01950000-0000-7000-8000-000000000999"
-        let ctx = ModelContext(container)
-        ctx.insert(LocalBook(id: bookID, title: "Book", author: "Author"))
-        ctx.insert(
-            LocalNote(id: "n1", userBookID: bookID, kind: .text, content: "Thought", transcriptionStatus: .ready)
-        )
-        try ctx.save()
+    func loadQuestionWithoutCoordinatorShowsUnavailableError() async throws {
+        let dir = try makeTempDirectory("session-nil-coord")
+        defer { try? FileManager.default.removeItem(at: dir) }
 
-        let session = ReflectWithMeSession(
-            bookID: bookID,
-            bookTitle: "Book",
-            bookAuthor: "Author",
-            syncCoordinator: nil,
-            onRequestAIConsent: {},
-            onUpgradeToPro: { _ in }
-        )
+        let session = makeSession(dir: dir, syncCoordinator: nil)
         await session.loadQuestionIfNeeded(hasAIConsent: true, isReadOnly: false)
         #expect(
             session.loadState
@@ -175,5 +270,199 @@ struct ReflectWithMeSessionTests {
         let saved = await session.saveAnswer(isReadOnly: false)
         #expect(saved == false)
         #expect(session.answerText == "Draft stays safe")
+    }
+
+    @Test
+    func saveAnswerPersistsOnSuccessAndReadOnlyStoreFailureRetainsDraft() async throws {
+        let tempDir = try makeTempDirectory("session-save")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (defaults, suiteName) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let bookID = "01950000-0000-7000-8000-000000000991"
+
+        // Save success persists LocalReflectAnswer and suppresses dismissal on disappear.
+        let memContainer = try ModelContainerFactory.makeInMemoryContainer()
+        let memCtx = ModelContext(memContainer)
+        memCtx.insert(LocalBook(id: bookID, title: "The Culture Code", author: "Daniel Coyle"))
+        memCtx.insert(
+            LocalNote(id: "n1", userBookID: bookID, kind: .text, content: "Thought", transcriptionStatus: .ready)
+        )
+        try memCtx.save()
+
+        let successCoordinator = makeCoordinator(
+            container: memContainer,
+            aiClient: SessionStubAiClient(),
+            tempDir: tempDir,
+            defaults: defaults
+        )
+        let successSession = makeSession(dir: tempDir, bookID: bookID, syncCoordinator: successCoordinator)
+        await successSession.loadQuestionIfNeeded(hasAIConsent: true, isReadOnly: false)
+        #expect(successSession.loadState == .ready)
+
+        successSession.answerText = "My real answer."
+        let didSave = await successSession.saveAnswer(isReadOnly: false)
+        #expect(didSave == true)
+        successSession.handleDisappear()
+
+        let savedAnswers = try ModelContext(memContainer).fetch(FetchDescriptor<LocalReflectAnswer>())
+        #expect(savedAnswers.map(\.answer) == ["My real answer."])
+        #expect(successCoordinator.dismissedReflectQuestions(for: bookID).isEmpty)
+
+        // Save failure on a read-only SwiftData store retains the draft and surfaces an inline error.
+        let storeURL = tempDir.appending(path: "readonly.store")
+        do {
+            let seedContainer = try ModelContainerFactory.makePersistentContainer(storeURL: storeURL)
+            let seedCtx = ModelContext(seedContainer)
+            seedCtx.insert(LocalBook(id: bookID, title: "The Culture Code", author: "Daniel Coyle"))
+            seedCtx.insert(
+                LocalNote(id: "n1", userBookID: bookID, kind: .text, content: "Thought", transcriptionStatus: .ready)
+            )
+            try seedCtx.save()
+        }
+        let readOnlyConfig = ModelConfiguration(
+            schema: ModelContainerFactory.schema,
+            url: storeURL,
+            allowsSave: false,
+            cloudKitDatabase: .none
+        )
+        let readOnlyContainer = try ModelContainer(
+            for: ModelContainerFactory.schema,
+            migrationPlan: ReflectionReadMigrationPlan.self,
+            configurations: [readOnlyConfig]
+        )
+        let failCoordinator = makeCoordinator(
+            container: readOnlyContainer,
+            aiClient: SessionStubAiClient(),
+            tempDir: tempDir,
+            defaults: defaults
+        )
+        let failSession = makeSession(dir: tempDir, bookID: bookID, syncCoordinator: failCoordinator)
+        await failSession.loadQuestionIfNeeded(hasAIConsent: true, isReadOnly: false)
+        #expect(failSession.loadState == .ready)
+
+        failSession.answerText = "Draft stays safe."
+        let failedSave = await failSession.saveAnswer(isReadOnly: false)
+        #expect(failedSave == false)
+        #expect(failSession.answerText == "Draft stays safe.")
+        #expect(failSession.inlineError?.message == "Could not save your answer on this device. Try again.")
+    }
+
+    @Test
+    func dictationAppendsTranscriptSurfacesStopErrorAndChecksLiveAccess() async throws {
+        let tempDir = try makeTempDirectory("session-dictation")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (defaults, suiteName) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let recorder = SessionStubVoiceRecorder()
+        let dictation = VoiceDictationController(recorder: recorder)
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let aiClient = SessionStubAiClient()
+        let coordinator = makeCoordinator(
+            container: container,
+            aiClient: aiClient,
+            tempDir: tempDir,
+            defaults: defaults
+        )
+        let session = makeSession(dir: tempDir, syncCoordinator: coordinator, dictation: dictation)
+
+        // Transcript appending joins subsequent segments with a blank line.
+        session.handleDictationResult(.success("First thought."))
+        #expect(session.answerText == "First thought.")
+        #expect(session.usedVoiceDictation == true)
+        #expect(session.isEditing == true)
+        #expect(session.inlineError == nil)
+
+        session.handleDictationResult(.success("Second thought."))
+        #expect(session.answerText == "First thought.\n\nSecond thought.")
+
+        // Stop failure from recorder surfaces dictation error message into session.inlineError.
+        await session.startVoiceDictation(preferOnDevice: false, hasAIConsent: true, isReadOnly: false)
+        try #require(dictation.state == .recording)
+        recorder.stopResult = nil
+        recorder.errorMessage = "Recording was empty. Try recording again."
+        session.stopVoiceDictation(isReadOnly: false)
+        #expect(dictation.state == .idle)
+        #expect(session.inlineError?.message == "Recording was empty. Try recording again.")
+
+        // Revoking Cloud AI consent during recording blocks cloud upload when stopping.
+        let consentFile = tempDir.appending(path: "consent.m4a")
+        try Data("aac".utf8).write(to: consentFile)
+        recorder.stopResult = CompletedVoiceRecording(
+            noteID: "consent", fileURL: consentFile, durationSec: 2, sizeBytes: 3, waveformPeaks: [0.3], createdAt: .now
+        )
+        recorder.errorMessage = nil
+        await session.startVoiceDictation(preferOnDevice: false, hasAIConsent: true, isReadOnly: false)
+        try #require(dictation.state == .recording)
+        session.updateAccessState(hasAIConsent: false, isReadOnly: false)
+        session.stopVoiceDictation(isReadOnly: false)
+        await waitUntilDictationIdle(session.dictation)
+        #expect(session.dictation.state == .idle)
+        #expect(await aiClient.transcribeCalls == 0)
+        #expect(session.inlineError?.followUp == .requestAIConsent)
+        #expect(session.answerText == "First thought.\n\nSecond thought.")
+
+        // Becoming read-only during recording blocks auto-finalize upload and removes file.
+        let roFile = tempDir.appending(path: "readonly.m4a")
+        try Data("aac".utf8).write(to: roFile)
+        let roRecording = CompletedVoiceRecording(
+            noteID: "ro", fileURL: roFile, durationSec: 2, sizeBytes: 3, waveformPeaks: [0.3], createdAt: .now
+        )
+        await session.startVoiceDictation(preferOnDevice: false, hasAIConsent: true, isReadOnly: false)
+        try #require(dictation.state == .recording)
+        session.updateAccessState(hasAIConsent: true, isReadOnly: true)
+        recorder.onAutoFinalize?(roRecording)
+        await waitUntilDictationIdle(session.dictation)
+        #expect(session.dictation.state == .idle)
+        #expect(await aiClient.transcribeCalls == 0)
+        #expect(session.inlineError?.message == "This library is read-only right now.")
+        #expect(FileManager.default.fileExists(atPath: roFile.path) == false)
+    }
+
+    @Test
+    func readOnlyAnotherQuestionAndDisappearDismissalDeduplication() async throws {
+        let tempDir = try makeTempDirectory("session-dismiss")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (defaults, suiteName) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let bookID = "01950000-0000-7000-8000-000000000992"
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let ctx = ModelContext(container)
+        ctx.insert(LocalBook(id: bookID, title: "The Culture Code", author: "Daniel Coyle"))
+        ctx.insert(
+            LocalNote(id: "n1", userBookID: bookID, kind: .text, content: "Thought", transcriptionStatus: .ready)
+        )
+        try ctx.save()
+
+        let coordinator = makeCoordinator(
+            container: container,
+            aiClient: SessionStubAiClient(),
+            tempDir: tempDir,
+            defaults: defaults
+        )
+        let session = makeSession(dir: tempDir, bookID: bookID, syncCoordinator: coordinator)
+
+        // Prior consent denial sets suppressDismissalRecord, which resets after a successful load.
+        await session.loadQuestionIfNeeded(hasAIConsent: false, isReadOnly: false)
+        await session.loadQuestionIfNeeded(hasAIConsent: true, isReadOnly: false)
+        #expect(session.loadState == .ready)
+
+        session.answerText = "Draft stays safe"
+        // Read-only blocks opening the discard dialog for Another question.
+        #expect(session.requestAction(.anotherQuestion, hasAIConsent: true, isReadOnly: true) == false)
+        #expect(session.pendingDiscardAction == nil)
+
+        // Opening discard dialog while writable, then flipping read-only, retains draft on confirm.
+        #expect(session.requestAction(.anotherQuestion, hasAIConsent: true, isReadOnly: false) == false)
+        #expect(session.pendingDiscardAction == .anotherQuestion)
+        #expect(session.confirmPendingDiscard(.anotherQuestion, hasAIConsent: true, isReadOnly: true) == false)
+        #expect(session.answerText == "Draft stays safe")
+
+        // Calling handleDisappear twice records the dismissed question only once.
+        session.handleDisappear()
+        session.handleDisappear()
+        #expect(coordinator.dismissedReflectQuestions(for: bookID) == ["What stayed with you?"])
     }
 }

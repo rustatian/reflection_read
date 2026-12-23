@@ -64,8 +64,24 @@ struct DismissedReflectQuestionStoreTests {
         store.record(compact, for: "book-1")
         store.record(spaced, for: "book-1")
 
-        let deduped = store.questions(for: "book-1")
-        #expect(deduped.count == 1)
-        #expect(deduped[0].unicodeScalars.count == ReflectAnswerValidator.maxQuestionScalars)
+        let compactFirst = store.questions(for: "book-1")
+        #expect(compactFirst.count == 1)
+        #expect(compactFirst[0].unicodeScalars.count == ReflectAnswerValidator.maxQuestionScalars)
+        #expect(
+            ReflectAnswerValidator.normalizeQuestion(compactFirst[0])
+                == ReflectAnswerValidator.normalizeQuestion(compact)
+        )
+
+        store.clear(bookID: "book-1")
+        store.record(spaced, for: "book-1")
+        store.record(compact, for: "book-1")
+
+        let spacedFirst = store.questions(for: "book-1")
+        #expect(spacedFirst.count == 1)
+        #expect(spacedFirst[0].unicodeScalars.count == ReflectAnswerValidator.maxQuestionScalars)
+        #expect(
+            ReflectAnswerValidator.normalizeQuestion(spacedFirst[0])
+                == ReflectAnswerValidator.normalizeQuestion(compact)
+        )
     }
 }

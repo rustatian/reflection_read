@@ -7,7 +7,6 @@ import Testing
 @MainActor
 @Observable
 private final class StubVoiceDictationRecorder: VoiceDictationRecording {
-    var isRecording = false
     var elapsedSeconds = 0
     var liveWaveform: [Float] = []
     var errorMessage: String?
@@ -26,19 +25,16 @@ private final class StubVoiceDictationRecorder: VoiceDictationRecording {
             await startHook()
         }
         guard startResult else { return false }
-        isRecording = true
         return true
     }
 
     func stopAndFinalize() -> CompletedVoiceRecording? {
         stopCalls += 1
-        isRecording = false
         return stopResult
     }
 
     func cancelRecording() {
         cancelCalls += 1
-        isRecording = false
     }
 }
 
@@ -270,7 +266,7 @@ struct VoiceDictationControllerTests {
 
     @Test
     func startStopAutoFinalizeAndCancelSerializationWorkWithRecorderSeam() async throws {
-        let (recording, dir) = try makeRecording(name: "lifecycle.m4a")
+        let (autoRec, dir) = try makeRecording(name: "autofinalize.m4a")
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let recorder = StubVoiceDictationRecorder()
@@ -309,6 +305,8 @@ struct VoiceDictationControllerTests {
         }
         for await _ in enteredStart { break }
 
+        // Clear startHook before cancel() so a regression in isStarting fails instead of blocking.
+        recorder.startHook = nil
         controller.cancel()
         let concurrentStart = await controller.startRecording(
             transcribe: { _, _ in .transcribed("overlap", source: .onDevice) },
@@ -321,11 +319,10 @@ struct VoiceDictationControllerTests {
         releaseStartCont.finish()
         let firstStartResult = await firstStartTask.value
         #expect(firstStartResult == false)
+        #expect(recorder.cancelCalls == 2)
         #expect(controller.state == .idle)
 
-        // Normal start + stopAndTranscribe + auto-finalize paths.
-        recorder.startHook = nil
-        recorder.stopResult = recording
+        // stopAndTranscribe when stopResult is nil returns idle with recorder error.
         let started = await controller.startRecording(
             transcribe: { _, _ in .transcribed("Captured", source: .onDevice) },
             onResult: { _ in }
@@ -333,7 +330,6 @@ struct VoiceDictationControllerTests {
         #expect(started)
         #expect(controller.state == .recording)
 
-        // stopAndTranscribe when stopResult is nil returns idle with recorder error.
         recorder.stopResult = nil
         recorder.errorMessage = "Empty recording."
         controller.stopAndTranscribe()
@@ -345,24 +341,49 @@ struct VoiceDictationControllerTests {
         recorder.onAutoFinalize?(stray)
         #expect(FileManager.default.fileExists(atPath: stray.fileURL.path) == false)
 
-        // Normal stop handoff cleans up the recording file.
+        // Auto-finalize while recording transcribes once, deletes file, and returns idle.
+        let (autoStream, autoCont) = AsyncStream<String>.makeStream()
+        let startedForAuto = await controller.startRecording(
+            transcribe: { _, _ in .transcribed("Auto captured", source: .onDevice) },
+            onResult: { result in
+                if case let .success(text) = result {
+                    autoCont.yield(text)
+                }
+                autoCont.finish()
+            }
+        )
+        try #require(startedForAuto)
+        try #require(controller.state == .recording)
+        recorder.onAutoFinalize?(autoRec)
+        var autoCaptured: String?
+        for await text in autoStream {
+            autoCaptured = text
+        }
+        #expect(autoCaptured == "Auto captured")
+        #expect(controller.state == .idle)
+        #expect(FileManager.default.fileExists(atPath: autoRec.fileURL.path) == false)
+
+        // Normal stop handoff cleans up the recording file without polling.
         let (finalRec, _) = try makeRecording(name: "handoff.m4a", in: dir)
         recorder.stopResult = finalRec
-        var captured: String?
+        let (handoffStream, handoffCont) = AsyncStream<String>.makeStream()
         let restart = await controller.startRecording(
             transcribe: { _, _ in .transcribed("Handoff", source: .onDevice) },
             onResult: { result in
                 if case let .success(text) = result {
-                    captured = text
+                    handoffCont.yield(text)
                 }
+                handoffCont.finish()
             }
         )
         #expect(restart)
         controller.stopAndTranscribe()
-        while controller.state == .transcribing {
-            await Task.yield()
+        var captured: String?
+        for await text in handoffStream {
+            captured = text
         }
         #expect(captured == "Handoff")
+        #expect(controller.state == .idle)
         #expect(FileManager.default.fileExists(atPath: finalRec.fileURL.path) == false)
     }
 

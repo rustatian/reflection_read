@@ -572,7 +572,8 @@ struct AppSyncCoordinatorTests {
             vaultKeyStore: keyStore,
             initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
         let profile = ReaderProfile(id: Self.testUserID)
         let sessionStore = AuthSessionStore(
@@ -994,7 +995,8 @@ struct AppSyncCoordinatorTests {
             modelContainer: container, apiClient: staleRecorder, aiClient: staleRecorder,
             mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         let task = Task {
@@ -1119,7 +1121,8 @@ struct AppSyncCoordinatorTests {
             vaultKeyStore: keyStore,
             initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
         var receivedProfile: ReaderProfile?
         coordinator.onProfileSynced = { profile in
@@ -1159,7 +1162,8 @@ struct AppSyncCoordinatorTests {
             vaultKeyStore: nil,
             initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
         var receivedProfile: ReaderProfile?
         coordinator.onProfileSynced = { profile in
@@ -1196,7 +1200,8 @@ struct AppSyncCoordinatorTests {
             vaultKeyStore: nil,
             initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
         coordinator.onUnauthenticated = {
             unauthenticatedCalls += 1
@@ -1244,7 +1249,8 @@ struct AppSyncCoordinatorTests {
             aiClient: recorder,
             mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         let initialBooks = try container.mainContext.fetch(
@@ -1634,7 +1640,8 @@ struct AppSyncCoordinatorTests {
             aiClient: recorder,
             mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         let createdID = try await coordinator.createQuote(
@@ -1760,7 +1767,8 @@ struct AppSyncCoordinatorTests {
             aiClient: recorder,
             mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         let questionID = "01950000-0000-7000-8000-0000000009e0"
@@ -1881,7 +1889,8 @@ struct AppSyncCoordinatorTests {
             aiClient: recorder,
             mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         let threadA1 = "01950000-0000-7000-8000-0000000009d1"
@@ -1958,7 +1967,8 @@ struct AppSyncCoordinatorTests {
             mediaClient: AppStubMediaClient(),
             initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         await #expect(throws: APIError.unavailable("Upstream temporary outage")) {
@@ -2007,7 +2017,8 @@ struct AppSyncCoordinatorTests {
             mediaClient: AppStubMediaClient(),
             initialUserID: Self.testUserID,
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         let inFlight = Task {
@@ -2070,7 +2081,8 @@ struct AppSyncCoordinatorTests {
             aiClient: recorder,
             mediaClient: AppStubMediaClient(),
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         await #expect(
@@ -2615,7 +2627,8 @@ struct AppSyncCoordinatorTests {
             mediaClient: AppStubMediaClient(),
             initialUserID: "user-a",
             coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
-            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir)
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
 
         let task = Task {
@@ -2635,6 +2648,94 @@ struct AppSyncCoordinatorTests {
 
         await #expect(throws: APIError.cancelled) {
             _ = try await task.value
+        }
+
+        // Non-unauthenticated error thrown after session switch converts to .cancelled.
+        let (errEntered, errEnteredCont) = AsyncStream<Void>.makeStream()
+        let (errRelease, errReleaseCont) = AsyncStream<Void>.makeStream()
+        defer {
+            errReleaseCont.yield()
+            errReleaseCont.finish()
+        }
+        let errorRecorder = RecordingSyncAndAiClient(
+            reflectQuestionHandler: { _ throws(APIError) in
+                errEnteredCont.yield()
+                errEnteredCont.finish()
+                for await _ in errRelease { break }
+                throw .consentRequired
+            }
+        )
+        let errorCoordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: errorRecorder,
+            aiClient: errorRecorder,
+            mediaClient: AppStubMediaClient(),
+            initialUserID: "user-a",
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
+        )
+        let errorTask = Task {
+            defer { errEnteredCont.finish() }
+            return try await errorCoordinator.generateReflectQuestion(userBookID: bookID)
+        }
+        var didEnterError = false
+        for await _ in errEntered {
+            didEnterError = true
+            break
+        }
+        try #require(didEnterError)
+
+        errorCoordinator.setActiveUserID("user-b")
+        errReleaseCont.yield()
+        errReleaseCont.finish()
+
+        await #expect(throws: APIError.cancelled) {
+            _ = try await errorTask.value
+        }
+
+        // Post-RPC Task cancellation without switching activeUserID returns .cancelled.
+        let (cancelEntered, cancelEnteredCont) = AsyncStream<Void>.makeStream()
+        let (cancelRelease, cancelReleaseCont) = AsyncStream<Void>.makeStream()
+        defer {
+            cancelReleaseCont.yield()
+            cancelReleaseCont.finish()
+        }
+        let cancelRecorder = RecordingSyncAndAiClient(
+            reflectQuestionHandler: { _ in
+                cancelEnteredCont.yield()
+                cancelEnteredCont.finish()
+                for await _ in cancelRelease { break }
+                return ReflectQuestionResult(question: "Cancelled late?", relatedNoteIDs: ["n-stale-q"])
+            }
+        )
+        let cancelCoordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: cancelRecorder,
+            aiClient: cancelRecorder,
+            mediaClient: AppStubMediaClient(),
+            initialUserID: "user-same",
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
+        )
+        let cancelTask = Task {
+            defer { cancelEnteredCont.finish() }
+            return try await cancelCoordinator.generateReflectQuestion(userBookID: bookID)
+        }
+        var didEnterCancel = false
+        for await _ in cancelEntered {
+            didEnterCancel = true
+            break
+        }
+        try #require(didEnterCancel)
+
+        cancelTask.cancel()
+        cancelReleaseCont.yield()
+        cancelReleaseCont.finish()
+
+        await #expect(throws: APIError.cancelled) {
+            _ = try await cancelTask.value
         }
     }
 }
