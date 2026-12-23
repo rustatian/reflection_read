@@ -2117,4 +2117,170 @@ struct DeltaSyncMergeTests {
         let outbox = try readCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
         #expect(outbox.filter { $0.entityTypeRaw == OutboxEntityType.reflection.rawValue }.isEmpty)
     }
+
+    @Test("Same-page deferred tombstones cover unrevived drop, shared-topic revive, and existing-note revive")
+    func samePageDeferredTombstoneEdgeCases() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let bookID = "01950000-0000-7000-8000-000000001240"
+        let dropNote = "01950000-0000-7000-8000-000000001241"
+        let dropRefID = "01950000-0000-7000-8000-000000001242"
+        let missingA = "01950000-0000-7000-8000-000000001243"
+        let existingB = "01950000-0000-7000-8000-000000001244"
+        let sharedRefID = "01950000-0000-7000-8000-000000001245"
+        let existingReviveNote = "01950000-0000-7000-8000-000000001246"
+        let existingReviveRefID = "01950000-0000-7000-8000-000000001247"
+        let t1 = Self.baseTime.addingTimeInterval(30)
+        let t2 = Self.baseTime.addingTimeInterval(60)
+
+        let seedContext = ModelContext(container)
+        seedContext.insert(LocalBook(id: bookID, title: "Deferred", author: "Author"))
+        seedContext.insert(
+            LocalNote(
+                id: existingB, userBookID: bookID, kind: .text, content: "Note B",
+                transcriptionStatus: .ready, createdAt: Self.baseTime, updatedAt: Self.baseTime,
+                syncSeq: 970, recordVersion: 1
+            )
+        )
+        seedContext.insert(
+            LocalNote(
+                id: existingReviveNote, userBookID: bookID, kind: .text, content: "Keep me",
+                transcriptionStatus: .ready, createdAt: Self.baseTime, updatedAt: Self.baseTime,
+                syncSeq: 971, recordVersion: 1
+            )
+        )
+        seedContext.insert(
+            LocalReflection(
+                id: existingReviveRefID, userBookID: bookID, version: 1, status: .ready,
+                usesStructuredThemes: true,
+                themes: [
+                    ReflectionTheme(
+                        id: "t-existing-revive", title: "Stay", headline: "H",
+                        sourceNoteIDs: [existingReviveNote])
+                ],
+                generatedAt: Self.baseTime, stale: false, updatedAt: Self.baseTime,
+                syncSeq: 972, recordVersion: 1
+            )
+        )
+        try seedContext.save()
+
+        let records: [EncryptedRecordDTO] = [
+            // Case 1 (finding 97): tombstone -> reflection with no revive drops theme and sets stale == true.
+            try Self.encrypt(
+                EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+                recordID: dropNote, version: 2, syncSeq: 980, deletedAt: t1
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .reflection, updatedAt: t1,
+                    payload: .reflection(
+                        ReflectionRecordPayload(
+                            id: dropRefID, userBookID: bookID, version: 2,
+                            statusRaw: ReflectionStatusValue.ready.rawValue,
+                            usesStructuredThemes: true,
+                            themes: [
+                                ReflectionTheme(id: "t-drop", title: "Drop", headline: "H", sourceNoteIDs: [dropNote])
+                            ],
+                            stale: false, generatedAt: t1
+                        )
+                    )
+                ),
+                recordID: dropRefID, version: 1, syncSeq: 981
+            ),
+            // Case 2 (finding 96): tombstone(missingA) -> reflection([missingA, existingB]) ->
+            // tombstone(existingB) -> revive(missingA) keeps topic and marks stale == true.
+            try Self.encrypt(
+                EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+                recordID: missingA, version: 2, syncSeq: 982, deletedAt: t1
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .reflection, updatedAt: t1,
+                    payload: .reflection(
+                        ReflectionRecordPayload(
+                            id: sharedRefID, userBookID: bookID, version: 3,
+                            statusRaw: ReflectionStatusValue.ready.rawValue,
+                            usesStructuredThemes: true,
+                            themes: [
+                                ReflectionTheme(
+                                    id: "t-shared", title: "Shared", headline: "H",
+                                    sourceNoteIDs: [missingA, existingB])
+                            ],
+                            stale: false, generatedAt: t1
+                        )
+                    )
+                ),
+                recordID: sharedRefID, version: 1, syncSeq: 983
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+                recordID: existingB, version: 2, syncSeq: 984, deletedAt: t1
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .note, updatedAt: t2,
+                    payload: .note(
+                        NoteRecordPayload(
+                            id: missingA, userBookID: bookID, kindRaw: NoteKindValue.text.rawValue,
+                            content: "Note A revived", transcriptionStatusRaw: TranscriptionStatusValue.ready.rawValue,
+                            createdAt: t1
+                        )
+                    )
+                ),
+                recordID: missingA, version: 3, syncSeq: 985
+            ),
+            // Case 3 (finding 98): existing note tombstone -> higher-version revive keeps topic and stale == false.
+            try Self.encrypt(
+                EncryptedRecordEnvelope.tombstone(entityType: .note, deletedAt: t1),
+                recordID: existingReviveNote, version: 2, syncSeq: 986, deletedAt: t1
+            ),
+            try Self.encrypt(
+                EncryptedRecordEnvelope(
+                    entityType: .note, updatedAt: t2,
+                    payload: .note(
+                        NoteRecordPayload(
+                            id: existingReviveNote, userBookID: bookID, kindRaw: NoteKindValue.text.rawValue,
+                            content: "Keep me revived", transcriptionStatusRaw: TranscriptionStatusValue.ready.rawValue,
+                            createdAt: Self.baseTime
+                        )
+                    )
+                ),
+                recordID: existingReviveNote, version: 3, syncSeq: 987
+            ),
+        ]
+
+        let apiClient = FakeAPIClient(
+            pullRecordsHandler: { cursor, _ in
+                guard cursor < 987 else {
+                    return PullRecordsPageDTO(nextCursor: cursor, hasMore: false, serverTime: t2)
+                }
+                return PullRecordsPageDTO(nextCursor: 987, hasMore: false, serverTime: t2, records: records)
+            }
+        )
+        let engine = await SyncEngine.create(
+            modelContainer: container,
+            apiClient: apiClient,
+            mediaClient: FakeMediaTransferClient(),
+            vaultCredentialsProvider: { Self.credentials },
+            now: { t2 }
+        )
+
+        _ = try await engine.syncNow(ignoreBackoff: true)
+
+        let readCtx = ModelContext(container)
+        let reflections = try readCtx.fetch(FetchDescriptor<LocalReflection>())
+        let dropRef = try #require(reflections.first(where: { $0.id == dropRefID }))
+        #expect(dropRef.themes.isEmpty)
+        #expect(dropRef.stale == true)
+
+        let sharedRef = try #require(reflections.first(where: { $0.id == sharedRefID }))
+        #expect(sharedRef.themes.map(\.id) == ["t-shared"])
+        #expect(sharedRef.stale == true)
+
+        let existingReviveRef = try #require(reflections.first(where: { $0.id == existingReviveRefID }))
+        #expect(existingReviveRef.themes.map(\.id) == ["t-existing-revive"])
+        #expect(existingReviveRef.stale == false)
+
+        let outbox = try readCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
+        #expect(outbox.filter { $0.entityTypeRaw == OutboxEntityType.reflection.rawValue }.isEmpty)
+    }
 }

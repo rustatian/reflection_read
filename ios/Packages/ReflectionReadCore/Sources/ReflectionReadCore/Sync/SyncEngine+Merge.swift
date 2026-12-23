@@ -33,7 +33,7 @@ extension SyncEngine {
 
             let pendingKeys = try activePendingEntityKeys(excludingEntryIDs: [])
             var touchedNoteBookIDs: Set<String> = []
-            var missingTombstonedNoteIDs: Set<String> = []
+            var deferredTombstonedNoteIDs: Set<String> = []
 
             for (record, envelope) in decryptedRecords {
                 if let touchedBookID = try applyDecryptedEnvelope(
@@ -41,15 +41,15 @@ extension SyncEngine {
                     record: record,
                     userID: credentials.userID,
                     pendingEntityKeys: pendingKeys,
-                    ignoredTombstonedNoteIDs: missingTombstonedNoteIDs,
-                    onMissingNoteTombstone: { missingTombstonedNoteIDs.insert($0) }
+                    ignoredTombstonedNoteIDs: deferredTombstonedNoteIDs,
+                    onDeferredNoteTombstone: { deferredTombstonedNoteIDs.insert($0) }
                 ) {
                     touchedNoteBookIDs.insert(touchedBookID)
                 }
             }
 
-            if !missingTombstonedNoteIDs.isEmpty {
-                let candidateIDs = Array(missingTombstonedNoteIDs)
+            if !deferredTombstonedNoteIDs.isEmpty {
+                let candidateIDs = Array(deferredTombstonedNoteIDs)
                 var descriptor = FetchDescriptor<LocalNote>(
                     predicate: #Predicate { candidateIDs.contains($0.id) && $0.deletedAt != nil }
                 )
@@ -104,7 +104,7 @@ extension SyncEngine {
         userID: String,
         pendingEntityKeys: Set<String>,
         ignoredTombstonedNoteIDs: Set<String> = [],
-        onMissingNoteTombstone: ((String) -> Void)? = nil
+        onDeferredNoteTombstone: ((String) -> Void)? = nil
     ) throws(APIError) -> String? {
         guard let entityType = envelope.entityType else {
             Self.logger.notice("Skipping unknown encrypted entity type: \(envelope.entityTypeRaw, privacy: .public)")
@@ -131,7 +131,7 @@ extension SyncEngine {
                 isTombstone: isTombstone,
                 deletedAt: effectiveDeletedAt,
                 pendingEntityKeys: pendingEntityKeys,
-                onMissingNoteTombstone: onMissingNoteTombstone
+                onDeferredNoteTombstone: onDeferredNoteTombstone
             )
 
         case .quote:
@@ -459,7 +459,7 @@ extension SyncEngine {
         isTombstone: Bool,
         deletedAt: Date?,
         pendingEntityKeys: Set<String>,
-        onMissingNoteTombstone: ((String) -> Void)? = nil
+        onDeferredNoteTombstone: ((String) -> Void)? = nil
     ) throws(APIError) -> String? {
         let existing = try fetchNote(id: record.recordID)
         var tombstonedBookID: String?
@@ -478,12 +478,16 @@ extension SyncEngine {
                 entityKey: entityKey(.note, id: record.recordID),
                 localPath: &note.localAudioPath
             )
-            try pruneReflectionThemesAfterNoteDeletions(
-                bookID: note.userBookID,
-                deletedNoteIDs: [note.id],
-                timestamp: envelope.updatedAt,
-                enqueueSync: false
-            )
+            if let onDeferredNoteTombstone {
+                onDeferredNoteTombstone(note.id)
+            } else {
+                try pruneReflectionThemesAfterNoteDeletions(
+                    bookID: note.userBookID,
+                    deletedNoteIDs: [note.id],
+                    timestamp: envelope.updatedAt,
+                    enqueueSync: false
+                )
+            }
         }
         if isTombstone, existing == nil {
             let effectiveDeletedAt = deletedAt ?? envelope.updatedAt
@@ -499,8 +503,8 @@ extension SyncEngine {
                 recordVersion: Int64(record.version)
             )
             modelContext.insert(placeholder)
-            if let onMissingNoteTombstone {
-                onMissingNoteTombstone(record.recordID)
+            if let onDeferredNoteTombstone {
+                onDeferredNoteTombstone(record.recordID)
             } else {
                 try pruneReflectionThemesAfterNoteDeletions(
                     bookID: nil,
