@@ -31,8 +31,19 @@ final class ActionEditorSession {
 
     var text: String
     private(set) var isSaving = false
+    private(set) var isStartingDictation = false
     private(set) var inlineError: BookDetailInlineErrorState?
-    var pendingDiscardAction: PendingDiscardAction?
+    private(set) var discardDialogTitle: LocalizedStringResource = "Discard your action?"
+    var pendingDiscardAction: PendingDiscardAction? {
+        didSet {
+            if let pendingDiscardAction {
+                discardDialogTitle =
+                    pendingDiscardAction == .cancelDictation
+                    ? "Cancel recording?"
+                    : "Discard your action?"
+            }
+        }
+    }
 
     @ObservationIgnored private var latestHasAIConsent = false
     @ObservationIgnored private var latestIsReadOnly = false
@@ -86,7 +97,7 @@ final class ActionEditorSession {
     }
 
     func canSave(isReadOnly: Bool) -> Bool {
-        guard !isReadOnly, !isSaving, dictation.state == .idle else {
+        guard !isReadOnly, !isSaving, !isStartingDictation, dictation.state == .idle else {
             return false
         }
         if case .success = ActionFormValidator.validate(text: text) {
@@ -108,7 +119,7 @@ final class ActionEditorSession {
     func startVoiceDictation(preferOnDevice: Bool) async {
         let hasAIConsent = latestHasAIConsent
         let isReadOnly = latestIsReadOnly
-        guard !isReadOnly, !isSaving else { return }
+        guard !isReadOnly, !isSaving, !isStartingDictation, dictation.state == .idle else { return }
         if !preferOnDevice && !hasAIConsent {
             inlineError = BookDetailInlineErrorState(
                 message: AppErrorMapper.message(for: APIError.consentRequired, context: .transcribeVoice),
@@ -131,6 +142,8 @@ final class ActionEditorSession {
         let targetTitle = bookTitle
         let targetAuthor = bookAuthor
 
+        isStartingDictation = true
+        defer { isStartingDictation = false }
         let started = await dictation.startRecording(
             transcribe: { [weak self] audioURL, durationSeconds in
                 // Do not hold a strong self across the await so deallocation blocks cloud fallback.
@@ -266,7 +279,9 @@ final class ActionEditorSession {
     }
 
     func save(isReadOnly: Bool) async -> Bool {
-        guard !isReadOnly, !latestIsReadOnly, !isSaving else { return false }
+        guard !isReadOnly, !latestIsReadOnly, !isSaving, !isStartingDictation, dictation.state == .idle else {
+            return false
+        }
         inlineError = nil
 
         let validatedText: String

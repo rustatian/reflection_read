@@ -1831,6 +1831,14 @@ struct OutboxSyncTests {
         #expect(updated.first(where: { $0.id == markEdited.id })?.confirmationStateRaw == "confirmed")
         #expect(updated.first(where: { $0.id == explicitConfirm.id })?.confirmationStateRaw == "confirmed")
 
+        try await engine.updateActionLocally(UpdateActionMutation(id: markDone.id, isCompleted: false))
+        let reopenCtx = ModelContext(container)
+        let reopened = try #require(
+            try reopenCtx.fetch(FetchDescriptor<LocalReflectionAction>()).first(where: { $0.id == markDone.id })
+        )
+        #expect(reopened.isCompleted == false)
+        #expect(reopened.confirmationStateRaw == "confirmed")
+
         let actionOutboxIDs = Set(
             try checkCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
                 .filter { $0.entityTypeRaw == OutboxEntityType.action.rawValue }

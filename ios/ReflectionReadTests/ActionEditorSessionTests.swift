@@ -387,7 +387,6 @@ struct ActionEditorSessionTests {
         await startDictation(emptyRecFixture.session, preferOnDevice: true)
         try #require(emptyRecFixture.dictation.state == .recording)
         #expect(emptyRecFixture.session.hasUnsavedWork == true)
-        #expect(emptyRecFixture.session.canSave(isReadOnly: false) == false)
         #expect(emptyRecFixture.session.requestAction(.close) == false)
         #expect(emptyRecFixture.session.pendingDiscardAction == .close)
         emptyRecFixture.session.cancelPendingDiscard()
@@ -456,9 +455,12 @@ struct ActionEditorSessionTests {
         #expect(discardFixture.session.canSave(isReadOnly: false) == false)
         #expect(discardFixture.session.requestAction(.cancelDictation) == false)
         #expect(discardFixture.session.pendingDiscardAction == .cancelDictation)
+        #expect(String(localized: discardFixture.session.discardDialogTitle) == "Cancel recording?")
         discardFixture.speech.release()
         try await waitUntilDictationIdle(discardFixture.dictation)
         #expect(discardFixture.session.confirmPendingDiscard(.cancelDictation) == false)
+        #expect(discardFixture.session.pendingDiscardAction == nil)
+        #expect(String(localized: discardFixture.session.discardDialogTitle) == "Cancel recording?")
         #expect(discardFixture.session.text == "Draft action")
         #expect(discardFixture.dictation.state == .idle)
         #expect(FileManager.default.fileExists(atPath: discardFixture.fileURL.path) == false)
@@ -588,5 +590,55 @@ struct ActionEditorSessionTests {
         try await waitUntilDictationIdle(dictation)
         #expect(await aiClient.transcribeCalls == 0)
         #expect(roSession.inlineError?.message.localizedStandardContains("read-only") == true)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func dictationStartupGuardsSaveAndDuplicateStart() async throws {
+        let tempDir = try makeTempDirectory("action-start-guard")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (defaults, suiteName) = try makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let aiClient = ActionEditorStubAiClient()
+        let recorder = StubVoiceDictationRecorder()
+        let (enteredStream, enteredContinuation) = AsyncStream<Void>.makeStream()
+        let (releaseStream, releaseContinuation) = AsyncStream<Void>.makeStream()
+        defer { releaseContinuation.finish() }
+        recorder.startHook = {
+            enteredContinuation.yield()
+            enteredContinuation.finish()
+            for await _ in releaseStream { break }
+        }
+        let dictation = VoiceDictationController(recorder: recorder)
+        let coordinator = makeCoordinator(
+            container: container,
+            aiClient: aiClient,
+            tempDir: tempDir,
+            defaults: defaults
+        )
+        let session = makeSession(dir: tempDir, syncCoordinator: coordinator, dictation: dictation)
+        session.text = "Valid action draft"
+
+        let startTask = Task {
+            await startDictation(session, preferOnDevice: true)
+        }
+        for await _ in enteredStream { break }
+
+        #expect(session.isStartingDictation == true)
+        #expect(session.canSave(isReadOnly: false) == false)
+        #expect(await session.save(isReadOnly: false) == false)
+        await startDictation(session, preferOnDevice: true)
+        #expect(recorder.startCalls == 1)
+
+        releaseContinuation.yield()
+        releaseContinuation.finish()
+        await startTask.value
+
+        #expect(session.isStartingDictation == false)
+        try #require(dictation.state == .recording)
+        #expect(await session.save(isReadOnly: false) == false)
+        #expect(try ModelContext(container).fetchCount(FetchDescriptor<LocalReflectionAction>()) == 0)
+        dictation.cancel()
     }
 }

@@ -42,27 +42,33 @@ struct LegacyActionReviewRowView: View {
             Label("Confirm", systemImage: "checkmark")
                 .font(.system(.footnote, design: .default, weight: .semibold))
                 .foregroundStyle(palette.accentText)
-                .frame(minHeight: 44)
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Confirm action: \(text)")
+        .accessibilityInputLabels(["Confirm"])
 
         Button(action: onEdit) {
             Label("Edit", systemImage: "pencil")
                 .font(.system(.footnote, design: .default, weight: .semibold))
                 .foregroundStyle(palette.textSecondary)
-                .frame(minHeight: 44)
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Edit action: \(text)")
+        .accessibilityInputLabels(["Edit"])
 
         Button(role: .destructive, action: onRemove) {
             Label("Remove", systemImage: "trash")
                 .font(.system(.footnote, design: .default, weight: .semibold))
                 .foregroundStyle(palette.destructive)
-                .frame(minHeight: 44)
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Remove action: \(text)")
+        .accessibilityInputLabels(["Remove"])
     }
 }

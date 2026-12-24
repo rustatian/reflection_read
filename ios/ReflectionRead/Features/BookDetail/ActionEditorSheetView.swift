@@ -152,9 +152,7 @@ struct ActionEditorSheetView: View {
             session.handleDisappear()
         }
         .confirmationDialog(
-            session.pendingDiscardAction == .cancelDictation
-                ? "Cancel recording?"
-                : "Discard your action?",
+            session.discardDialogTitle,
             item: $session.pendingDiscardAction,
             titleVisibility: .visible
         ) { action in
