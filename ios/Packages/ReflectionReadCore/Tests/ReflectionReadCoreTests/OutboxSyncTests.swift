@@ -328,10 +328,11 @@ struct OutboxSyncTests {
         let bookID = "01950000-0000-7000-8000-000000000401"
         try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Atomic Habits", author: "James Clear"))
 
+        let legacyID = "01950000-0000-7000-8000-000000000402"
         let seedCtx = ModelContext(container)
         seedCtx.insert(
             LocalReflectionAction(
-                id: "01950000-0000-7000-8000-000000000402",
+                id: legacyID,
                 userBookID: bookID,
                 text: "Legacy unconfirmed suggestion",
                 isCompleted: false,
@@ -383,6 +384,7 @@ struct OutboxSyncTests {
             FetchDescriptor<LocalReflectionAction>(sortBy: [SortDescriptor(\.sortOrder)])
         )
         #expect(allActions.allSatisfy { $0.deletedAt == nil })
+        #expect(allActions.map(\.id) == [legacyID, customID])
         #expect(allActions.map(\.text) == ["Legacy unconfirmed suggestion", "Custom user action"])
         #expect(allActions.map(\.confirmationState) == [.needsReview, .confirmed])
 

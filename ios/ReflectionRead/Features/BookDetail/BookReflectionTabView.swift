@@ -544,38 +544,29 @@ struct BookReflectionTabView: View {
                     .withRetry { await updateAction(action, mutation: mutation) }
             }
         } else {
-            let previousText = action.text
             let previousCompleted = action.isCompleted
             let previousCompletedAt = action.completedAt
-            let previousIsUserEdited = action.isUserEdited
             let previousUpdatedAt = action.updatedAt
             let previousConfirmationRaw = action.confirmationStateRaw
-            let previousSortOrder = action.sortOrder
-            if let text = mutation.text { action.text = text }
             if let isCompleted = mutation.isCompleted { action.isCompleted = isCompleted }
             switch mutation.completedAt {
             case .unchanged: break
             case let .set(date): action.completedAt = date
             case .clear: action.completedAt = nil
             }
-            if let isUserEdited = mutation.isUserEdited { action.isUserEdited = isUserEdited }
             if let confirmationState = mutation.confirmationState {
                 action.confirmationState = confirmationState
-            } else if mutation.text != nil || mutation.isCompleted == true || mutation.isUserEdited == true {
+            } else if mutation.isCompleted == true {
                 action.confirmationState = .confirmed
             }
-            if let sortOrder = mutation.sortOrder { action.sortOrder = sortOrder }
             action.updatedAt = .now
             do {
                 try modelContext.save()
             } catch {
-                action.text = previousText
                 action.isCompleted = previousCompleted
                 action.completedAt = previousCompletedAt
-                action.isUserEdited = previousIsUserEdited
                 action.updatedAt = previousUpdatedAt
                 action.confirmationStateRaw = previousConfirmationRaw
-                action.sortOrder = previousSortOrder
                 activeError = AppErrorMapper.map(error, context: .saveAction)
             }
         }

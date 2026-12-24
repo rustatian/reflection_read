@@ -105,11 +105,6 @@ final class ActionEditorSession {
         dictation.clearError()
     }
 
-    func startVoiceDictation(preferOnDevice: Bool, hasAIConsent: Bool, isReadOnly: Bool) async {
-        updateAccessState(hasAIConsent: hasAIConsent, isReadOnly: isReadOnly)
-        await startVoiceDictation(preferOnDevice: preferOnDevice)
-    }
-
     func startVoiceDictation(preferOnDevice: Bool) async {
         let hasAIConsent = latestHasAIConsent
         let isReadOnly = latestIsReadOnly
