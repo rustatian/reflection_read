@@ -8,7 +8,7 @@ struct ReflectWithMeReadyContentView: View {
     let question: String
     let isReadOnly: Bool
     let onOpenSettings: () -> Void
-    let onFollowUp: (ReflectWithMeSession.FollowUpAction) -> Void
+    let onFollowUp: (BookDetailFollowUpAction) -> Void
     let onCancelDictation: () -> Void
     let onStartDictation: () -> Void
     let onStartTyping: () -> Void
@@ -26,7 +26,7 @@ struct ReflectWithMeReadyContentView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             if let error = session.inlineError {
-                ReflectWithMeErrorBannerView(
+                BookDetailErrorBannerView(
                     error: error,
                     onDismiss: { session.clearError() },
                     onOpenSettings: onOpenSettings,

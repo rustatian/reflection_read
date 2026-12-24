@@ -1,10 +1,10 @@
 import SwiftUI
 
-struct ReflectWithMeErrorBannerView: View {
-    let error: ReflectWithMeSession.InlineErrorState
+struct BookDetailErrorBannerView: View {
+    let error: BookDetailInlineErrorState
     let onDismiss: () -> Void
     let onOpenSettings: () -> Void
-    let onFollowUp: (ReflectWithMeSession.FollowUpAction) -> Void
+    let onFollowUp: (BookDetailFollowUpAction) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -20,7 +20,7 @@ struct ReflectWithMeErrorBannerView: View {
             }
 
             if let followUp = error.followUp {
-                Button(followUp == .requestAIConsent ? "Enable Cloud AI" : "Upgrade to Pro") {
+                Button(followUp.title) {
                     onFollowUp(followUp)
                 }
                 .buttonStyle(SecondaryButtonStyle())

@@ -736,9 +736,9 @@ struct AppSyncCoordinatorTests {
                 == ReflectionThemeDiff.noteFingerprint(for: "Batch email checks twice daily.")
         )
 
+        #expect(capturedInput.skipSuggestedActions == true)
         let savedActions = try readContext.fetch(FetchDescriptor<LocalReflectionAction>())
-        #expect(savedActions.map(\.text) == ["Block 90 minutes each morning"])
-        #expect(savedActions.first?.confirmationStateRaw == ActionConfirmationState.needsReview.rawValue)
+        #expect(savedActions.isEmpty)
     }
 
     @Test
@@ -2741,6 +2741,263 @@ struct AppSyncCoordinatorTests {
             _ = try await cancelTask.value
         }
     }
+
+    @Test(.timeLimit(.minutes(1)))
+    func suggestActionOptionsBuildsBoundedPayloadAndHandlesGuardsAndCancellation() async throws {
+        let container = try ModelContainerFactory.makeInMemoryContainer()
+        let notesOnlyBookID = "01950000-0000-7000-8000-000000000981"
+        let answersOnlyBookID = "01950000-0000-7000-8000-000000000982"
+        let emptyBookID = "01950000-0000-7000-8000-000000000983"
+        let blankTitleBookID = "01950000-0000-7000-8000-000000000984"
+        let missingBookID = "01950000-0000-7000-8000-000000000985"
+        let baseDate = Date(timeIntervalSince1970: 1_800_500_000)
+
+        let seedCtx = ModelContext(container)
+        seedCtx.insert(LocalReaderProfile(id: "user-ao", displayName: "Ada", roleHeadline: "Lead", bio: "Reads"))
+        seedCtx.insert(LocalBook(id: notesOnlyBookID, title: "Notes Book", author: "Author"))
+        seedCtx.insert(
+            LocalNote(
+                id: "ao-n1", userBookID: notesOnlyBookID, kind: .text, content: "Write ideas first.",
+                transcriptionStatus: .ready, createdAt: baseDate, updatedAt: baseDate
+            )
+        )
+        // Seed 510 legacy review actions and 2 confirmed actions to verify confirmed-first ordering and 500 cap.
+        for index in 0..<510 {
+            seedCtx.insert(
+                LocalReflectionAction(
+                    id: "ao-rev-\(index)",
+                    userBookID: notesOnlyBookID,
+                    text: "Legacy \(index)",
+                    isCompleted: false,
+                    isUserEdited: false,
+                    confirmationState: .needsReview,
+                    sortOrder: index,
+                    updatedAt: baseDate
+                )
+            )
+        }
+        seedCtx.insert(
+            LocalReflectionAction(
+                id: "ao-conf-1",
+                userBookID: notesOnlyBookID,
+                text: "Confirmed First",
+                isCompleted: false,
+                isUserEdited: true,
+                confirmationState: .confirmed,
+                sortOrder: 900,
+                updatedAt: baseDate
+            )
+        )
+        seedCtx.insert(
+            LocalReflectionAction(
+                id: "ao-conf-2",
+                userBookID: notesOnlyBookID,
+                text: "Confirmed Second",
+                isCompleted: false,
+                isUserEdited: true,
+                confirmationState: .confirmed,
+                sortOrder: 901,
+                updatedAt: baseDate
+            )
+        )
+
+        seedCtx.insert(LocalBook(id: answersOnlyBookID, title: "Answers Book", author: "Author"))
+        seedCtx.insert(
+            LocalReflectAnswer(
+                id: "ao-a1",
+                userBookID: answersOnlyBookID,
+                question: "When did you hesitate?",
+                answer: "In the weekly review.",
+                answeredAt: baseDate
+            )
+        )
+        seedCtx.insert(LocalBook(id: emptyBookID, title: "Empty Book", author: "Author"))
+        seedCtx.insert(LocalBook(id: blankTitleBookID, title: "   ", author: "Author"))
+        seedCtx.insert(
+            LocalNote(
+                id: "ao-bt-n1", userBookID: blankTitleBookID, kind: .text, content: "Thought",
+                transcriptionStatus: .ready
+            )
+        )
+        try seedCtx.save()
+
+        let tempDir = FileManager.default.temporaryDirectory.appending(
+            path: "sync-coord-ao-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let suiteName = "sync-coord-ao-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let recorder = RecordingSyncAndAiClient()
+        let coordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: recorder,
+            aiClient: recorder,
+            mediaClient: AppStubMediaClient(),
+            initialUserID: "user-ao",
+            syncPreferences: defaults,
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
+        )
+
+        // Notes-only input orders confirmed actions before legacy items and caps at 500.
+        let notesResult = try await coordinator.suggestActionOptions(userBookID: notesOnlyBookID)
+        #expect(notesResult.options == ["Try one small step"])
+        let notesInput = try #require(await recorder.lastActionOptionsInput)
+        #expect(notesInput.profile.displayName == "Ada")
+        #expect(notesInput.existingActions.count == ActionOptionValidator.maxExistingActionsForDedup)
+        #expect(notesInput.existingActions.prefix(2) == ["Confirmed First", "Confirmed Second"])
+
+        // Answers-only input succeeds without notes.
+        _ = try await coordinator.suggestActionOptions(userBookID: answersOnlyBookID)
+        let answersInput = try #require(await recorder.lastActionOptionsInput)
+        #expect(answersInput.notes.isEmpty)
+        #expect(answersInput.reflectAnswers.map(\.id) == ["ao-a1"])
+
+        // Guard checks.
+        let missingError = await #expect(throws: APIError.self) {
+            _ = try await coordinator.suggestActionOptions(userBookID: missingBookID)
+        }
+        #expect(missingError == .notFound("Book not found locally."))
+
+        let blankTitleError = await #expect(throws: APIError.self) {
+            _ = try await coordinator.suggestActionOptions(userBookID: blankTitleBookID)
+        }
+        #expect(blankTitleError == .failedPrecondition("Add a book title before asking for action ideas."))
+
+        let emptyError = await #expect(throws: APIError.self) {
+            _ = try await coordinator.suggestActionOptions(userBookID: emptyBookID)
+        }
+        #expect(
+            emptyError == .failedPrecondition("Add at least one note or saved answer before asking for action ideas.")
+        )
+
+        // Confirming a legacy action updates confirmationState and enqueues outbox entry.
+        try await coordinator.updateAction(
+            UpdateActionMutation(id: "ao-rev-0", confirmationState: .confirmed)
+        )
+        let checkCtx = ModelContext(container)
+        let confirmedAction = try #require(
+            try checkCtx.fetch(
+                FetchDescriptor<LocalReflectionAction>(predicate: #Predicate { $0.id == "ao-rev-0" })
+            ).first
+        )
+        #expect(confirmedAction.confirmationState == .confirmed)
+        let outboxEntries = try checkCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
+        #expect(
+            outboxEntries.contains {
+                $0.entityTypeRaw == OutboxEntityType.action.rawValue && $0.entityID == "ao-rev-0"
+            }
+        )
+
+        // Pre-cancelled task skips RPC.
+        let preCancelRecorder = RecordingSyncAndAiClient()
+        let preCancelCoordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: preCancelRecorder,
+            aiClient: preCancelRecorder,
+            mediaClient: AppStubMediaClient(),
+            initialUserID: "user-ao",
+            syncPreferences: defaults,
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
+        )
+        let preCancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await preCancelCoordinator.suggestActionOptions(userBookID: notesOnlyBookID)
+        }
+        await #expect(throws: APIError.cancelled) {
+            _ = try await preCancelled.value
+        }
+        #expect(await preCancelRecorder.calls.contains("SuggestActionOptions") == false)
+
+        // Stale-session success, stale-session error, and post-RPC cancellation all return .cancelled.
+        let switchGate = TestAsyncGate()
+        let switchRecorder = RecordingSyncAndAiClient(
+            actionOptionsHandler: { _ in
+                await switchGate.signalStartedAndWaitToResume()
+                return ActionOptionsResult(options: ["Late option"])
+            }
+        )
+        let switchCoordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: switchRecorder,
+            aiClient: switchRecorder,
+            mediaClient: AppStubMediaClient(),
+            initialUserID: "user-a",
+            syncPreferences: defaults,
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
+        )
+        let switchTask = Task {
+            try await switchCoordinator.suggestActionOptions(userBookID: notesOnlyBookID)
+        }
+        await switchGate.waitUntilStarted()
+        switchCoordinator.setActiveUserID("user-b")
+        await switchGate.resume()
+        await #expect(throws: APIError.cancelled) {
+            _ = try await switchTask.value
+        }
+
+        let errGate = TestAsyncGate()
+        let errRecorder = RecordingSyncAndAiClient(
+            actionOptionsHandler: { _ throws(APIError) in
+                await errGate.signalStartedAndWaitToResume()
+                throw .consentRequired
+            }
+        )
+        let errCoordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: errRecorder,
+            aiClient: errRecorder,
+            mediaClient: AppStubMediaClient(),
+            initialUserID: "user-a",
+            syncPreferences: defaults,
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
+        )
+        let errTask = Task {
+            try await errCoordinator.suggestActionOptions(userBookID: notesOnlyBookID)
+        }
+        await errGate.waitUntilStarted()
+        errCoordinator.setActiveUserID("user-b")
+        await errGate.resume()
+        await #expect(throws: APIError.cancelled) {
+            _ = try await errTask.value
+        }
+
+        let cancelGate = TestAsyncGate()
+        let cancelRecorder = RecordingSyncAndAiClient(
+            actionOptionsHandler: { _ in
+                await cancelGate.signalStartedAndWaitToResume()
+                return ActionOptionsResult(options: ["Cancelled option"])
+            }
+        )
+        let cancelCoordinator = AppSyncCoordinator(
+            modelContainer: container,
+            apiClient: cancelRecorder,
+            aiClient: cancelRecorder,
+            mediaClient: AppStubMediaClient(),
+            initialUserID: "user-same",
+            syncPreferences: defaults,
+            coverFileStore: BookCoverFileStore(baseDirectory: tempDir),
+            voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
+            dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
+        )
+        let cancelTask = Task {
+            try await cancelCoordinator.suggestActionOptions(userBookID: notesOnlyBookID)
+        }
+        await cancelGate.waitUntilStarted()
+        cancelTask.cancel()
+        await cancelGate.resume()
+        await #expect(throws: APIError.cancelled) {
+            _ = try await cancelTask.value
+        }
+    }
 }
 
 private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
@@ -2750,6 +3007,7 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
     private(set) var lastSummarizeInput: SummarizeNoteInput?
     private(set) var lastAskNotesInput: AskBookNotesInput?
     private(set) var lastReflectQuestionInput: GenerateReflectQuestionInput?
+    private(set) var lastActionOptionsInput: SuggestActionOptionsInput?
     private let pullGate: TestAsyncGate?
     private let pulledProfile: ReaderProfile?
     private let blobDownloadURLHandler: (@Sendable (String) async throws(APIError) -> SignedBlobDownloadURL)?
@@ -2759,6 +3017,8 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
     private let askNotesHandler: (@Sendable (AskBookNotesInput) async throws(APIError) -> AskBookNotesResult)?
     private let reflectQuestionHandler:
         (@Sendable (GenerateReflectQuestionInput) async throws(APIError) -> ReflectQuestionResult)?
+    private let actionOptionsHandler:
+        (@Sendable (SuggestActionOptionsInput) async throws(APIError) -> ActionOptionsResult)?
 
     init(
         pullGate: TestAsyncGate? = nil,
@@ -2769,6 +3029,8 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
         askNotesHandler: (@Sendable (AskBookNotesInput) async throws(APIError) -> AskBookNotesResult)? = nil,
         reflectQuestionHandler:
             (@Sendable (GenerateReflectQuestionInput) async throws(APIError) -> ReflectQuestionResult)? = nil,
+        actionOptionsHandler:
+            (@Sendable (SuggestActionOptionsInput) async throws(APIError) -> ActionOptionsResult)? = nil,
         blobDownloadURLHandler: (@Sendable (String) async throws(APIError) -> SignedBlobDownloadURL)? = nil
     ) {
         self.pullGate = pullGate
@@ -2777,6 +3039,7 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
         self.reflectionHandler = reflectionHandler
         self.askNotesHandler = askNotesHandler
         self.reflectQuestionHandler = reflectQuestionHandler
+        self.actionOptionsHandler = actionOptionsHandler
         self.blobDownloadURLHandler = blobDownloadURLHandler
     }
 
@@ -2912,5 +3175,14 @@ private actor RecordingSyncAndAiClient: APIClientProtocol, AiAPIClientProtocol {
             relatedNoteIDs: input.notes.first.map { [$0.id] } ?? [],
             insufficientNotes: false
         )
+    }
+
+    func suggestActionOptions(_ input: SuggestActionOptionsInput) async throws(APIError) -> ActionOptionsResult {
+        calls.append("SuggestActionOptions")
+        lastActionOptionsInput = input
+        if let actionOptionsHandler {
+            return try await actionOptionsHandler(input)
+        }
+        return ActionOptionsResult(options: ["Try one small step"], insufficientNotes: false)
     }
 }

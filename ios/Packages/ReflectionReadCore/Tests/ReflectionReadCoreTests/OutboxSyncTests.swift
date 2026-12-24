@@ -314,7 +314,7 @@ struct OutboxSyncTests {
         #expect(deletedIDs == [bookID, noteID, quoteID, askThreadID, askQuestionID, askAnswerID])
     }
 
-    @Test("saveGeneratedReflectionLocally preserves completed and user-edited actions while replacing stale AI actions")
+    @Test("saveGeneratedReflectionLocally preserves confirmed and legacy actions without auto-inserting suggestions")
     func saveGeneratedReflectionPreservesUserActions() async throws {
         let container = try ModelContainerFactory.makeInMemoryContainer()
         let engine = await SyncEngine.create(
@@ -328,40 +328,49 @@ struct OutboxSyncTests {
         let bookID = "01950000-0000-7000-8000-000000000401"
         try await engine.addBookLocally(AddBookMutation(id: bookID, title: "Atomic Habits", author: "James Clear"))
 
+        let legacyID = "01950000-0000-7000-8000-000000000402"
+        let seedCtx = ModelContext(container)
+        seedCtx.insert(
+            LocalReflectionAction(
+                id: legacyID,
+                userBookID: bookID,
+                text: "Legacy unconfirmed suggestion",
+                isCompleted: false,
+                isUserEdited: false,
+                confirmationState: .needsReview,
+                sortOrder: 0,
+                updatedAt: Self.fixedNow
+            )
+        )
+        try seedCtx.save()
+
+        let customID = "01950000-0000-7000-8000-000000000409"
+        try await engine.createBookActionLocally(
+            CreateBookActionMutation(id: customID, userBookID: bookID, text: "Custom user action", sortOrder: 1)
+        )
+
+        let clearOutboxCtx = ModelContext(container)
+        for entry in try clearOutboxCtx.fetch(FetchDescriptor<LocalOutboxEntry>()) {
+            clearOutboxCtx.delete(entry)
+        }
+        try clearOutboxCtx.save()
+
         let firstResult = StatelessReflectionResult(
             whatStayed: "First summary",
             whereStuck: "Distractions",
             ahaMoments: "Systems",
             personalConnections: "Morning routine",
-            suggestedActions: ["Keep reading", "Drop old AI item"],
+            suggestedActions: ["Ignored AI suggestion"],
             summaryShort: "Short v1"
         )
         _ = try await engine.saveGeneratedReflectionLocally(userBookID: bookID, result: firstResult)
-
-        let context = ModelContext(container)
-        let initialActions = try context.fetch(
-            FetchDescriptor<LocalReflectionAction>(predicate: #Predicate { $0.deletedAt == nil }))
-        let completedAction = try #require(initialActions.first(where: { $0.text == "Keep reading" }))
-        try await engine.updateActionLocally(UpdateActionMutation(id: completedAction.id, isCompleted: true))
-        try await engine.updateActionLocally(UpdateActionMutation(id: completedAction.id, isCompleted: false))
-        let reopenedCtx = ModelContext(container)
-        let reopenedAction = try #require(
-            try reopenedCtx.fetch(FetchDescriptor<LocalReflectionAction>())
-                .first(where: { $0.id == completedAction.id })
-        )
-        #expect(reopenedAction.confirmationState == .confirmed)
-
-        let customID = "01950000-0000-7000-8000-000000000409"
-        try await engine.createBookActionLocally(
-            CreateBookActionMutation(id: customID, userBookID: bookID, text: "Custom user action", sortOrder: 2)
-        )
 
         let secondResult = StatelessReflectionResult(
             whatStayed: "Second summary",
             whereStuck: "Time",
             ahaMoments: "Compounding",
             personalConnections: "Weekly review",
-            suggestedActions: ["keep reading", "Fresh AI action"],
+            suggestedActions: ["Another ignored AI suggestion"],
             summaryShort: "Short v2"
         )
         _ = try await engine.saveGeneratedReflectionLocally(userBookID: bookID, result: secondResult)
@@ -371,13 +380,16 @@ struct OutboxSyncTests {
             FetchDescriptor<LocalReflection>(predicate: #Predicate { $0.deletedAt == nil }))
         #expect(reflections.map(\.version).sorted() == [1, 2])
 
-        let activeActions = try readContext.fetch(
-            FetchDescriptor<LocalReflectionAction>(
-                predicate: #Predicate { $0.deletedAt == nil },
-                sortBy: [SortDescriptor(\.sortOrder)]
-            )
+        let allActions = try readContext.fetch(
+            FetchDescriptor<LocalReflectionAction>(sortBy: [SortDescriptor(\.sortOrder)])
         )
-        #expect(activeActions.map(\.text) == ["Keep reading", "Custom user action", "Fresh AI action"])
+        #expect(allActions.allSatisfy { $0.deletedAt == nil })
+        #expect(allActions.map(\.id) == [legacyID, customID])
+        #expect(allActions.map(\.text) == ["Legacy unconfirmed suggestion", "Custom user action"])
+        #expect(allActions.map(\.confirmationState) == [.needsReview, .confirmed])
+
+        let outboxEntries = try readContext.fetch(FetchDescriptor<LocalOutboxEntry>())
+        #expect(outboxEntries.filter { $0.entityTypeRaw == OutboxEntityType.action.rawValue }.isEmpty)
     }
 
     @Test(
@@ -1767,14 +1779,23 @@ struct OutboxSyncTests {
         try await engine.createBookActionLocally(
             CreateBookActionMutation(id: customID, userBookID: bookID, text: "Custom action", sortOrder: 0)
         )
-        _ = try await engine.saveGeneratedReflectionLocally(
-            userBookID: bookID,
-            result: StatelessReflectionResult(
-                whatStayed: "", whereStuck: "", ahaMoments: "", personalConnections: "",
-                suggestedActions: ["Sort only", "Edit text", "Mark done", "Mark user edited"],
-                summaryShort: ""
+        let seedCtx = ModelContext(container)
+        let seededTexts = ["Sort only", "Edit text", "Mark done", "Mark user edited", "Explicit confirm"]
+        for (offset, text) in seededTexts.enumerated() {
+            seedCtx.insert(
+                LocalReflectionAction(
+                    id: "01950000-0000-7000-8000-00000000103\(offset)",
+                    userBookID: bookID,
+                    text: text,
+                    isCompleted: false,
+                    isUserEdited: false,
+                    confirmationState: .needsReview,
+                    sortOrder: offset + 1,
+                    updatedAt: Self.fixedNow
+                )
             )
-        )
+        }
+        try seedCtx.save()
 
         let readCtx = ModelContext(container)
         let actions = try readCtx.fetch(FetchDescriptor<LocalReflectionAction>())
@@ -1784,6 +1805,13 @@ struct OutboxSyncTests {
         let editText = try #require(actions.first(where: { $0.text == "Edit text" }))
         let markDone = try #require(actions.first(where: { $0.text == "Mark done" }))
         let markEdited = try #require(actions.first(where: { $0.text == "Mark user edited" }))
+        let explicitConfirm = try #require(actions.first(where: { $0.text == "Explicit confirm" }))
+
+        let clearOutboxCtx = ModelContext(container)
+        for entry in try clearOutboxCtx.fetch(FetchDescriptor<LocalOutboxEntry>()) {
+            clearOutboxCtx.delete(entry)
+        }
+        try clearOutboxCtx.save()
 
         try await engine.updateActionLocally(
             UpdateActionMutation(id: sortOnly.id, isCompleted: false, sortOrder: 9)
@@ -1791,6 +1819,9 @@ struct OutboxSyncTests {
         try await engine.updateActionLocally(UpdateActionMutation(id: editText.id, text: "Edited text"))
         try await engine.updateActionLocally(UpdateActionMutation(id: markDone.id, isCompleted: true))
         try await engine.updateActionLocally(UpdateActionMutation(id: markEdited.id, isUserEdited: true))
+        try await engine.updateActionLocally(
+            UpdateActionMutation(id: explicitConfirm.id, confirmationState: .confirmed)
+        )
 
         let checkCtx = ModelContext(container)
         let updated = try checkCtx.fetch(FetchDescriptor<LocalReflectionAction>())
@@ -1798,6 +1829,23 @@ struct OutboxSyncTests {
         #expect(updated.first(where: { $0.id == editText.id })?.confirmationStateRaw == "confirmed")
         #expect(updated.first(where: { $0.id == markDone.id })?.confirmationStateRaw == "confirmed")
         #expect(updated.first(where: { $0.id == markEdited.id })?.confirmationStateRaw == "confirmed")
+        #expect(updated.first(where: { $0.id == explicitConfirm.id })?.confirmationStateRaw == "confirmed")
+
+        let actionOutboxIDs = Set(
+            try checkCtx.fetch(FetchDescriptor<LocalOutboxEntry>())
+                .filter { $0.entityTypeRaw == OutboxEntityType.action.rawValue }
+                .map(\.entityID)
+        )
+        let expectedIDs: Set<String> = [sortOnly.id, editText.id, markDone.id, markEdited.id, explicitConfirm.id]
+        #expect(actionOutboxIDs == expectedIDs)
+
+        try await engine.updateActionLocally(UpdateActionMutation(id: markDone.id, isCompleted: false))
+        let reopenCtx = ModelContext(container)
+        let reopened = try #require(
+            try reopenCtx.fetch(FetchDescriptor<LocalReflectionAction>()).first(where: { $0.id == markDone.id })
+        )
+        #expect(reopened.isCompleted == false)
+        #expect(reopened.confirmationStateRaw == "confirmed")
     }
 
     @Test("saveGeneratedReflectionLocally re-checks concurrent note deletes, edits, additions, and cleared text")

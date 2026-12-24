@@ -144,7 +144,7 @@ struct ReflectWithMeSheetView: View {
         session.requestAction(.cancelDictation, hasAIConsent: hasAIConsent, isReadOnly: isReadOnly)
     }
 
-    private func handleFollowUp(_ action: ReflectWithMeSession.FollowUpAction) {
+    private func handleFollowUp(_ action: BookDetailFollowUpAction) {
         session.requestAction(.followUp(action), hasAIConsent: hasAIConsent, isReadOnly: isReadOnly)
     }
 

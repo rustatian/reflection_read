@@ -12,23 +12,12 @@ final class ReflectWithMeSession {
         case failed(String)
     }
 
-    enum FollowUpAction: Equatable, Sendable {
-        case requestAIConsent
-        case upgradeToPro(String?)
-    }
-
-    struct InlineErrorState: Equatable, Sendable {
-        let message: String
-        let opensSettings: Bool
-        let followUp: FollowUpAction?
-    }
-
     enum PendingDiscardAction: Equatable, Identifiable, Sendable {
         case close
         case skip
         case anotherQuestion
         case cancelDictation
-        case followUp(FollowUpAction)
+        case followUp(BookDetailFollowUpAction)
 
         var id: String {
             switch self {
@@ -59,7 +48,7 @@ final class ReflectWithMeSession {
     var isEditing = false
     private(set) var usedVoiceDictation = false
     private(set) var isSaving = false
-    private(set) var inlineError: InlineErrorState?
+    private(set) var inlineError: BookDetailInlineErrorState?
     var pendingDiscardAction: PendingDiscardAction?
 
     private var questionSessionGeneration: UInt64?
@@ -176,7 +165,7 @@ final class ReflectWithMeSession {
         updateAccessState(hasAIConsent: hasAIConsent, isReadOnly: isReadOnly)
         guard !isReadOnly, !isSaving else { return }
         if !preferOnDevice && !hasAIConsent {
-            inlineError = InlineErrorState(
+            inlineError = BookDetailInlineErrorState(
                 message: AppErrorMapper.message(for: APIError.consentRequired, context: .transcribeVoice),
                 opensSettings: false,
                 followUp: .requestAIConsent
@@ -184,7 +173,7 @@ final class ReflectWithMeSession {
             return
         }
         guard let syncCoordinator else {
-            inlineError = InlineErrorState(
+            inlineError = BookDetailInlineErrorState(
                 message: "Transcription is unavailable right now. Type your answer instead.",
                 opensSettings: false,
                 followUp: nil
@@ -239,7 +228,7 @@ final class ReflectWithMeSession {
             }
         )
         if !started, let message = dictation.errorMessage {
-            inlineError = InlineErrorState(
+            inlineError = BookDetailInlineErrorState(
                 message: message,
                 opensSettings: AppErrorMapper.fromMessage(message, context: .recordVoice).opensSettings,
                 followUp: nil
@@ -251,7 +240,7 @@ final class ReflectWithMeSession {
         guard !isReadOnly else { return }
         dictation.stopAndTranscribe()
         if dictation.state == .idle, let message = dictation.errorMessage {
-            inlineError = InlineErrorState(
+            inlineError = BookDetailInlineErrorState(
                 message: message,
                 opensSettings: false,
                 followUp: nil
@@ -274,7 +263,7 @@ final class ReflectWithMeSession {
 
         case let .failure(.api(apiError)):
             let message = AppErrorMapper.message(for: apiError, context: .transcribeVoice)
-            let followUp: FollowUpAction? =
+            let followUp: BookDetailFollowUpAction? =
                 if apiError == .consentRequired {
                     .requestAIConsent
                 } else if apiError.isMonthlyQuotaExceeded {
@@ -283,14 +272,14 @@ final class ReflectWithMeSession {
                     nil
                 }
             // Keep the sheet open so an unsaved draft is never lost without explicit user action.
-            inlineError = InlineErrorState(
+            inlineError = BookDetailInlineErrorState(
                 message: message,
                 opensSettings: false,
                 followUp: followUp
             )
 
         case .failure(.emptyTranscript), .failure(.unavailable), .failure(.localOnlyNoCloud):
-            inlineError = InlineErrorState(
+            inlineError = BookDetailInlineErrorState(
                 message: dictation.errorMessage ?? "Transcription is unavailable right now. Type your answer instead.",
                 opensSettings: false,
                 followUp: nil
@@ -350,7 +339,7 @@ final class ReflectWithMeSession {
         case let .success(trimmed):
             validatedAnswer = trimmed
         case let .failure(error):
-            inlineError = InlineErrorState(
+            inlineError = BookDetailInlineErrorState(
                 message: error.localizedDescription,
                 opensSettings: false,
                 followUp: nil
@@ -378,7 +367,7 @@ final class ReflectWithMeSession {
             return true
         } catch {
             guard !AppErrorMapper.isCancellation(error) else { return false }
-            inlineError = InlineErrorState(
+            inlineError = BookDetailInlineErrorState(
                 message: AppErrorMapper.message(for: error, context: .saveReflectAnswer),
                 opensSettings: false,
                 followUp: nil
@@ -428,7 +417,7 @@ final class ReflectWithMeSession {
         }
     }
 
-    private func triggerFollowUp(_ action: FollowUpAction) {
+    private func triggerFollowUp(_ action: BookDetailFollowUpAction) {
         suppressDismissalRecord = true
         switch action {
         case .requestAIConsent:

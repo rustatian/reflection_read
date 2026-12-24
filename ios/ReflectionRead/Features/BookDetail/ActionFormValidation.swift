@@ -1,4 +1,5 @@
 import Foundation
+import ReflectionReadCore
 
 enum ActionValidationError: Error, Equatable, Sendable, LocalizedError {
     case emptyText
@@ -15,7 +16,7 @@ enum ActionValidationError: Error, Equatable, Sendable, LocalizedError {
 }
 
 enum ActionFormValidator {
-    static let maxActionLength = 500
+    static let maxActionLength = ActionOptionValidator.maxActionScalars
 
     static func validate(text: String) -> Result<String, ActionValidationError> {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

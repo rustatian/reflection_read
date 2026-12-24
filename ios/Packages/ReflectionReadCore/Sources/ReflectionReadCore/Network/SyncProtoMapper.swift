@@ -133,6 +133,43 @@ public enum SyncProtoMapper: Sendable {
         }
     }
 
+    public static func toProtoStatelessReaderProfile(
+        _ profile: StatelessReaderProfileInput
+    ) -> Reflectionread_V1_StatelessReaderProfile {
+        Reflectionread_V1_StatelessReaderProfile.with { p in
+            p.displayName = profile.displayName
+            p.roleHeadline = profile.roleHeadline
+            p.bio = profile.bio
+            p.focusSkills = profile.focusSkills
+        }
+    }
+
+    public static func toProtoSuggestActionOptionsRequest(
+        _ input: SuggestActionOptionsInput
+    ) -> Reflectionread_V1_SuggestActionOptionsRequest {
+        Reflectionread_V1_SuggestActionOptionsRequest.with {
+            $0.profile = toProtoStatelessReaderProfile(input.profile)
+            $0.bookTitle = input.bookTitle
+            $0.bookAuthor = input.bookAuthor
+            $0.notes = input.notes.map(toProtoStatelessBookNote)
+            $0.reflectAnswers = input.reflectAnswers.map(toProtoStatelessReflectAnswer)
+            $0.existingActions = input.existingActions
+        }
+    }
+
+    public static func mapSuggestActionOptionsResponse(
+        _ response: Reflectionread_V1_SuggestActionOptionsResponse
+    ) throws(APIError) -> ActionOptionsResult {
+        if response.insufficientNotes {
+            return ActionOptionsResult(options: [], insufficientNotes: true)
+        }
+        let cleaned = ActionOptionValidator.sanitizeReturnedOptions(response.options)
+        guard !cleaned.isEmpty else {
+            throw .unavailable("Received no action suggestions from the server.")
+        }
+        return ActionOptionsResult(options: cleaned, insufficientNotes: false)
+    }
+
     public static func toProtoGenerateReflectQuestionRequest(
         _ input: GenerateReflectQuestionInput
     ) -> Reflectionread_V1_GenerateReflectQuestionRequest {

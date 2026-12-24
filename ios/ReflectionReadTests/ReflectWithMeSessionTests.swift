@@ -47,6 +47,10 @@ private actor SessionStubAiClient: AiAPIClientProtocol {
     {
         questionResult
     }
+
+    func suggestActionOptions(_ input: SuggestActionOptionsInput) async throws(APIError) -> ActionOptionsResult {
+        throw .unavailable("unused")
+    }
 }
 
 @MainActor
@@ -102,26 +106,6 @@ struct ReflectWithMeSessionTests {
             voiceAudioFileStore: VoiceAudioFileStore(baseDirectory: tempDir),
             dictationDirectory: tempDir.appending(path: "Dictation", directoryHint: .isDirectory)
         )
-    }
-
-    private func waitUntilDictationIdle(_ dictation: VoiceDictationController) async throws {
-        while dictation.state == .transcribing {
-            try Task.checkCancellation()
-            let (stream, continuation) = AsyncStream<Void>.makeStream()
-            await withTaskCancellationHandler {
-                withObservationTracking {
-                    _ = dictation.state
-                } onChange: {
-                    continuation.finish()
-                }
-                if dictation.state != .transcribing || Task.isCancelled {
-                    continuation.finish()
-                }
-                for await _ in stream { break }
-            } onCancel: {
-                continuation.finish()
-            }
-        }
     }
 
     private func prepareSuspendedFallback(

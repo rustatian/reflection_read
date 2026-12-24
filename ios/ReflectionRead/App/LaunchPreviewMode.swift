@@ -265,6 +265,7 @@
                     text: "Try a \"give first\" approach in one current project.",
                     isCompleted: true,
                     completedAt: baseDate,
+                    confirmationState: .confirmed,
                     sortOrder: 0,
                     updatedAt: baseDate,
                     syncSeq: 13
@@ -275,6 +276,7 @@
                     reflectionID: reflectionID,
                     text: "Revisit and set clearer boundaries for myself and the team.",
                     isCompleted: false,
+                    confirmationState: .confirmed,
                     sortOrder: 1,
                     updatedAt: baseDate,
                     syncSeq: 14
@@ -285,6 +287,7 @@
                     reflectionID: reflectionID,
                     text: "Share the key idea with my team at the next 1:1.",
                     isCompleted: false,
+                    confirmationState: .confirmed,
                     sortOrder: 2,
                     updatedAt: baseDate,
                     syncSeq: 15

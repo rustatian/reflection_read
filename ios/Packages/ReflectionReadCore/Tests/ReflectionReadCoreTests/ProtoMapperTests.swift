@@ -196,4 +196,66 @@ struct ProtoMapperTests {
         #expect(GRPCAPIClient.reflectQuestionTimeout(base: .seconds(15)) == .seconds(50))
         #expect(GRPCAPIClient.reflectQuestionTimeout(base: .seconds(75)) == .seconds(75))
     }
+
+    @Test
+    func mapsSuggestActionOptionsRequestResponseAndTimeoutFloor() throws {
+        let input = SuggestActionOptionsInput(
+            profile: StatelessReaderProfileInput(
+                displayName: "Ada",
+                roleHeadline: "Engineer",
+                bio: "Reads systems books.",
+                focusSkills: ["Leadership"]
+            ),
+            bookTitle: "The Culture Code",
+            bookAuthor: "Daniel Coyle",
+            notes: [StatelessBookNoteInput(id: "n1", kind: .voice, content: "Safe groups listen.", createdAt: nil)],
+            reflectAnswers: [
+                StatelessReflectAnswerInput(id: "a1", question: "Why?", answer: "Trust.", answeredAt: nil)
+            ],
+            existingActions: ["Existing step"]
+        )
+        let protoReq = SyncProtoMapper.toProtoSuggestActionOptionsRequest(input)
+        #expect(protoReq.profile.displayName == "Ada")
+        #expect(protoReq.profile.roleHeadline == "Engineer")
+        #expect(protoReq.profile.bio == "Reads systems books.")
+        #expect(protoReq.profile.focusSkills == ["Leadership"])
+        #expect(protoReq.bookTitle == "The Culture Code")
+        #expect(protoReq.bookAuthor == "Daniel Coyle")
+        try #require(protoReq.notes.count == 1)
+        #expect(protoReq.notes[0].id == "n1")
+        #expect(protoReq.notes[0].kind == .voice)
+        #expect(protoReq.notes[0].content == "Safe groups listen.")
+        #expect(protoReq.notes[0].hasCreatedAt == false)
+        try #require(protoReq.reflectAnswers.count == 1)
+        #expect(protoReq.reflectAnswers[0].id == "a1")
+        #expect(protoReq.reflectAnswers[0].question == "Why?")
+        #expect(protoReq.reflectAnswers[0].answer == "Trust.")
+        #expect(protoReq.reflectAnswers[0].hasAnsweredAt == false)
+        #expect(protoReq.existingActions == ["Existing step"])
+
+        var insufficient = Reflectionread_V1_SuggestActionOptionsResponse()
+        insufficient.insufficientNotes = true
+        insufficient.options = ["Ignored"]
+        #expect(
+            try SyncProtoMapper.mapSuggestActionOptionsResponse(insufficient)
+                == ActionOptionsResult(options: [], insufficientNotes: true)
+        )
+
+        var blank = Reflectionread_V1_SuggestActionOptionsResponse()
+        blank.options = ["   ", "\n"]
+        let blankError = #expect(throws: APIError.self) {
+            _ = try SyncProtoMapper.mapSuggestActionOptionsResponse(blank)
+        }
+        #expect(blankError == .unavailable("Received no action suggestions from the server."))
+
+        var valid = Reflectionread_V1_SuggestActionOptionsResponse()
+        valid.options = ["  One  ", "one", "Two", "Three", "Four"]
+        #expect(
+            try SyncProtoMapper.mapSuggestActionOptionsResponse(valid)
+                == ActionOptionsResult(options: ["One", "Two", "Three"], insufficientNotes: false)
+        )
+
+        #expect(GRPCAPIClient.suggestActionOptionsTimeout(base: .seconds(15)) == .seconds(50))
+        #expect(GRPCAPIClient.suggestActionOptionsTimeout(base: .seconds(80)) == .seconds(80))
+    }
 }
