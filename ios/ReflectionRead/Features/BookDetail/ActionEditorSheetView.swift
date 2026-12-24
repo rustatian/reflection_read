@@ -17,7 +17,7 @@ struct ActionEditorSheetView: View {
     var body: some View {
         let palette = AppPalette.resolved(for: colorScheme, override: bookPaletteOverride)
         let trimmedScalarCount = ActionOptionValidator.trimmedScalarCount(session.text)
-        let controlsDisabled = session.isSaving || isReadOnly
+        let controlsDisabled = session.isSaving || session.isStartingDictation || isReadOnly
 
         VStack(alignment: .leading, spacing: 16) {
             BookDetailSheetHeaderView(
