@@ -18,55 +18,42 @@ import UIKit
             let hosted = try await Self.mountMainTabShell(initialTab: tab, libraryRoute: nil, isLocalOnly: isLocalOnly)
             defer { hosted.tearDown() }
 
-            let tabBarController = try #require(
-                Self.findDescendant(ofType: UITabBarController.self, from: hosted.rootViewController),
-                "Expected MainTabShellView to host a UITabBarController"
-            )
-
             let expectedIndex =
                 switch tab {
                 case .library: 0
                 case .insights: 1
                 case .me: 2
                 }
-            #expect(tabBarController.selectedIndex == expectedIndex)
-            #expect(tabBarController.tabBarMinimizeBehavior == .onScrollDown)
-            #expect(tabBarController.isTabBarHidden == false)
+            #expect(hosted.tabBarController.selectedIndex == expectedIndex)
+            #expect(hosted.tabBarController.tabBarMinimizeBehavior == .onScrollDown)
+            #expect(hosted.tabBarController.isTabBarHidden == false)
 
-            let selectedVC = try #require(tabBarController.selectedViewController)
+            let selectedVC = try #require(hosted.tabBarController.selectedViewController)
             let label = isLocalOnly ? "local-only \(tab)" : "\(tab)"
             if !isLocalOnly || tab == .library {
-                try await Self.waitUntil(
-                    description: "\(label) bottom contentScrollView to register",
-                    onRetry: { hosted.window.layoutIfNeeded() }
+                let scrollView = try await Self.waitUntil(
+                    in: hosted.window,
+                    description: "\(label) bottom contentScrollView to register"
                 ) {
-                    Self.findDescendant(ofType: UINavigationController.self, from: selectedVC)?
+                    Self.firstDescendant(from: selectedVC) { $0 as? UINavigationController }?
                         .topViewController?
-                        .contentScrollView(for: .bottom) != nil
+                        .contentScrollView(for: .bottom)
                 }
-
-                let navigationController = try #require(
-                    Self.findDescendant(ofType: UINavigationController.self, from: selectedVC),
-                    "Expected \(label) to host a UINavigationController"
-                )
-                let rootTopVC = try #require(navigationController.topViewController)
-                let scrollView = try #require(
-                    rootTopVC.contentScrollView(for: .bottom),
-                    "Expected \(label) root view to expose contentScrollView(for: .bottom)"
-                )
                 #expect(scrollView.alwaysBounceVertical == true)
                 #expect(scrollView.alwaysBounceHorizontal == false)
             } else {
                 try await Self.waitUntil(
-                    description: "\(label) LocalAccountCheckView to render",
-                    onRetry: { hosted.window.layoutIfNeeded() }
-                ) {
-                    guard selectedVC.isViewLoaded else { return false }
-                    return Self.hasRenderedContent(in: selectedVC.view)
-                        || Self.findDescendant(ofType: UINavigationController.self, from: selectedVC) != nil
+                    in: hosted.window,
+                    description: "\(label) LocalAccountCheckView to render"
+                ) { () -> Void? in
+                    guard selectedVC.isViewLoaded else { return nil }
+                    let ready =
+                        Self.hasRenderedContent(in: selectedVC.view)
+                        || Self.firstDescendant(from: selectedVC) { $0 as? UINavigationController } != nil
+                    return ready ? () : nil
                 }
-                #expect(Self.findDescendant(ofType: UINavigationController.self, from: selectedVC) == nil)
-                #expect(Self.findBottomContentScrollView(from: selectedVC) == nil)
+                #expect(Self.firstDescendant(from: selectedVC) { $0 as? UINavigationController } == nil)
+                #expect(Self.firstDescendant(from: selectedVC) { $0.contentScrollView(for: .bottom) } == nil)
             }
         }
 
@@ -76,53 +63,46 @@ import UIKit
             let hosted = try await Self.mountMainTabShell(initialTab: .library, libraryRoute: route)
             defer { hosted.tearDown() }
 
-            let tabBarController = try #require(
-                Self.findDescendant(ofType: UITabBarController.self, from: hosted.rootViewController),
-                "Expected MainTabShellView to host a UITabBarController"
-            )
-            let selectedVC = try #require(tabBarController.selectedViewController)
-
-            try await Self.waitUntil(
-                description: "BookDetailView(\(detailTab)) to push and hide tab bar",
-                onRetry: { hosted.window.layoutIfNeeded() }
-            ) {
+            let selectedVC = try #require(hosted.tabBarController.selectedViewController)
+            let navigationController = try await Self.waitUntil(
+                in: hosted.window,
+                description: "BookDetailView(\(detailTab)) to push and hide tab bar"
+            ) { () -> UINavigationController? in
                 guard
-                    let navigationController = Self.findDescendant(
-                        ofType: UINavigationController.self,
-                        from: selectedVC
-                    )
+                    let navigationController = Self.firstDescendant(
+                        from: selectedVC,
+                        matching: { $0 as? UINavigationController }
+                    ),
+                    navigationController.viewControllers.count >= 2,
+                    hosted.tabBarController.isTabBarHidden
                 else {
-                    return false
+                    return nil
                 }
-                return navigationController.viewControllers.count >= 2 && tabBarController.isTabBarHidden
+                return navigationController
             }
-
-            let navigationController = try #require(
-                Self.findDescendant(ofType: UINavigationController.self, from: selectedVC),
-                "Expected selected Library tab to host a UINavigationController"
-            )
-            #expect(navigationController.viewControllers.count >= 2)
-            #expect(tabBarController.isTabBarHidden == true)
 
             navigationController.popToRootViewController(animated: false)
             try await Self.waitUntil(
-                description: "popping BookDetailView(\(detailTab)) to restore tab bar",
-                onRetry: { hosted.window.layoutIfNeeded() }
-            ) {
-                navigationController.viewControllers.count == 1 && !tabBarController.isTabBarHidden
+                in: hosted.window,
+                description: "popping BookDetailView(\(detailTab)) to restore tab bar"
+            ) { () -> Void? in
+                (navigationController.viewControllers.count == 1 && !hosted.tabBarController.isTabBarHidden)
+                    ? () : nil
             }
-
-            #expect(navigationController.viewControllers.count == 1)
-            #expect(tabBarController.isTabBarHidden == false)
         }
 
         private struct HostedShell {
             let window: UIWindow
             let previousKeyWindow: UIWindow?
-            let rootViewController: UIViewController
+            let tabBarController: UITabBarController
 
             @MainActor
             func tearDown() {
+                Self.tearDown(window: window, restoring: previousKeyWindow)
+            }
+
+            @MainActor
+            static func tearDown(window: UIWindow, restoring previousKeyWindow: UIWindow?) {
                 window.isHidden = true
                 window.rootViewController = nil
                 previousKeyWindow?.makeKeyAndVisible()
@@ -204,48 +184,52 @@ import UIKit
             window.makeKeyAndVisible()
             window.layoutIfNeeded()
 
-            let hosted = HostedShell(
-                window: window,
-                previousKeyWindow: previousKeyWindow,
-                rootViewController: hostController
-            )
+            let tabBarController: UITabBarController
             do {
-                try await waitUntil(
-                    description: "UITabBarController to mount",
-                    onRetry: { window.layoutIfNeeded() }
+                tabBarController = try await waitUntil(
+                    in: window,
+                    description: "UITabBarController to mount"
                 ) {
-                    findDescendant(ofType: UITabBarController.self, from: hostController) != nil
+                    firstDescendant(from: hostController) { $0 as? UITabBarController }
                 }
             } catch {
-                hosted.tearDown()
+                HostedShell.tearDown(window: window, restoring: previousKeyWindow)
                 throw error
             }
             window.layoutIfNeeded()
 
-            return hosted
+            return HostedShell(
+                window: window,
+                previousKeyWindow: previousKeyWindow,
+                tabBarController: tabBarController
+            )
         }
 
-        private static func waitUntil(
+        @discardableResult
+        private static func waitUntil<T>(
+            in window: UIWindow,
             timeout: Duration = .seconds(5),
             description: String,
             fileID: String = #fileID,
             filePath: String = #filePath,
             line: Int = #line,
             column: Int = #column,
-            onRetry: (@MainActor () -> Void)? = nil,
-            condition: @MainActor () -> Bool
-        ) async throws {
+            evaluate: @MainActor () -> T?
+        ) async throws -> T {
             let clock = ContinuousClock()
             let deadline = clock.now + timeout
-            while !condition() {
+            while true {
+                if let value = evaluate() {
+                    return value
+                }
                 if clock.now >= deadline {
                     break
                 }
-                onRetry?()
+                window.layoutIfNeeded()
                 try await Task.sleep(for: .milliseconds(25))
             }
-            try #require(
-                condition(),
+            return try #require(
+                evaluate(),
                 "Timed out after \(timeout) waiting for \(description)",
                 sourceLocation: SourceLocation(
                     fileID: fileID,
@@ -256,28 +240,16 @@ import UIKit
             )
         }
 
-        private static func findDescendant<T: UIViewController>(
-            ofType type: T.Type,
-            from root: UIViewController
+        private static func firstDescendant<T>(
+            from root: UIViewController,
+            matching transform: (UIViewController) -> T?
         ) -> T? {
-            if let match = root as? T {
+            if let match = transform(root) {
                 return match
             }
             for child in root.children {
-                if let match = findDescendant(ofType: type, from: child) {
+                if let match = firstDescendant(from: child, matching: transform) {
                     return match
-                }
-            }
-            return nil
-        }
-
-        private static func findBottomContentScrollView(from root: UIViewController) -> UIScrollView? {
-            if let scrollView = root.contentScrollView(for: .bottom) {
-                return scrollView
-            }
-            for child in root.children {
-                if let scrollView = findBottomContentScrollView(from: child) {
-                    return scrollView
                 }
             }
             return nil
