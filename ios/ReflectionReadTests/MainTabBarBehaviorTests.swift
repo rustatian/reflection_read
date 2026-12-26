@@ -10,35 +10,9 @@ import UIKit
     @MainActor
     @Suite(.serialized)
     struct MainTabBarBehaviorTests {
-        fileprivate struct RootTabCase: Sendable, CustomTestStringConvertible {
-            let name: String
-            let tab: AppTab
-
-            var testDescription: String { name }
-        }
-
-        fileprivate struct BookDetailTabCase: Sendable, CustomTestStringConvertible {
-            let name: String
-            let detailTab: BookDetailTab
-
-            var testDescription: String { name }
-        }
-
-        nonisolated private static let rootTabCases: [RootTabCase] = [
-            RootTabCase(name: "Library tab", tab: .library),
-            RootTabCase(name: "Insights tab", tab: .insights),
-            RootTabCase(name: "Me tab", tab: .me),
-        ]
-
-        nonisolated private static let bookDetailTabCases: [BookDetailTabCase] = [
-            BookDetailTabCase(name: "Book detail notes tab", detailTab: .notes),
-            BookDetailTabCase(name: "Book detail quotes tab", detailTab: .quotes),
-            BookDetailTabCase(name: "Book detail reflection tab", detailTab: .reflection),
-        ]
-
-        @Test(arguments: Self.rootTabCases)
-        fileprivate func `Root tab minimizes tab bar on scroll down`(testCase: RootTabCase) async throws {
-            let hosted = try await Self.mountMainTabShell(initialTab: testCase.tab, libraryRoute: nil)
+        @Test(arguments: [AppTab.library, .insights, .me])
+        func `Root tab configures scroll-down tab bar minimization`(tab: AppTab) async throws {
+            let hosted = try await Self.mountMainTabShell(initialTab: tab, libraryRoute: nil)
             defer { hosted.tearDown() }
 
             let tabBarController = try #require(
@@ -50,25 +24,69 @@ import UIKit
             #expect(tabBarController.isTabBarHidden == false)
 
             let selectedVC = try #require(tabBarController.selectedViewController)
-            try await Self.waitUntil {
+            try await Self.waitUntil(
+                description: "\(tab) bottom contentScrollView to register",
+                onRetry: { hosted.window.layoutIfNeeded() }
+            ) {
                 Self.findDescendant(ofType: UINavigationController.self, from: selectedVC)?
                     .topViewController?
                     .contentScrollView(for: .bottom) != nil
             }
+
             let navigationController = try #require(
                 Self.findDescendant(ofType: UINavigationController.self, from: selectedVC),
-                "Expected \(testCase.name) to host a UINavigationController"
+                "Expected \(tab) to host a UINavigationController"
             )
             let rootTopVC = try #require(navigationController.topViewController)
-            #expect(
-                rootTopVC.contentScrollView(for: .bottom) != nil,
-                "Expected \(testCase.name) root view to expose contentScrollView(for: .bottom)"
+            let scrollView = try #require(
+                rootTopVC.contentScrollView(for: .bottom),
+                "Expected \(tab) root view to expose contentScrollView(for: .bottom)"
             )
+            #expect(scrollView.alwaysBounceVertical == true)
+            #expect(scrollView.alwaysBounceHorizontal == false)
         }
 
-        @Test(arguments: Self.bookDetailTabCases)
-        fileprivate func `Book detail hides tab bar`(testCase: BookDetailTabCase) async throws {
-            let route = LibraryRoute.bookDetail(LaunchPreviewMode.sampleGiveAndTakeBookID, testCase.detailTab)
+        @Test(arguments: [AppTab.library, .insights, .me])
+        func `Local-only root tab configures scroll-down tab bar minimization`(tab: AppTab) async throws {
+            let hosted = try await Self.mountMainTabShell(initialTab: tab, libraryRoute: nil, isLocalOnly: true)
+            defer { hosted.tearDown() }
+
+            let tabBarController = try #require(
+                Self.findDescendant(ofType: UITabBarController.self, from: hosted.rootViewController),
+                "Expected MainTabShellView to host a UITabBarController"
+            )
+
+            #expect(tabBarController.tabBarMinimizeBehavior == .onScrollDown)
+            #expect(tabBarController.isTabBarHidden == false)
+
+            if tab == .library {
+                let selectedVC = try #require(tabBarController.selectedViewController)
+                try await Self.waitUntil(
+                    description: "local-only Library bottom contentScrollView to register",
+                    onRetry: { hosted.window.layoutIfNeeded() }
+                ) {
+                    Self.findDescendant(ofType: UINavigationController.self, from: selectedVC)?
+                        .topViewController?
+                        .contentScrollView(for: .bottom) != nil
+                }
+
+                let navigationController = try #require(
+                    Self.findDescendant(ofType: UINavigationController.self, from: selectedVC),
+                    "Expected local-only Library tab to host a UINavigationController"
+                )
+                let rootTopVC = try #require(navigationController.topViewController)
+                let scrollView = try #require(
+                    rootTopVC.contentScrollView(for: .bottom),
+                    "Expected local-only Library root view to expose contentScrollView(for: .bottom)"
+                )
+                #expect(scrollView.alwaysBounceVertical == true)
+                #expect(scrollView.alwaysBounceHorizontal == false)
+            }
+        }
+
+        @Test(arguments: BookDetailTab.allCases)
+        func `Book detail hides tab bar and restores it on pop`(detailTab: BookDetailTab) async throws {
+            let route = LibraryRoute.bookDetail(LaunchPreviewMode.sampleGiveAndTakeBookID, detailTab)
             let hosted = try await Self.mountMainTabShell(initialTab: .library, libraryRoute: route)
             defer { hosted.tearDown() }
 
@@ -76,17 +94,40 @@ import UIKit
                 Self.findDescendant(ofType: UITabBarController.self, from: hosted.rootViewController),
                 "Expected MainTabShellView to host a UITabBarController"
             )
-            let navigationController = try #require(
-                Self.findDescendant(ofType: UINavigationController.self, from: tabBarController),
-                "Expected Library tab to host a UINavigationController"
-            )
+            let selectedVC = try #require(tabBarController.selectedViewController)
 
-            try await Self.waitUntil {
-                navigationController.viewControllers.count >= 2 && tabBarController.isTabBarHidden
+            try await Self.waitUntil(
+                description: "BookDetailView(\(detailTab)) to push and hide tab bar",
+                onRetry: { hosted.window.layoutIfNeeded() }
+            ) {
+                guard
+                    let navigationController = Self.findDescendant(
+                        ofType: UINavigationController.self,
+                        from: selectedVC
+                    )
+                else {
+                    return false
+                }
+                return navigationController.viewControllers.count >= 2 && tabBarController.isTabBarHidden
             }
 
+            let navigationController = try #require(
+                Self.findDescendant(ofType: UINavigationController.self, from: selectedVC),
+                "Expected selected Library tab to host a UINavigationController"
+            )
             #expect(navigationController.viewControllers.count >= 2)
             #expect(tabBarController.isTabBarHidden == true)
+
+            navigationController.popToRootViewController(animated: false)
+            try await Self.waitUntil(
+                description: "popping BookDetailView(\(detailTab)) to restore tab bar",
+                onRetry: { hosted.window.layoutIfNeeded() }
+            ) {
+                navigationController.viewControllers.count == 1 && !tabBarController.isTabBarHidden
+            }
+
+            #expect(navigationController.viewControllers.count == 1)
+            #expect(tabBarController.isTabBarHidden == false)
         }
 
         private struct HostedShell {
@@ -104,32 +145,62 @@ import UIKit
 
         private static func mountMainTabShell(
             initialTab: AppTab,
-            libraryRoute: LibraryRoute?
+            libraryRoute: LibraryRoute?,
+            isLocalOnly: Bool = false
         ) async throws -> HostedShell {
             let container = try ModelContainerFactory.makeInMemoryContainer()
             LaunchPreviewMode.library.seedPreviewData(into: container)
 
+            let fixedNow = Date(timeIntervalSince1970: 1_800_000_000)
             let profile = ReaderProfile(
                 id: "01950000-0000-7000-8000-000000000001",
-                aiConsentAt: .now
+                aiConsentAt: fixedNow
             )
-            let tokenStore = AppTestTokenStore()
-            let authClient = AppMockAuthClient()
-            let tokenCoordinator = SessionTokenCoordinator(tokenStore: tokenStore, authClient: authClient)
-            let sessionStore = AuthSessionStore(
-                authClient: authClient,
-                tokenCoordinator: tokenCoordinator,
-                initialState: .signedIn(profile)
-            )
+
+            let sessionStore: AuthSessionStore
+            if isLocalOnly {
+                let tokenStore = AppTestTokenStore(
+                    initialTokens: AuthTokens(
+                        accessToken: "jwt-access-valid",
+                        refreshToken: "refresh-token-valid-123456",
+                        accessTokenExpiresAt: fixedNow.addingTimeInterval(900),
+                        userID: profile.id
+                    )
+                )
+                let authClient = AppMockAuthClient(getMeHandler: { _ throws(AuthError) in
+                    throw .unavailable("Offline")
+                })
+                let tokenCoordinator = SessionTokenCoordinator(
+                    tokenStore: tokenStore,
+                    authClient: authClient,
+                    now: { fixedNow }
+                )
+                sessionStore = AuthSessionStore(authClient: authClient, tokenCoordinator: tokenCoordinator)
+                sessionStore.loadLocalProfile = { _ in profile }
+                await sessionStore.restoreSession()
+                try #require(sessionStore.isLocalOnly == true)
+            } else {
+                let tokenStore = AppTestTokenStore()
+                let authClient = AppMockAuthClient()
+                let tokenCoordinator = SessionTokenCoordinator(tokenStore: tokenStore, authClient: authClient)
+                sessionStore = AuthSessionStore(
+                    authClient: authClient,
+                    tokenCoordinator: tokenCoordinator,
+                    initialState: .signedIn(profile)
+                )
+            }
+
             let billingCoordinator = BillingCoordinator.makePreview(isPaywallPresented: false)
             let vaultCoordinator = VaultCoordinator(apiClient: nil, initialState: .needsSetup)
 
-            let rootView = MainTabShellTestHost(
+            let rootView = MainTabShellView(
                 profile: profile,
                 sessionStore: sessionStore,
                 billingCoordinator: billingCoordinator,
                 vaultCoordinator: vaultCoordinator,
-                initialTab: initialTab,
+                syncCoordinator: nil,
+                selectedTab: .constant(initialTab),
+                themeMode: .constant(.dark),
                 previewLibraryRoute: libraryRoute
             )
             .modelContainer(container)
@@ -147,30 +218,56 @@ import UIKit
             window.makeKeyAndVisible()
             window.layoutIfNeeded()
 
-            try await waitUntil {
-                findDescendant(ofType: UITabBarController.self, from: hostController) != nil
-            }
-            window.layoutIfNeeded()
-
-            return HostedShell(
+            let hosted = HostedShell(
                 window: window,
                 previousKeyWindow: previousKeyWindow,
                 rootViewController: hostController
             )
+            do {
+                try await waitUntil(
+                    description: "UITabBarController to mount",
+                    onRetry: { window.layoutIfNeeded() }
+                ) {
+                    findDescendant(ofType: UITabBarController.self, from: hostController) != nil
+                }
+            } catch {
+                hosted.tearDown()
+                throw error
+            }
+            window.layoutIfNeeded()
+
+            return hosted
         }
 
         private static func waitUntil(
-            timeout: Duration = .seconds(3),
+            timeout: Duration = .seconds(5),
+            description: String,
+            fileID: String = #fileID,
+            filePath: String = #filePath,
+            line: Int = #line,
+            column: Int = #column,
+            onRetry: (@MainActor () -> Void)? = nil,
             condition: @MainActor () -> Bool
         ) async throws {
             let clock = ContinuousClock()
             let deadline = clock.now + timeout
             while !condition() {
                 if clock.now >= deadline {
-                    return
+                    break
                 }
+                onRetry?()
                 try await Task.sleep(for: .milliseconds(25))
             }
+            try #require(
+                condition(),
+                "Timed out after \(timeout) waiting for \(description)",
+                sourceLocation: SourceLocation(
+                    fileID: fileID,
+                    filePath: filePath,
+                    line: line,
+                    column: column
+                )
+            )
         }
 
         private static func findDescendant<T: UIViewController>(
@@ -186,45 +283,6 @@ import UIKit
                 }
             }
             return nil
-        }
-    }
-
-    private struct MainTabShellTestHost: View {
-        let profile: ReaderProfile
-        let sessionStore: AuthSessionStore
-        let billingCoordinator: BillingCoordinator
-        let vaultCoordinator: VaultCoordinator
-        let previewLibraryRoute: LibraryRoute?
-        @State private var selectedTab: AppTab
-        @State private var themeMode: AppThemeMode = .dark
-
-        init(
-            profile: ReaderProfile,
-            sessionStore: AuthSessionStore,
-            billingCoordinator: BillingCoordinator,
-            vaultCoordinator: VaultCoordinator,
-            initialTab: AppTab,
-            previewLibraryRoute: LibraryRoute?
-        ) {
-            self.profile = profile
-            self.sessionStore = sessionStore
-            self.billingCoordinator = billingCoordinator
-            self.vaultCoordinator = vaultCoordinator
-            self.previewLibraryRoute = previewLibraryRoute
-            _selectedTab = State(initialValue: initialTab)
-        }
-
-        var body: some View {
-            MainTabShellView(
-                profile: profile,
-                sessionStore: sessionStore,
-                billingCoordinator: billingCoordinator,
-                vaultCoordinator: vaultCoordinator,
-                syncCoordinator: nil,
-                selectedTab: $selectedTab,
-                themeMode: $themeMode,
-                previewLibraryRoute: previewLibraryRoute
-            )
         }
     }
 #endif
