@@ -24,7 +24,7 @@ struct MainTabShellView: View {
         let palette = AppPalette.forColorScheme(colorScheme)
 
         TabView(selection: $selectedTab) {
-            Tab("Library", systemImage: "book", value: AppTab.library) {
+            Tab("Library", systemImage: "text.book.closed", value: AppTab.library) {
                 makeLibraryShell()
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         if sessionStore.isLocalOnly {
@@ -69,6 +69,7 @@ struct MainTabShellView: View {
                 }
             }
         }
+        .tabBarMinimizeBehavior(.onScrollDown)
         .environment(\.libraryIsReadOnly, sessionStore.isLocalOnly)
         .tint(palette.accent)
     }
