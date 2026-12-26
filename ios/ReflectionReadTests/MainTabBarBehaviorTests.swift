@@ -10,9 +10,12 @@ import UIKit
     @MainActor
     @Suite(.serialized)
     struct MainTabBarBehaviorTests {
-        @Test(arguments: [AppTab.library, .insights, .me])
-        func `Root tab configures scroll-down tab bar minimization`(tab: AppTab) async throws {
-            let hosted = try await Self.mountMainTabShell(initialTab: tab, libraryRoute: nil)
+        @Test(arguments: [AppTab.library, .insights, .me], [false, true])
+        func `Root tab matches tab bar minimization and scroll configuration`(
+            tab: AppTab,
+            isLocalOnly: Bool
+        ) async throws {
+            let hosted = try await Self.mountMainTabShell(initialTab: tab, libraryRoute: nil, isLocalOnly: isLocalOnly)
             defer { hosted.tearDown() }
 
             let tabBarController = try #require(
@@ -20,49 +23,21 @@ import UIKit
                 "Expected MainTabShellView to host a UITabBarController"
             )
 
+            let expectedIndex =
+                switch tab {
+                case .library: 0
+                case .insights: 1
+                case .me: 2
+                }
+            #expect(tabBarController.selectedIndex == expectedIndex)
             #expect(tabBarController.tabBarMinimizeBehavior == .onScrollDown)
             #expect(tabBarController.isTabBarHidden == false)
 
             let selectedVC = try #require(tabBarController.selectedViewController)
-            try await Self.waitUntil(
-                description: "\(tab) bottom contentScrollView to register",
-                onRetry: { hosted.window.layoutIfNeeded() }
-            ) {
-                Self.findDescendant(ofType: UINavigationController.self, from: selectedVC)?
-                    .topViewController?
-                    .contentScrollView(for: .bottom) != nil
-            }
-
-            let navigationController = try #require(
-                Self.findDescendant(ofType: UINavigationController.self, from: selectedVC),
-                "Expected \(tab) to host a UINavigationController"
-            )
-            let rootTopVC = try #require(navigationController.topViewController)
-            let scrollView = try #require(
-                rootTopVC.contentScrollView(for: .bottom),
-                "Expected \(tab) root view to expose contentScrollView(for: .bottom)"
-            )
-            #expect(scrollView.alwaysBounceVertical == true)
-            #expect(scrollView.alwaysBounceHorizontal == false)
-        }
-
-        @Test(arguments: [AppTab.library, .insights, .me])
-        func `Local-only root tab configures scroll-down tab bar minimization`(tab: AppTab) async throws {
-            let hosted = try await Self.mountMainTabShell(initialTab: tab, libraryRoute: nil, isLocalOnly: true)
-            defer { hosted.tearDown() }
-
-            let tabBarController = try #require(
-                Self.findDescendant(ofType: UITabBarController.self, from: hosted.rootViewController),
-                "Expected MainTabShellView to host a UITabBarController"
-            )
-
-            #expect(tabBarController.tabBarMinimizeBehavior == .onScrollDown)
-            #expect(tabBarController.isTabBarHidden == false)
-
-            if tab == .library {
-                let selectedVC = try #require(tabBarController.selectedViewController)
+            let label = isLocalOnly ? "local-only \(tab)" : "\(tab)"
+            if !isLocalOnly || tab == .library {
                 try await Self.waitUntil(
-                    description: "local-only Library bottom contentScrollView to register",
+                    description: "\(label) bottom contentScrollView to register",
                     onRetry: { hosted.window.layoutIfNeeded() }
                 ) {
                     Self.findDescendant(ofType: UINavigationController.self, from: selectedVC)?
@@ -72,15 +47,19 @@ import UIKit
 
                 let navigationController = try #require(
                     Self.findDescendant(ofType: UINavigationController.self, from: selectedVC),
-                    "Expected local-only Library tab to host a UINavigationController"
+                    "Expected \(label) to host a UINavigationController"
                 )
                 let rootTopVC = try #require(navigationController.topViewController)
                 let scrollView = try #require(
                     rootTopVC.contentScrollView(for: .bottom),
-                    "Expected local-only Library root view to expose contentScrollView(for: .bottom)"
+                    "Expected \(label) root view to expose contentScrollView(for: .bottom)"
                 )
                 #expect(scrollView.alwaysBounceVertical == true)
                 #expect(scrollView.alwaysBounceHorizontal == false)
+            } else {
+                hosted.window.layoutIfNeeded()
+                #expect(Self.findDescendant(ofType: UINavigationController.self, from: selectedVC) == nil)
+                #expect(selectedVC.contentScrollView(for: .bottom) == nil)
             }
         }
 
