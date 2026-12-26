@@ -57,9 +57,16 @@ import UIKit
                 #expect(scrollView.alwaysBounceVertical == true)
                 #expect(scrollView.alwaysBounceHorizontal == false)
             } else {
-                hosted.window.layoutIfNeeded()
+                try await Self.waitUntil(
+                    description: "\(label) LocalAccountCheckView to render",
+                    onRetry: { hosted.window.layoutIfNeeded() }
+                ) {
+                    guard selectedVC.isViewLoaded else { return false }
+                    return Self.hasRenderedContent(in: selectedVC.view)
+                        || Self.findDescendant(ofType: UINavigationController.self, from: selectedVC) != nil
+                }
                 #expect(Self.findDescendant(ofType: UINavigationController.self, from: selectedVC) == nil)
-                #expect(selectedVC.contentScrollView(for: .bottom) == nil)
+                #expect(Self.findBottomContentScrollView(from: selectedVC) == nil)
             }
         }
 
@@ -262,6 +269,27 @@ import UIKit
                 }
             }
             return nil
+        }
+
+        private static func findBottomContentScrollView(from root: UIViewController) -> UIScrollView? {
+            if let scrollView = root.contentScrollView(for: .bottom) {
+                return scrollView
+            }
+            for child in root.children {
+                if let scrollView = findBottomContentScrollView(from: child) {
+                    return scrollView
+                }
+            }
+            return nil
+        }
+
+        private static func hasRenderedContent(in view: UIView) -> Bool {
+            guard view.window != nil, !view.bounds.isEmpty else { return false }
+            if !view.subviews.isEmpty {
+                return true
+            }
+            let nonEmptySublayers = (view.layer.sublayers ?? []).count { !$0.bounds.isEmpty }
+            return nonEmptySublayers > 1
         }
     }
 #endif
