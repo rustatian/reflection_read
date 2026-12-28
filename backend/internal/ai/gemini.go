@@ -249,6 +249,19 @@ func (g *GeminiClient) TranscribeAudio(ctx context.Context, in *TranscribeInput)
 
 // GenerateReflection synthesizes a structured book reflection with MEDIUM thinking level using 12288 output tokens when generating themes and 8192 when theme generation is omitted.
 func (g *GeminiClient) GenerateReflection(ctx context.Context, in *ReflectInput) (*ReflectResult, error) {
+	parsed, p, usage, err := g.generateReflectionRaw(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+
+	res, err := normalizeReflectionResult(&parsed, in, &p, usage)
+	if err != nil {
+		return nil, wrapUsageError(usage, err)
+	}
+	return res, nil
+}
+
+func (g *GeminiClient) generateReflectionRaw(ctx context.Context, in *ReflectInput) (structuredReflectionJSON, reflectionPromptData, Usage, error) {
 	p := buildReflectionPrompt(in)
 	maxOutputTokens := int32(mediumAIMaxOutputTokens)
 	if p.includeThemes {
@@ -266,15 +279,7 @@ func (g *GeminiClient) GenerateReflection(ctx context.Context, in *ReflectInput)
 			maxOutputTokens:   maxOutputTokens,
 		},
 	)
-	if err != nil {
-		return nil, err
-	}
-
-	res, err := normalizeReflectionResult(&parsed, in, &p, usage)
-	if err != nil {
-		return nil, wrapUsageError(usage, err)
-	}
-	return res, nil
+	return parsed, p, usage, err
 }
 
 type structuredInsightJSON struct {

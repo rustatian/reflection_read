@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -228,11 +229,221 @@ func TestLivePromptEval(t *testing.T) {
 					continue
 				}
 				cleanQuote := truncateRunes(trimWrappingQuotes(strings.TrimSpace(rawQuote.Quote)), maxDirectQuoteRunes)
-				normQuote := normalizeForQuoteMatch(cleanQuote)
-				if normQuote == "" || !strings.Contains(normalizeForQuoteMatch(note.Content), normQuote) {
+				normQuote := normalizeComparableText(cleanQuote)
+				if normQuote == "" || !strings.Contains(normalizeComparableText(note.Content), normQuote) {
 					t.Errorf("raw quote from %s is not verbatim in note %s: %q", rawQuote.NoteRef, note.ID, cleanQuote)
 				}
 			}
 		})
+	}
+
+	reflectNotes := toReflectionNotes(notes)
+
+	t.Run("GenerateReflection/fresh_book_themes", func(t *testing.T) {
+		in := &ReflectInput{
+			BookTitle:            fx.BookTitle,
+			BookAuthor:           fx.BookAuthor,
+			Notes:                reflectNotes,
+			SkipSuggestedActions: true,
+		}
+		parsed, p, usage, callErr := client.generateReflectionRaw(t.Context(), in)
+		if callErr != nil {
+			t.Fatalf("GenerateReflection(fresh_book_themes): %v", callErr)
+		}
+		res, normErr := normalizeReflectionResult(&parsed, in, &p, usage)
+		if normErr != nil {
+			t.Fatalf("normalizeReflectionResult(fresh_book_themes): %v", normErr)
+		}
+		checkReflectionEvalResult(t, &parsed, &p, res)
+	})
+
+	if len(reflectNotes) >= 2 {
+		t.Run("GenerateReflection/recompute_after_note_deleted", func(t *testing.T) {
+			deletedID := reflectNotes[1].ID
+			remainingNotes := slices.Delete(slices.Clone(reflectNotes), 1, 2)
+			in := &ReflectInput{
+				BookTitle:  fx.BookTitle,
+				BookAuthor: fx.BookAuthor,
+				Notes:      remainingNotes,
+				ExistingThemes: []ExistingThemeInput{
+					{
+						ID:            "eval-theme-1",
+						Title:         "Signals and limits",
+						Headline:      "Initial link between first two notes.",
+						Explanation:   "Connected two notes before deletion.",
+						SourceNoteIDs: []string{reflectNotes[0].ID, deletedID},
+						Affected:      true,
+					},
+				},
+				SkipSuggestedActions: true,
+			}
+			parsed, p, usage, callErr := client.generateReflectionRaw(t.Context(), in)
+			if callErr != nil {
+				t.Fatalf("GenerateReflection(recompute_after_note_deleted): %v", callErr)
+			}
+			res, normErr := normalizeReflectionResult(&parsed, in, &p, usage)
+			if normErr != nil {
+				t.Fatalf("normalizeReflectionResult(recompute_after_note_deleted): %v", normErr)
+			}
+			checkReflectionEvalResult(t, &parsed, &p, res)
+			for _, th := range res.Themes {
+				if slices.Contains(th.SourceNoteIDs, deletedID) {
+					t.Errorf("theme %q retained deleted note id %q in %v", th.Title, deletedID, th.SourceNoteIDs)
+				}
+			}
+		})
+	}
+
+	t.Run("GenerateReflectQuestion/specific_and_non_repeating", func(t *testing.T) {
+		in1 := &ReflectQuestionInput{
+			BookTitle:  fx.BookTitle,
+			BookAuthor: fx.BookAuthor,
+			Notes:      reflectNotes,
+		}
+		parsed1, noteRefToID1, usage1, callErr := client.generateReflectQuestionRaw(t.Context(), in1)
+		if callErr != nil {
+			t.Fatalf("GenerateReflectQuestion(first): %v", callErr)
+		}
+		res1, normErr := normalizeReflectQuestionResult(&parsed1, in1, noteRefToID1, usage1)
+		if normErr != nil {
+			t.Fatalf("normalizeReflectQuestionResult(first): %v", normErr)
+		}
+		if res1.InsufficientNotes {
+			t.Fatalf("first reflect question returned insufficient_notes=true")
+		}
+		checkReflectQuestionEvalResult(t, "first", &parsed1, noteRefToID1, res1)
+
+		in2 := &ReflectQuestionInput{
+			BookTitle:         fx.BookTitle,
+			BookAuthor:        fx.BookAuthor,
+			Notes:             reflectNotes,
+			PreviousQuestions: []string{res1.Question},
+		}
+		parsed2, noteRefToID2, usage2, callErr := client.generateReflectQuestionRaw(t.Context(), in2)
+		if callErr != nil {
+			t.Fatalf("GenerateReflectQuestion(second): %v", callErr)
+		}
+		res2, normErr := normalizeReflectQuestionResult(&parsed2, in2, noteRefToID2, usage2)
+		if normErr != nil {
+			t.Fatalf("normalizeReflectQuestionResult(second): %v", normErr)
+		}
+		if res2.InsufficientNotes {
+			if strings.TrimSpace(os.Getenv("EVAL_FIXTURES_FILE")) == "" {
+				t.Fatalf("second reflect question on synthetic fixture returned insufficient_notes=true")
+			}
+			t.Logf("second question returned insufficient_notes=true tokens=(in=%d out=%d cost=%d)", usage2.InputTokens, usage2.OutputTokens, usage2.CostMicros)
+			return
+		}
+		checkReflectQuestionEvalResult(t, "second", &parsed2, noteRefToID2, res2)
+		if normalizeQuestionKey(res2.Question) == normalizeQuestionKey(res1.Question) {
+			t.Errorf("second reflect question repeated first question: %q", res2.Question)
+		}
+	})
+}
+
+func toReflectionNotes(notes []AskBookNoteInput) []NoteInput {
+	out := make([]NoteInput, len(notes))
+	for i, n := range notes {
+		out[i] = NoteInput(n)
+	}
+	return out
+}
+
+func containsMarkdownSyntax(s string) bool {
+	if strings.Contains(s, "**") {
+		return true
+	}
+	for line := range strings.SplitSeq(s, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "# ") || strings.HasPrefix(trimmed, "## ") || strings.HasPrefix(trimmed, "### ") {
+			return true
+		}
+	}
+	return false
+}
+
+func checkReflectionEvalResult(t *testing.T, parsed *structuredReflectionJSON, p *reflectionPromptData, res *ReflectResult) {
+	t.Helper()
+	t.Logf("themes=%d tokens=(in=%d out=%d cost=%d)", len(res.Themes), res.Usage.InputTokens, res.Usage.OutputTokens, res.Usage.CostMicros)
+	for i, th := range res.Themes {
+		t.Logf("theme[%d] id=%s title=%q sources=%v\n  headline: %s\n  explanation: %s", i, th.ID, th.Title, th.SourceNoteIDs, th.Headline, th.Explanation)
+	}
+	if len(res.Themes) == 0 || len(res.Themes) > maxReflectionThemes {
+		t.Errorf("themes count = %d, want 1..%d", len(res.Themes), maxReflectionThemes)
+	}
+	if len(res.SuggestedActions) != 0 {
+		t.Errorf("suggested_actions = %v, want empty when skipped", res.SuggestedActions)
+	}
+	for i, raw := range parsed.Themes {
+		title := strings.TrimSpace(raw.Title)
+		headline := strings.TrimSpace(raw.Headline)
+		explanation := strings.TrimSpace(raw.Explanation)
+		if n := utf8.RuneCountInString(title); n == 0 || n > maxThemeTitleRunes {
+			t.Errorf("raw theme[%d] title runes = %d, want 1..%d (%q)", i, n, maxThemeTitleRunes, title)
+		}
+		if n := utf8.RuneCountInString(headline); n == 0 || n > maxThemeHeadlineRunes {
+			t.Errorf("raw theme[%d] headline runes = %d, want 1..%d (%q)", i, n, maxThemeHeadlineRunes, headline)
+		}
+		if n := utf8.RuneCountInString(explanation); n > maxThemeExplanationRunes {
+			t.Errorf("raw theme[%d] explanation runes = %d, want 0..%d", i, n, maxThemeExplanationRunes)
+		}
+		for _, ref := range raw.SourceNoteRefs {
+			if _, ok := p.noteRefToID[strings.TrimSpace(ref)]; !ok {
+				t.Errorf("raw theme[%d] references unknown source_note_ref %q", i, ref)
+			}
+		}
+	}
+	fields := []struct {
+		name string
+		val  string
+	}{
+		{"what_stayed", res.WhatStayed},
+		{"where_stuck", res.WhereStuck},
+		{"aha_moments", res.AhaMoments},
+		{"personal_connections", res.PersonalConnections},
+		{"summary_short", res.SummaryShort},
+	}
+	for _, f := range fields {
+		if leaked := leakedNoteRefPattern.FindString(f.val); leaked != "" {
+			t.Errorf("reflection %s leaked internal note ref %q", f.name, leaked)
+		}
+		if containsMarkdownSyntax(f.val) {
+			t.Errorf("reflection %s contains Markdown syntax: %q", f.name, f.val)
+		}
+	}
+	for i, th := range res.Themes {
+		for _, val := range []string{th.Title, th.Headline, th.Explanation} {
+			if leaked := leakedNoteRefPattern.FindString(val); leaked != "" {
+				t.Errorf("theme[%d] leaked internal note ref %q", i, leaked)
+			}
+			if containsMarkdownSyntax(val) {
+				t.Errorf("theme[%d] contains Markdown syntax: %q", i, val)
+			}
+		}
+	}
+}
+
+func checkReflectQuestionEvalResult(t *testing.T, label string, parsed *structuredReflectQuestionJSON, noteRefToID map[string]string, res *ReflectQuestionResult) {
+	t.Helper()
+	raw := trimWrappingQuotes(strings.TrimSpace(parsed.Question))
+	rawRunes := utf8.RuneCountInString(raw)
+	t.Logf("%s question runes=%d related=%v tokens=(in=%d out=%d cost=%d)\n%s",
+		label, rawRunes, res.RelatedNoteIDs, res.Usage.InputTokens, res.Usage.OutputTokens, res.Usage.CostMicros, raw)
+	if rawRunes == 0 || rawRunes > maxReflectQuestionRunes {
+		t.Errorf("%s raw question rune count = %d, want 1..%d", label, rawRunes, maxReflectQuestionRunes)
+	}
+	if len(res.RelatedNoteIDs) == 0 {
+		t.Errorf("%s related_note_ids is empty", label)
+	}
+	for _, ref := range parsed.RelatedNoteRefs {
+		if _, ok := noteRefToID[strings.TrimSpace(ref)]; !ok {
+			t.Errorf("%s raw related_note_ref %q does not exist", label, ref)
+		}
+	}
+	if leaked := leakedNoteRefPattern.FindString(res.Question); leaked != "" {
+		t.Errorf("%s question leaked internal note ref %q", label, leaked)
+	}
+	if containsMarkdownSyntax(res.Question) {
+		t.Errorf("%s question contains Markdown syntax: %q", label, res.Question)
 	}
 }

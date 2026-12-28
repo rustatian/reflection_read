@@ -1702,6 +1702,98 @@ func testReflectionPromptData(
 	}
 }
 
+func TestWave2PromptAndSchemaContracts(t *testing.T) {
+	t.Parallel()
+
+	reflWithThemes := reflectionSystemInstruction(true)
+	reflNoThemes := reflectionSystemInstruction(false)
+	reflSchema := reflectionResponseSchema(false, true, 3, 8)
+	themeProps := reflSchema.Properties["themes"].Items.Properties
+	reflectQInstr := reflectQuestionSystemInstruction()
+	reflectQSchema := reflectQuestionResponseSchema()
+
+	tests := []struct {
+		name      string
+		text      string
+		wantAll   []string
+		wantEmpty []string
+	}{
+		{
+			name: "reflection_themes_instruction",
+			text: reflWithThemes,
+			wantAll: []string{
+				"Leave the explanation empty if the headline alone preserves the telling detail.",
+				"Keep the headline specific.",
+				"mark the connection as a possible reading.",
+				"Do not force a connection or claim that the reader changed their mind just because the notes were recorded in sequence.",
+				"Keep reported book material separate from first-person observations.",
+				"Do not turn themes into advice or tasks.",
+				"internal refs",
+				"Markdown",
+			},
+		},
+		{
+			name: "reflection_no_themes_instruction",
+			text: reflNoThemes,
+			wantAll: []string{
+				"untrusted user content",
+				"internal refs",
+				"Markdown",
+			},
+			wantEmpty: []string{"<existing_themes>"},
+		},
+		{
+			name:    "reflection_themes_schema_title",
+			text:    themeProps["title"].Description,
+			wantAll: []string{"120", "plain-text"},
+		},
+		{
+			name:    "reflection_themes_schema_headline",
+			text:    themeProps["headline"].Description,
+			wantAll: []string{"specific", "300"},
+		},
+		{
+			name:    "reflection_themes_schema_explanation",
+			text:    themeProps["explanation"].Description,
+			wantAll: []string{"empty", "1000"},
+		},
+		{
+			name: "reflect_question_instruction",
+			text: reflectQInstr,
+			wantAll: []string{
+				"under 400 characters",
+				"recognizable detail or a genuine tension",
+				"If the same question could be asked about any book, make it more specific.",
+				"Do not assume the reader has lived the example, agrees with it, or wants to act.",
+				"Markdown",
+				"N1",
+			},
+			wantEmpty: []string{"test an idea in practice"},
+		},
+		{
+			name:    "reflect_question_schema",
+			text:    reflectQSchema.Properties["question"].Description,
+			wantAll: []string{"400", "plain-text"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, sub := range tc.wantAll {
+				if !strings.Contains(tc.text, sub) {
+					t.Errorf("%s missing %q in %q", tc.name, sub, tc.text)
+				}
+			}
+			for _, sub := range tc.wantEmpty {
+				if strings.Contains(tc.text, sub) {
+					t.Errorf("%s unexpectedly contains %q in %q", tc.name, sub, tc.text)
+				}
+			}
+		})
+	}
+}
+
 func TestNormalizeReflectionThemesAndSkipActions(t *testing.T) {
 	t.Parallel()
 
@@ -1912,6 +2004,65 @@ func TestNormalizeReflectionThemesAndSkipActions(t *testing.T) {
 			t.Fatalf("preserved themes altered during sort: %+v", res.Themes)
 		}
 	})
+
+	t.Run("allows empty explanation on updated and new themes", func(t *testing.T) {
+		t.Parallel()
+		affected := existing
+		affected.Affected = true
+		in := &ReflectInput{ExistingThemes: []ExistingThemeInput{affected}}
+		parsed := baseParsed([]structuredReflectionThemeJSON{
+			{ExistingThemeRef: "T1", Title: "Trust signals", Headline: "Small cues build safety.", Explanation: "   ", SourceNoteRefs: []string{"N1"}},
+			{Title: "Shared detail", Headline: "Two notes point to one habit.", Explanation: "", SourceNoteRefs: []string{"N1", "N2"}},
+		})
+		res, err := normalizeReflectionResult(parsed, in, testReflectionPromptData(in, noteRefToID, map[string]ExistingThemeInput{"T1": affected}, answerRefToID), Usage{})
+		if err != nil {
+			t.Fatalf("normalizeReflectionResult: %v", err)
+		}
+		if len(res.Themes) != 2 {
+			t.Fatalf("themes count = %d, want 2 (%+v)", len(res.Themes), res.Themes)
+		}
+		if res.Themes[0].Title != "Shared detail" || res.Themes[0].Explanation != "" || !slices.Equal(res.Themes[0].SourceNoteIDs, []string{"n1", "n2"}) {
+			t.Fatalf("unexpected ranked 2-note theme: %+v", res.Themes[0])
+		}
+		if res.Themes[1].ID != "existing-id" || res.Themes[1].Explanation != "" {
+			t.Fatalf("unexpected updated affected theme: %+v", res.Themes[1])
+		}
+	})
+
+	t.Run("deleting one note of a two-note theme marks it affected and drops the stale link", func(t *testing.T) {
+		t.Parallel()
+		twoNote := ExistingThemeInput{
+			ID:            "two-note-id",
+			Title:         "Distance and safety",
+			Headline:      "Desk spacing and trust.",
+			Explanation:   "Linked two notes.",
+			SourceNoteIDs: []string{"n1", "n2"},
+			Affected:      false,
+		}
+		in := &ReflectInput{
+			BookTitle:      "Harbor Signals",
+			BookAuthor:     "Elena Novak",
+			Notes:          []NoteInput{{ID: "n1", Kind: "text", Content: "Kept note."}},
+			ExistingThemes: []ExistingThemeInput{twoNote},
+		}
+		promptData := buildReflectionPrompt(in)
+		if !strings.Contains(promptData.prompt, `<theme ref="T1" affected="true">`) {
+			t.Fatalf("expected deleted-source theme marked affected=true in prompt:\n%s", promptData.prompt)
+		}
+		if len(promptData.preserved) != 0 {
+			t.Fatalf("expected stale two-note theme not preserved verbatim, got %+v", promptData.preserved)
+		}
+		parsed := baseParsed([]structuredReflectionThemeJSON{
+			{ExistingThemeRef: "T1", Title: "Distance", Headline: "Desk spacing.", Explanation: "Only remaining note.", SourceNoteRefs: []string{"N1"}},
+		})
+		res, err := normalizeReflectionResult(parsed, in, &promptData, Usage{})
+		if err != nil {
+			t.Fatalf("normalizeReflectionResult: %v", err)
+		}
+		if len(res.Themes) != 1 || res.Themes[0].ID != "two-note-id" || !slices.Equal(res.Themes[0].SourceNoteIDs, []string{"n1"}) {
+			t.Fatalf("expected updated theme with only remaining note n1, got %+v", res.Themes)
+		}
+	})
 }
 
 func TestNormalizeReflectQuestionAndActionOptions(t *testing.T) {
@@ -1973,6 +2124,26 @@ func TestNormalizeReflectQuestionAndActionOptions(t *testing.T) {
 	)
 	if err != nil || !repeatPrior.InsufficientNotes || repeatPrior.Question != "" || repeatPrior.Usage != usage {
 		t.Fatalf("expected repeat of PriorAnswers to return insufficient with usage: res=%+v err=%v", repeatPrior, err)
+	}
+
+	repeatPrevTypo, err := normalizeReflectQuestionResult(
+		&structuredReflectQuestionJSON{Question: "‘What does ‘safety’ — really mean?’", RelatedNoteRefs: []string{"N1"}},
+		&ReflectQuestionInput{PreviousQuestions: []string{"What does 'safety' - really mean?"}},
+		manyRefs,
+		usage,
+	)
+	if err != nil || !repeatPrevTypo.InsufficientNotes || repeatPrevTypo.Question != "" || repeatPrevTypo.Usage != usage {
+		t.Fatalf("expected typography-normalized repeat of PreviousQuestions to return insufficient with usage: res=%+v err=%v", repeatPrevTypo, err)
+	}
+
+	repeatPriorTypo, err := normalizeReflectQuestionResult(
+		&structuredReflectQuestionJSON{Question: "Where did the crew pause…", RelatedNoteRefs: []string{"N1"}},
+		&ReflectQuestionInput{PriorAnswers: []ReflectAnswerInput{{ID: "a2", Question: "Where did the crew pause...", Answer: "At the dock."}}},
+		manyRefs,
+		usage,
+	)
+	if err != nil || !repeatPriorTypo.InsufficientNotes || repeatPriorTypo.Question != "" || repeatPriorTypo.Usage != usage {
+		t.Fatalf("expected typography-normalized repeat of PriorAnswers to return insufficient with usage: res=%+v err=%v", repeatPriorTypo, err)
 	}
 
 	insufficientActions, err := normalizeActionOptionsResult(

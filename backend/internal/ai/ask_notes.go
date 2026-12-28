@@ -331,8 +331,8 @@ func normalizeAskBookNotesResult(parsed *structuredAskNotesJSON, refToNote map[s
 			continue
 		}
 		cleanQuote := truncateRunes(trimWrappingQuotes(strings.TrimSpace(rawQuote.Quote)), maxDirectQuoteRunes)
-		normQuote := normalizeForQuoteMatch(cleanQuote)
-		if normQuote == "" || !strings.Contains(normalizeForQuoteMatch(note.Content), normQuote) {
+		normQuote := normalizeComparableText(cleanQuote)
+		if normQuote == "" || !strings.Contains(normalizeComparableText(note.Content), normQuote) {
 			continue
 		}
 		dedupeKey := note.ID + "\x00" + normQuote
@@ -377,7 +377,7 @@ func normalizeAskBookNotesResult(parsed *structuredAskNotesJSON, refToNote map[s
 	}, nil
 }
 
-var quoteMatchReplacer = strings.NewReplacer(
+var comparableTextReplacer = strings.NewReplacer(
 	"“", `"`,
 	"”", `"`,
 	"„", `"`,
@@ -392,8 +392,8 @@ var quoteMatchReplacer = strings.NewReplacer(
 	"…", "...",
 )
 
-func normalizeForQuoteMatch(s string) string {
-	return strings.ToLower(strings.Join(strings.Fields(quoteMatchReplacer.Replace(s)), " "))
+func normalizeComparableText(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(comparableTextReplacer.Replace(s)), " "))
 }
 
 func writeEscapedXMLText(b *strings.Builder, raw string) {
