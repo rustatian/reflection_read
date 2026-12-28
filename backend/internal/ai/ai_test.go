@@ -2177,9 +2177,9 @@ func TestNormalizeAskBookNotesResult(t *testing.T) {
 				{NoteRef: "N2", Quote: "“Shared phrasing.”"},
 				{NoteRef: "N2", Quote: "Shared   phrasing."},
 				{NoteRef: "N2", Quote: "shared phrasing."},
-				{NoteRef: "N4", Quote: "„Fourth valid quote — with reader's note…“"},
 				{NoteRef: "N4", Quote: "‘Fourth valid quote - with reader’s note...’"},
-				{NoteRef: "N3", Quote: "‘shared phrasing.’"},
+				{NoteRef: "N4", Quote: "„Fourth valid quote — with reader's note…“"},
+				{NoteRef: "N3", Quote: "„shared phrasing.“"},
 				{NoteRef: "N5", Quote: "Fifth quote beyond cap."},
 			},
 			RelatedNoteRefs:   []string{"UNKNOWN", " N6 ", "N7", "N8", "N9", "N5", "N1", "N2", "N4", "N3"},
@@ -2208,7 +2208,7 @@ func TestNormalizeAskBookNotesResult(t *testing.T) {
 		if res.DirectQuotes[1].NoteID != "note-2" || res.DirectQuotes[1].Quote != "Shared phrasing." {
 			t.Fatalf("unexpected second quote: %+v", res.DirectQuotes[1])
 		}
-		if res.DirectQuotes[2].NoteID != "note-4" || res.DirectQuotes[2].Quote != "Fourth valid quote — with reader's note…" {
+		if res.DirectQuotes[2].NoteID != "note-4" || res.DirectQuotes[2].Quote != "Fourth valid quote - with reader’s note..." {
 			t.Fatalf("unexpected third quote: %+v", res.DirectQuotes[2])
 		}
 		if res.DirectQuotes[3].NoteID != "note-3" || res.DirectQuotes[3].Quote != "shared phrasing." {
