@@ -185,22 +185,22 @@
   <text x="721" y="175" text-anchor="middle" class="sans edge-lbl">SQL</text>
 
   <!-- Migrate -> Cloud SQL -->
-  <path d="M 688 492 L 708 492 L 708 250 L 754 250" fill="none" stroke="#4a5552" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#arr-slate)"/>
+  <path d="M 688 492 L 700 492 L 700 250 L 754 250" fill="none" stroke="#4a5552" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#arr-slate)"/>
 
   <!-- ConnectRPC -> GCS -->
   <path d="M 688 232 L 732 232 L 732 324 L 754 324" fill="none" stroke="#1b6e42" stroke-width="1.5" marker-end="url(#arr-green)"/>
   <text x="743" y="317" text-anchor="middle" class="sans edge-lbl">V4</text>
 
   <!-- AiService / Services -> External APIs -->
-  <path d="M 688 416 L 722 416 L 722 468 L 754 468" fill="none" stroke="#8f5a0d" stroke-width="1.6" marker-end="url(#arr-amber)"/>
-  <text x="738" y="461" text-anchor="middle" class="sans edge-lbl">Cloud AI</text>
+  <path d="M 688 416 L 712 416 L 712 468 L 754 468" fill="none" stroke="#8f5a0d" stroke-width="1.6" marker-end="url(#arr-amber)"/>
+  <text x="734" y="461" text-anchor="middle" class="sans edge-lbl">Cloud AI</text>
 
   <!-- ================= DARK INVARIANTS FOOTER ================= -->
   <rect x="28" y="544" width="1024" height="36" rx="8" fill="#141918"/>
   <text x="44" y="566" class="mono" font-size="10" font-weight="700" fill="#7cd4ae">ZERO-KNOWLEDGE E2EE</text>
   <text x="184" y="566" class="sans" font-size="10.4" fill="#e6ece9">Client CryptoKit keys; opaque DB &amp; .enc blobs</text>
   <text x="434" y="566" class="mono" font-size="10" font-weight="700" fill="#7cd4ae">EPHEMERAL CLOUD AI</text>
-  <text x="540" y="566" class="sans" font-size="10.4" fill="#e6ece9">RAM-only AiService, 0 DB/logs</text>
+  <text x="558" y="566" class="sans" font-size="10.4" fill="#e6ece9">RAM-only AiService, 0 DB/logs</text>
   <text x="724" y="566" class="mono" font-size="10" font-weight="700" fill="#f3a18d">COST GUARDS</text>
   <text x="808" y="566" class="sans" font-size="10.4" fill="#e6ece9">Daily global cap + monthly tier caps</text>
 </svg>

@@ -2059,6 +2059,9 @@ func TestNormalizeNoteSummaryTrimsQuotesAndTruncates(t *testing.T) {
 	longSentenceFirst := "На стр. 40 автор описывает эксперимент с перерывами каждые пятьдесят минут и коротким обсуждением результатов после каждого блока работы в тихой комнате."
 	longSentenceSecond := " Во втором абзаце приводится отдельный список вопросов для ретроспективы, которые помогают заметить скрытые разногласия внутри небольшой команды."
 	longWordWrapped := strings.Repeat("слово ", 45) + "конец."
+	abbrevInWindow := strings.Repeat("слово ", 26) + "На стр. 58 " + strings.Repeat("далее ", 20)
+	dotAtLimit := strings.Repeat("w ", 116) + "example.com next words"
+	spaceAtLimitMinus3 := strings.Repeat("x", maxNoteSummaryRunes-3) + " tail words"
 
 	cases := []struct {
 		name string
@@ -2076,6 +2079,16 @@ func TestNormalizeNoteSummaryTrimsQuotesAndTruncates(t *testing.T) {
 			want: "Focus compounds over time.",
 		},
 		{
+			name: "peels russian low-high double quotes",
+			raw:  "„Важная мысль с примером.“",
+			want: "Важная мысль с примером.",
+		},
+		{
+			name: "peels single curly quotes",
+			raw:  "‘Short excerpt.’",
+			want: "Short excerpt.",
+		},
+		{
 			name: "keeps two Russian sentences under 240 runes intact",
 			raw:  twoRussian,
 			want: twoRussian,
@@ -2084,6 +2097,21 @@ func TestNormalizeNoteSummaryTrimsQuotesAndTruncates(t *testing.T) {
 			name: "trims over 240 runes at end of last complete sentence at or above threshold",
 			raw:  longSentenceFirst + longSentenceSecond,
 			want: longSentenceFirst,
+		},
+		{
+			name: "skips abbreviation period inside scanned window and falls back to word boundary",
+			raw:  abbrevInWindow,
+			want: strings.Repeat("слово ", 26) + "На стр. 58 " + strings.TrimSpace(strings.Repeat("далее ", 11)) + "...",
+		},
+		{
+			name: "skips mid-token dot at index limit-1 and trims at word boundary",
+			raw:  dotAtLimit,
+			want: strings.TrimSpace(strings.Repeat("w ", 116)) + "...",
+		},
+		{
+			name: "uses space at exact index limit-3 to fit ellipsis within limit",
+			raw:  spaceAtLimitMinus3,
+			want: strings.Repeat("x", maxNoteSummaryRunes-3) + "...",
 		},
 		{
 			name: "trims over 240 runes without sentence break at word boundary with ellipsis",
@@ -2119,7 +2147,7 @@ func TestNormalizeAskBookNotesResult(t *testing.T) {
 		"N1": {ID: "note-1", Content: longSource},
 		"N2": {ID: "note-2", Content: "Shared   phrasing.\nWorth noting."},
 		"N3": {ID: "note-3", Content: "Intro sentence. Shared phrasing. Tail sentence."},
-		"N4": {ID: "note-4", Content: "Fourth valid quote — with reader's note."},
+		"N4": {ID: "note-4", Content: "Fourth valid quote — with reader's note…"},
 		"N5": {ID: "note-5", Content: "Fifth quote beyond cap."},
 		"N6": {ID: "note-6", Content: "English note about guard dogs and guide dogs."},
 		"N7": {ID: "note-7", Content: "Seventh note."},
@@ -2147,9 +2175,11 @@ func TestNormalizeAskBookNotesResult(t *testing.T) {
 				{NoteRef: " N1 ", Quote: `  “` + longSource + `”  `},
 				{NoteRef: "N2", Quote: `"   "`},
 				{NoteRef: "N2", Quote: "“Shared phrasing.”"},
+				{NoteRef: "N2", Quote: "Shared   phrasing."},
 				{NoteRef: "N2", Quote: "shared phrasing."},
 				{NoteRef: "N3", Quote: "shared phrasing."},
-				{NoteRef: "N4", Quote: "Fourth valid quote - with reader’s note."},
+				{NoteRef: "N4", Quote: "‘Fourth valid quote - with reader’s note...’"},
+				{NoteRef: "N4", Quote: "„Fourth valid quote — with reader's note…“"},
 				{NoteRef: "N5", Quote: "Fifth quote beyond cap."},
 			},
 			RelatedNoteRefs:   []string{"UNKNOWN", " N6 ", "N7", "N8", "N9", "N5", "N1", "N2", "N4", "N3"},
@@ -2181,7 +2211,7 @@ func TestNormalizeAskBookNotesResult(t *testing.T) {
 		if res.DirectQuotes[2].NoteID != "note-3" || res.DirectQuotes[2].Quote != "shared phrasing." {
 			t.Fatalf("unexpected third quote: %+v", res.DirectQuotes[2])
 		}
-		if res.DirectQuotes[3].NoteID != "note-4" || res.DirectQuotes[3].Quote != "Fourth valid quote - with reader’s note." {
+		if res.DirectQuotes[3].NoteID != "note-4" || res.DirectQuotes[3].Quote != "Fourth valid quote - with reader’s note..." {
 			t.Fatalf("unexpected fourth quote: %+v", res.DirectQuotes[3])
 		}
 		if len(res.RelatedNoteIDs) != maxRelatedNoteIDsCount {
@@ -2925,7 +2955,6 @@ func TestFinalizeOrRecordUsageRetriesAfterAttemptTimeout(t *testing.T) {
 			uid,
 			reservationID,
 			"reflect_question",
-			DefaultAIModel,
 			0,
 			Usage{Model: DefaultAIModel, InputTokens: 100, OutputTokens: 50, CostMicros: 525},
 			now,

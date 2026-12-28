@@ -47,7 +47,6 @@ func (s *Service) GenerateReflectQuestion(ctx context.Context, userID uuid.UUID,
 		ctx,
 		userID,
 		"reflect_question",
-		DefaultAIModel,
 		0,
 		noteChatTimeout,
 		func(now time.Time) (uuid.UUID, time.Time, error) {
@@ -70,7 +69,12 @@ func (g *GeminiClient) GenerateReflectQuestion(ctx context.Context, in *ReflectQ
 		ctx,
 		"generate reflect question",
 		prompt,
-		g.aiJSONConfig(reflectQuestionSystemInstruction(), reflectQuestionResponseSchema(), genai.ThinkingLevelLow, defaultAIMaxOutputTokens),
+		&structuredJSONConfig{
+			systemInstruction: reflectQuestionSystemInstruction(),
+			schema:            reflectQuestionResponseSchema(),
+			thinkingLevel:     genai.ThinkingLevelLow,
+			maxOutputTokens:   defaultAIMaxOutputTokens,
+		},
 	)
 	if err != nil {
 		return nil, err

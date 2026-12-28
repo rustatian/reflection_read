@@ -282,21 +282,49 @@ func TestMeGetConsentLifecycleAndAIGating(t *testing.T) {
 		t.Fatalf("unconsented SuggestActionOptions code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
 	}
 
-	// 3. RecordAiConsent rejects blank consent_version and succeeds with valid version (idempotent on retry).
+	// 3. RecordAiConsent rejects blank and outdated consent versions and succeeds with the active version (idempotent on retry).
 	badConsent := connect.NewRequest(&reflectionreadv1.RecordAiConsentRequest{ConsentVersion: "   "})
 	withAuth(badConsent)
 	if _, err := meCli.RecordAiConsent(t.Context(), badConsent); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("blank consent_version code = %v, want CodeInvalidArgument", connect.CodeOf(err))
 	}
 
-	grantReq := connect.NewRequest(&reflectionreadv1.RecordAiConsentRequest{ConsentVersion: "2026-12-v1"})
+	outdatedConsent := connect.NewRequest(&reflectionreadv1.RecordAiConsentRequest{ConsentVersion: "2026-12-v1"})
+	withAuth(outdatedConsent)
+	if _, err := meCli.RecordAiConsent(t.Context(), outdatedConsent); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("outdated consent_version code = %v, want CodeInvalidArgument", connect.CodeOf(err))
+	}
+
+	// Simulate an existing user who previously granted the superseded EU-only 2026-12-v1 consent.
+	if err := db.WithTenantWriteTx(t.Context(), pool, uid, func(tx pgx.Tx) error {
+		_, execErr := tx.Exec(t.Context(),
+			"UPDATE users SET ai_consent_at = now(), ai_consent_version = '2026-12-v1' WHERE id = $1",
+			uid.String(),
+		)
+		return execErr
+	}); err != nil {
+		t.Fatalf("seed outdated consent row: %v", err)
+	}
+	staleMeReq := connect.NewRequest(&reflectionreadv1.GetMeRequest{})
+	withAuth(staleMeReq)
+	staleMeResp, err := meCli.GetMe(t.Context(), staleMeReq)
+	if err != nil || staleMeResp.Msg.GetProfile().GetAiConsentAt() != nil {
+		t.Fatalf("GetMe with outdated consent = (resp=%+v, err=%v), want nil ai_consent_at", staleMeResp, err)
+	}
+	staleAIReq := connect.NewRequest(&reflectionreadv1.SuggestBookSkillsRequest{Title: "DDIA", Author: "Martin Kleppmann"})
+	withAuth(staleAIReq)
+	if _, err := aiCli.SuggestBookSkills(t.Context(), staleAIReq); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("outdated consent SuggestBookSkills code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
+	}
+
+	grantReq := connect.NewRequest(&reflectionreadv1.RecordAiConsentRequest{ConsentVersion: auth.ActiveAIConsentVersion})
 	withAuth(grantReq)
 	grantResp, err := meCli.RecordAiConsent(t.Context(), grantReq)
 	if err != nil || grantResp.Msg.GetProfile().GetAiConsentAt() == nil {
 		t.Fatalf("RecordAiConsent failed: resp=%+v err=%v", grantResp, err)
 	}
 	// Idempotent retry must not duplicate user_consent_events row.
-	grantRetry := connect.NewRequest(&reflectionreadv1.RecordAiConsentRequest{ConsentVersion: "2026-12-v1"})
+	grantRetry := connect.NewRequest(&reflectionreadv1.RecordAiConsentRequest{ConsentVersion: auth.ActiveAIConsentVersion})
 	withAuth(grantRetry)
 	if _, err := meCli.RecordAiConsent(t.Context(), grantRetry); err != nil {
 		t.Fatalf("RecordAiConsent retry: %v", err)
@@ -411,7 +439,7 @@ func TestDeleteMeRevokesTokensPurgesGCSAndCascadesE2EETables(t *testing.T) {
 			sql  string
 			args []any
 		}{
-			{"INSERT INTO users (id, ai_consent_at, ai_consent_version) VALUES ($1, $2, '2026-12-v1')", []any{uid.String(), now}},
+			{"INSERT INTO users (id, ai_consent_at, ai_consent_version) VALUES ($1, $2, $3)", []any{uid.String(), now, auth.ActiveAIConsentVersion}},
 			{"INSERT INTO user_identities (id, user_id, provider, provider_sub, encrypted_apple_refresh_token) VALUES ($1, $2, 'apple', $3, $4)", []any{uuid.NewV7().String(), uid.String(), "sub-" + uid.String(), encAppleTok}},
 			{"INSERT INTO user_sessions (id, user_id, family_id, refresh_token_hash, expires_at) VALUES ($1, $2, $3, $4, $5)", []any{uuid.NewV7().String(), uid.String(), uuid.NewV7().String(), []byte("hash-" + uid.String()), now.Add(time.Hour)}},
 			{"INSERT INTO user_vaults (user_id, vault_version, kdf_id, recovery_salt, wrapped_master_key, recovery_key_version) VALUES ($1, 1, 'hkdf-sha256-v1', $2, $3, 1)", []any{uid.String(), bytes.Repeat([]byte{0x11}, 32), bytes.Repeat([]byte{0x22}, 61)}},
@@ -420,7 +448,7 @@ func TestDeleteMeRevokesTokensPurgesGCSAndCascadesE2EETables(t *testing.T) {
 			{"INSERT INTO entitlements (user_id, tier, status) VALUES ($1, 'pro', 'active')", []any{uid.String()}},
 			{"INSERT INTO usage_ledger (id, user_id, idempotency_key, operation, model) VALUES ($1, $2, $3, 'reflect', 'gemini-helium')", []any{uuid.NewV7().String(), uid.String(), "k-" + uid.String()}},
 			{"INSERT INTO usage_reservations (id, user_id, operation, expires_at) VALUES ($1, $2, 'reflect', $3)", []any{uuid.NewV7().String(), uid.String(), now.Add(time.Minute)}},
-			{"INSERT INTO user_consent_events (id, user_id, consent_type, action, consent_version) VALUES ($1, $2, 'ai_processing', 'granted', '2026-12-v1')", []any{uuid.NewV7().String(), uid.String()}},
+			{"INSERT INTO user_consent_events (id, user_id, consent_type, action, consent_version) VALUES ($1, $2, 'ai_processing', 'granted', $3)", []any{uuid.NewV7().String(), uid.String(), auth.ActiveAIConsentVersion}},
 		}
 		for _, s := range stmts {
 			if _, err := tx.Exec(t.Context(), s.sql, s.args...); err != nil {

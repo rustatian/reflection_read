@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"strings"
 	"time"
-	"unicode/utf8"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -18,8 +17,6 @@ import (
 	"github.com/rustatian/reflection_read/backend/internal/auth"
 	"github.com/rustatian/reflection_read/backend/internal/db"
 )
-
-const maxConsentVersionLength = 32
 
 // ErrInvalidInput marks client validation failures mapped to CodeInvalidArgument.
 var ErrInvalidInput = errors.New("invalid input")
@@ -115,9 +112,8 @@ func (s *Service) RecordAIConsent(ctx context.Context, userID uuid.UUID, consent
 	}
 
 	trimmed := strings.TrimSpace(consentVersion)
-	runeCount := utf8.RuneCountInString(trimmed)
-	if runeCount < 1 || runeCount > maxConsentVersionLength {
-		return nil, fmt.Errorf("%w: consent_version must be between 1 and %d characters", ErrInvalidInput, maxConsentVersionLength)
+	if trimmed != auth.ActiveAIConsentVersion {
+		return nil, fmt.Errorf("%w: consent_version must be %s", ErrInvalidInput, auth.ActiveAIConsentVersion)
 	}
 
 	var (
@@ -249,7 +245,7 @@ func (s *Service) RevokeAIConsent(ctx context.Context, userID uuid.UUID) (*auth.
 	return profile, nil
 }
 
-// HasAIConsent reports whether userID has a non-null users.ai_consent_at timestamp.
+// HasAIConsent reports whether userID has recorded AI consent for auth.ActiveAIConsentVersion.
 func (s *Service) HasAIConsent(ctx context.Context, userID uuid.UUID) (bool, error) {
 	if s.pool == nil {
 		return false, errors.New("me service database pool is not configured")
@@ -258,8 +254,8 @@ func (s *Service) HasAIConsent(ctx context.Context, userID uuid.UUID) (bool, err
 	var consented bool
 	err := db.WithTenantSnapshotTx(ctx, s.pool, userID, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx,
-			"SELECT ai_consent_at IS NOT NULL FROM users WHERE id = $1",
-			userID.String(),
+			"SELECT ai_consent_at IS NOT NULL AND ai_consent_version = $2 FROM users WHERE id = $1",
+			userID.String(), auth.ActiveAIConsentVersion,
 		).Scan(&consented)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return auth.ErrUserNotFound

@@ -1002,8 +1002,8 @@ func (h *billingTestHarness) createUser(t *testing.T) (uuid.UUID, string) {
 	uid := uuid.NewV7()
 	err := db.WithTenantWriteTx(t.Context(), h.pool, uid, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(),
-			"INSERT INTO users (id, ai_consent_at) VALUES ($1, $2)",
-			uid.String(), h.currentNow(),
+			"INSERT INTO users (id, ai_consent_at, ai_consent_version) VALUES ($1, $2, $3)",
+			uid.String(), h.currentNow(), auth.ActiveAIConsentVersion,
 		); err != nil {
 			return err
 		}

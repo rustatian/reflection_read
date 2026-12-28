@@ -182,7 +182,6 @@ func (s *Service) runStateless[T any](
 	ctx context.Context,
 	userID uuid.UUID,
 	operation string,
-	defaultModel string,
 	audioSeconds int32,
 	timeout time.Duration,
 	reserve func(now time.Time) (uuid.UUID, time.Time, error),
@@ -213,7 +212,7 @@ func (s *Service) runStateless[T any](
 		usage = errUsage
 	}
 
-	s.finalizeOrRecordUsage(ctx, userID, reservationID, operation, defaultModel, audioSeconds, usage, usageAt)
+	s.finalizeOrRecordUsage(ctx, userID, reservationID, operation, audioSeconds, usage, usageAt)
 	settled = true
 	if err != nil {
 		return zero, err
@@ -234,7 +233,6 @@ func (s *Service) TranscribeAudio(ctx context.Context, userID uuid.UUID, in *Tra
 		ctx,
 		userID,
 		"transcribe",
-		DefaultAIModel,
 		validated.DurationSeconds,
 		transcribeCallTimeout,
 		func(now time.Time) (uuid.UUID, time.Time, error) {
@@ -263,7 +261,6 @@ func (s *Service) GenerateReflection(ctx context.Context, userID uuid.UUID, in *
 		ctx,
 		userID,
 		"reflect",
-		DefaultAIModel,
 		0,
 		generateCallTimeout,
 		func(now time.Time) (uuid.UUID, time.Time, error) {
@@ -292,7 +289,6 @@ func (s *Service) GenerateInsight(ctx context.Context, userID uuid.UUID, in *Ins
 		ctx,
 		userID,
 		"insight",
-		DefaultAIModel,
 		0,
 		generateCallTimeout,
 		func(now time.Time) (uuid.UUID, time.Time, error) {
@@ -321,7 +317,6 @@ func (s *Service) SuggestBookSkills(ctx context.Context, userID uuid.UUID, in *S
 		ctx,
 		userID,
 		"suggest_skills",
-		DefaultAIModel,
 		0,
 		skillSuggestTimeout,
 		func(now time.Time) (uuid.UUID, time.Time, error) {
@@ -350,7 +345,6 @@ func (s *Service) SummarizeNote(ctx context.Context, userID uuid.UUID, in *Summa
 		ctx,
 		userID,
 		"summarize_note",
-		DefaultAIModel,
 		0,
 		noteSummaryTimeout,
 		func(now time.Time) (uuid.UUID, time.Time, error) {
@@ -507,12 +501,12 @@ func (s *Service) checkDailyCostOnly(ctx context.Context, now time.Time) error {
 	return db.CheckDailyAICostLimit(ctx, s.pool, now, s.dailyAICostLimitMicros)
 }
 
-func (s *Service) finalizeOrRecordUsage(ctx context.Context, userID, reservationID uuid.UUID, operation, defaultModel string, audioSeconds int32, usage Usage, now time.Time) {
+func (s *Service) finalizeOrRecordUsage(ctx context.Context, userID, reservationID uuid.UUID, operation string, audioSeconds int32, usage Usage, now time.Time) {
 	if s.pool == nil {
 		return
 	}
 	baseCtx := context.WithoutCancel(ctx)
-	model := cmp.Or(usage.Model, defaultModel, DefaultAIModel)
+	model := cmp.Or(usage.Model, DefaultAIModel)
 	query := recordUsageSQL
 	ledgerID := reservationID
 	if ledgerID != uuid.Nil() {

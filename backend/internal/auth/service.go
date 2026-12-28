@@ -21,6 +21,8 @@ const (
 	DefaultAccessTTL = 15 * time.Minute
 	// DefaultRefreshTTL is the lifetime of opaque rotating refresh tokens (60 days).
 	DefaultRefreshTTL = 60 * 24 * time.Hour
+	// ActiveAIConsentVersion is the required AI processing consent policy version.
+	ActiveAIConsentVersion = "2026-12-v2"
 
 	providerApple  = "apple"
 	providerGoogle = "google"
@@ -596,12 +598,13 @@ func (s *Service) buildResponse(userID uuid.UUID, rawRefresh string, me *MeRespo
 func LoadProfileTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Time, limits QuotaLimits) (*MeResponse, error) {
 	me := new(MeResponse)
 
+	var consentVersion *string
 	err := tx.QueryRow(ctx,
-		`SELECT id::text, ai_consent_at, updated_at
+		`SELECT id::text, ai_consent_at, ai_consent_version, updated_at
 		 FROM users
 		 WHERE id = $1`,
 		userID.String(),
-	).Scan(&me.ID, &me.AIConsentAt, &me.UpdatedAt)
+	).Scan(&me.ID, &me.AIConsentAt, &consentVersion, &me.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrUserNotFound
 	}
@@ -610,7 +613,11 @@ func LoadProfileTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, now time.Ti
 	}
 	me.UpdatedAt = me.UpdatedAt.UTC()
 	if me.AIConsentAt != nil {
-		me.AIConsentAt = new(me.AIConsentAt.UTC())
+		if consentVersion == nil || *consentVersion != ActiveAIConsentVersion {
+			me.AIConsentAt = nil
+		} else {
+			me.AIConsentAt = new(me.AIConsentAt.UTC())
+		}
 	}
 
 	err = tx.QueryRow(ctx,

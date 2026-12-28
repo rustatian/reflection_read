@@ -46,7 +46,6 @@ func (s *Service) SuggestActionOptions(ctx context.Context, userID uuid.UUID, in
 		ctx,
 		userID,
 		"suggest_actions",
-		DefaultAIModel,
 		0,
 		noteChatTimeout,
 		func(now time.Time) (uuid.UUID, time.Time, error) {
@@ -69,7 +68,12 @@ func (g *GeminiClient) SuggestActionOptions(ctx context.Context, in *ActionOptio
 		ctx,
 		"suggest action options",
 		prompt,
-		g.aiJSONConfig(actionOptionsSystemInstruction(), actionOptionsResponseSchema(), genai.ThinkingLevelLow, defaultAIMaxOutputTokens),
+		&structuredJSONConfig{
+			systemInstruction: actionOptionsSystemInstruction(),
+			schema:            actionOptionsResponseSchema(),
+			thinkingLevel:     genai.ThinkingLevelLow,
+			maxOutputTokens:   defaultAIMaxOutputTokens,
+		},
 	)
 	if err != nil {
 		return nil, err

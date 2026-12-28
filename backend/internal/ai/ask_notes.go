@@ -88,7 +88,6 @@ func (s *Service) AskBookNotes(ctx context.Context, userID uuid.UUID, in *AskBoo
 		ctx,
 		userID,
 		"ask_notes",
-		DefaultAIModel,
 		0,
 		noteChatTimeout,
 		func(now time.Time) (uuid.UUID, time.Time, error) {
@@ -111,7 +110,12 @@ func (g *GeminiClient) AskBookNotes(ctx context.Context, in *AskBookNotesInput) 
 		ctx,
 		"ask book notes",
 		prompt,
-		g.aiJSONConfig(askBookNotesSystemInstruction(), askBookNotesResponseSchema(), genai.ThinkingLevelMedium, mediumAIMaxOutputTokens),
+		&structuredJSONConfig{
+			systemInstruction: askBookNotesSystemInstruction(),
+			schema:            askBookNotesResponseSchema(),
+			thinkingLevel:     genai.ThinkingLevelMedium,
+			maxOutputTokens:   mediumAIMaxOutputTokens,
+		},
 	)
 	if err != nil {
 		return nil, err
@@ -322,10 +326,11 @@ func normalizeAskBookNotesResult(parsed *structuredAskNotesJSON, refToNote map[s
 			continue
 		}
 		cleanQuote := truncateRunes(trimWrappingQuotes(strings.TrimSpace(rawQuote.Quote)), maxDirectQuoteRunes)
-		if cleanQuote == "" || !quoteMatchesSourceNote(cleanQuote, note.Content) {
+		normQuote := normalizeForQuoteMatch(cleanQuote)
+		if normQuote == "" || !strings.Contains(normalizeForQuoteMatch(note.Content), normQuote) {
 			continue
 		}
-		dedupeKey := note.ID + "\x00" + strings.ToLower(cleanQuote)
+		dedupeKey := note.ID + "\x00" + normQuote
 		if _, exists := seenQuotes[dedupeKey]; exists {
 			continue
 		}
@@ -379,15 +384,8 @@ var quoteMatchReplacer = strings.NewReplacer(
 	"—", "-",
 	"–", "-",
 	"−", "-",
+	"…", "...",
 )
-
-func quoteMatchesSourceNote(quote, noteContent string) bool {
-	normQuote := normalizeForQuoteMatch(quote)
-	if normQuote == "" {
-		return false
-	}
-	return strings.Contains(normalizeForQuoteMatch(noteContent), normQuote)
-}
 
 func normalizeForQuoteMatch(s string) string {
 	return strings.ToLower(strings.Join(strings.Fields(quoteMatchReplacer.Replace(s)), " "))

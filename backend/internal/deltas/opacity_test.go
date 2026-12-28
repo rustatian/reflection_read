@@ -327,12 +327,12 @@ func TestZeroKnowledgeE2EEOpacityAndFailClosedDeleteMe(t *testing.T) {
 			sql  string
 			args []any
 		}{
-			{"INSERT INTO users (id, ai_consent_at, ai_consent_version) VALUES ($1, $2, '2026-12-v1')", []any{uid.String(), now}},
+			{"INSERT INTO users (id, ai_consent_at, ai_consent_version) VALUES ($1, $2, $3)", []any{uid.String(), now, auth.ActiveAIConsentVersion}},
 			{"INSERT INTO user_identities (id, user_id, provider, provider_sub, encrypted_apple_refresh_token) VALUES ($1, $2, 'apple', $3, $4)", []any{uuid.NewV7().String(), uid.String(), "apple-sub-" + uid.String(), encAppleRefresh}},
 			{"INSERT INTO user_sessions (id, user_id, family_id, refresh_token_hash, expires_at) VALUES ($1, $2, $3, $4, $5)", []any{uuid.NewV7().String(), uid.String(), uuid.NewV7().String(), []byte("session-hash-" + uid.String()), now.Add(time.Hour)}},
 			{"INSERT INTO entitlements (user_id, tier, status) VALUES ($1, 'pro', 'active')", []any{uid.String()}},
 			{"INSERT INTO iap_events (event_id, user_id, event_type, event_timestamp, payload) VALUES ($1, $2, 'INITIAL_PURCHASE', $3, '{}'::jsonb)", []any{"evt-opacity-" + uid.String(), uid.String(), now}},
-			{"INSERT INTO user_consent_events (id, user_id, consent_type, action, consent_version) VALUES ($1, $2, 'ai_processing', 'granted', '2026-12-v1')", []any{uuid.NewV7().String(), uid.String()}},
+			{"INSERT INTO user_consent_events (id, user_id, consent_type, action, consent_version) VALUES ($1, $2, 'ai_processing', 'granted', $3)", []any{uuid.NewV7().String(), uid.String(), auth.ActiveAIConsentVersion}},
 		}
 		for _, stmt := range stmts {
 			if _, err := tx.Exec(t.Context(), stmt.sql, stmt.args...); err != nil {

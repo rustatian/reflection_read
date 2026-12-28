@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"google.golang.org/genai"
@@ -161,30 +162,10 @@ func usageFromError(err error) (Usage, bool) {
 }
 
 type structuredJSONConfig struct {
-	model             string
-	inRate            int64
-	outRate           int64
-	maxOutputTokens   int32
-	thinkingConfig    *genai.ThinkingConfig
 	systemInstruction string
 	schema            *genai.Schema
-}
-
-func (g *GeminiClient) aiJSONConfig(
-	systemInstruction string,
-	schema *genai.Schema,
-	thinkingLevel genai.ThinkingLevel,
-	maxOutputTokens int32,
-) *structuredJSONConfig {
-	return &structuredJSONConfig{
-		model:             g.aiModel,
-		inRate:            defaultAIInputMicrosPerMillion,
-		outRate:           defaultAIOutputMicrosPerMillion,
-		maxOutputTokens:   maxOutputTokens,
-		thinkingConfig:    &genai.ThinkingConfig{ThinkingLevel: thinkingLevel},
-		systemInstruction: systemInstruction,
-		schema:            schema,
-	}
+	thinkingLevel     genai.ThinkingLevel
+	maxOutputTokens   int32
 }
 
 func (g *GeminiClient) generateStructuredJSON[T any](
@@ -196,7 +177,7 @@ func (g *GeminiClient) generateStructuredJSON[T any](
 	var parsed T
 	genCfg := &genai.GenerateContentConfig{
 		MaxOutputTokens:  cfg.maxOutputTokens,
-		ThinkingConfig:   cfg.thinkingConfig,
+		ThinkingConfig:   &genai.ThinkingConfig{ThinkingLevel: cfg.thinkingLevel},
 		ResponseMIMEType: "application/json",
 		ResponseSchema:   cfg.schema,
 	}
@@ -208,14 +189,14 @@ func (g *GeminiClient) generateStructuredJSON[T any](
 
 	resp, err := g.client.Models.GenerateContent(
 		ctx,
-		cfg.model,
+		g.aiModel,
 		[]*genai.Content{genai.NewContentFromText(prompt, genai.RoleUser)},
 		genCfg,
 	)
 	if err != nil {
 		return parsed, Usage{}, fmt.Errorf("gemini %s: %w", op, err)
 	}
-	usage := usageFromResponse(cfg.model, resp, cfg.inRate, cfg.outRate)
+	usage := usageFromResponse(g.aiModel, resp, defaultAIInputMicrosPerMillion, defaultAIOutputMicrosPerMillion)
 	if err := json.Unmarshal([]byte(resp.Text()), &parsed); err != nil {
 		return parsed, usage, wrapUsageError(usage, fmt.Errorf("decode gemini %s output: %w", op, err))
 	}
@@ -278,12 +259,12 @@ func (g *GeminiClient) GenerateReflection(ctx context.Context, in *ReflectInput)
 		ctx,
 		"generate reflection",
 		p.prompt,
-		g.aiJSONConfig(
-			reflectionSystemInstruction(p.includeThemes),
-			reflectionResponseSchema(in.SkipSuggestedActions, p.includeThemes, len(p.noteRefToID), maxReflectionThemes-len(p.preserved)),
-			genai.ThinkingLevelMedium,
-			maxOutputTokens,
-		),
+		&structuredJSONConfig{
+			systemInstruction: reflectionSystemInstruction(p.includeThemes),
+			schema:            reflectionResponseSchema(in.SkipSuggestedActions, p.includeThemes, len(p.noteRefToID), maxReflectionThemes-len(p.preserved)),
+			thinkingLevel:     genai.ThinkingLevelMedium,
+			maxOutputTokens:   maxOutputTokens,
+		},
 	)
 	if err != nil {
 		return nil, err
@@ -318,7 +299,11 @@ func (g *GeminiClient) GenerateInsight(ctx context.Context, in *InsightInput) (*
 		ctx,
 		"generate insight",
 		prompt,
-		g.aiJSONConfig("", schema, genai.ThinkingLevelLow, defaultAIMaxOutputTokens),
+		&structuredJSONConfig{
+			schema:          schema,
+			thinkingLevel:   genai.ThinkingLevelLow,
+			maxOutputTokens: defaultAIMaxOutputTokens,
+		},
 	)
 	if err != nil {
 		return nil, err
@@ -368,7 +353,11 @@ func (g *GeminiClient) SuggestBookSkills(ctx context.Context, in *SkillsInput) (
 		ctx,
 		"skills",
 		prompt.String(),
-		g.aiJSONConfig("", schema, genai.ThinkingLevelMinimal, skillsMaxOutputTokens),
+		&structuredJSONConfig{
+			schema:          schema,
+			thinkingLevel:   genai.ThinkingLevelMinimal,
+			maxOutputTokens: skillsMaxOutputTokens,
+		},
 	)
 	if err != nil {
 		return nil, err
@@ -406,7 +395,12 @@ func (g *GeminiClient) SummarizeNote(ctx context.Context, in *SummarizeNoteInput
 		ctx,
 		"note summary",
 		buildSummarizeNotePrompt(in),
-		g.aiJSONConfig(summarizeNoteSystemInstruction(), schema, genai.ThinkingLevelLow, summarizeNoteMaxOutputTokens),
+		&structuredJSONConfig{
+			systemInstruction: summarizeNoteSystemInstruction(),
+			schema:            schema,
+			thinkingLevel:     genai.ThinkingLevelLow,
+			maxOutputTokens:   summarizeNoteMaxOutputTokens,
+		},
 	)
 	if err != nil {
 		return nil, err
@@ -575,31 +569,56 @@ func normalizeNoteSummary(raw string) string {
 }
 
 func trimSummaryToBoundary(s string, limit int) string {
-	clipped := truncateRunes(s, limit)
+	allRunes := []rune(s)
+	if len(allRunes) <= limit || limit <= 3 {
+		return truncateRunes(s, limit)
+	}
 	minRunes := (limit * 60) / 100
 
-	runes := []rune(clipped)
-	for i := len(runes) - 1; i >= minRunes-1; i-- {
-		if runes[i] != '.' && runes[i] != '!' && runes[i] != '?' {
+	for i := limit - 1; i >= minRunes-1; i-- {
+		if !isSentenceEnd(allRunes, i) {
 			continue
 		}
-		if i == len(runes)-1 || runes[i+1] == ' ' {
-			return string(runes[:i+1])
-		}
+		return string(allRunes[:i+1])
 	}
 
-	wordWindow := runes[:limit-3]
-	for i := len(wordWindow) - 1; i >= minRunes; i-- {
-		if wordWindow[i] != ' ' {
+	for i := limit - 3; i >= minRunes; i-- {
+		if allRunes[i] != ' ' {
 			continue
 		}
-		prefix := strings.TrimRight(string(wordWindow[:i]), ",;:- ")
+		prefix := strings.TrimRight(string(allRunes[:i]), ",;:- ")
 		if utf8.RuneCountInString(prefix) >= minRunes {
 			return prefix + "..."
 		}
 	}
 
-	return clipped
+	return string(allRunes[:limit])
+}
+
+func isSentenceEnd(allRunes []rune, i int) bool {
+	if i+1 >= len(allRunes) || allRunes[i+1] != ' ' {
+		return false
+	}
+	switch allRunes[i] {
+	case '!', '?':
+		return true
+	case '.':
+		if i > 0 && allRunes[i-1] == '.' {
+			return false
+		}
+		nextIdx := i + 1
+		for nextIdx < len(allRunes) {
+			r := allRunes[nextIdx]
+			if r == ' ' || r == '"' || r == '\'' || r == '«' || r == '“' || r == '„' || r == '(' || r == '[' {
+				nextIdx++
+				continue
+			}
+			return unicode.IsUpper(r)
+		}
+		return false
+	default:
+		return false
+	}
 }
 
 func trimWrappingQuotes(s string) string {
@@ -608,6 +627,8 @@ func trimWrappingQuotes(s string) string {
 		{`'`, `'`},
 		{`“`, `”`},
 		{`„`, `”`},
+		{`„`, `“`},
+		{`‘`, `’`},
 		{`«`, `»`},
 	}
 	for {

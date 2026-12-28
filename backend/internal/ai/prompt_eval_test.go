@@ -6,24 +6,33 @@ import (
 	"encoding/json/v2"
 	"os"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"google.golang.org/genai"
 )
 
+type evalNote struct {
+	ID        string    `json:"id"`
+	Kind      string    `json:"kind"`
+	Content   string    `json:"content"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 type evalFixtures struct {
-	BookTitle  string             `json:"book_title"`
-	BookAuthor string             `json:"book_author"`
-	Notes      []AskBookNoteInput `json:"notes"`
-	Questions  []evalQuestion     `json:"questions"`
+	BookTitle  string         `json:"book_title"`
+	BookAuthor string         `json:"book_author"`
+	Notes      []evalNote     `json:"notes"`
+	Questions  []evalQuestion `json:"questions"`
 }
 
 type evalQuestion struct {
 	Name                 string `json:"name"`
 	Question             string `json:"question"`
 	WantInsufficientNote bool   `json:"want_insufficient_notes"`
+	WantSections         bool   `json:"want_sections"`
 }
 
 var leakedNoteRefPattern = regexp.MustCompile(`\bN[0-9]+(?:\s*[-–]\s*N?[0-9]+)?\b`)
@@ -33,7 +42,7 @@ func defaultSyntheticEvalFixtures() evalFixtures {
 	return evalFixtures{
 		BookTitle:  "Harbor Signals",
 		BookAuthor: "Elena Novak",
-		Notes: []AskBookNoteInput{
+		Notes: []evalNote{
 			{
 				ID:        "eval-note-1",
 				Kind:      "voice",
@@ -68,28 +77,50 @@ func defaultSyntheticEvalFixtures() evalFixtures {
 				WantInsufficientNote: true,
 			},
 			{
-				Name:     "thematic overview with sections",
-				Question: "Напомни, что я сохранила, и разбей по секциям",
+				Name:         "thematic overview with sections",
+				Question:     "Напомни, что я сохранила, и разбей по секциям",
+				WantSections: true,
 			},
 		},
 	}
 }
 
-func loadEvalFixtures(t *testing.T) evalFixtures {
+func loadEvalFixtures(t *testing.T) (evalFixtures, []AskBookNoteInput) {
 	t.Helper()
+	var fx evalFixtures
 	path := strings.TrimSpace(os.Getenv("EVAL_FIXTURES_FILE"))
 	if path == "" {
-		return defaultSyntheticEvalFixtures()
+		fx = defaultSyntheticEvalFixtures()
+	} else {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read EVAL_FIXTURES_FILE: %v", err)
+		}
+		if err := json.Unmarshal(data, &fx, json.RejectUnknownMembers(true)); err != nil {
+			t.Fatalf("decode EVAL_FIXTURES_FILE: %v", err)
+		}
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read EVAL_FIXTURES_FILE: %v", err)
+
+	notes := make([]AskBookNoteInput, 0, len(fx.Notes))
+	seen := make(map[string]struct{}, len(fx.Notes))
+	for i, n := range fx.Notes {
+		id := strings.TrimSpace(n.ID)
+		content := strings.TrimSpace(n.Content)
+		if id == "" || content == "" {
+			t.Fatalf("fixture note[%d] must have non-empty id and content", i)
+		}
+		if _, dup := seen[id]; dup {
+			t.Fatalf("duplicate fixture note id %q", id)
+		}
+		seen[id] = struct{}{}
+		notes = append(notes, AskBookNoteInput{
+			ID:        id,
+			Kind:      n.Kind,
+			Content:   content,
+			CreatedAt: n.CreatedAt,
+		})
 	}
-	var fx evalFixtures
-	if err := json.Unmarshal(data, &fx); err != nil {
-		t.Fatalf("decode EVAL_FIXTURES_FILE: %v", err)
-	}
-	return fx
+	return fx, notes
 }
 
 func TestLivePromptEval(t *testing.T) {
@@ -107,10 +138,16 @@ func TestLivePromptEval(t *testing.T) {
 		t.Fatalf("NewGeminiClient: %v", err)
 	}
 
-	fx := loadEvalFixtures(t)
-	notesByID := make(map[string]string, len(fx.Notes))
-	for _, n := range fx.Notes {
-		notesByID[n.ID] = n.Content
+	fx, notes := loadEvalFixtures(t)
+	summarySchema := &genai.Schema{
+		Type: genai.TypeObject,
+		Properties: map[string]*genai.Schema{
+			"summary": {
+				Type:        genai.TypeString,
+				Description: "One compact paragraph, at most 240 characters. Preserve distinctive details and separate independent ideas into short sentences.",
+			},
+		},
+		Required: []string{"summary"},
 	}
 
 	t.Run("SuggestBookSkills minimal smoke", func(t *testing.T) {
@@ -121,47 +158,79 @@ func TestLivePromptEval(t *testing.T) {
 		if callErr != nil {
 			t.Fatalf("SuggestBookSkills: %v", callErr)
 		}
-		if len(res.Skills) == 0 {
-			t.Fatal("SuggestBookSkills returned zero skills")
+		if len(res.Skills) < minSuggestedSkillsCount {
+			t.Fatalf("SuggestBookSkills returned %d skills (%v), want at least %d", len(res.Skills), res.Skills, minSuggestedSkillsCount)
 		}
 		t.Logf("skills=%v tokens=(in=%d out=%d cost=%d)", res.Skills, res.Usage.InputTokens, res.Usage.OutputTokens, res.Usage.CostMicros)
 	})
 
-	for _, n := range fx.Notes {
+	for _, n := range notes {
 		t.Run("SummarizeNote/"+n.ID, func(t *testing.T) {
-			res, callErr := client.SummarizeNote(t.Context(), &SummarizeNoteInput{
-				Content:    n.Content,
-				BookTitle:  fx.BookTitle,
-				BookAuthor: fx.BookAuthor,
-			})
+			parsed, usage, callErr := client.generateStructuredJSON[structuredNoteSummaryJSON](
+				t.Context(),
+				"note summary",
+				buildSummarizeNotePrompt(&SummarizeNoteInput{
+					Content:    n.Content,
+					BookTitle:  fx.BookTitle,
+					BookAuthor: fx.BookAuthor,
+				}),
+				&structuredJSONConfig{
+					systemInstruction: summarizeNoteSystemInstruction(),
+					schema:            summarySchema,
+					thinkingLevel:     genai.ThinkingLevelLow,
+					maxOutputTokens:   summarizeNoteMaxOutputTokens,
+				},
+			)
 			if callErr != nil {
 				t.Fatalf("SummarizeNote(%s): %v", n.ID, callErr)
 			}
-			runeCount := utf8.RuneCountInString(res.Summary)
-			t.Logf("note=%s runes=%d tokens=(in=%d out=%d cost=%d)\n%s", n.ID, runeCount, res.Usage.InputTokens, res.Usage.OutputTokens, res.Usage.CostMicros, res.Summary)
-			if runeCount == 0 || runeCount > maxNoteSummaryRunes {
-				t.Errorf("summary rune count = %d, want 1..%d", runeCount, maxNoteSummaryRunes)
+			raw := trimWrappingQuotes(strings.Join(strings.Fields(parsed.Summary), " "))
+			rawRunes := utf8.RuneCountInString(raw)
+			t.Logf("note=%s raw_runes=%d tokens=(in=%d out=%d cost=%d)\n%s", n.ID, rawRunes, usage.InputTokens, usage.OutputTokens, usage.CostMicros, raw)
+			if rawRunes == 0 || rawRunes > maxNoteSummaryRunes {
+				t.Errorf("raw summary rune count = %d, want 1..%d", rawRunes, maxNoteSummaryRunes)
 			}
-			if !strings.HasSuffix(res.Summary, ".") && !strings.HasSuffix(res.Summary, "!") && !strings.HasSuffix(res.Summary, "?") {
-				t.Errorf("summary does not end with terminal punctuation: %q", res.Summary)
+			if strings.HasSuffix(raw, "...") || strings.HasSuffix(raw, "…") {
+				t.Errorf("raw summary ends with ellipsis truncation: %q", raw)
+			} else if !strings.HasSuffix(raw, ".") && !strings.HasSuffix(raw, "!") && !strings.HasSuffix(raw, "?") {
+				t.Errorf("raw summary does not end with terminal punctuation: %q", raw)
+			}
+			if normalizeNoteSummary(parsed.Summary) == "" {
+				t.Errorf("normalized summary is empty")
 			}
 		})
 	}
 
 	for _, q := range fx.Questions {
 		t.Run("AskBookNotes/"+q.Name, func(t *testing.T) {
-			res, callErr := client.AskBookNotes(t.Context(), &AskBookNotesInput{
+			prompt, refToNote := buildAskBookNotesPrompt(&AskBookNotesInput{
 				BookTitle:  fx.BookTitle,
 				BookAuthor: fx.BookAuthor,
 				Question:   q.Question,
-				Notes:      fx.Notes,
+				Notes:      notes,
 			})
+			parsed, usage, callErr := client.generateStructuredJSON[structuredAskNotesJSON](
+				t.Context(),
+				"ask book notes",
+				prompt,
+				&structuredJSONConfig{
+					systemInstruction: askBookNotesSystemInstruction(),
+					schema:            askBookNotesResponseSchema(),
+					thinkingLevel:     genai.ThinkingLevelMedium,
+					maxOutputTokens:   mediumAIMaxOutputTokens,
+				},
+			)
 			if callErr != nil {
 				t.Fatalf("AskBookNotes(%s): %v", q.Name, callErr)
 			}
-			t.Logf("question=%q insufficient=%v quotes=%d related=%v runes=%d tokens=(in=%d out=%d cost=%d)\n%s",
+			res, normErr := normalizeAskBookNotesResult(&parsed, refToNote, usage)
+			if normErr != nil {
+				t.Fatalf("normalizeAskBookNotesResult(%s): %v", q.Name, normErr)
+			}
+			t.Logf("question=%q insufficient=%v raw_quotes=%d kept_quotes=%d related=%v runes=%d tokens=(in=%d out=%d cost=%d)\n%s",
 				q.Question,
 				res.InsufficientNotes,
+				len(parsed.DirectQuotes),
 				len(res.DirectQuotes),
 				res.RelatedNoteIDs,
 				utf8.RuneCountInString(res.Answer),
@@ -176,16 +245,25 @@ func TestLivePromptEval(t *testing.T) {
 			if leaked := leakedNoteRefPattern.FindString(res.Answer); leaked != "" {
 				t.Errorf("answer leaked internal note ref %q", leaked)
 			}
-			if q.WantInsufficientNote && !res.InsufficientNotes {
-				t.Errorf("insufficient_notes = false, want true")
+			if res.InsufficientNotes != q.WantInsufficientNote {
+				t.Errorf("insufficient_notes = %v, want %v", res.InsufficientNotes, q.WantInsufficientNote)
 			}
-			for _, dq := range res.DirectQuotes {
-				src := notesByID[dq.NoteID]
-				if !quoteMatchesSourceNote(dq.Quote, src) {
-					t.Errorf("direct quote not verbatim in note %s: %q", dq.NoteID, dq.Quote)
+			if !q.WantInsufficientNote && len(res.RelatedNoteIDs) == 0 {
+				t.Errorf("related_note_ids is empty for answerable question")
+			}
+			if q.WantSections && !strings.Contains(res.Answer, "\n\n") {
+				t.Errorf("overview answer missing blank line section breaks: %q", res.Answer)
+			}
+			for _, rawQuote := range parsed.DirectQuotes {
+				note, ok := refToNote[strings.TrimSpace(rawQuote.NoteRef)]
+				if !ok {
+					t.Errorf("raw quote references unknown note_ref %q: %q", rawQuote.NoteRef, rawQuote.Quote)
+					continue
 				}
-				if !slices.Contains(res.RelatedNoteIDs, dq.NoteID) {
-					t.Errorf("quoted note %s missing from related_note_ids %v", dq.NoteID, res.RelatedNoteIDs)
+				cleanQuote := truncateRunes(trimWrappingQuotes(strings.TrimSpace(rawQuote.Quote)), maxDirectQuoteRunes)
+				normQuote := normalizeForQuoteMatch(cleanQuote)
+				if normQuote == "" || !strings.Contains(normalizeForQuoteMatch(note.Content), normQuote) {
+					t.Errorf("raw quote from %s is not verbatim in note %s: %q", rawQuote.NoteRef, note.ID, cleanQuote)
 				}
 			}
 		})
