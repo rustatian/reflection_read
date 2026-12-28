@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
-
-	"google.golang.org/genai"
 )
 
 type evalNote struct {
@@ -139,16 +137,6 @@ func TestLivePromptEval(t *testing.T) {
 	}
 
 	fx, notes := loadEvalFixtures(t)
-	summarySchema := &genai.Schema{
-		Type: genai.TypeObject,
-		Properties: map[string]*genai.Schema{
-			"summary": {
-				Type:        genai.TypeString,
-				Description: "One compact paragraph, at most 240 characters. Preserve distinctive details and separate independent ideas into short sentences.",
-			},
-		},
-		Required: []string{"summary"},
-	}
 
 	t.Run("SuggestBookSkills minimal smoke", func(t *testing.T) {
 		res, callErr := client.SuggestBookSkills(t.Context(), &SkillsInput{
@@ -166,21 +154,11 @@ func TestLivePromptEval(t *testing.T) {
 
 	for _, n := range notes {
 		t.Run("SummarizeNote/"+n.ID, func(t *testing.T) {
-			parsed, usage, callErr := client.generateStructuredJSON[structuredNoteSummaryJSON](
-				t.Context(),
-				"note summary",
-				buildSummarizeNotePrompt(&SummarizeNoteInput{
-					Content:    n.Content,
-					BookTitle:  fx.BookTitle,
-					BookAuthor: fx.BookAuthor,
-				}),
-				&structuredJSONConfig{
-					systemInstruction: summarizeNoteSystemInstruction(),
-					schema:            summarySchema,
-					thinkingLevel:     genai.ThinkingLevelLow,
-					maxOutputTokens:   summarizeNoteMaxOutputTokens,
-				},
-			)
+			parsed, usage, callErr := client.summarizeNoteRaw(t.Context(), &SummarizeNoteInput{
+				Content:    n.Content,
+				BookTitle:  fx.BookTitle,
+				BookAuthor: fx.BookAuthor,
+			})
 			if callErr != nil {
 				t.Fatalf("SummarizeNote(%s): %v", n.ID, callErr)
 			}
@@ -203,23 +181,12 @@ func TestLivePromptEval(t *testing.T) {
 
 	for _, q := range fx.Questions {
 		t.Run("AskBookNotes/"+q.Name, func(t *testing.T) {
-			prompt, refToNote := buildAskBookNotesPrompt(&AskBookNotesInput{
+			parsed, refToNote, usage, callErr := client.askBookNotesRaw(t.Context(), &AskBookNotesInput{
 				BookTitle:  fx.BookTitle,
 				BookAuthor: fx.BookAuthor,
 				Question:   q.Question,
 				Notes:      notes,
 			})
-			parsed, usage, callErr := client.generateStructuredJSON[structuredAskNotesJSON](
-				t.Context(),
-				"ask book notes",
-				prompt,
-				&structuredJSONConfig{
-					systemInstruction: askBookNotesSystemInstruction(),
-					schema:            askBookNotesResponseSchema(),
-					thinkingLevel:     genai.ThinkingLevelMedium,
-					maxOutputTokens:   mediumAIMaxOutputTokens,
-				},
-			)
 			if callErr != nil {
 				t.Fatalf("AskBookNotes(%s): %v", q.Name, callErr)
 			}

@@ -196,7 +196,7 @@ func (g *GeminiClient) generateStructuredJSON[T any](
 	if err != nil {
 		return parsed, Usage{}, fmt.Errorf("gemini %s: %w", op, err)
 	}
-	usage := usageFromResponse(g.aiModel, resp, defaultAIInputMicrosPerMillion, defaultAIOutputMicrosPerMillion)
+	usage := usageFromResponse(g.aiModel, resp)
 	if err := json.Unmarshal([]byte(resp.Text()), &parsed); err != nil {
 		return parsed, usage, wrapUsageError(usage, fmt.Errorf("decode gemini %s output: %w", op, err))
 	}
@@ -235,7 +235,7 @@ func (g *GeminiClient) TranscribeAudio(ctx context.Context, in *TranscribeInput)
 		return nil, fmt.Errorf("gemini transcribe audio: %w", err)
 	}
 
-	usage := usageFromResponse(g.aiModel, resp, defaultAIInputMicrosPerMillion, defaultAIOutputMicrosPerMillion)
+	usage := usageFromResponse(g.aiModel, resp)
 	transcript := truncateRunes(strings.TrimSpace(resp.Text()), maxTranscriptRunes)
 	if transcript == "" {
 		return nil, wrapUsageError(usage, errors.New("gemini returned empty transcript"))
@@ -378,8 +378,7 @@ type structuredNoteSummaryJSON struct {
 	Summary string `json:"summary"`
 }
 
-// SummarizeNote returns a compact reminder of a reader note using LOW thinking level and 1024 output tokens.
-func (g *GeminiClient) SummarizeNote(ctx context.Context, in *SummarizeNoteInput) (*SummarizeNoteResult, error) {
+func (g *GeminiClient) summarizeNoteRaw(ctx context.Context, in *SummarizeNoteInput) (structuredNoteSummaryJSON, Usage, error) {
 	schema := &genai.Schema{
 		Type: genai.TypeObject,
 		Properties: map[string]*genai.Schema{
@@ -391,7 +390,7 @@ func (g *GeminiClient) SummarizeNote(ctx context.Context, in *SummarizeNoteInput
 		Required: []string{"summary"},
 	}
 
-	parsed, usage, err := g.generateStructuredJSON[structuredNoteSummaryJSON](
+	return g.generateStructuredJSON[structuredNoteSummaryJSON](
 		ctx,
 		"note summary",
 		buildSummarizeNotePrompt(in),
@@ -402,6 +401,11 @@ func (g *GeminiClient) SummarizeNote(ctx context.Context, in *SummarizeNoteInput
 			maxOutputTokens:   summarizeNoteMaxOutputTokens,
 		},
 	)
+}
+
+// SummarizeNote returns a compact reminder of a reader note using LOW thinking level and 1024 output tokens.
+func (g *GeminiClient) SummarizeNote(ctx context.Context, in *SummarizeNoteInput) (*SummarizeNoteResult, error) {
+	parsed, usage, err := g.summarizeNoteRaw(ctx, in)
 	if err != nil {
 		return nil, err
 	}
@@ -452,29 +456,25 @@ func buildInsightPrompt(in *InsightInput) string {
 	return b.String()
 }
 
-func usageFromResponse(model string, resp *genai.GenerateContentResponse, inRate, outRate int64) Usage {
+func usageFromResponse(model string, resp *genai.GenerateContentResponse) Usage {
 	var inTokens, outTokens int32
 	if resp != nil && resp.UsageMetadata != nil {
 		inTokens = max(0, resp.UsageMetadata.PromptTokenCount)
 		outTokens = max(0, resp.UsageMetadata.CandidatesTokenCount) + max(0, resp.UsageMetadata.ThoughtsTokenCount)
 	}
+	var costMicros int64
+	if inTokens > 0 {
+		costMicros += (int64(inTokens)*defaultAIInputMicrosPerMillion + 999_999) / 1_000_000
+	}
+	if outTokens > 0 {
+		costMicros += (int64(outTokens)*defaultAIOutputMicrosPerMillion + 999_999) / 1_000_000
+	}
 	return Usage{
 		Model:        model,
 		InputTokens:  inTokens,
 		OutputTokens: outTokens,
-		CostMicros:   estimateCostMicros(inTokens, outTokens, inRate, outRate),
+		CostMicros:   costMicros,
 	}
-}
-
-func estimateCostMicros(inputTokens, outputTokens int32, inRatePerMillion, outRatePerMillion int64) int64 {
-	var total int64
-	if inputTokens > 0 {
-		total += (int64(inputTokens)*inRatePerMillion + 999_999) / 1_000_000
-	}
-	if outputTokens > 0 {
-		total += (int64(outputTokens)*outRatePerMillion + 999_999) / 1_000_000
-	}
-	return total
 }
 
 func normalizeActionsExcluding(raw, existingActions []string) ([]string, bool) {

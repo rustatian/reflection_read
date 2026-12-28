@@ -185,7 +185,7 @@
   <text x="721" y="175" text-anchor="middle" class="sans edge-lbl">SQL</text>
 
   <!-- Migrate -> Cloud SQL -->
-  <path d="M 688 492 L 700 492 L 700 250 L 754 250" fill="none" stroke="#4a5552" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#arr-slate)"/>
+  <path d="M 688 492 L 707 492 L 707 250 L 754 250" fill="none" stroke="#4a5552" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#arr-slate)"/>
 
   <!-- ConnectRPC -> GCS -->
   <path d="M 688 232 L 732 232 L 732 324 L 754 324" fill="none" stroke="#1b6e42" stroke-width="1.5" marker-end="url(#arr-green)"/>

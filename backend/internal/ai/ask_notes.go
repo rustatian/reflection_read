@@ -103,8 +103,7 @@ func (s *Service) AskBookNotes(ctx context.Context, userID uuid.UUID, in *AskBoo
 	)
 }
 
-// AskBookNotes answers a reader question strictly from the provided book notes using Vertex AI with MEDIUM thinking level and 8192 output tokens.
-func (g *GeminiClient) AskBookNotes(ctx context.Context, in *AskBookNotesInput) (*AskBookNotesResult, error) {
+func (g *GeminiClient) askBookNotesRaw(ctx context.Context, in *AskBookNotesInput) (structuredAskNotesJSON, map[string]AskBookNoteInput, Usage, error) {
 	prompt, refToNote := buildAskBookNotesPrompt(in)
 	parsed, usage, err := g.generateStructuredJSON[structuredAskNotesJSON](
 		ctx,
@@ -117,6 +116,12 @@ func (g *GeminiClient) AskBookNotes(ctx context.Context, in *AskBookNotesInput) 
 			maxOutputTokens:   mediumAIMaxOutputTokens,
 		},
 	)
+	return parsed, refToNote, usage, err
+}
+
+// AskBookNotes answers a reader question strictly from the provided book notes using Vertex AI with MEDIUM thinking level and 8192 output tokens.
+func (g *GeminiClient) AskBookNotes(ctx context.Context, in *AskBookNotesInput) (*AskBookNotesResult, error) {
+	parsed, refToNote, usage, err := g.askBookNotesRaw(ctx, in)
 	if err != nil {
 		return nil, err
 	}

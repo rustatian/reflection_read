@@ -248,7 +248,7 @@ func TestUsageFromResponseCountsThoughtsTokens(t *testing.T) {
 		},
 	}
 
-	u := usageFromResponse(DefaultAIModel, resp, defaultAIInputMicrosPerMillion, defaultAIOutputMicrosPerMillion)
+	u := usageFromResponse(DefaultAIModel, resp)
 	if u.InputTokens != 1000 {
 		t.Fatalf("input tokens = %d, want 1000", u.InputTokens)
 	}
@@ -2177,9 +2177,9 @@ func TestNormalizeAskBookNotesResult(t *testing.T) {
 				{NoteRef: "N2", Quote: "“Shared phrasing.”"},
 				{NoteRef: "N2", Quote: "Shared   phrasing."},
 				{NoteRef: "N2", Quote: "shared phrasing."},
-				{NoteRef: "N3", Quote: "shared phrasing."},
-				{NoteRef: "N4", Quote: "‘Fourth valid quote - with reader’s note...’"},
 				{NoteRef: "N4", Quote: "„Fourth valid quote — with reader's note…“"},
+				{NoteRef: "N4", Quote: "‘Fourth valid quote - with reader’s note...’"},
+				{NoteRef: "N3", Quote: "‘shared phrasing.’"},
 				{NoteRef: "N5", Quote: "Fifth quote beyond cap."},
 			},
 			RelatedNoteRefs:   []string{"UNKNOWN", " N6 ", "N7", "N8", "N9", "N5", "N1", "N2", "N4", "N3"},
@@ -2208,16 +2208,16 @@ func TestNormalizeAskBookNotesResult(t *testing.T) {
 		if res.DirectQuotes[1].NoteID != "note-2" || res.DirectQuotes[1].Quote != "Shared phrasing." {
 			t.Fatalf("unexpected second quote: %+v", res.DirectQuotes[1])
 		}
-		if res.DirectQuotes[2].NoteID != "note-3" || res.DirectQuotes[2].Quote != "shared phrasing." {
+		if res.DirectQuotes[2].NoteID != "note-4" || res.DirectQuotes[2].Quote != "Fourth valid quote — with reader's note…" {
 			t.Fatalf("unexpected third quote: %+v", res.DirectQuotes[2])
 		}
-		if res.DirectQuotes[3].NoteID != "note-4" || res.DirectQuotes[3].Quote != "Fourth valid quote - with reader’s note..." {
+		if res.DirectQuotes[3].NoteID != "note-3" || res.DirectQuotes[3].Quote != "shared phrasing." {
 			t.Fatalf("unexpected fourth quote: %+v", res.DirectQuotes[3])
 		}
 		if len(res.RelatedNoteIDs) != maxRelatedNoteIDsCount {
 			t.Fatalf("related note IDs len = %d, want %d (%v)", len(res.RelatedNoteIDs), maxRelatedNoteIDsCount, res.RelatedNoteIDs)
 		}
-		wantRelated := []string{"note-1", "note-2", "note-3", "note-4", "note-6", "note-7", "note-8", "note-9"}
+		wantRelated := []string{"note-1", "note-2", "note-4", "note-3", "note-6", "note-7", "note-8", "note-9"}
 		if !slices.Equal(res.RelatedNoteIDs, wantRelated) {
 			t.Fatalf("related = %v, want %v", res.RelatedNoteIDs, wantRelated)
 		}
