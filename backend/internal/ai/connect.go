@@ -1,4 +1,4 @@
-// Package ai implements stateless, RAM-only EU Vertex AI RPCs with zero user-content storage.
+// Package ai implements stateless, RAM-only Vertex AI RPCs with zero user-content storage.
 package ai
 
 import (

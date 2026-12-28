@@ -80,7 +80,7 @@
       "localizations" : [
         {
           "customAppName" : "Reflection Read",
-          "description" : "Zero-knowledge E2EE cloud sync, 5 GB encrypted backup, unlimited library, and monthly EU AI fair-use quotas.",
+          "description" : "Zero-knowledge E2EE cloud sync, 5 GB encrypted backup, unlimited library, and monthly Cloud AI fair-use quotas.",
           "displayName" : "Reflection Read Pro",
           "locale" : "en_US"
         }

@@ -46,7 +46,7 @@ func TestDailyAICostMicrosAndCircuitBreaker(t *testing.T) {
 		err := db.WithTenantTx(ctx, appPool, userID, func(tx pgx.Tx) error {
 			_, execErr := tx.Exec(ctx,
 				`INSERT INTO usage_ledger (id, user_id, idempotency_key, operation, model, cost_micros, created_at)
-				 VALUES ($1, $2, $3, $4, 'gemini-4-hydrogen', $5, $6)`,
+				 VALUES ($1, $2, $3, $4, 'gemini-helium', $5, $6)`,
 				uuid.NewV7().String(), userID.String(), key, op, costMicros, createdAt,
 			)
 			return execErr

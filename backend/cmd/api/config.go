@@ -30,7 +30,6 @@ type apiConfig struct {
 	ISBNdbAPIKey                   string
 	GCPProject                     string
 	GCPLocation                    string
-	GeminiSkillModel               string
 	GeminiAIModel                  string
 	RevenueCatAPIKey               string
 	RevenueCatProjectID            string
@@ -87,7 +86,6 @@ func loadAPIConfig(lookup func(string) string) (*apiConfig, error) {
 		ISBNdbAPIKey:                   strings.TrimSpace(lookup("ISBNDB_API_KEY")),
 		GCPProject:                     strings.TrimSpace(lookup("GOOGLE_CLOUD_PROJECT")),
 		GCPLocation:                    strings.TrimSpace(lookup("GOOGLE_CLOUD_LOCATION")),
-		GeminiSkillModel:               strings.TrimSpace(lookup("GEMINI_SKILL_MODEL")),
 		GeminiAIModel:                  strings.TrimSpace(lookup("GEMINI_AI_MODEL")),
 		RevenueCatAPIKey:               strings.TrimSpace(lookup("REVENUECAT_API_KEY")),
 		RevenueCatProjectID:            strings.TrimSpace(lookup("REVENUECAT_PROJECT_ID")),

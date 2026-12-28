@@ -25,7 +25,7 @@ resource "google_service_account_iam_member" "api_self_token_creator" {
   member             = google_service_account.api.member
 }
 
-# Required for stateless ephemeral EU Vertex AI calls from AiService (RAM-only, no GCS access).
+# Required for stateless ephemeral Vertex AI calls from AiService (RAM-only, no GCS access).
 resource "google_project_iam_member" "api_aiplatform_user" {
   project = var.project_id
   role    = "roles/aiplatform.user"

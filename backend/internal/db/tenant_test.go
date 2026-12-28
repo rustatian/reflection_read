@@ -279,7 +279,7 @@ func seedTenantFixture(t *testing.T, pool *pgxpool.Pool, label string) tenantFix
 				args: []any{"evt-" + uuid.NewV7().String(), f.userID.String()},
 			},
 			{
-				sql:  "INSERT INTO usage_ledger (id, user_id, idempotency_key, operation, model) VALUES ($1, $2, $3, 'reflect', 'gemini-4-hydrogen')",
+				sql:  "INSERT INTO usage_ledger (id, user_id, idempotency_key, operation, model) VALUES ($1, $2, $3, 'reflect', 'gemini-helium')",
 				args: []any{uuid.NewV7().String(), f.userID.String(), "ledger-" + f.userID.String()},
 			},
 			{
@@ -363,7 +363,7 @@ func TestRowLevelSecurityIsolation(t *testing.T) {
 			unfilteredUpdate:   "UPDATE usage_ledger SET model = 'hijacked'",
 			unfilteredDelete:   "DELETE FROM usage_ledger",
 			checkTenantBIntact: "SELECT model FROM usage_ledger",
-			wantBValue:         "gemini-4-hydrogen",
+			wantBValue:         "gemini-helium",
 		},
 		{
 			name:               "iap_events",

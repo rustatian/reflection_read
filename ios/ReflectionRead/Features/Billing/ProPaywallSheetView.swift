@@ -98,7 +98,7 @@ struct ProPaywallSheetView: View {
                 .foregroundStyle(palette.textPrimary)
 
             Text(
-                "Sync your encrypted library across devices with 5 GB media backup, unlimited books, and generous monthly EU AI quotas."
+                "Sync your encrypted library across devices with 5 GB media backup, unlimited books, and generous monthly Cloud AI quotas."
             )
             .font(AppTypography.subheadline)
             .foregroundStyle(palette.textSecondary)

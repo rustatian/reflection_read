@@ -117,7 +117,7 @@ struct VoiceTranscriptionRouterTests {
         #expect(cloud.invocations == 0)
     }
 
-    @Test("Unsupported locale like Polish falls back to stateless EU cloud transcription")
+    @Test("Unsupported locale like Polish falls back to stateless cloud transcription")
     func unsupportedPolishFallsBackToStatelessCloud() async throws {
         let audioURL = try makeTempAudioFile()
         defer { try? FileManager.default.removeItem(at: audioURL) }
@@ -141,7 +141,7 @@ struct VoiceTranscriptionRouterTests {
         #expect(cloud.invocations == 1)
     }
 
-    @Test("Prefer on-device OFF sends directly to stateless EU cloud without invoking SpeechAnalyzer")
+    @Test("Prefer on-device OFF sends directly to stateless cloud without invoking SpeechAnalyzer")
     func preferOnDeviceOffUsesStatelessCloud() async throws {
         let audioURL = try makeTempAudioFile()
         defer { try? FileManager.default.removeItem(at: audioURL) }

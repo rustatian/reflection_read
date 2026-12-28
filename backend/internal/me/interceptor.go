@@ -13,7 +13,7 @@ import (
 )
 
 // AIProcedures returns every ConnectRPC and gRPC procedure that triggers cloud AI processing
-// and therefore requires recorded AI consent (users.ai_consent_at IS NOT NULL).
+// and therefore requires recorded AI consent for auth.ActiveAIConsentVersion.
 func AIProcedures() []string {
 	return []string{
 		reflectionreadv1connect.AiServiceTranscribeAudioProcedure,
@@ -33,7 +33,8 @@ type aiConsentInterceptor struct {
 	gated   map[string]struct{}
 }
 
-// NewAIConsentInterceptor blocks AI RPCs with FAILED_PRECONDITION (consent_required) while users.ai_consent_at is NULL.
+// NewAIConsentInterceptor blocks AI RPCs with FAILED_PRECONDITION (consent_required) while
+// users.ai_consent_at is NULL or users.ai_consent_version does not match auth.ActiveAIConsentVersion.
 // When gatedProcedures is omitted, all procedures from AIProcedures() are enforced.
 func NewAIConsentInterceptor(checker ConsentChecker, logger *slog.Logger, gatedProcedures ...string) connect.Interceptor {
 	if len(gatedProcedures) == 0 {

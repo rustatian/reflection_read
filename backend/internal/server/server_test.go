@@ -236,20 +236,21 @@ func TestLegalHTMLEndpoints(t *testing.T) {
 		forbidBodySnippet []string
 	}{
 		{
-			name:       "privacy returns HTML privacy policy with GDPR Art. 13/14 disclosures and EU Vertex AI residency",
+			name:       "privacy returns HTML privacy policy with GDPR Art. 13/14 disclosures and global Vertex AI disclosures",
 			method:     http.MethodGet,
 			target:     "/privacy",
 			wantStatus: http.StatusOK,
 			wantBodySnippets: []string{
 				"Privacy Policy",
-				"2026-12-v1",
+				"2026-12-v2",
 				"Valery Piashchynski",
 				"Article 6(1)(b)",
 				"Article 6(1)(a)",
 				"Article 6(1)(f)",
 				"Article 7(3)",
 				"Vertex AI",
-				"EU multi-region",
+				"gemini-helium",
+				"global endpoint",
 				"end-to-end encryption",
 				"encrypted_records",
 				"SpeechAnalyzer",
@@ -268,7 +269,9 @@ func TestLegalHTMLEndpoints(t *testing.T) {
 				"piashchynski.valery@gmail.com",
 			},
 			forbidBodySnippet: []string{
-				"global endpoint",
+				"EU multi-region",
+				"gemini-4-hydrogen",
+				"gemini-3.5-flash-lite",
 				"Cloud KMS",
 				"Cloud Tasks",
 			},

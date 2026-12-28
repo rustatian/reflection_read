@@ -5,7 +5,7 @@ package reflectionread.v1;
 import "google/protobuf/timestamp.proto";
 import "reflectionread/v1/common.proto";
 
-// AiService provides ephemeral, stateless EU Vertex AI operations with zero server persistence.
+// AiService provides ephemeral, stateless Vertex AI operations with zero server persistence.
 service AiService {
   rpc TranscribeAudio(TranscribeAudioRequest) returns (TranscribeAudioResponse);
   rpc GenerateReflection(GenerateReflectionRequest) returns (GenerateReflectionResponse);
