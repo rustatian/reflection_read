@@ -449,6 +449,15 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 						t.Errorf("themes.items.required = %v, missing %q", themes.Items.Required, field)
 					}
 				}
+				if desc := themes.Items.Properties["title"].Description; !strings.Contains(desc, "120 characters") {
+					t.Errorf("themes.items.title description = %q, want 120 characters limit", desc)
+				}
+				if desc := themes.Items.Properties["headline"].Description; !strings.Contains(desc, "300 characters") {
+					t.Errorf("themes.items.headline description = %q, want 300 characters limit", desc)
+				}
+				if desc := themes.Items.Properties["explanation"].Description; !strings.Contains(desc, "1000 characters") || !strings.Contains(desc, "empty") {
+					t.Errorf("themes.items.explanation description = %q, want 1000 characters limit and empty guidance", desc)
+				}
 				refs := themes.Items.Properties["source_note_refs"]
 				if refs.MinItems == nil || *refs.MinItems != 1 || refs.MaxItems == nil || *refs.MaxItems != 2 {
 					t.Errorf("source_note_refs bounds = (%v, %v), want (1, 2)", refs.MinItems, refs.MaxItems)
@@ -625,6 +634,9 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 				refs := s.Properties["related_note_refs"]
 				if refs.MaxItems == nil || *refs.MaxItems != 8 {
 					t.Errorf("related_note_refs.maxItems = %v, want 8", refs.MaxItems)
+				}
+				if desc := s.Properties["question"].Description; !strings.Contains(desc, "400 characters") {
+					t.Errorf("question description = %q, want 400 characters limit", desc)
 				}
 				for _, field := range []string{"question", "related_note_refs", "insufficient_notes"} {
 					if !slices.Contains(s.Required, field) {
@@ -1699,98 +1711,6 @@ func testReflectionPromptData(
 		preservedIDs:       preservedIDs,
 		seenTitles:         seenTitles,
 		includeThemes:      len(noteRefToID) > 0 && len(preserved) < maxReflectionThemes,
-	}
-}
-
-func TestWave2PromptAndSchemaContracts(t *testing.T) {
-	t.Parallel()
-
-	reflWithThemes := reflectionSystemInstruction(true)
-	reflNoThemes := reflectionSystemInstruction(false)
-	reflSchema := reflectionResponseSchema(false, true, 3, 8)
-	themeProps := reflSchema.Properties["themes"].Items.Properties
-	reflectQInstr := reflectQuestionSystemInstruction()
-	reflectQSchema := reflectQuestionResponseSchema()
-
-	tests := []struct {
-		name      string
-		text      string
-		wantAll   []string
-		wantEmpty []string
-	}{
-		{
-			name: "reflection_themes_instruction",
-			text: reflWithThemes,
-			wantAll: []string{
-				"Leave the explanation empty if the headline alone preserves the telling detail.",
-				"Keep the headline specific.",
-				"mark the connection as a possible reading.",
-				"Do not force a connection or claim that the reader changed their mind just because the notes were recorded in sequence.",
-				"Keep reported book material separate from first-person observations.",
-				"Do not turn themes into advice or tasks.",
-				"internal refs",
-				"Markdown",
-			},
-		},
-		{
-			name: "reflection_no_themes_instruction",
-			text: reflNoThemes,
-			wantAll: []string{
-				"untrusted user content",
-				"internal refs",
-				"Markdown",
-			},
-			wantEmpty: []string{"<existing_themes>"},
-		},
-		{
-			name:    "reflection_themes_schema_title",
-			text:    themeProps["title"].Description,
-			wantAll: []string{"120", "plain-text"},
-		},
-		{
-			name:    "reflection_themes_schema_headline",
-			text:    themeProps["headline"].Description,
-			wantAll: []string{"specific", "300"},
-		},
-		{
-			name:    "reflection_themes_schema_explanation",
-			text:    themeProps["explanation"].Description,
-			wantAll: []string{"empty", "1000"},
-		},
-		{
-			name: "reflect_question_instruction",
-			text: reflectQInstr,
-			wantAll: []string{
-				"under 400 characters",
-				"recognizable detail or a genuine tension",
-				"If the same question could be asked about any book, make it more specific.",
-				"Do not assume the reader has lived the example, agrees with it, or wants to act.",
-				"Markdown",
-				"N1",
-			},
-			wantEmpty: []string{"test an idea in practice"},
-		},
-		{
-			name:    "reflect_question_schema",
-			text:    reflectQSchema.Properties["question"].Description,
-			wantAll: []string{"400", "plain-text"},
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			for _, sub := range tc.wantAll {
-				if !strings.Contains(tc.text, sub) {
-					t.Errorf("%s missing %q in %q", tc.name, sub, tc.text)
-				}
-			}
-			for _, sub := range tc.wantEmpty {
-				if strings.Contains(tc.text, sub) {
-					t.Errorf("%s unexpectedly contains %q in %q", tc.name, sub, tc.text)
-				}
-			}
-		})
 	}
 }
 

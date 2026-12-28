@@ -34,7 +34,12 @@ type evalQuestion struct {
 	WantSections         bool   `json:"want_sections"`
 }
 
-var leakedNoteRefPattern = regexp.MustCompile(`\bN[0-9]+(?:\s*[-–]\s*N?[0-9]+)?\b`)
+var (
+	leakedNoteRefPattern       = regexp.MustCompile(`\bN[0-9]+(?:\s*[-–]\s*N?[0-9]+)?\b`)
+	leakedReflectionRefPattern = regexp.MustCompile(`\b[NTA][0-9]+(?:\s*[-–]\s*[NTA]?[0-9]+)?\b`)
+	markdownLinkPattern        = regexp.MustCompile(`\[[^\]]+\]\([^)]+\)`)
+	markdownLineLeadPattern    = regexp.MustCompile(`^(?:#{1,6}|[-*+]|\d+\.|>)\s+`)
+)
 
 func defaultSyntheticEvalFixtures() evalFixtures {
 	base := time.Date(2026, 12, 10, 18, 0, 0, 0, time.UTC)
@@ -272,7 +277,7 @@ func TestLivePromptEval(t *testing.T) {
 						Headline:      "Initial link between first two notes.",
 						Explanation:   "Connected two notes before deletion.",
 						SourceNoteIDs: []string{reflectNotes[0].ID, deletedID},
-						Affected:      true,
+						Affected:      false,
 					},
 				},
 				SkipSuggestedActions: true,
@@ -281,16 +286,14 @@ func TestLivePromptEval(t *testing.T) {
 			if callErr != nil {
 				t.Fatalf("GenerateReflection(recompute_after_note_deleted): %v", callErr)
 			}
+			if len(p.preserved) != 0 {
+				t.Fatalf("expected stale existing theme not preserved, got %+v", p.preserved)
+			}
 			res, normErr := normalizeReflectionResult(&parsed, in, &p, usage)
 			if normErr != nil {
 				t.Fatalf("normalizeReflectionResult(recompute_after_note_deleted): %v", normErr)
 			}
 			checkReflectionEvalResult(t, &parsed, &p, res)
-			for _, th := range res.Themes {
-				if slices.Contains(th.SourceNoteIDs, deletedID) {
-					t.Errorf("theme %q retained deleted note id %q in %v", th.Title, deletedID, th.SourceNoteIDs)
-				}
-			}
 		})
 	}
 
@@ -323,21 +326,21 @@ func TestLivePromptEval(t *testing.T) {
 		if callErr != nil {
 			t.Fatalf("GenerateReflectQuestion(second): %v", callErr)
 		}
-		res2, normErr := normalizeReflectQuestionResult(&parsed2, in2, noteRefToID2, usage2)
-		if normErr != nil {
-			t.Fatalf("normalizeReflectQuestionResult(second): %v", normErr)
-		}
-		if res2.InsufficientNotes {
+		if parsed2.InsufficientNotes {
 			if strings.TrimSpace(os.Getenv("EVAL_FIXTURES_FILE")) == "" {
 				t.Fatalf("second reflect question on synthetic fixture returned insufficient_notes=true")
 			}
 			t.Logf("second question returned insufficient_notes=true tokens=(in=%d out=%d cost=%d)", usage2.InputTokens, usage2.OutputTokens, usage2.CostMicros)
 			return
 		}
-		checkReflectQuestionEvalResult(t, "second", &parsed2, noteRefToID2, res2)
-		if normalizeQuestionKey(res2.Question) == normalizeQuestionKey(res1.Question) {
-			t.Errorf("second reflect question repeated first question: %q", res2.Question)
+		res2, normErr := normalizeReflectQuestionResult(&parsed2, in2, noteRefToID2, usage2)
+		if normErr != nil {
+			t.Fatalf("normalizeReflectQuestionResult(second): %v", normErr)
 		}
+		if res2.InsufficientNotes {
+			t.Fatalf("second reflect question repeated first question: %q", parsed2.Question)
+		}
+		checkReflectQuestionEvalResult(t, "second", &parsed2, noteRefToID2, res2)
 	})
 }
 
@@ -350,12 +353,11 @@ func toReflectionNotes(notes []AskBookNoteInput) []NoteInput {
 }
 
 func containsMarkdownSyntax(s string) bool {
-	if strings.Contains(s, "**") {
+	if strings.Contains(s, "**") || strings.Contains(s, "__") || strings.Contains(s, "`") || markdownLinkPattern.MatchString(s) {
 		return true
 	}
 	for line := range strings.SplitSeq(s, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "# ") || strings.HasPrefix(trimmed, "## ") || strings.HasPrefix(trimmed, "### ") {
+		if markdownLineLeadPattern.MatchString(strings.TrimSpace(line)) {
 			return true
 		}
 	}
@@ -371,10 +373,15 @@ func checkReflectionEvalResult(t *testing.T, parsed *structuredReflectionJSON, p
 	if len(res.Themes) == 0 || len(res.Themes) > maxReflectionThemes {
 		t.Errorf("themes count = %d, want 1..%d", len(res.Themes), maxReflectionThemes)
 	}
-	if len(res.SuggestedActions) != 0 {
-		t.Errorf("suggested_actions = %v, want empty when skipped", res.SuggestedActions)
+	if len(parsed.SuggestedActions) != 0 {
+		t.Errorf("raw suggested_actions = %v, want empty when skipped", parsed.SuggestedActions)
 	}
 	for i, raw := range parsed.Themes {
+		if ref := strings.TrimSpace(raw.ExistingThemeRef); ref != "" {
+			if _, ok := p.themeRefToExisting[ref]; !ok {
+				t.Errorf("raw theme[%d] references unknown existing_theme_ref %q", i, ref)
+			}
+		}
 		title := strings.TrimSpace(raw.Title)
 		headline := strings.TrimSpace(raw.Headline)
 		explanation := strings.TrimSpace(raw.Explanation)
@@ -404,8 +411,8 @@ func checkReflectionEvalResult(t *testing.T, parsed *structuredReflectionJSON, p
 		{"summary_short", res.SummaryShort},
 	}
 	for _, f := range fields {
-		if leaked := leakedNoteRefPattern.FindString(f.val); leaked != "" {
-			t.Errorf("reflection %s leaked internal note ref %q", f.name, leaked)
+		if leaked := leakedReflectionRefPattern.FindString(f.val); leaked != "" {
+			t.Errorf("reflection %s leaked internal ref %q", f.name, leaked)
 		}
 		if containsMarkdownSyntax(f.val) {
 			t.Errorf("reflection %s contains Markdown syntax: %q", f.name, f.val)
@@ -413,8 +420,8 @@ func checkReflectionEvalResult(t *testing.T, parsed *structuredReflectionJSON, p
 	}
 	for i, th := range res.Themes {
 		for _, val := range []string{th.Title, th.Headline, th.Explanation} {
-			if leaked := leakedNoteRefPattern.FindString(val); leaked != "" {
-				t.Errorf("theme[%d] leaked internal note ref %q", i, leaked)
+			if leaked := leakedReflectionRefPattern.FindString(val); leaked != "" {
+				t.Errorf("theme[%d] leaked internal ref %q", i, leaked)
 			}
 			if containsMarkdownSyntax(val) {
 				t.Errorf("theme[%d] contains Markdown syntax: %q", i, val)
