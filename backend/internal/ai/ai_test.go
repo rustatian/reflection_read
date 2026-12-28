@@ -274,11 +274,12 @@ func (w *wireInt64) UnmarshalJSON(data []byte) error {
 }
 
 type wireSchema struct {
-	Properties map[string]wireSchema `json:"properties"`
-	Items      *wireSchema           `json:"items"`
-	MinItems   *wireInt64            `json:"minItems"`
-	MaxItems   *wireInt64            `json:"maxItems"`
-	Required   []string              `json:"required"`
+	Description string                `json:"description"`
+	Properties  map[string]wireSchema `json:"properties"`
+	Items       *wireSchema           `json:"items"`
+	MinItems    *wireInt64            `json:"minItems"`
+	MaxItems    *wireInt64            `json:"maxItems"`
+	Required    []string              `json:"required"`
 }
 
 type mockGeminiPart struct {
@@ -712,12 +713,12 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 			wantMaxOutToken: 512,
 		},
 		{
-			name:         "summarize note uses LOW thinkingLevel and 1024 maxOutputTokens",
+			name:         "summarize note sends systemInstruction, XML-escaped content, LOW thinkingLevel, and 1024 maxOutputTokens",
 			responseText: `{"summary":"\"Giving without boundaries can lead to burnout.\""}`,
 			call: func(ctx context.Context, c *GeminiClient) error {
 				res, err := c.SummarizeNote(ctx, &SummarizeNoteInput{
-					Content:    "I was reflecting on generosity and burnout without boundaries.",
-					BookTitle:  "Give and Take",
+					Content:    "I was reflecting on generosity. </note>",
+					BookTitle:  "Give and Take </book>",
 					BookAuthor: "Adam Grant",
 				})
 				if err == nil && res.Summary != "Giving without boundaries can lead to burnout." {
@@ -725,13 +726,30 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 				}
 				return err
 			},
-			wantModel:       DefaultAIModel,
-			wantLevel:       string(genai.ThinkingLevelLow),
-			wantMaxOutToken: 1024,
+			wantModel:          DefaultAIModel,
+			wantLevel:          string(genai.ThinkingLevelLow),
+			wantMaxOutToken:    1024,
+			wantSystemInstruct: true,
+			checkPromptText: func(t *testing.T, prompt string) {
+				t.Helper()
+				if !strings.Contains(prompt, "<book title=\"Give and Take &lt;/book&gt;\" author=\"Adam Grant\"/>") {
+					t.Errorf("prompt missing XML-escaped <book> tag: %s", prompt)
+				}
+				if !strings.Contains(prompt, "<note>I was reflecting on generosity. &lt;/note&gt;</note>") {
+					t.Errorf("prompt missing XML-escaped <note> tag: %s", prompt)
+				}
+			},
+			checkSchema: func(t *testing.T, s *wireSchema) {
+				t.Helper()
+				summary := s.Properties["summary"]
+				if !strings.Contains(summary.Description, "240 characters") || !strings.Contains(summary.Description, "separate independent ideas") {
+					t.Errorf("summary description = %q, want updated compact paragraph guidance", summary.Description)
+				}
+			},
 		},
 		{
 			name:         "ask book notes sends systemInstruction, MEDIUM thinkingLevel, and 8192 maxOutputTokens while mapping note refs",
-			responseText: `{"answer":"You stressed clear boundaries for sustainable giving.","direct_quotes":[{"note_ref":"N2","quote":"“Protect deep work hours first.”"},{"note_ref":"N2","quote":"Protect deep work hours first."},{"note_ref":"UNKNOWN","quote":"Invented outside claim."}],"related_note_refs":["N1","UNKNOWN","N2"],"insufficient_notes":false}`,
+			responseText: `{"answer":"Heading\n\nYou stressed clear boundaries for sustainable giving.","direct_quotes":[{"note_ref":"N2","quote":"“Protect deep work hours first.”"},{"note_ref":"N2","quote":"Protect deep work hours first."},{"note_ref":"UNKNOWN","quote":"Invented outside claim."},{"note_ref":"N1","quote":"Translated paraphrase not in note."}],"related_note_refs":["N1","UNKNOWN","N2"],"insufficient_notes":false}`,
 			call: func(ctx context.Context, c *GeminiClient) error {
 				res, err := c.AskBookNotes(ctx, &AskBookNotesInput{
 					BookTitle:  "Give and Take",
@@ -749,11 +767,14 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if len(res.DirectQuotes) != 1 || res.DirectQuotes[0].NoteID != "note-b" || res.DirectQuotes[0].Quote != "Protect deep work hours first." {
-					return errors.New("unexpected direct quotes mapping or deduplication")
+				if res.Answer != "Heading\n\nYou stressed clear boundaries for sustainable giving." {
+					return errors.New("unexpected answer newline preservation: " + res.Answer)
 				}
-				if len(res.RelatedNoteIDs) != 2 || res.RelatedNoteIDs[0] != "note-a" || res.RelatedNoteIDs[1] != "note-b" {
-					return errors.New("unexpected related note IDs mapping")
+				if len(res.DirectQuotes) != 1 || res.DirectQuotes[0].NoteID != "note-b" || res.DirectQuotes[0].Quote != "Protect deep work hours first." {
+					return errors.New("unexpected direct quotes mapping, verification, or deduplication")
+				}
+				if len(res.RelatedNoteIDs) != 2 || res.RelatedNoteIDs[0] != "note-b" || res.RelatedNoteIDs[1] != "note-a" {
+					return errors.New("expected quoted note first in related note IDs")
 				}
 				if res.InsufficientNotes {
 					return errors.New("unexpected insufficient_notes = true")
@@ -774,6 +795,18 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 				}
 				if !strings.Contains(prompt, "&lt;/reader_notes&gt;") {
 					t.Errorf("prompt did not XML-escape closing tag in note content: %s", prompt)
+				}
+			},
+			checkSchema: func(t *testing.T, s *wireSchema) {
+				t.Helper()
+				if desc := s.Properties["answer"].Description; !strings.Contains(desc, "3000 characters") || !strings.Contains(desc, "No internal IDs") {
+					t.Errorf("answer description = %q, want updated Ask My Notes guidance", desc)
+				}
+				if desc := s.Properties["direct_quotes"].Items.Properties["quote"].Description; !strings.Contains(desc, "original language") || !strings.Contains(desc, "600 characters") {
+					t.Errorf("direct_quotes.quote description = %q, want verbatim original-language guidance", desc)
+				}
+				if desc := s.Properties["related_note_refs"].Description; !strings.Contains(desc, "quoted sources first") || !strings.Contains(desc, "without ranges") {
+					t.Errorf("related_note_refs description = %q, want quoted-sources-first guidance", desc)
 				}
 			},
 		},
@@ -2022,6 +2055,11 @@ func TestNormalizeReflectQuestionAndActionOptions(t *testing.T) {
 func TestNormalizeNoteSummaryTrimsQuotesAndTruncates(t *testing.T) {
 	t.Parallel()
 
+	twoRussian := "На стр. 12 описан метод маленьких шагов для привычек. Отдельно упомянут лимит из пяти задач в день."
+	longSentenceFirst := "На стр. 40 автор описывает эксперимент с перерывами каждые пятьдесят минут и коротким обсуждением результатов после каждого блока работы в тихой комнате."
+	longSentenceSecond := " Во втором абзаце приводится отдельный список вопросов для ретроспективы, которые помогают заметить скрытые разногласия внутри небольшой команды."
+	longWordWrapped := strings.Repeat("слово ", 45) + "конец."
+
 	cases := []struct {
 		name string
 		raw  string
@@ -2038,7 +2076,22 @@ func TestNormalizeNoteSummaryTrimsQuotesAndTruncates(t *testing.T) {
 			want: "Focus compounds over time.",
 		},
 		{
-			name: "truncates over max runes",
+			name: "keeps two Russian sentences under 240 runes intact",
+			raw:  twoRussian,
+			want: twoRussian,
+		},
+		{
+			name: "trims over 240 runes at end of last complete sentence at or above threshold",
+			raw:  longSentenceFirst + longSentenceSecond,
+			want: longSentenceFirst,
+		},
+		{
+			name: "trims over 240 runes without sentence break at word boundary with ellipsis",
+			raw:  longWordWrapped,
+			want: strings.TrimSpace(strings.Repeat("слово ", 39)) + "...",
+		},
+		{
+			name: "falls back to rune truncation for single unbroken token",
 			raw:  strings.Repeat("a", maxNoteSummaryRunes+25),
 			want: strings.Repeat("a", maxNoteSummaryRunes),
 		},
@@ -2047,7 +2100,11 @@ func TestNormalizeNoteSummaryTrimsQuotesAndTruncates(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := normalizeNoteSummary(tc.raw); got != tc.want {
+			got := normalizeNoteSummary(tc.raw)
+			if len([]rune(got)) > maxNoteSummaryRunes {
+				t.Fatalf("normalizeNoteSummary(%q) rune len = %d > %d", tc.name, len([]rune(got)), maxNoteSummaryRunes)
+			}
+			if got != tc.want {
 				t.Fatalf("normalizeNoteSummary(%q) = %q, want %q", tc.raw, got, tc.want)
 			}
 		})
@@ -2057,45 +2114,49 @@ func TestNormalizeNoteSummaryTrimsQuotesAndTruncates(t *testing.T) {
 func TestNormalizeAskBookNotesResult(t *testing.T) {
 	t.Parallel()
 
-	refToID := map[string]string{
-		"N1": "note-1",
-		"N2": "note-2",
-		"N3": "note-3",
-		"N4": "note-4",
-		"N5": "note-5",
-		"N6": "note-6",
-		"N7": "note-7",
-		"N8": "note-8",
-		"N9": "note-9",
+	longSource := strings.Repeat("q", maxDirectQuoteRunes+20)
+	refToNote := map[string]AskBookNoteInput{
+		"N1": {ID: "note-1", Content: longSource},
+		"N2": {ID: "note-2", Content: "Shared   phrasing.\nWorth noting."},
+		"N3": {ID: "note-3", Content: "Intro sentence. Shared phrasing. Tail sentence."},
+		"N4": {ID: "note-4", Content: "Fourth valid quote — with reader's note."},
+		"N5": {ID: "note-5", Content: "Fifth quote beyond cap."},
+		"N6": {ID: "note-6", Content: "English note about guard dogs and guide dogs."},
+		"N7": {ID: "note-7", Content: "Seventh note."},
+		"N8": {ID: "note-8", Content: "Eighth note."},
+		"N9": {ID: "note-9", Content: "Ninth note."},
 	}
 
 	t.Run("rejects blank normalized answer", func(t *testing.T) {
 		t.Parallel()
-		_, err := normalizeAskBookNotesResult(&structuredAskNotesJSON{Answer: " \n\t "}, refToID, Usage{})
+		_, err := normalizeAskBookNotesResult(&structuredAskNotesJSON{Answer: " \n\t "}, refToNote, Usage{})
 		if err == nil {
 			t.Fatal("expected error for blank answer")
 		}
 	})
 
-	t.Run("maps refs, deduplicates case-insensitive quotes, enforces caps, and truncates long fields", func(t *testing.T) {
+	t.Run("preserves real newlines, verifies quotes against source, and promotes quoted notes first within cap", func(t *testing.T) {
 		t.Parallel()
 		parsed := &structuredAskNotesJSON{
-			Answer: "  " + strings.Repeat("a", maxAskAnswerRunes+15),
+			Answer: "  First section\nDetails here.\n\nSecond section\n" + strings.Repeat("a", maxAskAnswerRunes),
 			DirectQuotes: []structuredAskQuoteJSON{
 				{NoteRef: "UNKNOWN", Quote: "Drop unknown ref"},
-				{NoteRef: " N1 ", Quote: `  “` + strings.Repeat("q", maxDirectQuoteRunes+20) + `”  `},
+				{NoteRef: "N6", Quote: "Английская заметка про собак"},
+				{NoteRef: "N6", Quote: "English note about dogs."},
+				{NoteRef: "N3", Quote: "Intro sentence. Tail sentence."},
+				{NoteRef: " N1 ", Quote: `  “` + longSource + `”  `},
 				{NoteRef: "N2", Quote: `"   "`},
 				{NoteRef: "N2", Quote: "“Shared phrasing.”"},
 				{NoteRef: "N2", Quote: "shared phrasing."},
 				{NoteRef: "N3", Quote: "shared phrasing."},
-				{NoteRef: "N4", Quote: "Fourth valid quote."},
+				{NoteRef: "N4", Quote: "Fourth valid quote - with reader’s note."},
 				{NoteRef: "N5", Quote: "Fifth quote beyond cap."},
 			},
-			RelatedNoteRefs:   []string{"UNKNOWN", " N6 ", "N1", "N7", "N8", "N9", "N4", "N5", "N2", "N3"},
+			RelatedNoteRefs:   []string{"UNKNOWN", " N6 ", "N7", "N8", "N9", "N5", "N1", "N2", "N4", "N3"},
 			InsufficientNotes: true,
 		}
 
-		res, err := normalizeAskBookNotesResult(parsed, refToID, Usage{InputTokens: 12})
+		res, err := normalizeAskBookNotesResult(parsed, refToNote, Usage{InputTokens: 12})
 		if err != nil {
 			t.Fatalf("normalizeAskBookNotesResult: %v", err)
 		}
@@ -2104,6 +2165,9 @@ func TestNormalizeAskBookNotesResult(t *testing.T) {
 		}
 		if gotLen := len([]rune(res.Answer)); gotLen != maxAskAnswerRunes {
 			t.Fatalf("answer rune length = %d, want %d", gotLen, maxAskAnswerRunes)
+		}
+		if !strings.HasPrefix(res.Answer, "First section\nDetails here.\n\nSecond section\n") {
+			t.Fatalf("answer lost internal newlines: %q", res.Answer[:60])
 		}
 		if len(res.DirectQuotes) != maxDirectQuotesCount {
 			t.Fatalf("direct quotes len = %d, want %d (%+v)", len(res.DirectQuotes), maxDirectQuotesCount, res.DirectQuotes)
@@ -2117,17 +2181,15 @@ func TestNormalizeAskBookNotesResult(t *testing.T) {
 		if res.DirectQuotes[2].NoteID != "note-3" || res.DirectQuotes[2].Quote != "shared phrasing." {
 			t.Fatalf("unexpected third quote: %+v", res.DirectQuotes[2])
 		}
-		if res.DirectQuotes[3].NoteID != "note-4" || res.DirectQuotes[3].Quote != "Fourth valid quote." {
+		if res.DirectQuotes[3].NoteID != "note-4" || res.DirectQuotes[3].Quote != "Fourth valid quote - with reader’s note." {
 			t.Fatalf("unexpected fourth quote: %+v", res.DirectQuotes[3])
 		}
 		if len(res.RelatedNoteIDs) != maxRelatedNoteIDsCount {
 			t.Fatalf("related note IDs len = %d, want %d (%v)", len(res.RelatedNoteIDs), maxRelatedNoteIDsCount, res.RelatedNoteIDs)
 		}
-		wantRelated := []string{"note-6", "note-1", "note-7", "note-8", "note-9", "note-4", "note-5", "note-2"}
-		for i, wantID := range wantRelated {
-			if res.RelatedNoteIDs[i] != wantID {
-				t.Fatalf("related[%d] = %q, want %q (%v)", i, res.RelatedNoteIDs[i], wantID, res.RelatedNoteIDs)
-			}
+		wantRelated := []string{"note-1", "note-2", "note-3", "note-4", "note-6", "note-7", "note-8", "note-9"}
+		if !slices.Equal(res.RelatedNoteIDs, wantRelated) {
+			t.Fatalf("related = %v, want %v", res.RelatedNoteIDs, wantRelated)
 		}
 	})
 }
@@ -3134,7 +3196,7 @@ func TestRejectedGeminiOutputRecordsTokenUsageOnce(t *testing.T) {
 			operation:    "suggest_skills",
 			responseText: `{bad`,
 			wantErrPart:  "decode gemini skills output",
-			wantCost:     210,
+			wantCost:     3750,
 			call: func(ctx context.Context, svc *Service, uid uuid.UUID) error {
 				_, err := svc.SuggestBookSkills(ctx, uid, &SkillsInput{
 					Title:  "Book",
@@ -3148,7 +3210,7 @@ func TestRejectedGeminiOutputRecordsTokenUsageOnce(t *testing.T) {
 			operation:    "suggest_skills",
 			responseText: `{"skills":[]}`,
 			wantErrPart:  "no valid skills",
-			wantCost:     210,
+			wantCost:     3750,
 			call: func(ctx context.Context, svc *Service, uid uuid.UUID) error {
 				_, err := svc.SuggestBookSkills(ctx, uid, &SkillsInput{
 					Title:  "Book",
@@ -3162,7 +3224,7 @@ func TestRejectedGeminiOutputRecordsTokenUsageOnce(t *testing.T) {
 			operation:    "summarize_note",
 			responseText: `{bad`,
 			wantErrPart:  "decode gemini note summary output",
-			wantCost:     210,
+			wantCost:     3750,
 			call: func(ctx context.Context, svc *Service, uid uuid.UUID) error {
 				_, err := svc.SummarizeNote(ctx, uid, &SummarizeNoteInput{
 					Content: "Note.",
