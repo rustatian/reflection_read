@@ -449,6 +449,15 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 						t.Errorf("themes.items.required = %v, missing %q", themes.Items.Required, field)
 					}
 				}
+				if desc := themes.Items.Properties["title"].Description; !strings.Contains(desc, "120 characters") {
+					t.Errorf("themes.items.title description = %q, want 120 characters limit", desc)
+				}
+				if desc := themes.Items.Properties["headline"].Description; !strings.Contains(desc, "300 characters") {
+					t.Errorf("themes.items.headline description = %q, want 300 characters limit", desc)
+				}
+				if desc := themes.Items.Properties["explanation"].Description; !strings.Contains(desc, "1000 characters") || !strings.Contains(desc, "empty") {
+					t.Errorf("themes.items.explanation description = %q, want 1000 characters limit and empty guidance", desc)
+				}
 				refs := themes.Items.Properties["source_note_refs"]
 				if refs.MinItems == nil || *refs.MinItems != 1 || refs.MaxItems == nil || *refs.MaxItems != 2 {
 					t.Errorf("source_note_refs bounds = (%v, %v), want (1, 2)", refs.MinItems, refs.MaxItems)
@@ -625,6 +634,9 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 				refs := s.Properties["related_note_refs"]
 				if refs.MaxItems == nil || *refs.MaxItems != 8 {
 					t.Errorf("related_note_refs.maxItems = %v, want 8", refs.MaxItems)
+				}
+				if desc := s.Properties["question"].Description; !strings.Contains(desc, "400 characters") {
+					t.Errorf("question description = %q, want 400 characters limit", desc)
 				}
 				for _, field := range []string{"question", "related_note_refs", "insufficient_notes"} {
 					if !slices.Contains(s.Required, field) {
@@ -1912,6 +1924,65 @@ func TestNormalizeReflectionThemesAndSkipActions(t *testing.T) {
 			t.Fatalf("preserved themes altered during sort: %+v", res.Themes)
 		}
 	})
+
+	t.Run("allows empty explanation on updated and new themes", func(t *testing.T) {
+		t.Parallel()
+		affected := existing
+		affected.Affected = true
+		in := &ReflectInput{ExistingThemes: []ExistingThemeInput{affected}}
+		parsed := baseParsed([]structuredReflectionThemeJSON{
+			{ExistingThemeRef: "T1", Title: "Trust signals", Headline: "Small cues build safety.", Explanation: "   ", SourceNoteRefs: []string{"N1"}},
+			{Title: "Shared detail", Headline: "Two notes point to one habit.", Explanation: "", SourceNoteRefs: []string{"N1", "N2"}},
+		})
+		res, err := normalizeReflectionResult(parsed, in, testReflectionPromptData(in, noteRefToID, map[string]ExistingThemeInput{"T1": affected}, answerRefToID), Usage{})
+		if err != nil {
+			t.Fatalf("normalizeReflectionResult: %v", err)
+		}
+		if len(res.Themes) != 2 {
+			t.Fatalf("themes count = %d, want 2 (%+v)", len(res.Themes), res.Themes)
+		}
+		if res.Themes[0].Title != "Shared detail" || res.Themes[0].Explanation != "" || !slices.Equal(res.Themes[0].SourceNoteIDs, []string{"n1", "n2"}) {
+			t.Fatalf("unexpected ranked 2-note theme: %+v", res.Themes[0])
+		}
+		if res.Themes[1].ID != "existing-id" || res.Themes[1].Explanation != "" {
+			t.Fatalf("unexpected updated affected theme: %+v", res.Themes[1])
+		}
+	})
+
+	t.Run("deleting one note of a two-note theme marks it affected and drops the stale link", func(t *testing.T) {
+		t.Parallel()
+		twoNote := ExistingThemeInput{
+			ID:            "two-note-id",
+			Title:         "Distance and safety",
+			Headline:      "Desk spacing and trust.",
+			Explanation:   "Linked two notes.",
+			SourceNoteIDs: []string{"n1", "n2"},
+			Affected:      false,
+		}
+		in := &ReflectInput{
+			BookTitle:      "Harbor Signals",
+			BookAuthor:     "Elena Novak",
+			Notes:          []NoteInput{{ID: "n1", Kind: "text", Content: "Kept note."}},
+			ExistingThemes: []ExistingThemeInput{twoNote},
+		}
+		promptData := buildReflectionPrompt(in)
+		if !strings.Contains(promptData.prompt, `<theme ref="T1" affected="true">`) {
+			t.Fatalf("expected deleted-source theme marked affected=true in prompt:\n%s", promptData.prompt)
+		}
+		if len(promptData.preserved) != 0 {
+			t.Fatalf("expected stale two-note theme not preserved verbatim, got %+v", promptData.preserved)
+		}
+		parsed := baseParsed([]structuredReflectionThemeJSON{
+			{ExistingThemeRef: "T1", Title: "Distance", Headline: "Desk spacing.", Explanation: "Only remaining note.", SourceNoteRefs: []string{"N1"}},
+		})
+		res, err := normalizeReflectionResult(parsed, in, &promptData, Usage{})
+		if err != nil {
+			t.Fatalf("normalizeReflectionResult: %v", err)
+		}
+		if len(res.Themes) != 1 || res.Themes[0].ID != "two-note-id" || !slices.Equal(res.Themes[0].SourceNoteIDs, []string{"n1"}) {
+			t.Fatalf("expected updated theme with only remaining note n1, got %+v", res.Themes)
+		}
+	})
 }
 
 func TestNormalizeReflectQuestionAndActionOptions(t *testing.T) {
@@ -1973,6 +2044,26 @@ func TestNormalizeReflectQuestionAndActionOptions(t *testing.T) {
 	)
 	if err != nil || !repeatPrior.InsufficientNotes || repeatPrior.Question != "" || repeatPrior.Usage != usage {
 		t.Fatalf("expected repeat of PriorAnswers to return insufficient with usage: res=%+v err=%v", repeatPrior, err)
+	}
+
+	repeatPrevTypo, err := normalizeReflectQuestionResult(
+		&structuredReflectQuestionJSON{Question: "‘What does ‘safety’ — really mean?’", RelatedNoteRefs: []string{"N1"}},
+		&ReflectQuestionInput{PreviousQuestions: []string{"What does 'safety' - really mean?"}},
+		manyRefs,
+		usage,
+	)
+	if err != nil || !repeatPrevTypo.InsufficientNotes || repeatPrevTypo.Question != "" || repeatPrevTypo.Usage != usage {
+		t.Fatalf("expected typography-normalized repeat of PreviousQuestions to return insufficient with usage: res=%+v err=%v", repeatPrevTypo, err)
+	}
+
+	repeatPriorTypo, err := normalizeReflectQuestionResult(
+		&structuredReflectQuestionJSON{Question: "Where did the crew pause…", RelatedNoteRefs: []string{"N1"}},
+		&ReflectQuestionInput{PriorAnswers: []ReflectAnswerInput{{ID: "a2", Question: "Where did the crew pause...", Answer: "At the dock."}}},
+		manyRefs,
+		usage,
+	)
+	if err != nil || !repeatPriorTypo.InsufficientNotes || repeatPriorTypo.Question != "" || repeatPriorTypo.Usage != usage {
+		t.Fatalf("expected typography-normalized repeat of PriorAnswers to return insufficient with usage: res=%+v err=%v", repeatPriorTypo, err)
 	}
 
 	insufficientActions, err := normalizeActionOptionsResult(
