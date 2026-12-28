@@ -70,7 +70,7 @@ func (g *GeminiClient) GenerateReflectQuestion(ctx context.Context, in *ReflectQ
 		ctx,
 		"generate reflect question",
 		prompt,
-		g.aiJSONConfig(reflectQuestionSystemInstruction(), reflectQuestionResponseSchema(), defaultAIMaxOutputTokens),
+		g.aiJSONConfig(reflectQuestionSystemInstruction(), reflectQuestionResponseSchema(), genai.ThinkingLevelLow, defaultAIMaxOutputTokens),
 	)
 	if err != nil {
 		return nil, err

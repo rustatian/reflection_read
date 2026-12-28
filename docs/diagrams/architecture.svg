@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 598" width="1080" height="598" role="img" aria-labelledby="arch-title arch-desc">
   <title id="arch-title">Reflection Read System Architecture</title>
-  <desc id="arch-desc">Three-column architecture diagram showing the iOS SwiftUI client with CryptoKit client-side zero-knowledge E2EE, Direct OIDC authentication, and RevenueCat webhooks communicating with the Go 1.27 Cloud Run monolith, backed by Cloud SQL PostgreSQL 18 with Row-Level Security and opaque encrypted_records, Google Cloud Storage encrypted blobs, stateless EU Vertex AI Gemini, RevenueCat REST API, and ISBNdb.</desc>
+  <desc id="arch-desc">Three-column architecture diagram showing the iOS SwiftUI client with CryptoKit client-side zero-knowledge E2EE, Direct OIDC authentication, and RevenueCat webhooks communicating with the Go 1.27 Cloud Run monolith, backed by Cloud SQL PostgreSQL 18 with Row-Level Security and opaque encrypted_records, Google Cloud Storage encrypted blobs, stateless Vertex AI Gemini Helium, RevenueCat REST API, and ISBNdb.</desc>
   <defs>
     <style>
       .sans { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; }
@@ -37,7 +37,7 @@
 
   <!-- Header -->
   <text x="28" y="34" class="sans title">Reflection Read - System Architecture</text>
-  <text x="28" y="53" class="sans subtitle">Zero-knowledge E2EE iOS client talks to a Go 1.27 ConnectRPC monolith on Cloud Run, backed by Cloud SQL (FORCE RLS), GCS .enc blobs, stateless EU Vertex AI, and RevenueCat.</text>
+  <text x="28" y="53" class="sans subtitle">Zero-knowledge E2EE iOS client talks to a Go 1.27 ConnectRPC monolith on Cloud Run, backed by Cloud SQL (FORCE RLS), GCS .enc blobs, stateless Vertex AI, and RevenueCat.</text>
   <line x1="28" y1="66" x2="1052" y2="66" stroke="#d5dcd7" stroke-width="1"/>
 
   <!-- ================= COLUMN 1: CLIENTS, AUTH & WEBHOOKS ================= -->
@@ -97,7 +97,7 @@
   <text x="406" y="217" class="mono code-b">SyncService</text>
   <text x="504" y="217" class="sans muted">Push/PullRecords, .enc blobs</text>
   <text x="406" y="236" class="mono code-b">AiService</text>
-  <text x="504" y="236" class="sans muted">stateless RAM-only EU Vertex AI</text>
+  <text x="504" y="236" class="sans muted">stateless RAM-only Vertex AI</text>
   <text x="406" y="255" class="mono code-b">BookService</text>
   <text x="504" y="255" class="sans muted">public ISBNdb search + cache</text>
   <text x="406" y="274" class="mono code-b">BillingService</text>
@@ -117,7 +117,7 @@
   <text x="504" y="406" class="sans muted">monthly caps + daily breaker</text>
   <text x="406" y="424" class="mono code-b">BillingWebhook</text>
   <text x="504" y="424" class="sans muted">idempotent iap_events</text>
-  <text x="406" y="442" class="sans muted">ThinkingLevel=LOW + ThoughtsTokenCount</text>
+  <text x="406" y="442" class="sans muted">Thinking MINIMAL/LOW/MEDIUM + Thoughts</text>
 
   <!-- Card 2C: Schema Migration Job -->
   <rect x="392" y="466" width="296" height="52" rx="10" fill="#ffffff" stroke="#9bbbe6" stroke-width="1.5"/>
@@ -156,11 +156,11 @@
   <rect x="756" y="402" width="296" height="128" rx="10" fill="#ffffff" stroke="#8f5a0d" stroke-width="1.6"/>
   <path d="M 756 412 Q 756 402 766 402 L 1042 402 Q 1052 402 1052 412 L 1052 430 L 756 430 Z" fill="#fcf3e3"/>
   <text x="770" y="420" class="sans card-title" fill="#8f5a0d">Vertex AI &amp; External APIs</text>
-  <text x="1038" y="420" text-anchor="end" class="mono" font-size="9.5" fill="#8f5a0d">EU / External</text>
-  <text x="770" y="450" class="mono code-b">gemini-4-hydrogen (eu)</text>
-  <text x="910" y="450" class="sans muted">RAM-only AI RPCs</text>
-  <text x="770" y="471" class="mono code-b">gemini-3.5-flash-lite</text>
-  <text x="910" y="471" class="sans muted">skill tags &amp; summaries</text>
+  <text x="1038" y="420" text-anchor="end" class="mono" font-size="9.5" fill="#8f5a0d">Global / External</text>
+  <text x="770" y="450" class="mono code-b">gemini-helium (global)</text>
+  <text x="910" y="450" class="sans muted">all 8 AI RPCs</text>
+  <text x="770" y="471" class="mono code-b">ThinkingConfig</text>
+  <text x="910" y="471" class="sans muted">MIN / LOW / MEDIUM</text>
   <text x="770" y="492" class="mono code-b">RevenueCat REST v2</text>
   <text x="910" y="492" class="sans muted">entitlements sync</text>
   <text x="770" y="513" class="mono code-b">ISBNdb Basic API</text>
@@ -193,13 +193,13 @@
 
   <!-- AiService / Services -> External APIs -->
   <path d="M 688 416 L 722 416 L 722 468 L 754 468" fill="none" stroke="#8f5a0d" stroke-width="1.6" marker-end="url(#arr-amber)"/>
-  <text x="738" y="461" text-anchor="middle" class="sans edge-lbl">EU AI</text>
+  <text x="738" y="461" text-anchor="middle" class="sans edge-lbl">Cloud AI</text>
 
   <!-- ================= DARK INVARIANTS FOOTER ================= -->
   <rect x="28" y="544" width="1024" height="36" rx="8" fill="#141918"/>
   <text x="44" y="566" class="mono" font-size="10" font-weight="700" fill="#7cd4ae">ZERO-KNOWLEDGE E2EE</text>
   <text x="184" y="566" class="sans" font-size="10.4" fill="#e6ece9">Client CryptoKit keys; opaque DB &amp; .enc blobs</text>
-  <text x="434" y="566" class="mono" font-size="10" font-weight="700" fill="#7cd4ae">EPHEMERAL EU AI</text>
+  <text x="434" y="566" class="mono" font-size="10" font-weight="700" fill="#7cd4ae">EPHEMERAL CLOUD AI</text>
   <text x="540" y="566" class="sans" font-size="10.4" fill="#e6ece9">RAM-only AiService, 0 DB/logs</text>
   <text x="724" y="566" class="mono" font-size="10" font-weight="700" fill="#f3a18d">COST GUARDS</text>
   <text x="808" y="566" class="sans" font-size="10.4" fill="#e6ece9">Daily global cap + monthly tier caps</text>

@@ -29,7 +29,7 @@ const (
 	maxPreviousQuestions            = 50
 	maxExistingActionsForDedup      = 500
 	defaultAIMaxOutputTokens        = 4096
-	themedReflectionMaxOutputTokens = 8192
+	themedReflectionMaxOutputTokens = 12288
 )
 
 // ReflectAnswerInput carries one saved Q&A answer from Reflect with me for prompt context.

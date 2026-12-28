@@ -206,7 +206,7 @@ func (p opacityAIProvider) SuggestBookSkills(_ context.Context, _ *ai.SkillsInpu
 func (p opacityAIProvider) SummarizeNote(_ context.Context, _ *ai.SummarizeNoteInput) (*ai.SummarizeNoteResult, error) {
 	return &ai.SummarizeNoteResult{
 		Summary: p.reflection.SummaryShort,
-		Usage:   ai.Usage{Model: ai.DefaultSkillModel, InputTokens: 50, OutputTokens: 12, CostMicros: 10},
+		Usage:   ai.Usage{Model: ai.DefaultAIModel, InputTokens: 50, OutputTokens: 12, CostMicros: 10},
 	}, nil
 }
 

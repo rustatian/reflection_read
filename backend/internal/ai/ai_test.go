@@ -147,7 +147,7 @@ func (p *stubProvider) SuggestBookSkills(_ context.Context, in *SkillsInput) (*S
 	return &SkillsResult{
 		Skills: []string{"Distributed Systems", "System Architecture", "Data Engineering"},
 		Usage: Usage{
-			Model:        DefaultSkillModel,
+			Model:        DefaultAIModel,
 			InputTokens:  120,
 			OutputTokens: 30,
 			CostMicros:   24,
@@ -162,7 +162,7 @@ func (p *stubProvider) SummarizeNote(_ context.Context, in *SummarizeNoteInput) 
 	return &SummarizeNoteResult{
 		Summary: "Giving without boundaries leads to exhaustion.",
 		Usage: Usage{
-			Model:        DefaultSkillModel,
+			Model:        DefaultAIModel,
 			InputTokens:  95,
 			OutputTokens: 18,
 			CostMicros:   17,
@@ -255,7 +255,7 @@ func TestUsageFromResponseCountsThoughtsTokens(t *testing.T) {
 	if u.OutputTokens != 1000 {
 		t.Fatalf("output tokens = %d, want 1000 (200 candidates + 800 thoughts)", u.OutputTokens)
 	}
-	// 1000 * 1.5 + 1000 * 7.5 = 9000 micros (gemini-4-hydrogen Standard pricing).
+	// 1000 * 1.5 + 1000 * 7.5 = 9000 micros (gemini-helium Standard pricing).
 	if u.CostMicros != 9000 {
 		t.Fatalf("cost micros = %d, want 9000", u.CostMicros)
 	}
@@ -359,7 +359,7 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 			wantLevel: string(genai.ThinkingLevelLow),
 		},
 		{
-			name:         "generate reflection sends systemInstruction, XML-escaped context, LOW thinkingLevel, and 8192 maxOutputTokens",
+			name:         "generate reflection sends systemInstruction, XML-escaped context, MEDIUM thinkingLevel, and 12288 maxOutputTokens",
 			responseText: `{"what_stayed":"A","where_stuck":"B","aha_moments":"C","personal_connections":"D","suggested_actions":["E"],"summary_short":"F","themes":[{"title":"Speaking up","headline":"The first answer shapes the room.","explanation":"Silent writing keeps options open.","source_note_refs":["N1","UNKNOWN"]}],"personal_connections_answer_ref":"A1"}`,
 			call: func(ctx context.Context, c *GeminiClient) error {
 				res, err := c.GenerateReflection(ctx, &ReflectInput{
@@ -409,8 +409,8 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 				return nil
 			},
 			wantModel:          DefaultAIModel,
-			wantLevel:          string(genai.ThinkingLevelLow),
-			wantMaxOutToken:    8192,
+			wantLevel:          string(genai.ThinkingLevelMedium),
+			wantMaxOutToken:    12288,
 			wantSystemInstruct: true,
 			checkPromptText: func(t *testing.T, prompt string) {
 				t.Helper()
@@ -458,7 +458,7 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 			},
 		},
 		{
-			name:         "generate reflection skips themes and uses 4096 maxOutputTokens when 8 unaffected themes fill the cap",
+			name:         "generate reflection skips themes and uses 8192 maxOutputTokens when 8 unaffected themes fill the cap",
 			responseText: `{"what_stayed":"A","where_stuck":"B","aha_moments":"C","personal_connections":"D","suggested_actions":["E"],"summary_short":"F","personal_connections_answer_ref":""}`,
 			call: func(ctx context.Context, c *GeminiClient) error {
 				existing := make([]ExistingThemeInput, maxReflectionThemes)
@@ -486,8 +486,8 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 				return nil
 			},
 			wantModel:          DefaultAIModel,
-			wantLevel:          string(genai.ThinkingLevelLow),
-			wantMaxOutToken:    4096,
+			wantLevel:          string(genai.ThinkingLevelMedium),
+			wantMaxOutToken:    8192,
 			wantSystemInstruct: true,
 			checkPromptText: func(t *testing.T, prompt string) {
 				t.Helper()
@@ -521,8 +521,8 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 				return nil
 			},
 			wantModel:          DefaultAIModel,
-			wantLevel:          string(genai.ThinkingLevelLow),
-			wantMaxOutToken:    8192,
+			wantLevel:          string(genai.ThinkingLevelMedium),
+			wantMaxOutToken:    12288,
 			wantSystemInstruct: true,
 			checkPromptText: func(t *testing.T, prompt string) {
 				t.Helper()
@@ -539,7 +539,7 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 			},
 		},
 		{
-			name:         "generate reflection omits themes and uses 4096 maxOutputTokens for legacy ID-less notes",
+			name:         "generate reflection omits themes and uses 8192 maxOutputTokens for legacy ID-less notes",
 			responseText: `{"what_stayed":"A","where_stuck":"B","aha_moments":"C","personal_connections":"D","suggested_actions":["E"],"summary_short":"F","personal_connections_answer_ref":""}`,
 			call: func(ctx context.Context, c *GeminiClient) error {
 				res, err := c.GenerateReflection(ctx, &ReflectInput{
@@ -559,8 +559,8 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 				return nil
 			},
 			wantModel:          DefaultAIModel,
-			wantLevel:          string(genai.ThinkingLevelLow),
-			wantMaxOutToken:    4096,
+			wantLevel:          string(genai.ThinkingLevelMedium),
+			wantMaxOutToken:    8192,
 			wantSystemInstruct: true,
 			checkPromptText: func(t *testing.T, prompt string) {
 				t.Helper()
@@ -698,7 +698,7 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 			wantMaxOutToken: 4096,
 		},
 		{
-			name:         "suggest book skills omits thinkingBudget and temperature with 256 maxOutputTokens",
+			name:         "suggest book skills uses MINIMAL thinkingLevel and 512 maxOutputTokens",
 			responseText: `{"skills":["Distributed Systems","Storage Engines","Data Engineering"]}`,
 			call: func(ctx context.Context, c *GeminiClient) error {
 				_, err := c.SuggestBookSkills(ctx, &SkillsInput{
@@ -707,11 +707,12 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 				})
 				return err
 			},
-			wantModel:       DefaultSkillModel,
-			wantMaxOutToken: 256,
+			wantModel:       DefaultAIModel,
+			wantLevel:       string(genai.ThinkingLevelMinimal),
+			wantMaxOutToken: 512,
 		},
 		{
-			name:         "summarize note omits thinkingBudget and temperature with 256 maxOutputTokens",
+			name:         "summarize note uses LOW thinkingLevel and 1024 maxOutputTokens",
 			responseText: `{"summary":"\"Giving without boundaries can lead to burnout.\""}`,
 			call: func(ctx context.Context, c *GeminiClient) error {
 				res, err := c.SummarizeNote(ctx, &SummarizeNoteInput{
@@ -724,11 +725,12 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 				}
 				return err
 			},
-			wantModel:       DefaultSkillModel,
-			wantMaxOutToken: 256,
+			wantModel:       DefaultAIModel,
+			wantLevel:       string(genai.ThinkingLevelLow),
+			wantMaxOutToken: 1024,
 		},
 		{
-			name:         "ask book notes sends systemInstruction, LOW thinkingLevel, and 4096 maxOutputTokens while mapping note refs",
+			name:         "ask book notes sends systemInstruction, MEDIUM thinkingLevel, and 8192 maxOutputTokens while mapping note refs",
 			responseText: `{"answer":"You stressed clear boundaries for sustainable giving.","direct_quotes":[{"note_ref":"N2","quote":"“Protect deep work hours first.”"},{"note_ref":"N2","quote":"Protect deep work hours first."},{"note_ref":"UNKNOWN","quote":"Invented outside claim."}],"related_note_refs":["N1","UNKNOWN","N2"],"insufficient_notes":false}`,
 			call: func(ctx context.Context, c *GeminiClient) error {
 				res, err := c.AskBookNotes(ctx, &AskBookNotesInput{
@@ -759,8 +761,8 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 				return nil
 			},
 			wantModel:          DefaultAIModel,
-			wantLevel:          string(genai.ThinkingLevelLow),
-			wantMaxOutToken:    4096,
+			wantLevel:          string(genai.ThinkingLevelMedium),
+			wantMaxOutToken:    8192,
 			wantSystemInstruct: true,
 			checkPromptText: func(t *testing.T, prompt string) {
 				t.Helper()
@@ -820,9 +822,8 @@ func TestGeminiClientWireGenerationConfig(t *testing.T) {
 			}
 
 			client := &GeminiClient{
-				client:     sdkClient,
-				aiModel:    DefaultAIModel,
-				skillModel: DefaultSkillModel,
+				client:  sdkClient,
+				aiModel: DefaultAIModel,
 			}
 			if err := tc.call(t.Context(), client); err != nil {
 				t.Fatalf("GeminiClient call failed: %v", err)
@@ -3257,9 +3258,8 @@ func TestRejectedGeminiOutputRecordsTokenUsageOnce(t *testing.T) {
 			svc := NewService(&ServiceConfig{
 				Pool: pool,
 				Provider: &GeminiClient{
-					client:     sdkClient,
-					aiModel:    DefaultAIModel,
-					skillModel: DefaultSkillModel,
+					client:  sdkClient,
+					aiModel: DefaultAIModel,
 				},
 				Now:                    func() time.Time { return isolatedDay },
 				DailyAICostLimitMicros: 5_000_000,

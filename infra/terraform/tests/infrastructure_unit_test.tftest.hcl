@@ -273,7 +273,7 @@ run "enforces_bucket_security_and_vertex_ai_audio_scope" {
 
   assert {
     condition     = google_project_iam_member.api_aiplatform_user.role == "roles/aiplatform.user"
-    error_message = "API service account must retain roles/aiplatform.user for stateless EU AiService calls."
+    error_message = "API service account must retain roles/aiplatform.user for stateless AiService calls."
   }
 }
 

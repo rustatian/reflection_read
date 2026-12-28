@@ -104,14 +104,14 @@ func (s *Service) AskBookNotes(ctx context.Context, userID uuid.UUID, in *AskBoo
 	)
 }
 
-// AskBookNotes answers a reader question strictly from the provided book notes using Vertex AI with LOW thinking level.
+// AskBookNotes answers a reader question strictly from the provided book notes using Vertex AI with MEDIUM thinking level and 8192 output tokens.
 func (g *GeminiClient) AskBookNotes(ctx context.Context, in *AskBookNotesInput) (*AskBookNotesResult, error) {
 	prompt, refToID := buildAskBookNotesPrompt(in)
 	parsed, usage, err := g.generateStructuredJSON[structuredAskNotesJSON](
 		ctx,
 		"ask book notes",
 		prompt,
-		g.aiJSONConfig(askBookNotesSystemInstruction(), askBookNotesResponseSchema(), defaultAIMaxOutputTokens),
+		g.aiJSONConfig(askBookNotesSystemInstruction(), askBookNotesResponseSchema(), genai.ThinkingLevelMedium, mediumAIMaxOutputTokens),
 	)
 	if err != nil {
 		return nil, err

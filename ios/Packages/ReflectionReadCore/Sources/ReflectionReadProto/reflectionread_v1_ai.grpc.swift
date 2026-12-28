@@ -155,7 +155,7 @@ extension Reflectionread_V1_AiService {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > AiService provides ephemeral, stateless EU Vertex AI operations with zero server persistence.
+    /// > AiService provides ephemeral, stateless Vertex AI operations with zero server persistence.
     public protocol ClientProtocol: Sendable {
         /// Call the "TranscribeAudio" method.
         ///
@@ -318,7 +318,7 @@ extension Reflectionread_V1_AiService {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > AiService provides ephemeral, stateless EU Vertex AI operations with zero server persistence.
+    /// > AiService provides ephemeral, stateless Vertex AI operations with zero server persistence.
     public struct Client<Transport>: ClientProtocol where Transport: GRPCCore.ClientTransport {
         private let client: GRPCCore.GRPCClient<Transport>
 

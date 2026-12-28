@@ -69,7 +69,7 @@ func (g *GeminiClient) SuggestActionOptions(ctx context.Context, in *ActionOptio
 		ctx,
 		"suggest action options",
 		prompt,
-		g.aiJSONConfig(actionOptionsSystemInstruction(), actionOptionsResponseSchema(), defaultAIMaxOutputTokens),
+		g.aiJSONConfig(actionOptionsSystemInstruction(), actionOptionsResponseSchema(), genai.ThinkingLevelLow, defaultAIMaxOutputTokens),
 	)
 	if err != nil {
 		return nil, err

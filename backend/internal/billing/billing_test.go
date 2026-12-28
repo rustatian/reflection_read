@@ -880,11 +880,11 @@ func (stubAIProvider) GenerateInsight(context.Context, *ai.InsightInput) (*ai.In
 }
 
 func (stubAIProvider) SuggestBookSkills(context.Context, *ai.SkillsInput) (*ai.SkillsResult, error) {
-	return &ai.SkillsResult{Skills: []string{"Systems"}, Usage: ai.Usage{Model: ai.DefaultSkillModel}}, nil
+	return &ai.SkillsResult{Skills: []string{"Systems"}, Usage: ai.Usage{Model: ai.DefaultAIModel}}, nil
 }
 
 func (stubAIProvider) SummarizeNote(context.Context, *ai.SummarizeNoteInput) (*ai.SummarizeNoteResult, error) {
-	return &ai.SummarizeNoteResult{Summary: "Summary", Usage: ai.Usage{Model: ai.DefaultSkillModel}}, nil
+	return &ai.SummarizeNoteResult{Summary: "Summary", Usage: ai.Usage{Model: ai.DefaultAIModel}}, nil
 }
 
 func (stubAIProvider) AskBookNotes(context.Context, *ai.AskBookNotesInput) (*ai.AskBookNotesResult, error) {
@@ -1299,7 +1299,7 @@ func TestRevenueCatWebhookLifecycleIdempotencyOutOfOrderAndQuotas(t *testing.T) 
 		for i := range 2 {
 			if _, err := tx.Exec(ctx,
 				`INSERT INTO usage_ledger (id, user_id, idempotency_key, operation, model, cost_micros, created_at)
-				 VALUES ($1, $2, $3, 'reflect', 'gemini-4-hydrogen', 100, $4)`,
+				 VALUES ($1, $2, $3, 'reflect', 'gemini-helium', 100, $4)`,
 				uuid.NewV7().String(), userID.String(), fmt.Sprintf("pre-reflect-%d", i), baseNow,
 			); err != nil {
 				return err

@@ -13,17 +13,17 @@ import (
 )
 
 const (
-	// DefaultAIModel is the Vertex AI Gemini model for transcription, reflections, and insights.
-	DefaultAIModel = "gemini-4-hydrogen"
-	// DefaultSkillModel is the Vertex AI Gemini model for skill tag suggestions and note summaries.
-	DefaultSkillModel = "gemini-3.5-flash-lite"
-	// DefaultGeminiLocation is the EU Vertex AI endpoint location.
-	DefaultGeminiLocation = "eu"
+	// DefaultAIModel is the Vertex AI Gemini model for all stateless AI operations.
+	DefaultAIModel = "gemini-helium"
+	// DefaultGeminiLocation is the Vertex AI endpoint location.
+	DefaultGeminiLocation = "global"
 
-	defaultAIInputMicrosPerMillion     int64 = 1_500_000
-	defaultAIOutputMicrosPerMillion    int64 = 7_500_000
-	defaultSkillInputMicrosPerMillion  int64 = 100_000
-	defaultSkillOutputMicrosPerMillion int64 = 400_000
+	defaultAIInputMicrosPerMillion  int64 = 1_500_000
+	defaultAIOutputMicrosPerMillion int64 = 7_500_000
+
+	skillsMaxOutputTokens        = 512
+	summarizeNoteMaxOutputTokens = 1024
+	mediumAIMaxOutputTokens      = 8192
 
 	maxTranscriptRunes         = 20_000
 	maxSectionTextRunes        = 4_000
@@ -39,7 +39,7 @@ const (
 	maxSuggestedSkillRunes     = 60
 )
 
-// Provider executes stateless EU Vertex AI operations in memory without storing payloads.
+// Provider executes stateless Vertex AI operations in memory without storing payloads.
 type Provider interface {
 	TranscribeAudio(ctx context.Context, in *TranscribeInput) (*TranscribeResult, error)
 	GenerateReflection(ctx context.Context, in *ReflectInput) (*ReflectResult, error)
@@ -53,10 +53,9 @@ type Provider interface {
 
 // GeminiConfig configures the Vertex AI Gemini client for stateless AiService RPCs.
 type GeminiConfig struct {
-	Project    string
-	Location   string
-	AIModel    string
-	SkillModel string
+	Project  string
+	Location string
+	AIModel  string
 }
 
 // Usage captures non-content token and cost telemetry including thinking tokens.
@@ -106,12 +105,11 @@ type SummarizeNoteResult struct {
 
 // GeminiClient calls Vertex AI Gemini synchronously using in-memory inputs only.
 type GeminiClient struct {
-	client     *genai.Client
-	aiModel    string
-	skillModel string
+	client  *genai.Client
+	aiModel string
 }
 
-// NewGeminiClient constructs a Vertex AI Gemini client targeting the configured EU location.
+// NewGeminiClient constructs a Vertex AI Gemini client targeting the configured location.
 func NewGeminiClient(ctx context.Context, cfg *GeminiConfig) (*GeminiClient, error) {
 	if cfg == nil || strings.TrimSpace(cfg.Project) == "" {
 		return nil, errors.New("gemini vertex project is required")
@@ -119,7 +117,6 @@ func NewGeminiClient(ctx context.Context, cfg *GeminiConfig) (*GeminiClient, err
 
 	location := cmp.Or(strings.TrimSpace(cfg.Location), DefaultGeminiLocation)
 	aiModel := cmp.Or(strings.TrimSpace(cfg.AIModel), DefaultAIModel)
-	skillModel := cmp.Or(strings.TrimSpace(cfg.SkillModel), DefaultSkillModel)
 
 	client, err := genai.NewClient(ctx, &genai.ClientConfig{
 		Backend:  genai.BackendVertexAI,
@@ -131,9 +128,8 @@ func NewGeminiClient(ctx context.Context, cfg *GeminiConfig) (*GeminiClient, err
 	}
 
 	return &GeminiClient{
-		client:     client,
-		aiModel:    aiModel,
-		skillModel: skillModel,
+		client:  client,
+		aiModel: aiModel,
 	}, nil
 }
 
@@ -174,25 +170,20 @@ type structuredJSONConfig struct {
 	schema            *genai.Schema
 }
 
-func (g *GeminiClient) aiJSONConfig(systemInstruction string, schema *genai.Schema, maxOutputTokens int32) *structuredJSONConfig {
+func (g *GeminiClient) aiJSONConfig(
+	systemInstruction string,
+	schema *genai.Schema,
+	thinkingLevel genai.ThinkingLevel,
+	maxOutputTokens int32,
+) *structuredJSONConfig {
 	return &structuredJSONConfig{
 		model:             g.aiModel,
 		inRate:            defaultAIInputMicrosPerMillion,
 		outRate:           defaultAIOutputMicrosPerMillion,
 		maxOutputTokens:   maxOutputTokens,
-		thinkingConfig:    &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow},
+		thinkingConfig:    &genai.ThinkingConfig{ThinkingLevel: thinkingLevel},
 		systemInstruction: systemInstruction,
 		schema:            schema,
-	}
-}
-
-func (g *GeminiClient) skillJSONConfig(schema *genai.Schema) *structuredJSONConfig {
-	return &structuredJSONConfig{
-		model:           g.skillModel,
-		inRate:          defaultSkillInputMicrosPerMillion,
-		outRate:         defaultSkillOutputMicrosPerMillion,
-		maxOutputTokens: 256,
-		schema:          schema,
 	}
 }
 
@@ -275,10 +266,10 @@ func (g *GeminiClient) TranscribeAudio(ctx context.Context, in *TranscribeInput)
 	}, nil
 }
 
-// GenerateReflection synthesizes a structured book reflection with LOW thinking level using 8192 output tokens when generating themes and 4096 when theme generation is omitted.
+// GenerateReflection synthesizes a structured book reflection with MEDIUM thinking level using 12288 output tokens when generating themes and 8192 when theme generation is omitted.
 func (g *GeminiClient) GenerateReflection(ctx context.Context, in *ReflectInput) (*ReflectResult, error) {
 	p := buildReflectionPrompt(in)
-	maxOutputTokens := int32(defaultAIMaxOutputTokens)
+	maxOutputTokens := int32(mediumAIMaxOutputTokens)
 	if p.includeThemes {
 		maxOutputTokens = themedReflectionMaxOutputTokens
 	}
@@ -290,6 +281,7 @@ func (g *GeminiClient) GenerateReflection(ctx context.Context, in *ReflectInput)
 		g.aiJSONConfig(
 			reflectionSystemInstruction(p.includeThemes),
 			reflectionResponseSchema(in.SkipSuggestedActions, p.includeThemes, len(p.noteRefToID), maxReflectionThemes-len(p.preserved)),
+			genai.ThinkingLevelMedium,
 			maxOutputTokens,
 		),
 	)
@@ -322,7 +314,12 @@ func (g *GeminiClient) GenerateInsight(ctx context.Context, in *InsightInput) (*
 		Required: []string{"key_insight"},
 	}
 
-	parsed, usage, err := g.generateStructuredJSON[structuredInsightJSON](ctx, "generate insight", prompt, g.aiJSONConfig("", schema, defaultAIMaxOutputTokens))
+	parsed, usage, err := g.generateStructuredJSON[structuredInsightJSON](
+		ctx,
+		"generate insight",
+		prompt,
+		g.aiJSONConfig("", schema, genai.ThinkingLevelLow, defaultAIMaxOutputTokens),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -342,7 +339,7 @@ type structuredSkillsJSON struct {
 	Skills []string `json:"skills"`
 }
 
-// SuggestBookSkills returns 3 to 4 concise skill tags using the fast skill model.
+// SuggestBookSkills returns 3 to 4 concise skill tags using MINIMAL thinking level and 512 output tokens.
 func (g *GeminiClient) SuggestBookSkills(ctx context.Context, in *SkillsInput) (*SkillsResult, error) {
 	var prompt strings.Builder
 	prompt.WriteString("Suggest 3 to 4 concise, reusable personal or professional skill tags for this book.\n")
@@ -367,7 +364,12 @@ func (g *GeminiClient) SuggestBookSkills(ctx context.Context, in *SkillsInput) (
 		Required: []string{"skills"},
 	}
 
-	parsed, usage, err := g.generateStructuredJSON[structuredSkillsJSON](ctx, "skills", prompt.String(), g.skillJSONConfig(schema))
+	parsed, usage, err := g.generateStructuredJSON[structuredSkillsJSON](
+		ctx,
+		"skills",
+		prompt.String(),
+		g.aiJSONConfig("", schema, genai.ThinkingLevelMinimal, skillsMaxOutputTokens),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -412,7 +414,12 @@ func (g *GeminiClient) SummarizeNote(ctx context.Context, in *SummarizeNoteInput
 		Required: []string{"summary"},
 	}
 
-	parsed, usage, err := g.generateStructuredJSON[structuredNoteSummaryJSON](ctx, "note summary", prompt.String(), g.skillJSONConfig(schema))
+	parsed, usage, err := g.generateStructuredJSON[structuredNoteSummaryJSON](
+		ctx,
+		"note summary",
+		prompt.String(),
+		g.aiJSONConfig("", schema, genai.ThinkingLevelLow, summarizeNoteMaxOutputTokens),
+	)
 	if err != nil {
 		return nil, err
 	}

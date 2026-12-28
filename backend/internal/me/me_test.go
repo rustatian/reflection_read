@@ -418,7 +418,7 @@ func TestDeleteMeRevokesTokensPurgesGCSAndCascadesE2EETables(t *testing.T) {
 			{"INSERT INTO encrypted_records (user_id, record_id, version, ciphertext) VALUES ($1, $2, 1, $3)", []any{uid.String(), uuid.NewV7().String(), bytes.Repeat([]byte{0x33}, 80)}},
 			{"INSERT INTO encrypted_blobs (user_id, blob_id, object_key, size_bytes, status) VALUES ($1, $2, $3, 256, 'ready')", []any{uid.String(), blobID.String(), "users/" + uid.String() + "/blobs/" + blobID.String() + ".enc"}},
 			{"INSERT INTO entitlements (user_id, tier, status) VALUES ($1, 'pro', 'active')", []any{uid.String()}},
-			{"INSERT INTO usage_ledger (id, user_id, idempotency_key, operation, model) VALUES ($1, $2, $3, 'reflect', 'gemini-4-hydrogen')", []any{uuid.NewV7().String(), uid.String(), "k-" + uid.String()}},
+			{"INSERT INTO usage_ledger (id, user_id, idempotency_key, operation, model) VALUES ($1, $2, $3, 'reflect', 'gemini-helium')", []any{uuid.NewV7().String(), uid.String(), "k-" + uid.String()}},
 			{"INSERT INTO usage_reservations (id, user_id, operation, expires_at) VALUES ($1, $2, 'reflect', $3)", []any{uuid.NewV7().String(), uid.String(), now.Add(time.Minute)}},
 			{"INSERT INTO user_consent_events (id, user_id, consent_type, action, consent_version) VALUES ($1, $2, 'ai_processing', 'granted', '2026-12-v1')", []any{uuid.NewV7().String(), uid.String()}},
 		}

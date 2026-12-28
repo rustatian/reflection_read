@@ -248,10 +248,9 @@ func (a *apiApp) initAI(cfg *apiConfig, deps *appDeps) error {
 	}
 
 	provider, err := ai.NewGeminiClient(context.Background(), &ai.GeminiConfig{
-		Project:    cfg.GCPProject,
-		Location:   cfg.GCPLocation,
-		AIModel:    cfg.GeminiAIModel,
-		SkillModel: cfg.GeminiSkillModel,
+		Project:  cfg.GCPProject,
+		Location: cfg.GCPLocation,
+		AIModel:  cfg.GeminiAIModel,
 	})
 	if err != nil {
 		return fmt.Errorf("configure stateless ai gemini client: %w", err)

@@ -33,7 +33,7 @@ struct AIConsentSheetView: View {
                         .accessibilityAddTraits(.isHeader)
 
                     Text(
-                        "Reflection Read sends relevant text or audio to Google Vertex AI in the EU. Cloud AI can transcribe voice notes, answer questions about your notes, suggest skills, and generate reflections and insights."
+                        "Reflection Read sends relevant text or audio to Google Vertex AI. Cloud AI can transcribe voice notes, answer questions about your notes, suggest skills, and generate reflections and insights."
                     )
                     .font(AppTypography.subheadline)
                     .foregroundStyle(palette.textSecondary)

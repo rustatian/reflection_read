@@ -321,7 +321,7 @@ func (s *Service) SuggestBookSkills(ctx context.Context, userID uuid.UUID, in *S
 		ctx,
 		userID,
 		"suggest_skills",
-		DefaultSkillModel,
+		DefaultAIModel,
 		0,
 		skillSuggestTimeout,
 		func(now time.Time) (uuid.UUID, time.Time, error) {
@@ -350,7 +350,7 @@ func (s *Service) SummarizeNote(ctx context.Context, userID uuid.UUID, in *Summa
 		ctx,
 		userID,
 		"summarize_note",
-		DefaultSkillModel,
+		DefaultAIModel,
 		0,
 		noteSummaryTimeout,
 		func(now time.Time) (uuid.UUID, time.Time, error) {
